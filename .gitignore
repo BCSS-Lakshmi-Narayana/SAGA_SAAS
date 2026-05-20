@@ -53,3 +53,11 @@ exports/
 # Local development
 .local/
 .dev/
+
+# ML Model files (too large for GitHub)
+*.pth
+*.pt
+*.pkl
+*.h5
+*.onnx
+deepfake_detection_py/
