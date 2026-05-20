@@ -6,11 +6,7 @@ yarn-error.log*
 package-lock.json
 yarn.lock
 
-# Environment variables
-.env
-.env.local
-.env.*.local
-.env.production.local
+
 
 # Build and dist
 dist/
