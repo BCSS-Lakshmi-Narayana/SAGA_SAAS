@@ -11,7 +11,8 @@ import TrendingScoreCard from '../components/searchAnalytics/TrendingScoreCard';
 
 const RECENT_STORAGE_KEY = 'bsk:searchAnalytics:recent';
 const PREFS_STORAGE_KEY = 'bsk:searchAnalytics:prefs';
-const AUTO_REFRESH_MS = 5 * 60 * 1000;
+const AUTO_REFRESH_MS = 15 * 60 * 1000;
+const FILTER_DEBOUNCE_MS = 800;
 const MAX_RECENT = 10;
 const DEFAULT_QUERY = 'Bandi Sanjay';
 
@@ -40,9 +41,13 @@ const SearchAnalytics = () => {
   const [recent, setRecent] = useState(() => loadJson(RECENT_STORAGE_KEY, []));
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [isPolling, setIsPolling] = useState(false);
   const [error, setError] = useState(null);
 
   const intervalRef = useRef(null);
+  const filterDebounceRef = useRef(null);
+  const pollRef = useRef(null);
+  const silentRef = useRef(false);
   const activeQueryRef = useRef('');
 
   useEffect(() => {
@@ -77,15 +82,83 @@ const SearchAnalytics = () => {
     }
   }, []);
 
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearTimeout(pollRef.current);
+      pollRef.current = null;
+    }
+    setIsPolling(false);
+  }, []);
+
+  // Cancel any in-flight poll on unmount
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
   const fetchTrends = useCallback(
     async (kwOverride, { silent = false } = {}) => {
       const kw = (kwOverride ?? query).trim();
       if (!kw) return;
 
+      stopPolling();
       activeQueryRef.current = kw;
+      silentRef.current = silent;
       if (!silent) setLoading(true);
       setError(null);
 
+      // ── inline poll helper (captures kw and silent via closure) ──────────
+      const pollStatus = (jobId, attempt = 0) => {
+        const MAX_ATTEMPTS = 36; // 36 × 2.5 s = 90 s max
+        if (attempt >= MAX_ATTEMPTS) {
+          if (activeQueryRef.current !== kw) return;
+          setError('Timed out waiting for Google Trends data. Please try again.');
+          setLoading(false);
+          setIsPolling(false);
+          return;
+        }
+        pollRef.current = setTimeout(async () => {
+          if (activeQueryRef.current !== kw) return;
+          try {
+            const statusRes = await api.get(`/search-trends/status/${encodeURIComponent(jobId)}`);
+            if (activeQueryRef.current !== kw) return;
+            const { status, data: jobData, error: jobError } = statusRes.data || {};
+
+            if (status === 'completed') {
+              setIsPolling(false);
+              if (jobData?.success === false) {
+                const msg = jobData.message || 'Trends request failed';
+                setError(msg);
+                if (!silentRef.current) toast.error(msg);
+              } else {
+                setData(jobData);
+                pushRecent(kw);
+                if (!silentRef.current) toast.success(`Loaded trends for "${kw}"`);
+              }
+              setLoading(false);
+              return;
+            }
+
+            if (status === 'failed') {
+              setIsPolling(false);
+              const msg = jobError || 'Google Trends fetch failed. Please try again in ~30 seconds.';
+              setError(msg);
+              if (!silentRef.current) toast.error(msg);
+              setLoading(false);
+              return;
+            }
+
+            // still processing — schedule next poll
+            pollStatus(jobId, attempt + 1);
+          } catch (pollErr) {
+            if (activeQueryRef.current !== kw) return;
+            const msg = pollErr?.response?.data?.message || pollErr?.message || 'Failed to check trends status';
+            setError(msg);
+            setLoading(false);
+            setIsPolling(false);
+          }
+        }, 2500);
+      };
+      // ─────────────────────────────────────────────────────────────────────
+
+      let handedOff = false;
       try {
         const days = parseInt(range, 10) || 30;
         const endTime = new Date();
@@ -104,14 +177,23 @@ const SearchAnalytics = () => {
 
         if (activeQueryRef.current !== kw) return;
 
+        // Backend queued the job — switch to polling mode
+        if (res.data?.status === 'queued' && res.data?.jobId) {
+          handedOff = true;
+          setIsPolling(true);
+          pollStatus(res.data.jobId);
+          return;
+        }
+
+        // Immediate result (cache HIT or sync fallback)
         if (res.data?.success === false) {
           throw new Error(res.data?.message || 'Trends request failed');
         }
-
         setData(res.data);
         pushRecent(kw);
         if (!silent) toast.success(`Loaded trends for "${kw}"`);
       } catch (err) {
+        if (activeQueryRef.current !== kw) return;
         const message =
           err?.response?.data?.message ||
           err?.message ||
@@ -119,10 +201,12 @@ const SearchAnalytics = () => {
         setError(message);
         if (!silent) toast.error(message);
       } finally {
-        if (!silent) setLoading(false);
+        // Only clear loading here when we did NOT hand off to the poller.
+        // The poller manages setLoading(false) on its own.
+        if (!handedOff && !silent) setLoading(false);
       }
     },
-    [country, property, category, pushRecent, query, range]
+    [country, property, category, pushRecent, query, range, stopPolling]
   );
 
   const handleSubmit = useCallback(() => {
@@ -140,10 +224,17 @@ const SearchAnalytics = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refetch when filters change after first successful query
+  // Refetch when filters change after first successful query — debounced so
+  // rapidly switching multiple filters only triggers one network call.
   useEffect(() => {
     if (!data?.query) return;
-    fetchTrends(data.query, { silent: true });
+    if (filterDebounceRef.current) clearTimeout(filterDebounceRef.current);
+    filterDebounceRef.current = setTimeout(() => {
+      fetchTrends(data.query, { silent: true });
+    }, FILTER_DEBOUNCE_MS);
+    return () => {
+      if (filterDebounceRef.current) clearTimeout(filterDebounceRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [country, range, property, category]);
 
@@ -226,8 +317,15 @@ const SearchAnalytics = () => {
         <Card className="p-12 flex flex-col items-center justify-center gap-3">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-orange-500" />
           <p className="text-sm text-muted-foreground">
-            Fetching Google Trends data for "{query}"…
+            {isPolling
+              ? 'Queued — fetching from Google Trends (this may take 10–20 s)…'
+              : `Fetching Google Trends data for "${query}"…`}
           </p>
+          {isPolling && (
+            <p className="text-xs text-muted-foreground">
+              Results are cached for 15 minutes once loaded.
+            </p>
+          )}
         </Card>
       )}
 
