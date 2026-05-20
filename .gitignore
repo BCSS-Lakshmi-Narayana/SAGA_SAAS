@@ -61,3 +61,10 @@ exports/
 *.h5
 *.onnx
 deepfake_detection_py/
+
+# ML Model files (too large for GitHub)
+*.pth
+*.pt
+*.pkl
+*.h5
+*.onnx
