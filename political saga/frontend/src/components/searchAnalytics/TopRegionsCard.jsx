@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Card } from '../ui/card';
-import { MapPin, Download, ChevronLeft, ChevronRight } from 'lucide-react';
+import { TrendingUp, Download, ChevronLeft, ChevronRight } from 'lucide-react';
 
 const PAGE_SIZE = 10;
 
@@ -31,8 +31,8 @@ const TopRegionsCard = ({ regions = [] }) => {
     <Card className="p-6 h-full flex flex-col">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
-          <MapPin className="h-5 w-5 text-orange-500" />
-          <h2 className="text-lg font-heading font-semibold">Interest by region</h2>
+          <TrendingUp className="h-5 w-5 text-orange-500" />
+          <h2 className="text-lg font-heading font-semibold">Top Trending Topics</h2>
         </div>
         <button
           type="button"
@@ -47,7 +47,7 @@ const TopRegionsCard = ({ regions = [] }) => {
 
       {regions.length === 0 ? (
         <div className="text-sm text-muted-foreground py-8 text-center">
-          No regional data for this keyword.
+          No trending topics found for this region.
         </div>
       ) : (
         <>

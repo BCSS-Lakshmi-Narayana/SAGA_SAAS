@@ -83,7 +83,7 @@ const TrendingScoreCard = ({ summary, lastUpdated }) => {
         <Stat
           icon={Sparkles}
           label="Data Coverage"
-          value={`${summary?.dataPoints ?? 0} points · ${summary?.topRegionsCount ?? 0} regions`}
+          value={`${summary?.dataPoints ?? 0} buckets · ${summary?.topRegionsCount ?? 0} trending`}
           sublabel={lastUpdated ? `Updated ${new Date(lastUpdated).toLocaleString()}` : ''}
         />
       </div>

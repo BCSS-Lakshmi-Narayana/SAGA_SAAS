@@ -22,6 +22,8 @@ const { buildEmailLookup, normalizeEmail, normalizeRole } = require('./utils/aut
 const Alert = require('./models/Alert');
 const Report = require('./models/Report');
 const cacheService = require('./services/cacheService');
+const { registerWorker } = require('./workers/trendsWorker');
+const { initTrendsQueue } = require('./queues/trendsQueue');
 
 const app = express();
 
@@ -552,18 +554,25 @@ const startServer = async () => {
     console.log('[Server] USE_ENGINE=true -> skipping backend Telegram Auto-Sync (handled by engine)');
   }
 
-  // ─── Warm up caches before starting server ───
-  console.log('[Server] Warming up caches for instant first-request performance...');
-  await warmGatedAlertIdsCache();
-  await warmProfilesCache();
+  // Probe Redis and initialise the Bull queue (no-op when Redis is unreachable)
+  await initTrendsQueue();
+  registerWorker();
 
   const PORT = process.env.PORT || 8000;
 
+  // Listen FIRST so the port is open immediately — the cache warm-up runs in
+  // the background and does not block incoming requests.
   app.listen(PORT, () => {
     console.log(`╔══════════════════════════════════════════════════════════╗`);
     console.log(`║  BSK WATCH · Bandi Sanjay Kumar · BJP Telangana          ║`);
     console.log(`║  Social Media Intelligence backend listening on :${String(PORT).padEnd(6)}║`);
     console.log(`╚══════════════════════════════════════════════════════════╝`);
+
+    // Warm up caches in the background after the port is open
+    console.log('[Server] Warming up caches in background...');
+    Promise.all([warmGatedAlertIdsCache(), warmProfilesCache()]).catch((err) => {
+      console.error('[CacheWarmup] Background warm-up error:', err.message);
+    });
   });
 };
 

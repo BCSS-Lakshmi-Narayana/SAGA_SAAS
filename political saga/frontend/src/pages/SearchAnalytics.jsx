@@ -11,7 +11,8 @@ import TrendingScoreCard from '../components/searchAnalytics/TrendingScoreCard';
 
 const RECENT_STORAGE_KEY = 'bsk:searchAnalytics:recent';
 const PREFS_STORAGE_KEY = 'bsk:searchAnalytics:prefs';
-const AUTO_REFRESH_MS = 5 * 60 * 1000;
+const AUTO_REFRESH_MS = 15 * 60 * 1000;
+const FILTER_DEBOUNCE_MS = 800;
 const MAX_RECENT = 10;
 const DEFAULT_QUERY = 'Bandi Sanjay';
 
@@ -32,29 +33,29 @@ const SearchAnalytics = () => {
   const [query, setQuery] = useState(initialPrefs.query || DEFAULT_QUERY);
   const [country, setCountry] = useState(initialPrefs.country || 'IN');
   const [range, setRange] = useState(initialPrefs.range || '7');
-  const [property, setProperty] = useState(initialPrefs.property || 'web');
-  const [category, setCategory] = useState(
-    Number.isFinite(initialPrefs.category) ? initialPrefs.category : 0
-  );
   const [autoRefresh, setAutoRefresh] = useState(Boolean(initialPrefs.autoRefresh));
   const [recent, setRecent] = useState(() => loadJson(RECENT_STORAGE_KEY, []));
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [isPolling, setIsPolling] = useState(false);
   const [error, setError] = useState(null);
 
   const intervalRef = useRef(null);
+  const filterDebounceRef = useRef(null);
+  const pollRef = useRef(null);
+  const silentRef = useRef(false);
   const activeQueryRef = useRef('');
 
   useEffect(() => {
     try {
       localStorage.setItem(
         PREFS_STORAGE_KEY,
-        JSON.stringify({ query, country, range, property, category, autoRefresh })
+        JSON.stringify({ query, country, range, autoRefresh })
       );
     } catch {
       /* ignore quota errors */
     }
-  }, [query, country, range, property, category, autoRefresh]);
+  }, [query, country, range, autoRefresh]);
 
   const pushRecent = useCallback((kw) => {
     setRecent((prev) => {
@@ -77,41 +78,107 @@ const SearchAnalytics = () => {
     }
   }, []);
 
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearTimeout(pollRef.current);
+      pollRef.current = null;
+    }
+    setIsPolling(false);
+  }, []);
+
+  // Cancel any in-flight poll on unmount
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
   const fetchTrends = useCallback(
     async (kwOverride, { silent = false } = {}) => {
       const kw = (kwOverride ?? query).trim();
       if (!kw) return;
 
+      stopPolling();
       activeQueryRef.current = kw;
+      silentRef.current = silent;
       if (!silent) setLoading(true);
       setError(null);
 
-      try {
-        const days = parseInt(range, 10) || 30;
-        const endTime = new Date();
-        const startTime = new Date(endTime.getTime() - days * 24 * 60 * 60 * 1000);
+      // ── inline poll helper (captures kw and silent via closure) ──────────
+      const pollStatus = (jobId, attempt = 0) => {
+        const MAX_ATTEMPTS = 36; // 36 × 2.5 s = 90 s max
+        if (attempt >= MAX_ATTEMPTS) {
+          if (activeQueryRef.current !== kw) return;
+          setError('Timed out waiting for Google Trends data. Please try again.');
+          setLoading(false);
+          setIsPolling(false);
+          return;
+        }
+        pollRef.current = setTimeout(async () => {
+          if (activeQueryRef.current !== kw) return;
+          try {
+            const statusRes = await api.get(`/search-trends/status/${encodeURIComponent(jobId)}`);
+            if (activeQueryRef.current !== kw) return;
+            const { status, data: jobData, error: jobError } = statusRes.data || {};
 
-        const res = await api.get('/search-trends', {
-          params: {
-            q: kw,
-            country,
-            property,
-            category,
-            startTime: startTime.toISOString(),
-            endTime: endTime.toISOString()
+            if (status === 'completed') {
+              setIsPolling(false);
+              if (jobData?.success === false) {
+                const msg = jobData.message || 'Trends request failed';
+                setError(msg);
+                if (!silentRef.current) toast.error(msg);
+              } else {
+                setData(jobData);
+                pushRecent(kw);
+                if (!silentRef.current) toast.success(`Loaded trends for "${kw}"`);
+              }
+              setLoading(false);
+              return;
+            }
+
+            if (status === 'failed') {
+              setIsPolling(false);
+              const msg = jobError || 'Google Trends fetch failed. Please try again in ~30 seconds.';
+              setError(msg);
+              if (!silentRef.current) toast.error(msg);
+              setLoading(false);
+              return;
+            }
+
+            // still processing — schedule next poll
+            pollStatus(jobId, attempt + 1);
+          } catch (pollErr) {
+            if (activeQueryRef.current !== kw) return;
+            const msg = pollErr?.response?.data?.message || pollErr?.message || 'Failed to check trends status';
+            setError(msg);
+            setLoading(false);
+            setIsPolling(false);
           }
+        }, 2500);
+      };
+      // ─────────────────────────────────────────────────────────────────────
+
+      let handedOff = false;
+      try {
+        const res = await api.get('/search-trends', {
+          params: { q: kw, country, range }
         });
 
         if (activeQueryRef.current !== kw) return;
 
+        // Backend queued the job — switch to polling mode
+        if (res.data?.status === 'queued' && res.data?.jobId) {
+          handedOff = true;
+          setIsPolling(true);
+          pollStatus(res.data.jobId);
+          return;
+        }
+
+        // Immediate result (cache HIT or sync fallback)
         if (res.data?.success === false) {
           throw new Error(res.data?.message || 'Trends request failed');
         }
-
         setData(res.data);
         pushRecent(kw);
         if (!silent) toast.success(`Loaded trends for "${kw}"`);
       } catch (err) {
+        if (activeQueryRef.current !== kw) return;
         const message =
           err?.response?.data?.message ||
           err?.message ||
@@ -119,10 +186,12 @@ const SearchAnalytics = () => {
         setError(message);
         if (!silent) toast.error(message);
       } finally {
-        if (!silent) setLoading(false);
+        // Only clear loading here when we did NOT hand off to the poller.
+        // The poller manages setLoading(false) on its own.
+        if (!handedOff && !silent) setLoading(false);
       }
     },
-    [country, property, category, pushRecent, query, range]
+    [country, pushRecent, query, range, stopPolling]
   );
 
   const handleSubmit = useCallback(() => {
@@ -140,12 +209,19 @@ const SearchAnalytics = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refetch when filters change after first successful query
+  // Refetch when filters change after first successful query — debounced so
+  // rapidly switching multiple filters only triggers one network call.
   useEffect(() => {
     if (!data?.query) return;
-    fetchTrends(data.query, { silent: true });
+    if (filterDebounceRef.current) clearTimeout(filterDebounceRef.current);
+    filterDebounceRef.current = setTimeout(() => {
+      fetchTrends(data.query, { silent: true });
+    }, FILTER_DEBOUNCE_MS);
+    return () => {
+      if (filterDebounceRef.current) clearTimeout(filterDebounceRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [country, range, property, category]);
+  }, [country, range]);
 
   // Auto-refresh every 5 min
   useEffect(() => {
@@ -195,10 +271,6 @@ const SearchAnalytics = () => {
         setCountry={setCountry}
         range={range}
         setRange={setRange}
-        property={property}
-        setProperty={setProperty}
-        category={category}
-        setCategory={setCategory}
         autoRefresh={autoRefresh}
         setAutoRefresh={setAutoRefresh}
         onSubmit={handleSubmit}
@@ -214,8 +286,19 @@ const SearchAnalytics = () => {
             <div>
               <p className="text-sm font-semibold text-red-500">Couldn't load trends data</p>
               <p className="text-sm text-muted-foreground mt-0.5">{error}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Google Trends rate-limits frequent requests. Wait a few seconds and try again, or pick a shorter range.
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {data && data.keywordFound === false && query && (
+        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
+          <div className="flex items-start gap-3">
+            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
+            <div className="text-sm">
+              <p className="font-semibold text-amber-500">"{query}" is not currently trending</p>
+              <p className="text-muted-foreground mt-0.5">
+                Showing all {data.totalTrends} trending topics in {data.country} for the selected time window instead.
               </p>
             </div>
           </div>
@@ -226,8 +309,11 @@ const SearchAnalytics = () => {
         <Card className="p-12 flex flex-col items-center justify-center gap-3">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-orange-500" />
           <p className="text-sm text-muted-foreground">
-            Fetching Google Trends data for "{query}"…
+            {isPolling
+              ? 'Fetching trending data (this may take a few seconds)…'
+              : `Fetching trending data for "${query}"…`}
           </p>
+          <p className="text-xs text-muted-foreground">Results are cached for 15 minutes.</p>
         </Card>
       )}
 
@@ -242,47 +328,11 @@ const SearchAnalytics = () => {
         </Card>
       )}
 
-      {data && Array.isArray(data.fallbacks) && data.fallbacks.length > 0 && (
-        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
-          <div className="flex items-start gap-3">
-            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
-            <div className="text-sm">
-              <p className="font-semibold text-amber-500">Filters were relaxed to find results</p>
-              <p className="text-muted-foreground mt-0.5">
-                Google Trends had no data for "{data.query}" with your exact filters. We relaxed:{' '}
-                <span className="font-medium text-foreground">{data.fallbacks.join(', ')}</span>.
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Try a broader keyword, a longer time range, or "All categories" to get richer results.
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {data && data.interestOverTime?.length === 0 && (
-        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
-          <div className="flex items-start gap-3">
-            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
-            <div className="text-sm">
-              <p className="font-semibold text-amber-500">No search interest found</p>
-              <p className="text-muted-foreground mt-0.5">
-                Google Trends has no measurable search volume for "{data.query}" in {data.country} over this window.
-                This usually means the keyword is too niche, mis-spelled, or below the noise threshold.
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Try a shorter / simpler keyword, switch country to <span className="font-medium">Worldwide</span>, or extend the time range to <span className="font-medium">Past 12 months</span>.
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-
       {data && (
         <>
           <InterestOverTimeChart
             data={data.interestOverTime}
-            keyword={data.query}
+            keyword={data.displayQuery || data.query}
             summary={data.summary}
           />
 

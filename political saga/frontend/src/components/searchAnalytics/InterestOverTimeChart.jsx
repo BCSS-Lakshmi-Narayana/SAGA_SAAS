@@ -62,7 +62,7 @@ const InterestOverTimeChart = ({ data, keyword, summary }) => {
         <div>
           <h2 className="text-xl font-heading font-semibold">Interest over time</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Google Trends search interest for <span className="font-medium text-foreground">"{keyword}"</span> (0–100 scale)
+            Trending activity for <span className="font-medium text-foreground">"{keyword}"</span> — normalized 0–100
           </p>
         </div>
         <div className="flex items-center gap-2">
