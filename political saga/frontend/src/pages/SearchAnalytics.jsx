@@ -33,10 +33,6 @@ const SearchAnalytics = () => {
   const [query, setQuery] = useState(initialPrefs.query || DEFAULT_QUERY);
   const [country, setCountry] = useState(initialPrefs.country || 'IN');
   const [range, setRange] = useState(initialPrefs.range || '7');
-  const [property, setProperty] = useState(initialPrefs.property || 'web');
-  const [category, setCategory] = useState(
-    Number.isFinite(initialPrefs.category) ? initialPrefs.category : 0
-  );
   const [autoRefresh, setAutoRefresh] = useState(Boolean(initialPrefs.autoRefresh));
   const [recent, setRecent] = useState(() => loadJson(RECENT_STORAGE_KEY, []));
   const [data, setData] = useState(null);
@@ -54,12 +50,12 @@ const SearchAnalytics = () => {
     try {
       localStorage.setItem(
         PREFS_STORAGE_KEY,
-        JSON.stringify({ query, country, range, property, category, autoRefresh })
+        JSON.stringify({ query, country, range, autoRefresh })
       );
     } catch {
       /* ignore quota errors */
     }
-  }, [query, country, range, property, category, autoRefresh]);
+  }, [query, country, range, autoRefresh]);
 
   const pushRecent = useCallback((kw) => {
     setRecent((prev) => {
@@ -160,19 +156,8 @@ const SearchAnalytics = () => {
 
       let handedOff = false;
       try {
-        const days = parseInt(range, 10) || 30;
-        const endTime = new Date();
-        const startTime = new Date(endTime.getTime() - days * 24 * 60 * 60 * 1000);
-
         const res = await api.get('/search-trends', {
-          params: {
-            q: kw,
-            country,
-            property,
-            category,
-            startTime: startTime.toISOString(),
-            endTime: endTime.toISOString()
-          }
+          params: { q: kw, country, range }
         });
 
         if (activeQueryRef.current !== kw) return;
@@ -206,7 +191,7 @@ const SearchAnalytics = () => {
         if (!handedOff && !silent) setLoading(false);
       }
     },
-    [country, property, category, pushRecent, query, range, stopPolling]
+    [country, pushRecent, query, range, stopPolling]
   );
 
   const handleSubmit = useCallback(() => {
@@ -236,7 +221,7 @@ const SearchAnalytics = () => {
       if (filterDebounceRef.current) clearTimeout(filterDebounceRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [country, range, property, category]);
+  }, [country, range]);
 
   // Auto-refresh every 5 min
   useEffect(() => {
@@ -286,10 +271,6 @@ const SearchAnalytics = () => {
         setCountry={setCountry}
         range={range}
         setRange={setRange}
-        property={property}
-        setProperty={setProperty}
-        category={category}
-        setCategory={setCategory}
         autoRefresh={autoRefresh}
         setAutoRefresh={setAutoRefresh}
         onSubmit={handleSubmit}
@@ -305,8 +286,19 @@ const SearchAnalytics = () => {
             <div>
               <p className="text-sm font-semibold text-red-500">Couldn't load trends data</p>
               <p className="text-sm text-muted-foreground mt-0.5">{error}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Google Trends rate-limits frequent requests. Wait a few seconds and try again, or pick a shorter range.
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {data && data.keywordFound === false && query && (
+        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
+          <div className="flex items-start gap-3">
+            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
+            <div className="text-sm">
+              <p className="font-semibold text-amber-500">"{query}" is not currently trending</p>
+              <p className="text-muted-foreground mt-0.5">
+                Showing all {data.totalTrends} trending topics in {data.country} for the selected time window instead.
               </p>
             </div>
           </div>
@@ -318,14 +310,10 @@ const SearchAnalytics = () => {
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-orange-500" />
           <p className="text-sm text-muted-foreground">
             {isPolling
-              ? 'Queued — fetching from Google Trends (this may take 10–20 s)…'
-              : `Fetching Google Trends data for "${query}"…`}
+              ? 'Fetching trending data (this may take a few seconds)…'
+              : `Fetching trending data for "${query}"…`}
           </p>
-          {isPolling && (
-            <p className="text-xs text-muted-foreground">
-              Results are cached for 15 minutes once loaded.
-            </p>
-          )}
+          <p className="text-xs text-muted-foreground">Results are cached for 15 minutes.</p>
         </Card>
       )}
 
@@ -340,47 +328,11 @@ const SearchAnalytics = () => {
         </Card>
       )}
 
-      {data && Array.isArray(data.fallbacks) && data.fallbacks.length > 0 && (
-        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
-          <div className="flex items-start gap-3">
-            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
-            <div className="text-sm">
-              <p className="font-semibold text-amber-500">Filters were relaxed to find results</p>
-              <p className="text-muted-foreground mt-0.5">
-                Google Trends had no data for "{data.query}" with your exact filters. We relaxed:{' '}
-                <span className="font-medium text-foreground">{data.fallbacks.join(', ')}</span>.
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Try a broader keyword, a longer time range, or "All categories" to get richer results.
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {data && data.interestOverTime?.length === 0 && (
-        <Card className="p-4 border-amber-500/30 bg-amber-500/5">
-          <div className="flex items-start gap-3">
-            <Info className="h-5 w-5 text-amber-500 mt-0.5 flex-shrink-0" />
-            <div className="text-sm">
-              <p className="font-semibold text-amber-500">No search interest found</p>
-              <p className="text-muted-foreground mt-0.5">
-                Google Trends has no measurable search volume for "{data.query}" in {data.country} over this window.
-                This usually means the keyword is too niche, mis-spelled, or below the noise threshold.
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Try a shorter / simpler keyword, switch country to <span className="font-medium">Worldwide</span>, or extend the time range to <span className="font-medium">Past 12 months</span>.
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-
       {data && (
         <>
           <InterestOverTimeChart
             data={data.interestOverTime}
-            keyword={data.query}
+            keyword={data.displayQuery || data.query}
             summary={data.summary}
           />
 

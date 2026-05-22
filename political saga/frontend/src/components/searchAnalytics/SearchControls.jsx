@@ -20,11 +20,9 @@ const COUNTRIES = [
 
 const RANGES = [
   { value: '1', label: 'Past 24 hrs' },
+  { value: '2', label: 'Past 48 hrs' },
+  { value: '3', label: 'Past 72 hrs' },
   { value: '7', label: 'Past 7 days' },
-  { value: '30', label: 'Past 30 days' },
-  { value: '90', label: 'Past 90 days' },
-  { value: '365', label: 'Past 12 months' },
-  { value: '1825', label: 'Past 5 years' }
 ];
 
 const PROPERTIES = [
@@ -153,28 +151,7 @@ const SearchControls = ({
             value={range}
             onChange={setRange}
           />
-          <ChipRow
-            icon={Layers}
-            label="Search type"
-            options={PROPERTIES}
-            value={property}
-            onChange={setProperty}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground min-w-[88px]">
-              <Filter className="h-3.5 w-3.5" />
-              Category
-            </span>
-            <select
-              value={category}
-              onChange={(e) => setCategory(parseInt(e.target.value, 10) || 0)}
-              className="text-xs px-3 py-1.5 rounded-full border border-border bg-background hover:bg-muted focus:outline-none focus:ring-2 focus:ring-orange-500/40 transition-colors"
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>{c.label}</option>
-              ))}
-            </select>
-
+          <div className="flex items-center">
             <label className="ml-auto inline-flex items-center gap-2 select-none cursor-pointer">
               <input
                 type="checkbox"
@@ -182,7 +159,7 @@ const SearchControls = ({
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
               />
-              <span className="text-xs text-muted-foreground">Auto refresh every 5 min</span>
+              <span className="text-xs text-muted-foreground">Auto refresh every 15 min</span>
             </label>
           </div>
         </div>
