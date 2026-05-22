@@ -63,6 +63,7 @@ const MaigretSearch = lazy(() => import('./pages/MaigretSearch'));
 const WhatsMyNameSearch = lazy(() => import('./pages/WhatsMyNameSearch'));
 const AiAssistant = lazy(() => import('./pages/AiAssistant'));
 const PostLocationLookup = lazy(() => import('./pages/PostLocationLookup'));
+const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
 
 // Loading fallback
 const PageLoader = () => (
@@ -151,6 +152,7 @@ function App() {
                     <Route path="help" element={<HelpGuide />} />
                     <Route path="ai-assistant" element={<AiAssistant />} />
                     <Route path="post-location-lookup" element={<PostLocationLookup />} />
+                    <Route path="search-analytics" element={<SearchAnalytics />} />
                   </Route>
                 </Routes>
               </Suspense>

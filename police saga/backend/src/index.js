@@ -1,5 +1,7 @@
 require('dotenv').config();
 const express = require('express');
+const { initTrendsQueue } = require('./queues/trendsQueue');
+const { registerWorker } = require('./workers/trendsWorker');
 const cors = require('cors');
 const helmet = require('helmet');
 const mongoSanitize = require('express-mongo-sanitize');
@@ -80,6 +82,7 @@ app.use('/api/master-calendar', require('./routes/masterCalendarRoutes'));
 app.use('/api/rag', require('./routes/ragRoutes'));
 app.use('/api/daily-intelligence-report', require('./routes/dailyIntelligenceReportRoutes'));
 app.use('/api/comprehensive-report', require('./routes/comprehensiveReportRoutes'));
+app.use('/api/search-trends', require('./routes/searchTrends'));
 app.use('/api/post-location', require('./routes/postLocationRoutes'));
 
 
@@ -489,6 +492,9 @@ const startServer = async () => {
   } else {
     console.log('[Server] USE_ENGINE=true -> skipping backend Telegram Auto-Sync (handled by engine)');
   }
+
+  await initTrendsQueue();
+  registerWorker();
 
   const PORT = process.env.PORT || 8000;
 

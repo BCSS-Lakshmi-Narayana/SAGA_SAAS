@@ -6,7 +6,7 @@ import { useRbac } from '../contexts/RbacContext';
 import AccessDenied from './AccessDenied';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
-  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot
+  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -89,6 +89,7 @@ const Layout = () => {
     //{ name: 'Deepfake Analysis', href: '/deepfake-analysis', icon: Scan },
     //{ name: 'Access Management', href: '/access-management', icon: Shield, roles: ['superadmin'] },
     //{ name: 'Telegram', href: '/telegram', icon: MessageSquare },
+    { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     { name: 'Settings', href: '/settings', icon: Settings },
     //{ name: 'Help Guide', href: '/help', icon: HelpCircle },
 
