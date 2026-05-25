@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
-import { Link, useNavigate } from  'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import '@fontsource/noto-sans-telugu';
 import {
@@ -85,7 +85,7 @@ const TABS = [
   { key: 'grievances', label: 'Grievances Reports', icon: MessageSquare, color: '#f59e0b', bg: 'bg-amber-50', border: 'border-amber-100', text: 'text-amber-700' },
   { key: 'profiles', label: 'Profiles Reports', icon: UserSearch, color: '#8b5cf6', bg: 'bg-violet-50', border: 'border-violet-100', text: 'text-violet-700' },
   { key: 'events', label: 'Events Report', icon: CalendarDays, color: '#10b981', bg: 'bg-emerald-50', border: 'border-emerald-100', text: 'text-emerald-700' },
-  { key: 'xactions', label: 'X Bulk Actions', icon: Twitter, color: '#0ea5e9', bg: 'bg-sky-50', border: 'border-sky-100', text: 'text-sky-700' }
+  { key: 'xactions', label: 'anti-campaign', icon: Twitter, color: '#0ea5e9', bg: 'bg-sky-50', border: 'border-sky-100', text: 'text-sky-700' }
 ];
 
 const PLATFORM_COLORS = { x: '#000000', youtube: '#FF0000', facebook: '#1877F2', instagram: '#E4405F', whatsapp: '#25D366', unknown: '#94a3b8' };
@@ -719,7 +719,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
         setMonitoredSources(d);
         setEscalationCounts(escRes.data || {});
         setSourcesLoaded(true);
-      }).catch(() => {}).finally(() => setSourcesLoading(false));
+      }).catch(() => { }).finally(() => setSourcesLoading(false));
     }
   }, [profilesModalOpen, sourcesLoaded, sourcesLoading]);
 
@@ -735,7 +735,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
         setMonitoredSources(d);
         setEscalationCounts(escRes.data || {});
         setSourcesLoaded(true);
-      }).catch(() => {}).finally(() => setSourcesLoading(false));
+      }).catch(() => { }).finally(() => setSourcesLoading(false));
     }
   }, [newProfilesModalOpen, sourcesLoaded, sourcesLoading]);
 
@@ -898,7 +898,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
     try {
       const params = new URLSearchParams();
       if (dateFrom) params.set('startDate', dateFrom);
-      if (dateTo)   params.set('endDate', dateTo);
+      if (dateTo) params.set('endDate', dateTo);
       if (reportPlatformFilter && reportPlatformFilter !== 'all') params.set('platform', reportPlatformFilter);
       if (reportRiskFilter === 'viral') {
         params.set('alert_type', 'velocity');
@@ -931,42 +931,42 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
   const exportAlertsReportsExcel = useCallback(async () => {
     setAlertsExporting(true);
     try {
-    const exportRows = await fetchAllAlertsForExport();
-    const profilesMode = alertsViewMode === 'profiles';
-    const dedupedRows = profilesMode ? dedupeAlertsByAuthor(exportRows) : exportRows;
-    const rows = dedupedRows.map((alert, idx) => profilesMode ? {
-      'SNo.': idx + 1,
-      'Author': alert._authorName || '',
-      'Handle': alert._handle || '',
-      'Platform': PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown'),
-      'Topic': alert._topic || '',
-      'Risk': prettify(alert.risk_level || ''),
-      'Posts': alert._postCount || 1,
-      'Post Link': alert._postUrl || '',
-      'Alert Date': alert._createdAtLabel || '',
-      'Content': alert._contentText || ''
-    } : {
-      'SNo.': idx + 1,
-      'Author': alert._authorName || '',
-      'Handle': alert._handle || '',
-      'Platform': PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown'),
-      'Topic': alert._topic || '',
-      'Risk': prettify(alert.risk_level || ''),
-      'Post Link': alert._postUrl || '',
-      'Alert Date': alert._createdAtLabel || '',
-      'Content': alert._contentText || ''
-    });
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Alerts Reports');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
-      { Field: 'Report', Value: 'Alerts Reports' },
-      { Field: 'Period', Value: alertsRangeLabel },
-      { Field: 'Total', Value: dedupedRows.length },
-      { Field: 'Generated', Value: new Date().toLocaleString('en-IN') }
-    ]), 'Info');
-    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-    saveAs(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `alerts_reports_${new Date().toISOString().split('T')[0]}.xlsx`);
+      const exportRows = await fetchAllAlertsForExport();
+      const profilesMode = alertsViewMode === 'profiles';
+      const dedupedRows = profilesMode ? dedupeAlertsByAuthor(exportRows) : exportRows;
+      const rows = dedupedRows.map((alert, idx) => profilesMode ? {
+        'SNo.': idx + 1,
+        'Author': alert._authorName || '',
+        'Handle': alert._handle || '',
+        'Platform': PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown'),
+        'Topic': alert._topic || '',
+        'Risk': prettify(alert.risk_level || ''),
+        'Posts': alert._postCount || 1,
+        'Post Link': alert._postUrl || '',
+        'Alert Date': alert._createdAtLabel || '',
+        'Content': alert._contentText || ''
+      } : {
+        'SNo.': idx + 1,
+        'Author': alert._authorName || '',
+        'Handle': alert._handle || '',
+        'Platform': PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown'),
+        'Topic': alert._topic || '',
+        'Risk': prettify(alert.risk_level || ''),
+        'Post Link': alert._postUrl || '',
+        'Alert Date': alert._createdAtLabel || '',
+        'Content': alert._contentText || ''
+      });
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Alerts Reports');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+        { Field: 'Report', Value: 'Alerts Reports' },
+        { Field: 'Period', Value: alertsRangeLabel },
+        { Field: 'Total', Value: dedupedRows.length },
+        { Field: 'Generated', Value: new Date().toLocaleString('en-IN') }
+      ]), 'Info');
+      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      saveAs(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `alerts_reports_${new Date().toISOString().split('T')[0]}.xlsx`);
     } finally {
       setAlertsExporting(false);
     }
@@ -981,242 +981,241 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
         {/* Left: charts */}
         <div className="space-y-5 xl:col-span-9">
 
-      {/* Alerts Table */}
-      <motion.div variants={fadeUp}>
-        <ChartCard title="Alerts Reports" subtitle="Browse and export alert content in the selected date range" icon={FileText} iconColor="#3b82f6">
-          {/* Filters Row */}
-          <div className="mb-4 flex flex-wrap items-center gap-2">
-            {/* Search */}
-            <div className="relative flex-1 min-w-[180px] max-w-[280px]">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search author, handle, content..."
-                value={reportSearch}
-                onChange={(e) => { setReportSearch(e.target.value); setAlertsPage(1); }}
-                onKeyDown={(e) => e.key === 'Enter' && fetchReports()}
-                className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
-            {/* Platform */}
-            <select value={reportPlatformFilter} onChange={(e) => { setReportPlatformFilter(e.target.value); setAlertsPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-300 focus:outline-none">
-              <option value="all">All Platforms</option>
-              <option value="x">X (Twitter)</option>
-              <option value="youtube">YouTube</option>
-              <option value="facebook">Facebook</option>
-              <option value="instagram">Instagram</option>
-              <option value="whatsapp">WhatsApp</option>
-            </select>
-            {/* Topic Classification */}
-            <select value={reportTopicFilter} onChange={(e) => { setReportTopicFilter(e.target.value); setAlertsPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-300 focus:outline-none">
-              <option value="all">{`All Topics${totalTopicCount ? ` (${totalTopicCount})` : ''}`}</option>
-              {topicCounts.map((topic) => (
-                <option key={topic.topic} value={topic.topic}>
-                  {`${topic.topic} (${topic.count})`}
-                </option>
-              ))}
-            </select>
-            {/* Clear */}
-            {(reportSearch || reportPlatformFilter !== 'all' || reportTopicFilter !== 'all' || reportRiskFilter !== 'all') && (
-              <button type="button" onClick={() => { setReportSearch(''); setReportPlatformFilter('all'); setReportTopicFilter('all'); setReportRiskFilter('all'); setAlertsPage(1); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 transition-colors">
-                <RefreshCw className="h-3 w-3" /> Clear
-              </button>
-            )}
-            <div className="ml-auto flex items-center gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-slate-50 select-none">
-                <input
-                  type="checkbox"
-                  checked={alertsIncludeContentDetails}
-                  onChange={(e) => setAlertsIncludeContentDetails(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-                Content Details
-              </label>
-              <button type="button" onClick={exportAlertsReportsPDF} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-all hover:bg-blue-100 disabled:opacity-40">
-                <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'PDF'}
-              </button>
-              <button type="button" onClick={exportAlertsReportsExcel} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
-                <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'Excel'}
-              </button>
-              <span className="text-[11px] font-medium text-slate-400">{alertsViewMode === 'profiles' ? `${displayAlertRows.length} profile${displayAlertRows.length !== 1 ? 's' : ''}` : `${alertsPagination.total} alert${alertsPagination.total !== 1 ? 's' : ''}`}</span>
-            </div>
-          </div>
-          <div className="mb-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {[
-              { value: 'all', label: 'All' },
-              { value: 'high', label: 'Negative' },
-              { value: 'medium', label: 'Moderate' },
-              { value: 'low', label: 'Positive' },
-              { value: 'viral', label: 'Viral' }
-            ].map((filter) => (
-              <button
-                key={filter.value}
-                type="button"
-                onClick={() => { setReportRiskFilter(filter.value); setAlertsPage(1); }}
-                className={cn(
-                  'rounded-full px-3 py-1 text-xs font-medium transition-all whitespace-nowrap',
-                  reportRiskFilter === filter.value
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700'
+          {/* Alerts Table */}
+          <motion.div variants={fadeUp}>
+            <ChartCard title="Alerts Reports" subtitle="Browse and export alert content in the selected date range" icon={FileText} iconColor="#3b82f6">
+              {/* Filters Row */}
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                {/* Search */}
+                <div className="relative flex-1 min-w-[180px] max-w-[280px]">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search author, handle, content..."
+                    value={reportSearch}
+                    onChange={(e) => { setReportSearch(e.target.value); setAlertsPage(1); }}
+                    onKeyDown={(e) => e.key === 'Enter' && fetchReports()}
+                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  />
+                </div>
+                {/* Platform */}
+                <select value={reportPlatformFilter} onChange={(e) => { setReportPlatformFilter(e.target.value); setAlertsPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-300 focus:outline-none">
+                  <option value="all">All Platforms</option>
+                  <option value="x">X (Twitter)</option>
+                  <option value="youtube">YouTube</option>
+                  <option value="facebook">Facebook</option>
+                  <option value="instagram">Instagram</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+                {/* Topic Classification */}
+                <select value={reportTopicFilter} onChange={(e) => { setReportTopicFilter(e.target.value); setAlertsPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-300 focus:outline-none">
+                  <option value="all">{`All Topics${totalTopicCount ? ` (${totalTopicCount})` : ''}`}</option>
+                  {topicCounts.map((topic) => (
+                    <option key={topic.topic} value={topic.topic}>
+                      {`${topic.topic} (${topic.count})`}
+                    </option>
+                  ))}
+                </select>
+                {/* Clear */}
+                {(reportSearch || reportPlatformFilter !== 'all' || reportTopicFilter !== 'all' || reportRiskFilter !== 'all') && (
+                  <button type="button" onClick={() => { setReportSearch(''); setReportPlatformFilter('all'); setReportTopicFilter('all'); setReportRiskFilter('all'); setAlertsPage(1); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 transition-colors">
+                    <RefreshCw className="h-3 w-3" /> Clear
+                  </button>
                 )}
-              >
-                {filter.label}
-              </button>
-            ))}
-          </div>
-          <div className="mb-4 flex items-center gap-2">
-            <span className="text-[11px] font-medium text-slate-400">View:</span>
-            {[
-              { value: 'all', label: 'All Posts' },
-              { value: 'profiles', label: 'Profiles Only' }
-            ].map((mode) => (
-              <button
-                key={mode.value}
-                type="button"
-                onClick={() => { setAlertsViewMode(mode.value); setAlertsPage(1); }}
-                className={cn(
-                  'rounded-full px-3 py-1 text-[11px] font-medium transition-all whitespace-nowrap',
-                  alertsViewMode === mode.value
-                    ? 'bg-slate-700 text-white shadow-sm'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
-                )}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-
-          {reportsLoading || (alertsViewMode === 'profiles' && alertsProfilesLoading) ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map(i => <div key={i} className="h-12 w-full animate-pulse rounded-lg bg-slate-100" />)}
-            </div>
-          ) : displayAlertRows.length === 0 ? (
-            <EmptyState message="No alerts found for the selected filters" />
-          ) : (
-            <>
-              <div className="max-h-[620px] overflow-auto rounded-xl border border-slate-100">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 z-10 bg-white">
-                    <tr className="border-b border-slate-100">
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">SNo.</th>
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Author</th>
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Topic</th>
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Platform</th>
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Risk</th>
-                      {alertsViewMode === 'profiles' && (
-                        <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Posts</th>
-                      )}
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Post Link</th>
-                      <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Alert Date</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {displayAlertRows.map((alert, index) => (
-                      <tr key={alert._id || alert.id || index} className="border-b border-slate-50 transition-colors hover:bg-slate-50">
-                        <td className="px-3 py-2.5">
-                          <span className="text-xs font-semibold text-slate-700">{index + 1}</span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <div className="h-7 w-7 rounded-full bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
-                              {(alert.source_meta?.profile_image_url || alert.content_details?.original_author_avatar) ? (
-                                <img src={alert.source_meta?.profile_image_url || alert.content_details?.original_author_avatar} className="h-full w-full object-cover" alt="" />
-                              ) : (
-                                <User className="h-4 w-4 text-slate-400" />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 truncate">{alert._authorName || 'Unknown'}</p>
-                              <p className="text-[10px] text-slate-400 truncate">@{String(alert._handle || '').replace('@', '')}</p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: '#14b8a615', color: '#0f766e' }}>
-                            {alert._topic || 'N/A'}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: `${PLATFORM_COLORS[alert.platform] || '#94a3b8'}15`, color: PLATFORM_COLORS[alert.platform] || '#94a3b8' }}>
-                            {PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown')}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase" style={{ backgroundColor: `${RISK_COLORS[alert.risk_level] || '#94a3b8'}15`, color: RISK_COLORS[alert.risk_level] || '#94a3b8' }}>
-                            {prettify(alert.risk_level || 'unknown')}
-                          </span>
-                        </td>
-                        {alertsViewMode === 'profiles' && (
-                          <td className="px-3 py-2.5">
-                            <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700">
-                              {alert._postCount || 1}
-                            </span>
-                          </td>
-                        )}
-                        <td className="px-3 py-2.5">
-                          {alert._postUrl ? (
-                            <a href={alert._postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 text-xs font-medium">
-                              <ExternalLink className="h-3 w-3" /> View Post
-                            </a>
-                          ) : <span className="text-slate-400 text-xs italic">N/A</span>}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex items-center gap-1 text-xs text-slate-600">
-                            <CalendarDays className="h-3 w-3 shrink-0" />
-                            {alert._createdAtLabel || 'N/A'}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="ml-auto flex items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-slate-50 select-none">
+                    <input
+                      type="checkbox"
+                      checked={alertsIncludeContentDetails}
+                      onChange={(e) => setAlertsIncludeContentDetails(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    Content Details
+                  </label>
+                  <button type="button" onClick={exportAlertsReportsPDF} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-all hover:bg-blue-100 disabled:opacity-40">
+                    <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'PDF'}
+                  </button>
+                  <button type="button" onClick={exportAlertsReportsExcel} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
+                    <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'Excel'}
+                  </button>
+                  <span className="text-[11px] font-medium text-slate-400">{alertsViewMode === 'profiles' ? `${displayAlertRows.length} profile${displayAlertRows.length !== 1 ? 's' : ''}` : `${alertsPagination.total} alert${alertsPagination.total !== 1 ? 's' : ''}`}</span>
+                </div>
               </div>
-              {alertsViewMode === 'profiles' ? (
-                <div className="mt-3 flex items-center justify-between gap-3 px-1">
-                  <span className="text-[11px] text-slate-500">
-                    {displayAlertRows.length} unique profile{displayAlertRows.length !== 1 ? 's' : ''}
-                  </span>
+              <div className="mb-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {[
+                  { value: 'all', label: 'All' },
+                  { value: 'high', label: 'Negative' },
+                  { value: 'medium', label: 'Moderate' },
+                  { value: 'low', label: 'Positive' },
+                  { value: 'viral', label: 'Viral' }
+                ].map((filter) => (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    onClick={() => { setReportRiskFilter(filter.value); setAlertsPage(1); }}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-medium transition-all whitespace-nowrap',
+                      reportRiskFilter === filter.value
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700'
+                    )}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+              <div className="mb-4 flex items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-400">View:</span>
+                {[
+                  { value: 'all', label: 'All Posts' },
+                  { value: 'profiles', label: 'Profiles Only' }
+                ].map((mode) => (
+                  <button
+                    key={mode.value}
+                    type="button"
+                    onClick={() => { setAlertsViewMode(mode.value); setAlertsPage(1); }}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-[11px] font-medium transition-all whitespace-nowrap',
+                      alertsViewMode === mode.value
+                        ? 'bg-slate-700 text-white shadow-sm'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                    )}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {reportsLoading || (alertsViewMode === 'profiles' && alertsProfilesLoading) ? (
+                <div className="space-y-3">
+                  {[1, 2, 3].map(i => <div key={i} className="h-12 w-full animate-pulse rounded-lg bg-slate-100" />)}
                 </div>
-              ) : alertsPagination.totalPages > 1 && (
-                <div className="mt-3 flex items-center justify-between gap-3 px-1">
-                  <span className="text-[11px] text-slate-500">
-                    Showing {Math.min((alertsPage - 1) * ALERTS_REPORT_PAGE_SIZE + 1, alertsPagination.total)}–{Math.min(alertsPage * ALERTS_REPORT_PAGE_SIZE, alertsPagination.total)} of {alertsPagination.total} alerts
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={alertsPage === 1}
-                      onClick={() => setAlertsPage(p => p - 1)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >← Prev</button>
-                    {buildPaginationItems(alertsPage, alertsPagination.totalPages)
-                      .map((p, i) => p === '...' ? (
-                        <span key={`dots-${i}`} className="px-1 text-[11px] text-slate-400">…</span>
-                      ) : (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => setAlertsPage(p)}
-                          className={`min-w-[28px] rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
-                            alertsPage === p
-                              ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
-                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                          }`}
-                        >{p}</button>
-                      ))}
-                    <button
-                      type="button"
-                      disabled={alertsPage === alertsPagination.totalPages}
-                      onClick={() => setAlertsPage(p => p + 1)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >Next →</button>
+              ) : displayAlertRows.length === 0 ? (
+                <EmptyState message="No alerts found for the selected filters" />
+              ) : (
+                <>
+                  <div className="max-h-[620px] overflow-auto rounded-xl border border-slate-100">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="sticky top-0 z-10 bg-white">
+                        <tr className="border-b border-slate-100">
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">SNo.</th>
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Author</th>
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Topic</th>
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Platform</th>
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Risk</th>
+                          {alertsViewMode === 'profiles' && (
+                            <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Posts</th>
+                          )}
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Post Link</th>
+                          <th className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">Alert Date</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displayAlertRows.map((alert, index) => (
+                          <tr key={alert._id || alert.id || index} className="border-b border-slate-50 transition-colors hover:bg-slate-50">
+                            <td className="px-3 py-2.5">
+                              <span className="text-xs font-semibold text-slate-700">{index + 1}</span>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex items-center gap-2">
+                                <div className="h-7 w-7 rounded-full bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
+                                  {(alert.source_meta?.profile_image_url || alert.content_details?.original_author_avatar) ? (
+                                    <img src={alert.source_meta?.profile_image_url || alert.content_details?.original_author_avatar} className="h-full w-full object-cover" alt="" />
+                                  ) : (
+                                    <User className="h-4 w-4 text-slate-400" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-800 truncate">{alert._authorName || 'Unknown'}</p>
+                                  <p className="text-[10px] text-slate-400 truncate">@{String(alert._handle || '').replace('@', '')}</p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: '#14b8a615', color: '#0f766e' }}>
+                                {alert._topic || 'N/A'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: `${PLATFORM_COLORS[alert.platform] || '#94a3b8'}15`, color: PLATFORM_COLORS[alert.platform] || '#94a3b8' }}>
+                                {PLATFORM_LABELS[alert.platform] || prettify(alert.platform || 'unknown')}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase" style={{ backgroundColor: `${RISK_COLORS[alert.risk_level] || '#94a3b8'}15`, color: RISK_COLORS[alert.risk_level] || '#94a3b8' }}>
+                                {prettify(alert.risk_level || 'unknown')}
+                              </span>
+                            </td>
+                            {alertsViewMode === 'profiles' && (
+                              <td className="px-3 py-2.5">
+                                <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700">
+                                  {alert._postCount || 1}
+                                </span>
+                              </td>
+                            )}
+                            <td className="px-3 py-2.5">
+                              {alert._postUrl ? (
+                                <a href={alert._postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 text-xs font-medium">
+                                  <ExternalLink className="h-3 w-3" /> View Post
+                                </a>
+                              ) : <span className="text-slate-400 text-xs italic">N/A</span>}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex items-center gap-1 text-xs text-slate-600">
+                                <CalendarDays className="h-3 w-3 shrink-0" />
+                                {alert._createdAtLabel || 'N/A'}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
+                  {alertsViewMode === 'profiles' ? (
+                    <div className="mt-3 flex items-center justify-between gap-3 px-1">
+                      <span className="text-[11px] text-slate-500">
+                        {displayAlertRows.length} unique profile{displayAlertRows.length !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+                  ) : alertsPagination.totalPages > 1 && (
+                    <div className="mt-3 flex items-center justify-between gap-3 px-1">
+                      <span className="text-[11px] text-slate-500">
+                        Showing {Math.min((alertsPage - 1) * ALERTS_REPORT_PAGE_SIZE + 1, alertsPagination.total)}–{Math.min(alertsPage * ALERTS_REPORT_PAGE_SIZE, alertsPagination.total)} of {alertsPagination.total} alerts
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={alertsPage === 1}
+                          onClick={() => setAlertsPage(p => p - 1)}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >← Prev</button>
+                        {buildPaginationItems(alertsPage, alertsPagination.totalPages)
+                          .map((p, i) => p === '...' ? (
+                            <span key={`dots-${i}`} className="px-1 text-[11px] text-slate-400">…</span>
+                          ) : (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => setAlertsPage(p)}
+                              className={`min-w-[28px] rounded-md border px-2 py-1 text-[11px] font-semibold transition ${alertsPage === p
+                                  ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                            >{p}</button>
+                          ))}
+                        <button
+                          type="button"
+                          disabled={alertsPage === alertsPagination.totalPages}
+                          onClick={() => setAlertsPage(p => p + 1)}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >Next →</button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
-            </>
-          )}
-        </ChartCard>
-      </motion.div>
+            </ChartCard>
+          </motion.div>
 
 
         </div>
@@ -1267,7 +1266,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
             </div>
           </motion.div>
 
-          <KpiCard label="New Profiles Added" value={data.accounts?.addedInRange || 0} icon={TrendingUp} color="#10b981" subtitle={dateFrom && dateTo ? `${new Date(dateFrom).toLocaleDateString('en-GB', {day:'2-digit',month:'short'})} – ${new Date(dateTo).toLocaleDateString('en-GB', {day:'2-digit',month:'short'})}` : 'In selected range'} onClick={() => setNewProfilesModalOpen(true)} />
+          <KpiCard label="New Profiles Added" value={data.accounts?.addedInRange || 0} icon={TrendingUp} color="#10b981" subtitle={dateFrom && dateTo ? `${new Date(dateFrom).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} – ${new Date(dateTo).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}` : 'In selected range'} onClick={() => setNewProfilesModalOpen(true)} />
           <KpiCard label="Frequent Engagers" value="View" icon={Users} color="#8b5cf6" subtitle="Top Retweeters & Engagers" onClick={() => setFrequentEngagersOpen(true)} />
           <KpiCard label="Top Keywords" value={topKeywords.length} icon={KeyRound} color="#f59e0b" subtitle="Matched keywords" onClick={() => setTopKeywordsModalOpen(true)} />
         </motion.div>
@@ -1457,15 +1456,15 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
                               const isActive = source.is_active !== false;
                               return (
                                 <tr key={source._id || source.id || idx} className="border-b border-slate-100 transition-colors hover:bg-slate-50 cursor-pointer" onClick={() => {
-                                    const handle = source.identifier;
-                                    const platform = source._normPlatform;
-                                    if (platform === 'x') navigate(`/x-monitor?handle=${encodeURIComponent(handle)}`);
-                                    else if (platform === 'instagram') navigate(source.id ? `/instagram-monitor/${source.id}` : '/instagram-monitor');
-                                    else if (platform === 'youtube') navigate('/youtube-monitor');
-                                    else if (platform === 'facebook') navigate('/facebook-monitor');
-                                    else navigate(`/alerts?search=${encodeURIComponent(handle)}`);
-                                    setProfilesModalOpen(false);
-                                  }}>
+                                  const handle = source.identifier;
+                                  const platform = source._normPlatform;
+                                  if (platform === 'x') navigate(`/x-monitor?handle=${encodeURIComponent(handle)}`);
+                                  else if (platform === 'instagram') navigate(source.id ? `/instagram-monitor/${source.id}` : '/instagram-monitor');
+                                  else if (platform === 'youtube') navigate('/youtube-monitor');
+                                  else if (platform === 'facebook') navigate('/facebook-monitor');
+                                  else navigate(`/alerts?search=${encodeURIComponent(handle)}`);
+                                  setProfilesModalOpen(false);
+                                }}>
                                   <td className="px-3 py-2.5 text-[11px] font-medium text-slate-400 tabular-nums">{idx + 1}</td>
                                   <td className="px-3 py-2.5">
                                     <div className="flex items-center gap-2.5">
@@ -1535,7 +1534,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
             <div className="flex items-center justify-between mt-1">
               <p className="text-xs text-slate-500">
                 {dateFrom && dateTo
-                  ? <>{new Date(dateFrom).toLocaleDateString('en-GB', {day:'2-digit',month:'short',year:'numeric'})} – {new Date(dateTo).toLocaleDateString('en-GB', {day:'2-digit',month:'short',year:'numeric'})} &middot; <span className="font-semibold text-emerald-700">{newProfilesInRange.length} profiles</span></>
+                  ? <>{new Date(dateFrom).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} – {new Date(dateTo).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} &middot; <span className="font-semibold text-emerald-700">{newProfilesInRange.length} profiles</span></>
                   : <><span className="font-semibold text-emerald-700">{newProfilesInRange.length} profiles</span> added (no date range selected — showing all)</>}
               </p>
               {newProfilesInRange.length > 0 && (
@@ -1652,7 +1651,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
             </DialogHeader>
             <p className="text-xs text-slate-500 mt-1">
               {dateFrom && dateTo
-                ? <>{new Date(dateFrom).toLocaleDateString('en-GB', {day:'2-digit',month:'short',year:'numeric'})} \u2013 {new Date(dateTo).toLocaleDateString('en-GB', {day:'2-digit',month:'short',year:'numeric'})} &middot; <span className="font-semibold text-amber-700">{topKeywords.length} keywords</span></>
+                ? <>{new Date(dateFrom).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} \u2013 {new Date(dateTo).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} &middot; <span className="font-semibold text-amber-700">{topKeywords.length} keywords</span></>
                 : <>Most triggered keywords &middot; <span className="font-semibold text-amber-700">{topKeywords.length} keywords</span></>}
             </p>
             <p className="text-[10px] text-slate-400 mt-0.5">Click any keyword to view all matching posts</p>
@@ -1698,7 +1697,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
       <FrequentEngagersDialog
         open={frequentEngagersOpen}
         onOpenChange={setFrequentEngagersOpen}
-        onAddSource={() => {}}
+        onAddSource={() => { }}
         monitoredHandles={monitoredSources.map(s => s.identifier).filter(Boolean)}
       />
     </motion.div>
@@ -2062,34 +2061,34 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
   const exportReportsExcel = (reports, fileName = 'intelligence_reports', profilesMode = false) => {
     const rows = profilesMode
       ? reports.map((r, i) => ({
-          '#': i + 1,
-          'Posted By': r.posted_by?.display_name || r.posted_by?.handle || '',
-          'Handle': r.posted_by?.handle || '',
-          'Platform': prettify(r.platform || ''),
-          'Sentiment': prettify(r.sentiment === 'neutral' ? 'moderate' : r.sentiment || ''),
-          'Category': r.category || '',
-          'Posts': r._postCount || 1,
-          'Post Date': r.post_date ? new Date(r.post_date).toLocaleDateString('en-GB') : '',
-          'Post Link': r.post_link || '',
-        }))
+        '#': i + 1,
+        'Posted By': r.posted_by?.display_name || r.posted_by?.handle || '',
+        'Handle': r.posted_by?.handle || '',
+        'Platform': prettify(r.platform || ''),
+        'Sentiment': prettify(r.sentiment === 'neutral' ? 'moderate' : r.sentiment || ''),
+        'Category': r.category || '',
+        'Posts': r._postCount || 1,
+        'Post Date': r.post_date ? new Date(r.post_date).toLocaleDateString('en-GB') : '',
+        'Post Link': r.post_link || '',
+      }))
       : reports.map((r, i) => ({
-          '#': i + 1,
-          'Type': TYPE_BADGE[r._type]?.label || r._type,
-          'Unique Code': r.unique_code || '',
-          'Posted By': r.posted_by?.display_name || r.posted_by?.handle || '',
-          'Handle': r.posted_by?.handle || '',
-          'Platform': prettify(r.platform || ''),
-          'Sentiment': prettify(r.sentiment === 'neutral' ? 'moderate' : r.sentiment || ''),
-          'Category': r.category || '',
-          'Status': r.status || r.shared_via || '',
-          'Post Date': r.post_date ? new Date(r.post_date).toLocaleDateString('en-GB') : '',
-          'Post Link': r.post_link || '',
-          'Post Description': r.post_description || '',
-          'Source Content': r.grievance_text || '',
-          'Informed To': r.informed_to?.name || '',
-          'Department': r.informed_to?.department || '',
-          'Remarks': r.remarks || '',
-        }));
+        '#': i + 1,
+        'Type': TYPE_BADGE[r._type]?.label || r._type,
+        'Unique Code': r.unique_code || '',
+        'Posted By': r.posted_by?.display_name || r.posted_by?.handle || '',
+        'Handle': r.posted_by?.handle || '',
+        'Platform': prettify(r.platform || ''),
+        'Sentiment': prettify(r.sentiment === 'neutral' ? 'moderate' : r.sentiment || ''),
+        'Category': r.category || '',
+        'Status': r.status || r.shared_via || '',
+        'Post Date': r.post_date ? new Date(r.post_date).toLocaleDateString('en-GB') : '',
+        'Post Link': r.post_link || '',
+        'Post Description': r.post_description || '',
+        'Source Content': r.grievance_text || '',
+        'Informed To': r.informed_to?.name || '',
+        'Department': r.informed_to?.department || '',
+        'Remarks': r.remarks || '',
+      }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Intelligence Reports');
@@ -2109,7 +2108,7 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
       try {
         const params = new URLSearchParams();
         if (dateFrom) params.set('startDate', dateFrom);
-        if (dateTo)   params.set('endDate', dateTo);
+        if (dateTo) params.set('endDate', dateTo);
         if (reportPlatformFilter && reportPlatformFilter !== 'all') params.set('platform', reportPlatformFilter);
         if (reportSentimentFilter && reportSentimentFilter !== 'all') {
           params.set('sentiment', reportSentimentFilter === 'moderate' ? 'neutral' : reportSentimentFilter);
@@ -2166,256 +2165,255 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
         {/* LEFT SIDE: Reports Table + Charts */}
         <div className="space-y-5 xl:col-span-12">
 
-      {/* Reports Table */}
-      <motion.div variants={fadeUp}>
-        <ChartCard title="Grievances Reports" subtitle="Browse and export grievance content in the selected date range" icon={FileText} iconColor="#f59e0b">
-          {/* Filters + Export bar */}
-          <div className="mb-4 flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[190px] flex-1 max-w-[280px]">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search code, handle, content..."
-                value={reportSearch}
-                onChange={(e) => { setReportSearch(e.target.value); setGrievancesPage(1); }}
-                className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-700 placeholder:text-slate-400 focus:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-100"
-              />
-            </div>
-            <select value={reportPlatformFilter} onChange={(e) => { setReportPlatformFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
-              <option value="all">All Platforms</option>
-              <option value="x">X (Twitter)</option>
-              <option value="facebook">Facebook</option>
-              <option value="instagram">Instagram</option>
-              <option value="youtube">YouTube</option>
-              <option value="whatsapp">WhatsApp</option>
-            </select>
-            <select value={reportSentimentFilter} onChange={(e) => { setReportSentimentFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
-              <option value="all">All Sentiment</option>
-              <option value="positive">Positive</option>
-              <option value="negative">Negative</option>
-              <option value="moderate">Moderate</option>
-            </select>
-            <select value={reportTopicFilter} onChange={(e) => { setReportTopicFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
-              <option value="all">All Topics</option>
-              {availableTopics.map((topic) => (
-                <option key={topic} value={topic}>{topic}</option>
-              ))}
-            </select>
-            <select value={reportCategoryFilter} onChange={(e) => { setReportCategoryFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
-              <option value="all">All Categories</option>
-              {availableCategories.map((category) => (
-                <option key={category} value={category}>{category}</option>
-              ))}
-            </select>
-            {(reportSearch || reportPlatformFilter !== 'all' || reportSentimentFilter !== 'all' || reportTopicFilter !== 'all' || reportCategoryFilter !== 'all') && (
-              <button type="button" onClick={() => { setReportSearch(''); setReportPlatformFilter('all'); setReportSentimentFilter('all'); setReportTopicFilter('all'); setReportCategoryFilter('all'); setGrievancesPage(1); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 transition-colors">
-                <RefreshCw className="h-3 w-3" /> Clear
-              </button>
-            )}
-            <div className="flex-1" />
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-slate-50 select-none">
-              <input
-                type="checkbox"
-                checked={grievancesIncludeContentDetails}
-                onChange={(e) => setGrievancesIncludeContentDetails(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-              />
-              Content Details
-            </label>
-            <button type="button" onClick={exportGrievancesPDF} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 transition-all hover:bg-amber-100 disabled:opacity-40">
-              <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'PDF'}
-            </button>
-            <button type="button" onClick={exportGrievancesExcel} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
-              <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'Excel'}
-            </button>
-            <span className="text-[11px] font-medium text-slate-400">{grievancesViewMode === 'profiles' ? `${displayGrievanceRows.length} profile${displayGrievanceRows.length !== 1 ? 's' : ''}` : `${grievancePagination.total} report${grievancePagination.total !== 1 ? 's' : ''}`}</span>
-          </div>
-          <div className="mb-4 flex items-center gap-2">
-            <span className="text-[11px] font-medium text-slate-400">View:</span>
-            {[
-              { value: 'all', label: 'All Posts' },
-              { value: 'profiles', label: 'Profiles Only' }
-            ].map((mode) => (
-              <button
-                key={mode.value}
-                type="button"
-                onClick={() => { setGrievancesViewMode(mode.value); setGrievancesPage(1); }}
-                className={cn(
-                  'rounded-full px-3 py-1 text-[11px] font-medium transition-all whitespace-nowrap',
-                  grievancesViewMode === mode.value
-                    ? 'bg-slate-700 text-white shadow-sm'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+          {/* Reports Table */}
+          <motion.div variants={fadeUp}>
+            <ChartCard title="Grievances Reports" subtitle="Browse and export grievance content in the selected date range" icon={FileText} iconColor="#f59e0b">
+              {/* Filters + Export bar */}
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[190px] flex-1 max-w-[280px]">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search code, handle, content..."
+                    value={reportSearch}
+                    onChange={(e) => { setReportSearch(e.target.value); setGrievancesPage(1); }}
+                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-700 placeholder:text-slate-400 focus:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-100"
+                  />
+                </div>
+                <select value={reportPlatformFilter} onChange={(e) => { setReportPlatformFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
+                  <option value="all">All Platforms</option>
+                  <option value="x">X (Twitter)</option>
+                  <option value="facebook">Facebook</option>
+                  <option value="instagram">Instagram</option>
+                  <option value="youtube">YouTube</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+                <select value={reportSentimentFilter} onChange={(e) => { setReportSentimentFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
+                  <option value="all">All Sentiment</option>
+                  <option value="positive">Positive</option>
+                  <option value="negative">Negative</option>
+                  <option value="moderate">Moderate</option>
+                </select>
+                <select value={reportTopicFilter} onChange={(e) => { setReportTopicFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
+                  <option value="all">All Topics</option>
+                  {availableTopics.map((topic) => (
+                    <option key={topic} value={topic}>{topic}</option>
+                  ))}
+                </select>
+                <select value={reportCategoryFilter} onChange={(e) => { setReportCategoryFilter(e.target.value); setGrievancesPage(1); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-300 focus:outline-none">
+                  <option value="all">All Categories</option>
+                  {availableCategories.map((category) => (
+                    <option key={category} value={category}>{category}</option>
+                  ))}
+                </select>
+                {(reportSearch || reportPlatformFilter !== 'all' || reportSentimentFilter !== 'all' || reportTopicFilter !== 'all' || reportCategoryFilter !== 'all') && (
+                  <button type="button" onClick={() => { setReportSearch(''); setReportPlatformFilter('all'); setReportSentimentFilter('all'); setReportTopicFilter('all'); setReportCategoryFilter('all'); setGrievancesPage(1); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 transition-colors">
+                    <RefreshCw className="h-3 w-3" /> Clear
+                  </button>
                 )}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-
-          {reportsLoading || (grievancesViewMode === 'profiles' && grievancesProfilesLoading) ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map(i => <div key={i} className="h-12 w-full animate-pulse rounded-lg bg-slate-100" />)}
-            </div>
-          ) : displayGrievanceRows.length === 0 ? (
-            <EmptyState
-              message={
-                reportSearch || reportPlatformFilter !== 'all' || reportSentimentFilter !== 'all' || reportTopicFilter !== 'all' || reportCategoryFilter !== 'all' || dateFrom || dateTo
-                  ? 'No grievances found for the selected filters'
-                  : 'No grievances found'
-              }
-            />
-          ) : (
-            <>
-              <div className="max-h-[620px] overflow-auto rounded-xl border border-slate-100">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 z-10 bg-white">
-                    <tr className="bg-gradient-to-r from-amber-50 to-orange-50/50">
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">SNo.</th>
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Posted By</th>
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Platform</th>
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Topic</th>
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Sentiment</th>
-                      {grievancesViewMode === 'profiles' && (
-                        <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Posts</th>
-                      )}
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Post Date</th>
-                      <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Post Link</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {displayGrievanceRows.map((report, idx) => {
-                      return (
-                        <tr key={report.id || idx} className="border-b border-slate-50 transition-colors hover:bg-amber-50/30">
-                          <td className="px-3 py-2.5">
-                            <span className="text-xs font-semibold text-slate-700">{idx + 1}</span>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <div className="flex items-center gap-2">
-                              <div className="h-7 w-7 rounded-full bg-amber-100 overflow-hidden shrink-0 flex items-center justify-center">
-                                {report.posted_by?.profile_image_url ? (
-                                  <img src={report.posted_by.profile_image_url} className="h-full w-full object-cover" alt="" />
-                                ) : (
-                                  <User className="h-4 w-4 text-amber-400" />
-                                )}
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-800 truncate">{report.posted_by?.display_name || '—'}</p>
-                                <p className="text-[10px] text-slate-400 truncate">@{(report.posted_by?.handle || '').replace('@', '')}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize" style={{ backgroundColor: `${PLATFORM_COLORS[report.platform] || '#94a3b8'}15`, color: PLATFORM_COLORS[report.platform] || '#94a3b8' }}>
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: PLATFORM_COLORS[report.platform] || '#94a3b8' }} />
-                              {PLATFORM_LABELS[report.platform] || prettify(report.platform || 'unknown')}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: '#8b5cf615', color: '#8b5cf6' }}>
-                              {report.topic || normalizeTopicLabel(report.analysis?.grievance_type || '') || '—'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase" style={{ backgroundColor: `${report.sentiment === 'negative' ? '#ef444415' : report.sentiment === 'positive' ? '#22c55e15' : '#f59e0b15'}`, color: report.sentiment === 'negative' ? '#ef4444' : report.sentiment === 'positive' ? '#22c55e' : '#f59e0b' }}>
-                              {prettify(report.sentiment === 'neutral' ? 'moderate' : report.sentiment || '—')}
-                            </span>
-                          </td>
-                          {grievancesViewMode === 'profiles' && (
-                            <td className="px-3 py-2.5">
-                              <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700">
-                                {report._postCount || 1}
-                              </span>
-                            </td>
-                          )}
-                          <td className="px-3 py-2.5">
-                            <div className="flex items-center gap-1 text-xs text-slate-600">
-                              <CalendarDays className="h-3 w-3 shrink-0" />
-                              {report.post_date ? new Date(report.post_date).toLocaleDateString('en-GB') : '—'}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            {report.post_link ? (
-                              <a href={report.post_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 text-xs font-medium">
-                                <ExternalLink className="h-3 w-3" /> View Post
-                              </a>
-                            ) : <span className="text-xs text-slate-400 italic">—</span>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                <div className="flex-1" />
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-600 transition-all hover:bg-slate-50 select-none">
+                  <input
+                    type="checkbox"
+                    checked={grievancesIncludeContentDetails}
+                    onChange={(e) => setGrievancesIncludeContentDetails(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  Content Details
+                </label>
+                <button type="button" onClick={exportGrievancesPDF} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 transition-all hover:bg-amber-100 disabled:opacity-40">
+                  <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'PDF'}
+                </button>
+                <button type="button" onClick={exportGrievancesExcel} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
+                  <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'Excel'}
+                </button>
+                <span className="text-[11px] font-medium text-slate-400">{grievancesViewMode === 'profiles' ? `${displayGrievanceRows.length} profile${displayGrievanceRows.length !== 1 ? 's' : ''}` : `${grievancePagination.total} report${grievancePagination.total !== 1 ? 's' : ''}`}</span>
               </div>
-              {grievancesViewMode === 'profiles' ? (
-                <div className="mt-3 flex items-center justify-between gap-3 px-1">
-                  <span className="text-[11px] text-slate-500">
-                    {displayGrievanceRows.length} unique profile{displayGrievanceRows.length !== 1 ? 's' : ''}
-                  </span>
-                </div>
-              ) : grievancePagination.pages > 1 && (
-                <div className="mt-3 flex items-center justify-between gap-3 px-1">
-                  <span className="text-[11px] text-slate-500">
-                    Showing {Math.min((grievancesPage - 1) * GRIEVANCES_REPORT_PAGE_SIZE + 1, grievancePagination.total)}–{Math.min(grievancesPage * GRIEVANCES_REPORT_PAGE_SIZE, grievancePagination.total)} of {grievancePagination.total} reports
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={grievancesPage === 1}
-                      onClick={() => setGrievancesPage((page) => page - 1)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >← Prev</button>
-                    {buildPaginationItems(grievancesPage, grievancePagination.pages).map((page, index) => page === '...' ? (
-                      <span key={`grievance-dots-${index}`} className="px-1 text-[11px] text-slate-400">…</span>
-                    ) : (
-                      <button
-                        key={page}
-                        type="button"
-                        onClick={() => setGrievancesPage(page)}
-                        className={`min-w-[28px] rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
-                          grievancesPage === page
-                            ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >{page}</button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={grievancesPage === grievancePagination.pages}
-                      onClick={() => setGrievancesPage((page) => page + 1)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                    >Next →</button>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </ChartCard>
-      </motion.div>
+              <div className="mb-4 flex items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-400">View:</span>
+                {[
+                  { value: 'all', label: 'All Posts' },
+                  { value: 'profiles', label: 'Profiles Only' }
+                ].map((mode) => (
+                  <button
+                    key={mode.value}
+                    type="button"
+                    onClick={() => { setGrievancesViewMode(mode.value); setGrievancesPage(1); }}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-[11px] font-medium transition-all whitespace-nowrap',
+                      grievancesViewMode === mode.value
+                        ? 'bg-slate-700 text-white shadow-sm'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                    )}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
 
-      {/* Daily Trend */}
-      <motion.div variants={fadeUp}>
-        <ChartCard ref={refs.trend} title="Daily Tags Trend" subtitle="Volume of grievances over time" icon={Activity} iconColor="#f59e0b">
-          {trendData.length ? (
-            <div className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trendData} margin={{ top: 8, right: 8, bottom: 4, left: -8 }}>
-                  <defs>
-                    <linearGradient id="grievance-trend-grad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.3} />
-                      <stop offset="100%" stopColor="#f59e0b" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                  <XAxis dataKey="date" tickFormatter={v => String(v).slice(5)} minTickGap={18} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={{ stroke: '#e2e8f0' }} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<ChartTooltip />} />
-                  <Area type="monotone" dataKey="count" name="Grievances" stroke="#f59e0b" strokeWidth={2} fill="url(#grievance-trend-grad)" dot={false} activeDot={{ r: 4 }} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          ) : <EmptyState />}
-        </ChartCard>
-      </motion.div>
+              {reportsLoading || (grievancesViewMode === 'profiles' && grievancesProfilesLoading) ? (
+                <div className="space-y-3">
+                  {[1, 2, 3].map(i => <div key={i} className="h-12 w-full animate-pulse rounded-lg bg-slate-100" />)}
+                </div>
+              ) : displayGrievanceRows.length === 0 ? (
+                <EmptyState
+                  message={
+                    reportSearch || reportPlatformFilter !== 'all' || reportSentimentFilter !== 'all' || reportTopicFilter !== 'all' || reportCategoryFilter !== 'all' || dateFrom || dateTo
+                      ? 'No grievances found for the selected filters'
+                      : 'No grievances found'
+                  }
+                />
+              ) : (
+                <>
+                  <div className="max-h-[620px] overflow-auto rounded-xl border border-slate-100">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="sticky top-0 z-10 bg-white">
+                        <tr className="bg-gradient-to-r from-amber-50 to-orange-50/50">
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">SNo.</th>
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Posted By</th>
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Platform</th>
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Topic</th>
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Sentiment</th>
+                          {grievancesViewMode === 'profiles' && (
+                            <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Posts</th>
+                          )}
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Post Date</th>
+                          <th className="px-3 py-3 text-[11px] font-bold uppercase tracking-wider text-amber-700">Post Link</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displayGrievanceRows.map((report, idx) => {
+                          return (
+                            <tr key={report.id || idx} className="border-b border-slate-50 transition-colors hover:bg-amber-50/30">
+                              <td className="px-3 py-2.5">
+                                <span className="text-xs font-semibold text-slate-700">{idx + 1}</span>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="flex items-center gap-2">
+                                  <div className="h-7 w-7 rounded-full bg-amber-100 overflow-hidden shrink-0 flex items-center justify-center">
+                                    {report.posted_by?.profile_image_url ? (
+                                      <img src={report.posted_by.profile_image_url} className="h-full w-full object-cover" alt="" />
+                                    ) : (
+                                      <User className="h-4 w-4 text-amber-400" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-800 truncate">{report.posted_by?.display_name || '—'}</p>
+                                    <p className="text-[10px] text-slate-400 truncate">@{(report.posted_by?.handle || '').replace('@', '')}</p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize" style={{ backgroundColor: `${PLATFORM_COLORS[report.platform] || '#94a3b8'}15`, color: PLATFORM_COLORS[report.platform] || '#94a3b8' }}>
+                                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: PLATFORM_COLORS[report.platform] || '#94a3b8' }} />
+                                  {PLATFORM_LABELS[report.platform] || prettify(report.platform || 'unknown')}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: '#8b5cf615', color: '#8b5cf6' }}>
+                                  {report.topic || normalizeTopicLabel(report.analysis?.grievance_type || '') || '—'}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase" style={{ backgroundColor: `${report.sentiment === 'negative' ? '#ef444415' : report.sentiment === 'positive' ? '#22c55e15' : '#f59e0b15'}`, color: report.sentiment === 'negative' ? '#ef4444' : report.sentiment === 'positive' ? '#22c55e' : '#f59e0b' }}>
+                                  {prettify(report.sentiment === 'neutral' ? 'moderate' : report.sentiment || '—')}
+                                </span>
+                              </td>
+                              {grievancesViewMode === 'profiles' && (
+                                <td className="px-3 py-2.5">
+                                  <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700">
+                                    {report._postCount || 1}
+                                  </span>
+                                </td>
+                              )}
+                              <td className="px-3 py-2.5">
+                                <div className="flex items-center gap-1 text-xs text-slate-600">
+                                  <CalendarDays className="h-3 w-3 shrink-0" />
+                                  {report.post_date ? new Date(report.post_date).toLocaleDateString('en-GB') : '—'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {report.post_link ? (
+                                  <a href={report.post_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 text-xs font-medium">
+                                    <ExternalLink className="h-3 w-3" /> View Post
+                                  </a>
+                                ) : <span className="text-xs text-slate-400 italic">—</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {grievancesViewMode === 'profiles' ? (
+                    <div className="mt-3 flex items-center justify-between gap-3 px-1">
+                      <span className="text-[11px] text-slate-500">
+                        {displayGrievanceRows.length} unique profile{displayGrievanceRows.length !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+                  ) : grievancePagination.pages > 1 && (
+                    <div className="mt-3 flex items-center justify-between gap-3 px-1">
+                      <span className="text-[11px] text-slate-500">
+                        Showing {Math.min((grievancesPage - 1) * GRIEVANCES_REPORT_PAGE_SIZE + 1, grievancePagination.total)}–{Math.min(grievancesPage * GRIEVANCES_REPORT_PAGE_SIZE, grievancePagination.total)} of {grievancePagination.total} reports
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={grievancesPage === 1}
+                          onClick={() => setGrievancesPage((page) => page - 1)}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >← Prev</button>
+                        {buildPaginationItems(grievancesPage, grievancePagination.pages).map((page, index) => page === '...' ? (
+                          <span key={`grievance-dots-${index}`} className="px-1 text-[11px] text-slate-400">…</span>
+                        ) : (
+                          <button
+                            key={page}
+                            type="button"
+                            onClick={() => setGrievancesPage(page)}
+                            className={`min-w-[28px] rounded-md border px-2 py-1 text-[11px] font-semibold transition ${grievancesPage === page
+                                ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                              }`}
+                          >{page}</button>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={grievancesPage === grievancePagination.pages}
+                          onClick={() => setGrievancesPage((page) => page + 1)}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >Next →</button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </ChartCard>
+          </motion.div>
+
+          {/* Daily Trend */}
+          <motion.div variants={fadeUp}>
+            <ChartCard ref={refs.trend} title="Daily Tags Trend" subtitle="Volume of grievances over time" icon={Activity} iconColor="#f59e0b">
+              {trendData.length ? (
+                <div className="h-[280px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={trendData} margin={{ top: 8, right: 8, bottom: 4, left: -8 }}>
+                      <defs>
+                        <linearGradient id="grievance-trend-grad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.3} />
+                          <stop offset="100%" stopColor="#f59e0b" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                      <XAxis dataKey="date" tickFormatter={v => String(v).slice(5)} minTickGap={18} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={{ stroke: '#e2e8f0' }} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                      <Tooltip content={<ChartTooltip />} />
+                      <Area type="monotone" dataKey="count" name="Grievances" stroke="#f59e0b" strokeWidth={2} fill="url(#grievance-trend-grad)" dot={false} activeDot={{ r: 4 }} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : <EmptyState />}
+            </ChartCard>
+          </motion.div>
 
         </div>
       </div>
@@ -2735,7 +2733,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
 
         <motion.div variants={stagger} className="flex flex-col gap-4 xl:col-span-3">
           <KpiCard label="Total Profiles" value={summary.total} icon={Users} color="#8b5cf6" onClick={() => handleKpiClick('total')} onDownload={() => handleKpiDownload('total')} />
-          <KpiCard label="Added in Range" value={summary.addedInRange} icon={TrendingUp} color="#3b82f6" subtitle={dateFrom && dateTo ? `${new Date(dateFrom).toLocaleDateString('en-GB', {day:'2-digit',month:'short'})} – ${new Date(dateTo).toLocaleDateString('en-GB', {day:'2-digit',month:'short'})}` : undefined} onClick={() => handleKpiClick('addedInRange')} onDownload={() => handleKpiDownload('addedInRange')} />
+          <KpiCard label="Added in Range" value={summary.addedInRange} icon={TrendingUp} color="#3b82f6" subtitle={dateFrom && dateTo ? `${new Date(dateFrom).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} – ${new Date(dateTo).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}` : undefined} onClick={() => handleKpiClick('addedInRange')} onDownload={() => handleKpiDownload('addedInRange')} />
           <KpiCard label="Active" value={summary.active} icon={UserSearch} color="#10b981" onClick={() => handleKpiClick('active')} onDownload={() => handleKpiDownload('active')} />
           <KpiCard label="Deleted Profiles" value={summary.withDeletedProfiles} icon={AlertTriangle} color="#ec4899" subtitle="Tracked deletions" onClick={() => handleKpiClick('deleted')} onDownload={() => handleKpiDownload('deleted')} />
         </motion.div>
@@ -3049,4 +3047,3 @@ const IntelligenceDashboard = () => {
 };
 
 export default IntelligenceDashboard;
-   

@@ -281,7 +281,7 @@ router.get('/engager-top', async (req, res) => {
     }
 });
 
-// ─── X Bulk Actions ────────────────────────────────────────────────────────────
+// ─── anti-campaign ────────────────────────────────────────────────────────────
 
 // Scraper login: username + password via agent-twitter-client (no API plan needed — fixes 402)
 router.post('/actions/accounts/add-scraper', async (req, res) => {
