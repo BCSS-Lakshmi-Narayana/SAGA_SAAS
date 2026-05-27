@@ -30,6 +30,7 @@ const IntelProcessed = lazy(() => import('./pages/IntelProcessed'));
 const CaseReports = lazy(() => import('./pages/CaseReports'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 const HelpGuide = lazy(() => import('./pages/HelpGuide'));
+const PoliceRssNews = lazy(() => import('./pages/PoliceRssNews'));
 const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
 const Announcements = lazy(() => import('./pages/Announcements'));
@@ -153,6 +154,7 @@ function App() {
                     <Route path="ai-assistant" element={<AiAssistant />} />
                     <Route path="post-location-lookup" element={<PostLocationLookup />} />
                     <Route path="search-analytics" element={<SearchAnalytics />} />
+                    <Route path="police-rss-news" element={<PoliceRssNews />} />
                   </Route>
                 </Routes>
               </Suspense>

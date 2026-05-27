@@ -90,6 +90,7 @@ const Layout = () => {
     //{ name: 'Access Management', href: '/access-management', icon: Shield, roles: ['superadmin'] },
     //{ name: 'Telegram', href: '/telegram', icon: MessageSquare },
     { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
+    { name: 'RSS News', href: '/police-rss-news', icon: Rss },
     { name: 'Settings', href: '/settings', icon: Settings },
     //{ name: 'Help Guide', href: '/help', icon: HelpCircle },
 

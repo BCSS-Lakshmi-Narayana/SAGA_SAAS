@@ -6,7 +6,7 @@ import {
     Search, Shield, FileText, CheckCircle2, Calendar, Clock, ArrowLeft,
     AlertCircle, X, RefreshCw, Plus, Trash2, Loader2, Download,
     Building2, Users, BadgeCheck, CalendarDays, Filter, ChevronDown, ExternalLink, Tag, Rss,
-    LayoutGrid, LayoutList, ImageOff, Video as VideoIcon
+    LayoutGrid, LayoutList, ImageOff, Video as VideoIcon, MapPin, Globe, Key
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -52,6 +52,20 @@ const EMPTY_SENTIMENT_LEADERS = {
     positive: [],
     negative: [],
     moderate: []
+};
+
+const CATEGORY_CONFIG_MODAL = {
+    crime:       { label: 'Crime',       color: 'bg-red-500 text-white' },
+    politics:    { label: 'Politics',    color: 'bg-blue-600 text-white' },
+    development: { label: 'Development', color: 'bg-emerald-600 text-white' },
+    agriculture: { label: 'Agriculture', color: 'bg-amber-500 text-white' },
+    health:      { label: 'Health',      color: 'bg-pink-500 text-white' },
+    education:   { label: 'Education',   color: 'bg-indigo-600 text-white' },
+    law_order:   { label: 'Law & Order', color: 'bg-orange-500 text-white' },
+    accident:    { label: 'Accident',    color: 'bg-rose-600 text-white' },
+    sports:      { label: 'Sports',      color: 'bg-teal-600 text-white' },
+    culture:     { label: 'Culture',     color: 'bg-purple-600 text-white' },
+    general:     { label: 'General',     color: 'bg-slate-500 text-white' },
 };
 
 /* ─── Fullscreen Image with fallback chain ─── */
@@ -601,6 +615,88 @@ const Grievances = () => {
     const [rssCategory, setRssCategory] = useState('all');
     const [rssSourceType, setRssSourceType] = useState('all');
     const rssSearchTimer = useRef(null);
+    const rssPollTimer   = useRef(null);
+    const rssLatestIdRef = useRef(null);
+
+    // ── RSS extras: read-more modal, keywords panel, delete ──────────────────
+    const [rssReadArticle, setRssReadArticle]   = useState(null);   // article object for modal
+    const [rssCanDelete,   setRssCanDelete]     = useState(false);
+    const [rssKeywords,    setRssKeywords]      = useState([]);
+    const [rssKwOpen,      setRssKwOpen]        = useState(false);
+    const [rssKwLoading,   setRssKwLoading]     = useState(false);
+    const [rssKwInput,     setRssKwInput]       = useState('');
+    const [rssKwSaving,    setRssKwSaving]      = useState(false);
+    const [rssClearConfirm, setRssClearConfirm] = useState(false);
+
+    const fetchRssKeywords = useCallback(async () => {
+        setRssKwLoading(true);
+        try {
+            const res = await api.get('/news/keywords');
+            setRssKeywords(Array.isArray(res.data) ? res.data : []);
+        } catch (err) {
+            toast.error('Failed to load RSS keywords');
+        } finally {
+            setRssKwLoading(false);
+        }
+    }, []);
+
+    const handleAddRssKeyword = useCallback(async () => {
+        const kw = rssKwInput.trim();
+        if (!kw) return;
+        setRssKwSaving(true);
+        try {
+            await api.post('/news/keywords', { keyword: kw });
+            toast.success(`Keyword "${kw}" added — takes effect on next scrape`);
+            setRssKwInput('');
+            fetchRssKeywords();
+        } catch (err) {
+            toast.error(err?.response?.data?.message || 'Failed to add keyword');
+        } finally {
+            setRssKwSaving(false);
+        }
+    }, [rssKwInput, fetchRssKeywords]);
+
+    const handleToggleRssKeyword = useCallback(async (id) => {
+        try {
+            const res = await api.patch(`/news/keywords/${id}`);
+            setRssKeywords(prev => prev.map(k => k._id === id ? res.data : k));
+        } catch (err) {
+            toast.error('Failed to toggle keyword');
+        }
+    }, []);
+
+    const handleDeleteRssKeyword = useCallback(async (id) => {
+        try {
+            await api.delete(`/news/keywords/${id}`);
+            setRssKeywords(prev => prev.filter(k => k._id !== id));
+            toast.success('Keyword removed');
+        } catch (err) {
+            toast.error('Failed to delete keyword');
+        }
+    }, []);
+
+    const handleDeleteRssArticle = useCallback(async (articleId) => {
+        try {
+            await api.delete(`/news/${articleId}`);
+            setRssArticles(prev => prev.filter(a => (a._id || a.id) !== articleId));
+            toast.success('Article deleted');
+        } catch (err) {
+            toast.error(err?.response?.data?.message || 'Failed to delete article');
+        }
+    }, []);
+
+    const handleClearAllRss = async () => {
+        try {
+            const res = await api.delete('/news/clear-all');
+            setRssArticles([]);
+            setRssPagination({ page: 1, pages: 1, total: 0, limit: 20 });
+            toast.success(res.data?.message || 'All RSS articles cleared');
+        } catch (err) {
+            toast.error(err?.response?.data?.message || 'Failed to clear articles');
+        } finally {
+            setRssClearConfirm(false);
+        }
+    };
 
     const grievanceStatusFeatureMap = useMemo(() => ({
         total: 'all',
@@ -915,9 +1011,11 @@ const Grievances = () => {
                     source_type: rssSourceType !== 'all' ? rssSourceType : undefined,
                 },
             });
-            const { articles = [], pagination } = res.data;
+            const { articles = [], pagination, can_delete } = res.data;
             setRssArticles(prev => append ? [...prev, ...articles] : articles);
+            if (!append && articles.length) rssLatestIdRef.current = articles[0]._id;
             setRssPagination(pagination || { page: 1, pages: 1, total: 0, limit: 20 });
+            if (!append) setRssCanDelete(!!can_delete);
         } catch (err) {
             console.error('[RSS] fetchNewsArticles error:', err);
         } finally {
@@ -929,8 +1027,49 @@ const Grievances = () => {
     useEffect(() => {
         if (navbarPlatform !== 'rss') return;
         setRssArticles([]);
+        rssLatestIdRef.current = null;
         fetchNewsArticles(1, false);
     }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType, fetchNewsArticles]);
+
+    // ── Silent background poll — prepend new articles without any loader ──────
+    useEffect(() => {
+        if (navbarPlatform !== 'rss') {
+            clearInterval(rssPollTimer.current);
+            return;
+        }
+        rssPollTimer.current = setInterval(async () => {
+            try {
+                const res = await api.get('/news', {
+                    params: {
+                        page: 1, limit: 20,
+                        search:      rssSearch      || undefined,
+                        district:    rssDistrict    !== 'all' ? rssDistrict    : undefined,
+                        category:    rssCategory    !== 'all' ? rssCategory    : undefined,
+                        source_type: rssSourceType  !== 'all' ? rssSourceType  : undefined,
+                    },
+                });
+                const { articles = [], pagination, can_delete } = res.data;
+                if (!articles.length) return;
+                const newestId = articles[0]._id;
+                if (!rssLatestIdRef.current) {
+                    rssLatestIdRef.current = newestId;
+                    return;
+                }
+                if (newestId === rssLatestIdRef.current) return;
+                // Find truly new articles not yet in list
+                setRssArticles(prev => {
+                    const existingIds = new Set(prev.map(a => a._id));
+                    const fresh = articles.filter(a => !existingIds.has(a._id));
+                    if (!fresh.length) return prev;
+                    return [...fresh, ...prev];
+                });
+                setRssPagination(p => ({ ...p, total: pagination?.total ?? p.total }));
+                setRssCanDelete(!!can_delete);
+                rssLatestIdRef.current = newestId;
+            } catch (_) {}
+        }, 30000); // poll every 30 seconds
+        return () => clearInterval(rssPollTimer.current);
+    }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -2016,6 +2155,163 @@ const Grievances = () => {
             {navbarPlatform === 'rss' && (
                 <div className="mx-2 mt-3 space-y-3">
 
+                    {/* ── Read-More Modal ── */}
+                    {rssReadArticle && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setRssReadArticle(null)}>
+                            <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                                {/* Image */}
+                                {rssReadArticle.image_url && (
+                                    <div className="w-full h-56 overflow-hidden rounded-t-2xl">
+                                        <img src={rssReadArticle.image_url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" onError={e => e.target.style.display='none'} />
+                                    </div>
+                                )}
+                                <div className="p-6 space-y-4">
+                                    {/* Badges */}
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <span className={cn('text-[11px] font-bold px-2.5 py-1 rounded-full', (CATEGORY_CONFIG_MODAL[rssReadArticle.category] || CATEGORY_CONFIG_MODAL.general).color)}>
+                                            {(CATEGORY_CONFIG_MODAL[rssReadArticle.category] || CATEGORY_CONFIG_MODAL.general).label}
+                                        </span>
+                                        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+                                            {rssReadArticle.language?.toUpperCase()}
+                                        </span>
+                                        {rssReadArticle.detected_location?.location_found && (
+                                            <span className="flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">
+                                                <MapPin className="h-3 w-3" />{rssReadArticle.detected_location.district || rssReadArticle.detected_location.city}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {/* Title */}
+                                    <h2 className="text-lg font-black text-slate-900 leading-snug">
+                                        {rssReadArticle.title_english || rssReadArticle.title}
+                                    </h2>
+                                    {rssReadArticle.is_translated && rssReadArticle.title !== rssReadArticle.title_english && (
+                                        <p className="text-xs text-slate-400 italic">Original: {rssReadArticle.title}</p>
+                                    )}
+                                    {/* Meta */}
+                                    <div className="flex items-center gap-3 text-xs text-slate-500 flex-wrap border-b border-slate-100 pb-3">
+                                        <span className="flex items-center gap-1 font-semibold text-violet-700"><Globe className="h-3 w-3" />{rssReadArticle.source_name}</span>
+                                        {rssReadArticle.published_date && (
+                                            <span className="flex items-center gap-1"><Calendar className="h-3 w-3" />{format(new Date(rssReadArticle.published_date), 'dd MMM yyyy, h:mm a')}</span>
+                                        )}
+                                    </div>
+                                    {/* Summary */}
+                                    {(rssReadArticle.summary_english || rssReadArticle.summary) && (
+                                        <p className="text-sm text-slate-700 font-medium leading-relaxed">
+                                            {rssReadArticle.summary_english || rssReadArticle.summary}
+                                        </p>
+                                    )}
+                                    {/* Full content */}
+                                    {rssReadArticle.content && (
+                                        <div className="text-sm text-slate-600 leading-relaxed whitespace-pre-line border-t border-slate-100 pt-3">
+                                            {rssReadArticle.content}
+                                        </div>
+                                    )}
+                                    {/* Keywords */}
+                                    {rssReadArticle.keywords_matched?.length > 0 && (
+                                        <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-100">
+                                            <Tag className="h-3 w-3 text-slate-400" />
+                                            {rssReadArticle.keywords_matched.map((kw, i) => (
+                                                <span key={i} className="text-[10px] px-2 py-0.5 bg-violet-50 text-violet-700 rounded-md font-semibold border border-violet-100">{kw}</span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {/* Actions */}
+                                    <div className="flex items-center gap-3 pt-2">
+                                        <a href={rssReadArticle.source_url} target="_blank" rel="noopener noreferrer"
+                                            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 transition-colors">
+                                            <ExternalLink className="h-3.5 w-3.5" /> Open Full Article
+                                        </a>
+                                        <button onClick={() => setRssReadArticle(null)}
+                                            className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-semibold hover:bg-slate-50 transition-colors">
+                                            Close
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── Clear-All confirm ── */}
+                    {rssClearConfirm && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setRssClearConfirm(false)}>
+                            <div className="bg-white rounded-2xl p-6 shadow-2xl max-w-sm w-full mx-4" onClick={e => e.stopPropagation()}>
+                                <h3 className="font-bold text-slate-900 text-base mb-2">Clear all RSS articles?</h3>
+                                <p className="text-xs text-slate-500 mb-4">This deletes every article from the database. Run the scraper again to repopulate.</p>
+                                <div className="flex gap-2 justify-end">
+                                    <Button variant="outline" size="sm" onClick={() => setRssClearConfirm(false)}>Cancel</Button>
+                                    <Button size="sm" onClick={handleClearAllRss} className="bg-red-600 hover:bg-red-700 text-white">Delete All</Button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── Keywords Modal ── */}
+                    {rssKwOpen && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setRssKwOpen(false)}>
+                            <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full mx-4 max-h-[80vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                                <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+                                    <div>
+                                        <h3 className="font-bold text-slate-900">RSS Relevance Keywords</h3>
+                                        <p className="text-xs text-slate-500 mt-0.5">Articles matching ≥1 keyword are imported. Toggle to disable, or delete to remove permanently. Changes take effect on the next scrape run.</p>
+                                    </div>
+                                    <button onClick={() => setRssKwOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="h-4 w-4" /></button>
+                                </div>
+                                {/* Add keyword */}
+                                <div className="px-5 py-3 border-b border-slate-100 flex gap-2">
+                                    <input
+                                        type="text"
+                                        value={rssKwInput}
+                                        onChange={e => setRssKwInput(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter') handleAddRssKeyword(); }}
+                                        placeholder="Add keyword, e.g. karimnagar, bjp, telangana..."
+                                        disabled={rssKwSaving}
+                                        className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
+                                    />
+                                    <Button size="sm" onClick={handleAddRssKeyword} disabled={rssKwSaving || !rssKwInput.trim()} className="bg-violet-600 hover:bg-violet-700 text-white gap-1">
+                                        {rssKwSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />} Add
+                                    </Button>
+                                </div>
+                                {/* List */}
+                                <div className="flex-1 overflow-y-auto px-5 py-3">
+                                    {rssKwLoading ? (
+                                        <div className="flex items-center justify-center py-8 text-xs text-slate-400 gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Loading…</div>
+                                    ) : rssKeywords.length === 0 ? (
+                                        <div className="text-center py-8 text-xs text-slate-400">No user-added keywords yet. The scraper uses built-in defaults from political_config.py.</div>
+                                    ) : (
+                                        <div className="space-y-1.5">
+                                            {rssKeywords.map(kw => (
+                                                <div key={kw._id} className={cn('flex items-center justify-between px-3 py-2 rounded-lg border', kw.is_active ? 'bg-white border-slate-200' : 'bg-slate-50 border-slate-100 opacity-60')}>
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <span className={cn('text-sm font-medium truncate', kw.is_active ? 'text-slate-800' : 'text-slate-400 line-through')}>{kw.keyword}</span>
+                                                        {kw.source === 'config' && (
+                                                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-500 border border-blue-100 shrink-0">default</span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        <button
+                                                            onClick={() => handleToggleRssKeyword(kw._id)}
+                                                            className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full border transition-colors', kw.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-red-50 hover:text-red-600 hover:border-red-200' : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200')}
+                                                        >{kw.is_active ? 'Active' : 'Disabled'}</button>
+                                                        <button onClick={() => handleDeleteRssKeyword(kw._id)} className="p-1 rounded hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"><Trash2 className="h-3 w-3" /></button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-400 flex items-center gap-3">
+                                    <span>{rssKeywords.filter(k => k.is_active).length} active</span>
+                                    <span>·</span>
+                                    <span>{rssKeywords.filter(k => !k.is_active).length} disabled</span>
+                                    <span>·</span>
+                                    <span className="text-blue-400">{rssKeywords.filter(k => k.source === 'config').length} built-in defaults</span>
+                                    <span>·</span>
+                                    <span className="text-violet-400">{rssKeywords.filter(k => k.source !== 'config').length} user-added</span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Filter bar */}
                     <div className="flex items-center gap-2 flex-wrap bg-white border border-slate-200 rounded-xl px-4 py-3">
                         {/* Search */}
@@ -2080,12 +2376,32 @@ const Grievances = () => {
                             <option value="domain">Web</option>
                         </select>
 
-                        {/* Count + Refresh */}
+                        {/* Count + Actions */}
                         <div className="ml-auto flex items-center gap-2">
                             {!rssLoading && rssPagination.total > 0 && (
                                 <span className="text-xs text-slate-500 whitespace-nowrap">
                                     <span className="font-semibold text-slate-700">{rssPagination.total}</span> articles
                                 </span>
+                            )}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => { setRssKwOpen(true); fetchRssKeywords(); }}
+                                className="h-7 gap-1.5 text-xs text-violet-600 border-violet-200 hover:bg-violet-50"
+                            >
+                                <Key className="h-3 w-3" />
+                                Keywords
+                            </Button>
+                            {rssCanDelete && (
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setRssClearConfirm(true)}
+                                    className="h-7 gap-1.5 text-xs text-red-600 border-red-200 hover:bg-red-50"
+                                >
+                                    <Trash2 className="h-3 w-3" />
+                                    Clear All
+                                </Button>
                             )}
                             <Button
                                 variant="outline"
@@ -2102,15 +2418,16 @@ const Grievances = () => {
 
                     {/* Skeleton loading */}
                     {rssLoading && (
-                        <div className="space-y-3">
-                            {[...Array(5)].map((_, i) => (
-                                <div key={i} className="bg-white rounded-xl border border-slate-200 h-[175px] flex overflow-hidden animate-pulse">
-                                    <div className="w-44 shrink-0 bg-slate-100" />
-                                    <div className="flex-1 p-4 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                            {[...Array(8)].map((_, i) => (
+                                <div key={i} className="bg-white rounded-2xl border border-slate-200 overflow-hidden animate-pulse">
+                                    <div className="h-44 bg-slate-100" />
+                                    <div className="p-4 space-y-2.5">
+                                        <div className="h-3 bg-slate-100 rounded w-1/2" />
+                                        <div className="h-4 bg-slate-100 rounded w-full" />
                                         <div className="h-4 bg-slate-100 rounded w-3/4" />
                                         <div className="h-3 bg-slate-100 rounded w-full" />
                                         <div className="h-3 bg-slate-100 rounded w-2/3" />
-                                        <div className="h-3 bg-slate-100 rounded w-1/2 mt-auto" />
                                     </div>
                                 </div>
                             ))}
@@ -2136,34 +2453,42 @@ const Grievances = () => {
                         </div>
                     )}
 
-                    {/* Article list */}
+                    {/* Article grid */}
                     {!rssLoading && rssArticles.length > 0 && (
-                        <div className="space-y-3">
+                        <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                             {rssArticles.map((article) => (
-                                <RssNewsCard key={article._id || article.source_url} article={article} />
+                                <RssNewsCard
+                                    key={article._id || article.source_url}
+                                    article={article}
+                                    onReadMore={(a) => setRssReadArticle(a)}
+                                    onDelete={handleDeleteRssArticle}
+                                    canDelete={rssCanDelete}
+                                />
                             ))}
-
-                            {/* Load more */}
-                            {rssPagination.page < rssPagination.pages && (
-                                <div className="flex justify-center py-4">
-                                    <Button
-                                        variant="outline"
-                                        onClick={() => {
-                                            const nextPage = rssPagination.page + 1;
-                                            setRssPagination(p => ({ ...p, page: nextPage }));
-                                            fetchNewsArticles(nextPage, true);
-                                        }}
-                                        disabled={rssLoadingMore}
-                                        className="gap-2 text-sm text-violet-600 border-violet-200 hover:bg-violet-50"
-                                    >
-                                        {rssLoadingMore
-                                            ? <><Loader2 className="h-4 w-4 animate-spin" /> Loading...</>
-                                            : <>Load More · Page {rssPagination.page + 1} of {rssPagination.pages}</>
-                                        }
-                                    </Button>
-                                </div>
-                            )}
                         </div>
+
+                        {/* Load more */}
+                        {rssPagination.page < rssPagination.pages && (
+                            <div className="flex justify-center py-4">
+                                <Button
+                                    variant="outline"
+                                    onClick={() => {
+                                        const nextPage = rssPagination.page + 1;
+                                        setRssPagination(p => ({ ...p, page: nextPage }));
+                                        fetchNewsArticles(nextPage, true);
+                                    }}
+                                    disabled={rssLoadingMore}
+                                    className="gap-2 text-sm text-violet-600 border-violet-200 hover:bg-violet-50"
+                                >
+                                    {rssLoadingMore
+                                        ? <><Loader2 className="h-4 w-4 animate-spin" /> Loading...</>
+                                        : <>Load More · Page {rssPagination.page + 1} of {rssPagination.pages}</>
+                                    }
+                                </Button>
+                            </div>
+                        )}
+                        </>
                     )}
                 </div>
             )}

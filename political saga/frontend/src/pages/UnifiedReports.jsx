@@ -82,7 +82,7 @@ const SECTIONS = [
   },
   {
     key: 'xactions',
-    label: 'X Bulk Actions',
+    label: 'anti-campaign',
     description: 'Bulk reply, comment & retweet on X posts',
     icon: Twitter,
     tone: 'sky'
@@ -188,7 +188,7 @@ const UnifiedReports = () => {
       failures.push('criticism');
     }
 
-    // X Bulk Actions: show connected accounts count as the badge number
+    // anti-campaign: show connected accounts count as the badge number
     try {
       const { data } = await api.get('/x/actions/accounts');
       nextCounts.xactions = parseCount((data?.accounts || []).length);
