@@ -31,10 +31,10 @@ const calcTrend = (current, previous) => {
 };
 
 // ─── A. Dial-100 Calls ───
-const collectDial100 = async (start, end, prevStart, prevEnd) => {
+const collectDial100 = async (tenantId, start, end, prevStart, prevEnd) => {
   const [current, previous] = await Promise.all([
-    Dial100Incident.find({ createdAt: { $gte: start, $lt: end } }),
-    Dial100Incident.find({ createdAt: { $gte: prevStart, $lt: prevEnd } })
+    Dial100Incident.find({ tenant_id: tenantId, createdAt: { $gte: start, $lt: end } }),
+    Dial100Incident.find({ tenant_id: tenantId, createdAt: { $gte: prevStart, $lt: prevEnd } })
   ]);
   const byCategory = {}, byJurisdiction = {};
   let totalRT = 0, rtCount = 0, critical = 0;
@@ -60,10 +60,10 @@ const collectDial100 = async (start, end, prevStart, prevEnd) => {
 // Each Grievance document represents a post that tagged a monitored gov account.
 // Conversion to a workflow (criticism / suggestion / grievance / query) is tracked
 // by sub-doc `report_id` fields. Workflow lifecycle status lives in `workflow_status`.
-const collectGrievances = async (start, end, prevStart, prevEnd) => {
-  const grievances = await Grievance.find({ created_at: { $gte: start, $lt: end } });
+const collectGrievances = async (tenantId, start, end, prevStart, prevEnd) => {
+  const grievances = await Grievance.find({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } });
   const prevCount = prevStart && prevEnd
-    ? await Grievance.countDocuments({ created_at: { $gte: prevStart, $lt: prevEnd } })
+    ? await Grievance.countDocuments({ tenant_id: tenantId, created_at: { $gte: prevStart, $lt: prevEnd } })
     : 0;
   const byType = { criticism: 0, suggestion: 0, grievance: 0, query: 0 };
   const byPlatform = {}, byStatus = {}, tagged = {};
@@ -90,8 +90,8 @@ const collectGrievances = async (start, end, prevStart, prevEnd) => {
 
   // All-time pending/closed counts for the "All Time" panel.
   const [allTimePending, allTimeClosed] = await Promise.all([
-    Grievance.countDocuments({ workflow_status: { $nin: ['closed', 'converted_to_fir'] } }),
-    Grievance.countDocuments({ workflow_status: { $in: ['closed', 'converted_to_fir'] } })
+    Grievance.countDocuments({ tenant_id: tenantId, workflow_status: { $nin: ['closed', 'converted_to_fir'] } }),
+    Grievance.countDocuments({ tenant_id: tenantId, workflow_status: { $in: ['closed', 'converted_to_fir'] } })
   ]);
 
   const converted = byType.criticism + byType.suggestion + byType.grievance + byType.query;
@@ -116,11 +116,12 @@ const collectGrievances = async (start, end, prevStart, prevEnd) => {
 // pull in lives in the Content collection keyed by `event_ids`. The report
 // shows: which events are active/recent and how much activity each saw in
 // the window.
-const collectEvents = async (start, end, prevStart, prevEnd) => {
+const collectEvents = async (tenantId, start, end, prevStart, prevEnd) => {
   // Pull events that are either monitoring-active or were touched in the window.
   // We include archived events whose end_date falls inside the window so post-event
   // reporting still shows up.
   const events = await Event.find({
+    tenant_id: tenantId,
     $or: [
       { status: { $in: ['active', 'planned'] } },
       { last_polled_at: { $gte: start, $lt: end } },
@@ -130,6 +131,7 @@ const collectEvents = async (start, end, prevStart, prevEnd) => {
   }).lean();
   const prevEventsCount = prevStart && prevEnd
     ? await Event.countDocuments({
+        tenant_id: tenantId,
         $or: [
           { last_polled_at: { $gte: prevStart, $lt: prevEnd } },
           { created_at: { $gte: prevStart, $lt: prevEnd } }
@@ -150,7 +152,7 @@ const collectEvents = async (start, end, prevStart, prevEnd) => {
     // Pull all content linked to this event (events span weeks/months, so a
     // window filter would zero-out events whose content was ingested earlier).
     // Match the pattern used by /events/report so numbers stay consistent.
-    const eventContent = await Content.find({ event_ids: e.id })
+    const eventContent = await Content.find({ tenant_id: tenantId, event_ids: e.id })
       .select('platform engagement risk_level published_at')
       .lean();
 
@@ -220,10 +222,10 @@ const collectEvents = async (start, end, prevStart, prevEnd) => {
 };
 
 // ─── D. Alerts ───
-const collectAlerts = async (start, end, prevStart, prevEnd) => {
-  const alerts = await Alert.find({ created_at: { $gte: start, $lt: end } }).sort({ created_at: -1 });
+const collectAlerts = async (tenantId, start, end, prevStart, prevEnd) => {
+  const alerts = await Alert.find({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } }).sort({ created_at: -1 });
   const prevAlertCount = prevStart && prevEnd
-    ? await Alert.countDocuments({ created_at: { $gte: prevStart, $lt: prevEnd } })
+    ? await Alert.countDocuments({ tenant_id: tenantId, created_at: { $gte: prevStart, $lt: prevEnd } })
     : 0;
   const byCategory = {}, byPlatform = {}, byStatus = {};
   let high = 0, medium = 0, low = 0, escalated = 0, resolved = 0;
@@ -331,8 +333,8 @@ const collectAlerts = async (start, end, prevStart, prevEnd) => {
 };
 
 // ─── E. Escalated to Investigation ───
-const collectEscalations = async (start, end) => {
-  const reports = await Report.find({ generated_at: { $gte: start, $lt: end } });
+const collectEscalations = async (tenantId, start, end) => {
+  const reports = await Report.find({ tenant_id: tenantId, generated_at: { $gte: start, $lt: end } });
   const byStatus = {};
   let underAction = 0, pending = 0, closed = 0;
   reports.forEach(r => {
@@ -350,12 +352,12 @@ const collectEscalations = async (start, end) => {
 };
 
 // ─── F. Profiles ───
-const collectProfiles = async (start, end) => {
+const collectProfiles = async (tenantId, start, end) => {
   const [allActive, added, deleted, highRisk] = await Promise.all([
-    POI.find({ status: 'active' }),
-    POI.find({ createdAt: { $gte: start, $lt: end } }),
-    POI.find({ status: 'archived', updatedAt: { $gte: start, $lt: end } }),
-    POI.find({ status: 'active', escalatedToIntermediariesCount: { $gt: 0 } })
+    POI.find({ tenant_id: tenantId, status: 'active' }),
+    POI.find({ tenant_id: tenantId, createdAt: { $gte: start, $lt: end } }),
+    POI.find({ tenant_id: tenantId, status: 'archived', updatedAt: { $gte: start, $lt: end } }),
+    POI.find({ tenant_id: tenantId, status: 'active', escalatedToIntermediariesCount: { $gt: 0 } })
   ]);
   const byPlatform = {}, byCategory = {};
   allActive.forEach(p => {
@@ -386,10 +388,10 @@ const collectProfiles = async (start, end) => {
 // ─── G. Top Keywords / Trends ───
 // risk_factors is an ARRAY of { keyword, weight, category, context } — iterate it.
 // Falls back to the Alert.matched_keywords_normalized field when Content has no risk_factors.
-const collectKeywords = async (start, end) => {
+const collectKeywords = async (tenantId, start, end) => {
   const [contents, alerts] = await Promise.all([
-    Content.find({ created_at: { $gte: start, $lt: end } }).limit(5000),
-    Alert.find({ created_at: { $gte: start, $lt: end } }).select('matched_keywords_normalized platform risk_level').limit(5000)
+    Content.find({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } }).limit(5000),
+    Alert.find({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } }).select('matched_keywords_normalized platform risk_level').limit(5000)
   ]);
   const kwCounts = {};
   const bump = (kw, platform, sentiment) => {
@@ -429,14 +431,14 @@ const collectKeywords = async (start, end) => {
 };
 
 // ─── Summary Statistics ───
-const collectSummaryStats = async (start, end) => {
+const collectSummaryStats = async (tenantId, start, end) => {
   const [totalContent, highRiskContent, viralPosts] = await Promise.all([
-    Content.countDocuments({ created_at: { $gte: start, $lt: end } }),
-    Content.countDocuments({ created_at: { $gte: start, $lt: end }, risk_level: 'high' }),
-    Content.countDocuments({ created_at: { $gte: start, $lt: end }, 'velocity_data.threshold_triggered': true })
+    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } }),
+    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, risk_level: 'high' }),
+    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, 'velocity_data.threshold_triggered': true })
   ]);
   const sentimentCounts = await Content.aggregate([
-    { $match: { created_at: { $gte: start, $lt: end } } },
+    { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end } } },
     { $group: { _id: '$sentiment', count: { $sum: 1 } } }
   ]);
   const sentiment = { positive: 0, negative: 0, neutral: 0 };
@@ -448,25 +450,27 @@ const collectSummaryStats = async (start, end) => {
 };
 
 // ─── Main Generate Function ───
-const generateComprehensiveReport = async (targetDate = null) => {
+const generateComprehensiveReport = async (targetDate = null, tenantId) => {
+  if (!tenantId) throw new Error('tenantId is required to generate a comprehensive report');
   const reportDate = targetDate ? new Date(targetDate) : new Date();
   const dateKey = getDateKey(reportDate);
-  const existing = await ComprehensiveReport.findOne({ date_key: dateKey });
+  const existing = await ComprehensiveReport.findOne({ tenant_id: tenantId, date_key: dateKey });
   if (existing && existing.status === 'completed') return existing;
   const { start, end } = getDateRange(targetDate);
   const prev = getPrevRange(start, end);
   try {
     const [dial100, grievances, events, alerts, escalations, profiles, keywords, summaryStats] = await Promise.all([
-      collectDial100(start, end, prev.start, prev.end),
-      collectGrievances(start, end),
-      collectEvents(start, end),
-      collectAlerts(start, end),
-      collectEscalations(start, end),
-      collectProfiles(start, end),
-      collectKeywords(start, end),
-      collectSummaryStats(start, end)
+      collectDial100(tenantId, start, end, prev.start, prev.end),
+      collectGrievances(tenantId, start, end, prev.start, prev.end),
+      collectEvents(tenantId, start, end, prev.start, prev.end),
+      collectAlerts(tenantId, start, end, prev.start, prev.end),
+      collectEscalations(tenantId, start, end),
+      collectProfiles(tenantId, start, end),
+      collectKeywords(tenantId, start, end),
+      collectSummaryStats(tenantId, start, end)
     ]);
     const reportData = {
+      tenant_id: tenantId,
       report_date: reportDate, date_key: dateKey,
       date_range: { start, end },
       dial100_calls: dial100, grievances, events, alerts,
@@ -488,27 +492,28 @@ const generateComprehensiveReport = async (targetDate = null) => {
   }
 };
 
-const getReportByDate = async (dateKey) => ComprehensiveReport.findOne({ date_key: dateKey });
-const getAllReports = async (limit = 30) => ComprehensiveReport.find({ status: 'completed' }).sort({ report_date: -1 }).limit(limit);
+const getReportByDate = async (dateKey, tenantId) => ComprehensiveReport.findOne({ tenant_id: tenantId, date_key: dateKey });
+const getAllReports = async (limit = 30, tenantId) => ComprehensiveReport.find({ tenant_id: tenantId, status: 'completed' }).sort({ report_date: -1 }).limit(limit);
 
 // ─── Live Soceye Report ───
 // Generates a fresh report over the last `windowHours` hours and upserts a
 // daily snapshot so officers can revisit any past day's report.
-const generateLiveSoceyeReport = async (windowHours = 24, options = {}) => {
+const generateLiveSoceyeReport = async (windowHours = 24, tenantId, options = {}) => {
+  if (!tenantId) throw new Error('tenantId is required to generate a Soceye report');
   const end = new Date();
   const start = new Date(end.getTime() - windowHours * 60 * 60 * 1000);
   const prevEnd = new Date(start.getTime());
   const prevStart = new Date(prevEnd.getTime() - windowHours * 60 * 60 * 1000);
 
   const [dial100, grievances, events, alerts, escalations, profiles, keywords, summaryStats] = await Promise.all([
-    collectDial100(start, end, prevStart, prevEnd),
-    collectGrievances(start, end, prevStart, prevEnd),
-    collectEvents(start, end, prevStart, prevEnd),
-    collectAlerts(start, end, prevStart, prevEnd),
-    collectEscalations(start, end),
-    collectProfiles(start, end),
-    collectKeywords(start, end),
-    collectSummaryStats(start, end)
+    collectDial100(tenantId, start, end, prevStart, prevEnd),
+    collectGrievances(tenantId, start, end, prevStart, prevEnd),
+    collectEvents(tenantId, start, end, prevStart, prevEnd),
+    collectAlerts(tenantId, start, end, prevStart, prevEnd),
+    collectEscalations(tenantId, start, end),
+    collectProfiles(tenantId, start, end),
+    collectKeywords(tenantId, start, end),
+    collectSummaryStats(tenantId, start, end)
   ]);
 
   // ── Threat level: signals-based heuristic. Officers see CRITICAL/HIGH/
@@ -585,6 +590,7 @@ const generateLiveSoceyeReport = async (windowHours = 24, options = {}) => {
   }
 
   const report = {
+    tenant_id: tenantId,
     window_hours: windowHours,
     generated_at: new Date(),
     date_range: { start, end },
@@ -613,7 +619,7 @@ const generateLiveSoceyeReport = async (windowHours = 24, options = {}) => {
     try {
       const dateKey = getDateKey(end);
       await SoceyeReportSnapshot.findOneAndUpdate(
-        { date_key: dateKey, window_hours: windowHours },
+        { tenant_id: tenantId, date_key: dateKey, window_hours: windowHours },
         {
           $set: {
             generated_at: report.generated_at,
@@ -631,16 +637,16 @@ const generateLiveSoceyeReport = async (windowHours = 24, options = {}) => {
   return report;
 };
 
-const listSoceyeSnapshots = async (limit = 60) => {
+const listSoceyeSnapshots = async (limit = 60, tenantId) => {
   const lim = Math.max(1, Math.min(365, Number(limit) || 60));
-  return SoceyeReportSnapshot.find({})
+  return SoceyeReportSnapshot.find({ tenant_id: tenantId })
     .sort({ generated_at: -1 })
     .limit(lim)
     .select('id date_key window_hours generated_at date_range');
 };
 
-const getSoceyeSnapshotById = async (id) => {
-  return SoceyeReportSnapshot.findOne({ id });
+const getSoceyeSnapshotById = async (id, tenantId) => {
+  return SoceyeReportSnapshot.findOne({ id, ...(tenantId ? { tenant_id: tenantId } : {}) });
 };
 
 module.exports = {

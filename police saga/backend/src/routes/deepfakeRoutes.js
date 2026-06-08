@@ -14,8 +14,10 @@ const router = express.Router();
 const execFileAsync = promisify(execFile);
 
 // Configuration for Deepfake ML Service
-// Use DEEPFAKE_ML_URL to avoid conflict with remote ML_SERVICE_URL
-const DEEPFAKE_ML_URL = process.env.DEEPFAKE_ML_URL || 'http://localhost:8001';
+// Use DEEPFAKE_ML_URL to avoid conflict with remote ML_SERVICE_URL.
+// Fallback must be the deepfake ML service port (8007), NEVER this backend's own
+// port (8001) — a self-fallback loops requests back into jwtMiddleware.
+const DEEPFAKE_ML_URL = process.env.DEEPFAKE_ML_URL || 'http://localhost:8007';
 
 const runHighPriorityForensicTask = (task, label) => enqueueForensicTask(task, {
     priority: 'high',

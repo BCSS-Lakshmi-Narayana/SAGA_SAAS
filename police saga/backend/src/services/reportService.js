@@ -10,7 +10,7 @@ const escapeRegex = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * Generate a unique serial number for a report.
  * Format: PLATFORM-SN-MM-DD-YYYY
  */
-const generateSerialNumber = async (platform) => {
+const generateSerialNumber = async (platform, tenantId) => {
     const now = new Date();
     const dd = String(now.getDate()).padStart(2, '0');
     const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -19,8 +19,9 @@ const generateSerialNumber = async (platform) => {
     const platformCode = platform.toUpperCase().substring(0, 1); // X, Y, F, I
     const dateStr = `${dd}${mm}${yyyy}`; // ddmmyyyy
 
-    // Count ALL reports created for this platform (no date filter)
+    // Count this tenant's reports for this platform (per-tenant serial sequence)
     const count = await Report.countDocuments({
+        tenant_id: tenantId,
         platform: platform.toLowerCase()
     });
 
@@ -30,23 +31,28 @@ const generateSerialNumber = async (platform) => {
 
 /**
  * Create a new report based on an alert.
+ * Tenant-scoped: the alert must belong to `tenantId`, so one tenant can never
+ * escalate another tenant's alert (alert ids are global UUIDs).
  */
-const createReportFromAlert = async (alertId) => {
-    const alert = await Alert.findOne({ id: alertId });
+const createReportFromAlert = async (alertId, tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required');
+
+    const alert = await Alert.findOne({ id: alertId, tenant_id: tenantId });
     if (!alert) throw new Error('Alert not found');
 
-    const content = await Content.findOne({ id: alert.content_id });
-    const analysis = await Analysis.findOne({ id: alert.analysis_id });
+    const content = await Content.findOne({ id: alert.content_id, tenant_id: tenantId });
+    const analysis = await Analysis.findOne({ id: alert.analysis_id, tenant_id: tenantId });
 
-    // Check if report already exists
-    const existingReport = await Report.findOne({ alert_id: alertId });
+    // Check if report already exists (scoped to this tenant)
+    const existingReport = await Report.findOne({ alert_id: alertId, tenant_id: tenantId });
     if (existingReport) {
         return existingReport;
     }
 
-    const serialNumber = await generateSerialNumber(alert.platform);
+    const serialNumber = await generateSerialNumber(alert.platform, alert.tenant_id);
 
     const reportData = {
+        tenant_id: alert.tenant_id,
         serial_number: serialNumber,
         alert_id: alertId,
         platform: alert.platform,
@@ -98,9 +104,12 @@ const createReportFromAlert = async (alertId) => {
 /**
  * Get all reports with filtering and pagination.
  */
-const getAllReports = async (filters = {}) => {
+const getAllReports = async (filters = {}, tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required');
     const { platform, status, search, startDate, endDate, page = 1, limit = 20, keyword, alert_type, risk_level, category } = filters;
-    const query = {};
+    // Tenant scope is the base of every query path (optimized + legacy pipelines
+    // both spread `query` into their $match), so reports never leak across tenants.
+    const query = { tenant_id: tenantId };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (status && status !== 'all') query.status = status;
@@ -308,11 +317,14 @@ const getAllReports = async (filters = {}) => {
         }
     };
 };
-const updateReport = async (alertId, updateData) => {
+const updateReport = async (alertId, updateData = {}, tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required');
+    // Never allow the client payload to move a report to another tenant or change its ids.
+    const { tenant_id, id, _id, ...safeUpdate } = updateData;
     const report = await Report.findOneAndUpdate(
-        { alert_id: alertId },
+        { alert_id: alertId, tenant_id: tenantId },
         {
-            $set: updateData
+            $set: safeUpdate
         },
         { new: true }
     );
@@ -322,12 +334,16 @@ const updateReport = async (alertId, updateData) => {
     return report;
 };
 
-const getReportStats = async () => {
-    const cacheKey = 'reports:stats:v1:all';
+const getReportStats = async (tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required');
+    // Per-tenant cache key so one tenant's stats are never served to another.
+    // invalidatePrefix('reports:stats:v1') still clears every tenant's entry.
+    const cacheKey = `reports:stats:v1:${tenantId}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) return cached;
 
     const grouped = await Report.aggregate([
+        { $match: { tenant_id: tenantId } },
         {
             $group: {
                 _id: { platform: '$platform', status: '$status' },

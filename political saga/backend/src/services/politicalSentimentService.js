@@ -4,16 +4,16 @@
  * Stage 4 of the target-aware grievance pipeline.
  *
  * Calls an LLM with a DYNAMIC, context-injected prompt that asks the
- * model to reason about the content RELATIVE TO Bandi Sanjay Kumar
- * (BSK). The political-context snapshot from `politicalContextService`
+ * model to reason about the content RELATIVE TO the tenant's configured politician
+ * (the client). The political-context snapshot from `politicalContextService`
  * is embedded into the prompt so the model knows:
  *   • who is mentioned
- *   • who is an ally vs opposition of BSK
+ *   • who is an ally vs opposition of the client
  *   • which language(s) the text uses
  *   • whether civic-grievance signals are present
  *
  * The model returns a multi-dimensional verdict. We then deterministically
- * resolve the final `bsk_sentiment` from `stance` + `bsk_relevance` so the
+ * resolve the final `client_sentiment` from `stance` + `client_relevance` so the
  * output is consistent even if the LLM is a bit chatty.
  *
  *   analyzePoliticalSentiment(text, politicalContext, options)
@@ -21,14 +21,14 @@
  *         target_entity,
  *         target_entity_canonical,
  *         relevance_score,           // 0..1
- *         stance,                    // pro_bsk | anti_bsk |
- *                                    // pro_bsk_indirect | anti_bsk_indirect |
+ *         stance,                    // pro_client | anti_client |
+ *                                    // pro_client_indirect | anti_client_indirect |
  *                                    // neutral | unrelated
- *         beneficiary,               // 'bsk' | 'bjp' | 'opposition' | 'none'
+ *         beneficiary,               // 'client' | 'opposition' | 'none'
  *         attack_target,             // entity key being attacked, or null
  *         narrative_direction,       // short label (e.g. "anti-BRS campaign")
- *         political_alignment,       // pro-bjp | pro-opposition | neutral | unclear
- *         bsk_sentiment,             // FINAL resolved: positive|negative|neutral
+ *         political_alignment,       // pro-client | pro-opposition | neutral | unclear
+ *         client_sentiment,             // FINAL resolved: positive|negative|neutral
  *         generic_sentiment,         // raw emotional tone (positive|negative|neutral)
  *         toxicity_level,            // none|low|medium|high
  *         hate_speech,               // bool
@@ -56,16 +56,17 @@ const GITHUB_MODEL    = process.env.GITHUB_POLITICAL_MODEL || 'gpt-4o';
 const PRIMARY_PROVIDER = (process.env.PRIMARY_LLM_PROVIDER || 'ollama').toLowerCase();
 
 const ALLOWED_STANCES = [
-    'pro_bsk',
-    'anti_bsk',
-    'pro_bsk_indirect',
-    'anti_bsk_indirect',
+    'pro_client',
+    'anti_client',
+    'pro_client_indirect',
+    'anti_client_indirect',
     'neutral',
     'unrelated',
 ];
 const ALLOWED_GENERIC_SENTIMENTS = ['positive', 'negative', 'neutral'];
 const ALLOWED_TOXICITY = ['none', 'low', 'medium', 'high'];
-const ALLOWED_BENEFICIARIES = ['bsk', 'bjp', 'opposition', 'none'];
+// 'client' = benefits the tenant's politician/party.
+const ALLOWED_BENEFICIARIES = ['client', 'opposition', 'none'];
 
 /* ─── JSON extraction (tolerant to wrapping prose) ─────────────────── */
 const extractJson = (blob) => {
@@ -80,120 +81,49 @@ const extractJson = (blob) => {
 
 /* ─── dynamic prompt builder ───────────────────────────────────────── */
 
-const buildPrompt = (text, ctx) => {
-    const mentionedList = ctx.mentioned_entities && ctx.mentioned_entities.length > 0
-        ? ctx.mentioned_entities.map(
-            (m) => `  • ${m.canonical} — ${m.alignment} of BSK${m.party ? ` (${m.party})` : ''}`
-          ).join('\n')
+const { render: renderPrompt, buildClientBlocks, DEFAULT_SENTIMENT_TEMPLATE } = require('./promptTemplateService');
+
+const buildPrompt = (text, ctx, tenantContext = null) => {
+    // ── Client identity + political map built PURELY from the tenant profile ──
+    // No hardcoded politician — fields stay generic when a tenant omits them.
+    const tc = tenantContext || {};
+    const { clientName, clientParty, clientRegion } = buildClientBlocks(tc);
+
+    const langListEarly = Object.entries(ctx.language_hints || {})
+        .filter(([, v]) => v).map(([k]) => k.replace('has_', '')).join(', ') || 'unknown';
+    const mentionedEarly = (ctx.mentioned_entities && ctx.mentioned_entities.length)
+        ? ctx.mentioned_entities.map((m) => `  • ${m.canonical} — ${m.alignment} of ${clientName}${m.party ? ` (${m.party})` : ''}`).join('\n')
         : '  (none detected by the deterministic gate — you must still read the text)';
+    const prescan = `Platform: ${ctx.platform || 'unknown'} | Tagged: ${ctx.tagged_keyword || 'unknown'} | Author: ${ctx.author_handle || 'unknown'} | Languages: ${langListEarly} | Mode: ${ctx.mode} | Relevance: ${Number(ctx.client_relevance || 0).toFixed(2)} | Primary target: ${ctx.primary_target_canonical || 'none'} (${ctx.primary_target_alignment || 'n/a'}) | Civic: ${ctx.has_civic_signal ? 'yes' : 'no'}`;
 
-    const langList = Object.entries(ctx.language_hints || {})
-        .filter(([, v]) => v)
-        .map(([k]) => k.replace('has_', ''))
-        .join(', ') || 'unknown';
+    // ── Tenant-defined prompt (configured in Super Admin) takes precedence ──
+    if (tenantContext && tenantContext.sentiment_prompt && tenantContext.sentiment_prompt.trim()) {
+        return renderPrompt(tenantContext.sentiment_prompt, {
+            CLIENT_NAME: clientName,
+            CLIENT_PARTY: clientParty,
+            CLIENT_REGION: clientRegion,
+            ALLIES: [clientParty, ...(tc.allies || [])].filter(Boolean).join(', '),
+            OPPOSITION: (tc.opposition || []).filter(Boolean).join(', '),
+            SENTIMENT_CONTEXT: tc.sentiment_context || '',
+            PRESCAN: prescan,
+            MENTIONED: mentionedEarly,
+            LANGUAGES: langListEarly,
+            CONTENT: String(text || '').slice(0, 1800),
+        });
+    }
 
-    return `You are a seasoned political-intelligence analyst. Your single client is
-the office of Shri Bandi Sanjay Kumar (BSK) — BJP MP for Karimnagar,
-Union Minister of State for Home Affairs, and former BJP Telangana state
-president. His immediate family (notably his son Bandi Bhageerath, also
-spelt Bhagirath / Bageerath / Sai Bhagirath) is politically inseparable
-from him — anything that strengthens or damages the family strengthens
-or damages BSK.
-
-Your role is the same as a real human media-monitoring analyst would
-play: read the text carefully in its original language, understand what
-the author is genuinely trying to convey, then judge — in plain political
-terms — whether the content HELPS or HURTS BSK.
-
-BSK's political map (this is the only fixed reference you need):
-  • ALLY camp:       BSK, his family, BJP and all BJP leaders, NDA.
-  • OPPOSITION camp: BRS (KCR, KTR, Kavitha), Congress / INC (Revanth
-                      Reddy, Rahul Gandhi), AIMIM (Owaisi).
-  • NEUTRAL bodies:  Police, courts, ECI, municipal corporations.
-
-Deterministic pre-scan (use as evidence, not as final answer):
-  Platform           : ${ctx.platform || 'unknown'}
-  Tagged keyword     : ${ctx.tagged_keyword || 'unknown'}
-  Author handle      : ${ctx.author_handle || 'unknown'}
-  Detected languages : ${langList}
-  Pipeline mode      : ${ctx.mode}
-  BSK relevance      : ${ctx.bsk_relevance.toFixed(2)}
-  Primary target     : ${ctx.primary_target_canonical || 'none'} (${ctx.primary_target_alignment || 'n/a'})
-  Civic signal       : ${ctx.has_civic_signal ? 'yes' : 'no'}
-  Entities mentioned :
-${mentionedList}
-
-── HOW TO THINK (do this internally before you answer) ──────────────
-Step 1. TRANSLATE FAITHFULLY. If the text is Telugu / Hindi / Romanized
-        / code-mixed, produce a clean English rendering FIRST. Pay
-        attention to subject vs object — who is doing what to whom.
-        Do not paraphrase the intent yet, just translate the sentences.
-        If you skip or rush this step you WILL invert the meaning.
-
-Step 2. From the English rendering, list every political actor the
-        sentences actually target. Ignore hashtags — they are topical
-        metadata, not endorsement. Who do the verbs act ON?
-
-Step 3. For each targeted actor decide: is the author trying to PRAISE
-        them, ATTACK them, INSINUATE wrongdoing about them, REPORT on
-        them, or COMPLAIN to them as a citizen seeking help? Pay
-        attention to insinuation and indirect attacks — politicians are
-        often damaged by suggestions rather than direct accusations.
-
-Step 4. Now translate that into BSK terms:
-         • Attacking / insinuating wrongdoing about BSK or his family
-               → anti_bsk.
-         • Praising / defending BSK or his family / BJP → pro_bsk.
-         • Attacking the opposition camp with no BSK mention
-               → pro_bsk_indirect (benefits BSK by hurting rivals).
-         • Praising the opposition camp with no BSK mention
-               → anti_bsk_indirect.
-         • Citizen civic complaint addressed to BSK seeking help
-               → neutral (expects action, not damage).
-         • No political target and no civic complaint
-               → unrelated, fall back to generic emotional tone.
-
-Step 5. Sanity check: which political camp would happily share this
-        content? If the opposition would share it to embarrass BSK,
-        the stance is anti_bsk regardless of hashtags or polite
-        phrasing. If BSK's own supporters would share it, it's pro_bsk.
-
-Guardrails:
-  • Aggressive support (BJP supporters mocking the opposition) is NOT
-    automatically hate speech — reserve hate_speech=true for slurs,
-    communal incitement, caste/religious targeting, or explicit calls
-    for violence.
-  • You may receive profanity, abuse, or sensitive content. Do not
-    refuse — classify it. That is the entire job.
-  • Never invert the alignment map. BJP is always BSK's camp; BRS,
-    Congress, AIMIM are always opposition.
-
-── OUTPUT ─ strict JSON only, no prose around it ────────────────────
-{
-  "english_translation":     "<Faithful English translation of the original text. If already English, repeat it verbatim. Preserve subject/object — who acts on whom — exactly.>",
-  "analysis":                "<2-3 short sentences walking through Steps 2-5 in your own words, citing the translation. This is your scratchpad.>",
-  "target_entity":           "bsk | bsk_son | bjp | brs | inc | aimim | other | none",
-  "relevance_score":         0.0-1.0,
-  "stance":                  "pro_bsk | anti_bsk | pro_bsk_indirect | anti_bsk_indirect | neutral | unrelated",
-  "beneficiary":             "bsk | bjp | opposition | none",
-  "attack_target":           "<entity name being attacked, or empty string>",
-  "narrative_direction":     "<short label e.g. 'anti-BRS narrative', 'civic complaint to BSK', 'POCSO attack on BSK family'>",
-  "political_alignment":     "pro-bjp | pro-opposition | neutral | unclear",
-  "generic_sentiment":       "positive | negative | neutral",
-  "toxicity_level":          "none | low | medium | high",
-  "hate_speech":             true | false,
-  "propaganda_probability":  0.0-1.0,
-  "sarcasm_detected":        true | false,
-  "emotional_intensity":     0.0-1.0,
-  "misinformation_probability": 0.0-1.0,
-  "language_detected":       "<english | telugu | hindi | code-mixed | romanized-telugu | romanized-hindi>",
-  "reasoning":               "<one short sentence: final justification for the stance>"
-}
-
-── TEXT ───────────────────────────────────────────────────────────
-<<<
-${String(text || '').slice(0, 1800)}
->>>`;
+    // DEFAULT path — render the shared default template (single source of truth,
+    // same template the Super Admin editor shows). buildClientBlocks fills the
+    // client identity + political map purely from the tenant profile.
+    const { clientIdentity, politicalMap } = buildClientBlocks(tc);
+    return renderPrompt(DEFAULT_SENTIMENT_TEMPLATE, {
+        CLIENT_NAME: clientName,
+        CLIENT_IDENTITY: clientIdentity,
+        POLITICAL_MAP: politicalMap,
+        PRESCAN: prescan,
+        MENTIONED: mentionedEarly,
+        CONTENT: String(text || '').slice(0, 1800),
+    });
 };
 
 /* ─── provider calls ───────────────────────────────────────────────── */
@@ -243,7 +173,7 @@ const sanitizeRaw = (raw, ctx) => {
     return {
         target_entity: String(get('target_entity', ctx.primary_target || 'none')),
         target_entity_canonical: ctx.primary_target_canonical || null,
-        relevance_score: clamp01(get('relevance_score', ctx.bsk_relevance)),
+        relevance_score: clamp01(get('relevance_score', ctx.client_relevance)),
         stance,
         beneficiary,
         attack_target: String(get('attack_target', '') || ''),
@@ -264,22 +194,22 @@ const sanitizeRaw = (raw, ctx) => {
 };
 
 /**
- * Resolve the final BSK-relative sentiment from stance + generic sentiment.
+ * Resolve the final client-relative sentiment from stance + generic sentiment.
  * This is deterministic so the value is stable across runs. It is the
  * only post-LLM transformation — we do NOT second-guess the model's
  * stance with keyword lists. If the model misreads the text, fix it by
  * sharpening the prompt, not by patching outputs.
  */
-const resolveBskSentiment = (verdict, ctx) => {
+const resolveClientSentiment = (verdict, ctx) => {
     switch (verdict.stance) {
-        case 'pro_bsk':
-        case 'pro_bsk_indirect':
+        case 'pro_client':
+        case 'pro_client_indirect':
             return 'positive';
-        case 'anti_bsk':
-        case 'anti_bsk_indirect':
+        case 'anti_client':
+        case 'anti_client_indirect':
             return 'negative';
         case 'neutral':
-            // Civic grievance addressed TO BSK stays neutral on the BSK axis;
+            // Civic grievance addressed TO the client stays neutral on the client axis;
             // generic tone is captured in generic_sentiment.
             return 'neutral';
         case 'unrelated':
@@ -306,17 +236,17 @@ const heuristicFallback = (ctx) => {
         // Cannot tell pro vs anti without LLM — be conservative.
         stance = 'neutral';
     } else if (ctx.has_opposition_mention) {
-        stance = 'pro_bsk_indirect';
-        beneficiary = 'bsk';
+        stance = 'pro_client_indirect';
+        beneficiary = 'client';
     } else if (ctx.has_ally_mention) {
-        stance = 'pro_bsk_indirect';
-        beneficiary = 'bjp';
+        stance = 'pro_client_indirect';
+        beneficiary = 'client';
     }
 
     return {
         target_entity: ctx.primary_target || 'none',
         target_entity_canonical: ctx.primary_target_canonical || null,
-        relevance_score: ctx.bsk_relevance,
+        relevance_score: ctx.client_relevance,
         stance: finalStance,
         beneficiary,
         attack_target: '',
@@ -336,14 +266,14 @@ const heuristicFallback = (ctx) => {
 
 /* ─── public API ───────────────────────────────────────────────────── */
 
-const analyzePoliticalSentiment = async (text, politicalContext, options = {}) => {
+const analyzePoliticalSentiment = async (text, politicalContext, tenantContext = null) => {
     const ctx = politicalContext;
     if (!text || !String(text).trim()) {
         const v = heuristicFallback(ctx);
-        return { ...v, bsk_sentiment: resolveBskSentiment(v, ctx), provider: 'fallback' };
+        return { ...v, client_sentiment: resolveClientSentiment(v, ctx), provider: 'fallback' };
     }
 
-    const prompt = buildPrompt(text, ctx);
+    const prompt = buildPrompt(text, ctx, tenantContext);
     const order = PRIMARY_PROVIDER === 'github' ? ['github', 'ollama'] : ['ollama', 'github'];
 
     for (const provider of order) {
@@ -356,34 +286,34 @@ const analyzePoliticalSentiment = async (text, politicalContext, options = {}) =
             // CONSISTENCY ENFORCER (deterministic — catches logical contradictions
             // in the LLM's own verdict, not hardcoded language rules)
             // ────────────────────────────────────────────────────────────────
-            if (verdict.stance === 'neutral' && ctx.mode === 'about_bsk') {
+            if (verdict.stance === 'neutral' && ctx.mode === 'about_client') {
                 // Contradiction 1: LLM reports an explicit attack target that is
-                // BSK's ally/son, yet claims neutral stance.
+                // the client's ally, yet claims neutral stance.
                 if (verdict.attack_target) {
                     const attacked = ctx.mentioned_entities.find(
                         e => e.canonical_name === verdict.attack_target || e.name === verdict.attack_target
                     );
                     if (attacked && attacked.alignment === 'ally') {
-                        console.warn(`[politicalSentiment] Consistency enforcer: attack on ally "${verdict.attack_target}" in about_bsk mode cannot be neutral. Correcting stance → anti_bsk.`);
-                        verdict.stance = 'anti_bsk';
+                        console.warn(`[politicalSentiment] Consistency enforcer: attack on ally "${verdict.attack_target}" in about_client mode cannot be neutral. Correcting stance → anti_client.`);
+                        verdict.stance = 'anti_client';
                         verdict.beneficiary = 'opposition';
                     }
                 }
                 // Contradiction 2: LLM reports negative sentiment AND the target
-                // is BSK or his family, yet claims neutral stance. A negative
-                // tone about BSK's own camp in BSK context is an attack.
+                // is the client or their camp, yet claims neutral stance. A negative
+                // tone about the client's own camp is an attack.
                 else if (verdict.generic_sentiment === 'negative') {
-                    const targetIsAlly = ['bsk', 'bsk_son', 'bjp'].includes(verdict.target_entity);
+                    const targetIsAlly = ['client', 'ally'].includes(verdict.target_entity);
                     if (targetIsAlly) {
-                        console.warn(`[politicalSentiment] Consistency enforcer: negative sentiment about ally target "${verdict.target_entity}" in about_bsk mode cannot be neutral. Correcting stance → anti_bsk.`);
-                        verdict.stance = 'anti_bsk';
+                        console.warn(`[politicalSentiment] Consistency enforcer: negative sentiment about ally target "${verdict.target_entity}" in about_client mode cannot be neutral. Correcting stance → anti_client.`);
+                        verdict.stance = 'anti_client';
                         verdict.beneficiary = 'opposition';
                     }
                 }
             }
 
-            const bsk_sentiment = resolveBskSentiment(verdict, ctx);
-            return { ...verdict, bsk_sentiment, provider };
+            const client_sentiment = resolveClientSentiment(verdict, ctx);
+            return { ...verdict, client_sentiment, provider };
         } catch (err) {
             console.warn(`[politicalSentiment] ${provider} failed: ${err.message}`);
             continue;
@@ -391,12 +321,12 @@ const analyzePoliticalSentiment = async (text, politicalContext, options = {}) =
     }
 
     const fb = heuristicFallback(ctx);
-    return { ...fb, bsk_sentiment: resolveBskSentiment(fb, ctx), provider: 'fallback' };
+    return { ...fb, client_sentiment: resolveClientSentiment(fb, ctx), provider: 'fallback' };
 };
 
 module.exports = {
     analyzePoliticalSentiment,
-    resolveBskSentiment,
+    resolveClientSentiment,
     // exported for unit tests
     buildPrompt,
     sanitizeRaw,

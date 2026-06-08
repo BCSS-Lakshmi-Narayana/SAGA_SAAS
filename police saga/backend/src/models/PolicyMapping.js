@@ -1,10 +1,14 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const PolicyMappingSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     category_id: {
         type: String,
         required: true,
-        unique: true,
         trim: true
     },
     definition: {
@@ -50,6 +54,11 @@ const PolicyMappingSchema = new mongoose.Schema({
     }
 });
 
+// Category ids are unique PER TENANT (not globally) — each police tenant owns its
+// own set of policy/section mappings. (The legacy global `category_id_1` unique
+// index is dropped by scripts/seed_policy_mappings.js.)
+PolicyMappingSchema.index({ tenant_id: 1, category_id: 1 }, { unique: true });
+
 // Update timestamp on save
 PolicyMappingSchema.pre('save', function (next) {
     this.updated_at = Date.now();
@@ -57,3 +66,4 @@ PolicyMappingSchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('PolicyMapping', PolicyMappingSchema);
+

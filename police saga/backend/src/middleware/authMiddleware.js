@@ -21,12 +21,16 @@ const protect = async (req, res, next) => {
       // Verify token
       const decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
 
-      // Get user from the token
-      req.user = await User.findOne({ id: decoded.user_id }).select('-password').lean();
+      // Get user from the token (use 'sub' for new JWT format, fallback to 'user_id' for backward compatibility)
+      const userId = decoded.sub || decoded.user_id;
+      req.user = await User.findOne({ id: userId }).select('-password').lean();
 
       if (!req.user) {
         return res.status(401).json({ message: 'Not authorized, user not found' });
       }
+
+      // Set tenantId from JWT payload
+      req.tenantId = decoded.tenantId || req.user.tenant_id;
 
       next();
     } catch (error) {

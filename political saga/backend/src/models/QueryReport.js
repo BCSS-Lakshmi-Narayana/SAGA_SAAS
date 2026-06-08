@@ -1,19 +1,24 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 /**
  * QueryReport Model
  * Stores "Q" (Query) workflow classification data
- * Status lifecycle: PENDING → CLOSED (no escalation)
+ * Status lifecycle: PENDING â†’ CLOSED (no escalation)
  */
 const queryReportSchema = new mongoose.Schema({
   id: { type: String, default: uuidv4, unique: true },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   unique_code: { type: String, unique: true, sparse: true },
 
-  /* ── Link back to original grievance ── */
+  /* â”€â”€ Link back to original grievance â”€â”€ */
   grievance_id: { type: String, required: true, ref: 'Grievance' },
 
-  /* ── Post metadata ── */
+  /* â”€â”€ Post metadata â”€â”€ */
   platform: { type: String, enum: ['x', 'facebook', 'whatsapp'], default: 'x' },
   profile_id: { type: String },
   profile_link: { type: String },
@@ -21,14 +26,14 @@ const queryReportSchema = new mongoose.Schema({
   post_date: { type: Date },
   post_description: { type: String },
 
-  /* ── Author ── */
+  /* â”€â”€ Author â”€â”€ */
   posted_by: {
     handle: { type: String },
     display_name: { type: String },
     profile_image_url: { type: String }
   },
 
-  /* ── Engagement ── */
+  /* â”€â”€ Engagement â”€â”€ */
   engagement: {
     views: { type: Number, default: 0 },
     reposts: { type: Number, default: 0 },
@@ -36,10 +41,10 @@ const queryReportSchema = new mongoose.Schema({
     replies: { type: Number, default: 0 }
   },
 
-  /* ── Complaint phone ── */
+  /* â”€â”€ Complaint phone â”€â”€ */
   complaint_phone: { type: String, default: '' },
 
-  /* ── Category (police-relevant) ── */
+  /* â”€â”€ Category (police-relevant) â”€â”€ */
   category: {
     type: String,
     enum: [
@@ -48,38 +53,38 @@ const queryReportSchema = new mongoose.Schema({
     default: 'Others'
   },
 
-  /* ── Media ── */
+  /* â”€â”€ Media â”€â”€ */
   media_urls: [{ type: String }],
   media_s3_urls: [{ type: String }],
 
-  /* ── Operator remarks / full message ── */
+  /* â”€â”€ Operator remarks / full message â”€â”€ */
   remarks: { type: String },
   message: { type: String },
 
-  /* ── Contact who it was shared to ── */
+  /* â”€â”€ Contact who it was shared to â”€â”€ */
   informed_to: {
     name: { type: String },
     phone: { type: String },
     department: { type: String }
   },
 
-  /* ── Status lifecycle (PENDING → CLOSED only) ── */
+  /* â”€â”€ Status lifecycle (PENDING â†’ CLOSED only) â”€â”€ */
   status: {
     type: String,
     enum: ['PENDING', 'CLOSED'],
     default: 'PENDING'
   },
 
-  /* ── Operator reply to user ── */
+  /* â”€â”€ Operator reply to user â”€â”€ */
   operator_reply: { type: String, default: '' },
   final_reply_to_user: { type: String, default: '' },
 
-  /* ── Closing ── */
+  /* â”€â”€ Closing â”€â”€ */
   closing_remarks: { type: String, default: '' },
   closing_media_urls: [{ type: String }],
   closing_media_s3_urls: [{ type: String }],
 
-  /* ── Tracking timestamps ── */
+  /* â”€â”€ Tracking timestamps â”€â”€ */
   action_taken_at: { type: Date },
   closed_at: { type: Date },
   shared_at: { type: Date },
@@ -87,7 +92,7 @@ const queryReportSchema = new mongoose.Schema({
   report_pdf_url: { type: String, default: null },
   report_pdf_generated_at: { type: Date, default: null },
 
-  /* ── Audit trail ── */
+  /* â”€â”€ Audit trail â”€â”€ */
   status_history: [{
     from_status: { type: String },
     to_status: { type: String },
@@ -100,7 +105,7 @@ const queryReportSchema = new mongoose.Schema({
     timestamp: { type: Date, default: Date.now }
   }],
 
-  /* ── Who created ── */
+  /* â”€â”€ Who created â”€â”€ */
   created_by: {
     user_id: { type: String },
     email: { type: String },
@@ -117,3 +122,4 @@ queryReportSchema.index({ status: 1, created_at: -1 });
 queryReportSchema.index({ platform: 1, created_at: -1 });
 
 module.exports = mongoose.model('QueryReport', queryReportSchema);
+

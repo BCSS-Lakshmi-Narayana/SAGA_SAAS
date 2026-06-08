@@ -2,6 +2,7 @@ const QueryReport = require('../models/QueryReport');
 const Grievance = require('../models/Grievance');
 const { generateQueryCode } = require('../services/queryCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
+const { withTenant } = require('../utils/tenantFilter');
 const ExcelJS = require('exceljs');
 
 /* ─── Helpers ─── */
@@ -75,12 +76,12 @@ const createReport = async (req, res) => {
       return res.status(400).json({ error: 'grievance_id is required' });
     }
 
-    const grievanceDoc = await Grievance.findOne({ id: grievance_id });
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
     if (!grievanceDoc) {
       return res.status(404).json({ error: 'Grievance not found' });
     }
 
-    const existingReport = await QueryReport.findOne({ grievance_id });
+    const existingReport = await QueryReport.findOne(withTenant(req, { grievance_id }));
     const unique_code = existingReport?.unique_code || await generateQueryCode(platform || grievanceDoc.platform || 'x');
 
     const payloadMediaItems = Array.isArray(media_items) && media_items.length > 0
@@ -126,6 +127,7 @@ const createReport = async (req, res) => {
 
     const reportPayload = {
       grievance_id,
+      tenant_id: req.tenantId,
       unique_code,
       platform: platform || grievanceDoc.platform || 'x',
       profile_id: profile_id || grievanceDoc.posted_by?.handle || '',
@@ -158,7 +160,7 @@ const createReport = async (req, res) => {
     let created = false;
     if (existingReport) {
       report = await QueryReport.findOneAndUpdate(
-        { grievance_id },
+        withTenant(req, { grievance_id }),
         { $set: reportPayload },
         { new: true }
       );
@@ -196,7 +198,7 @@ const shareReport = async (req, res) => {
     const { id } = req.params;
     const { contact_name, contact_phone, contact_department } = req.body;
 
-    const report = await QueryReport.findOne({ id });
+    const report = await QueryReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     report.informed_to = {
@@ -211,7 +213,7 @@ const shareReport = async (req, res) => {
     await report.save();
 
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       {
         $set: {
           'query_workflow.shared_at': report.shared_at,
@@ -236,7 +238,7 @@ const closeReport = async (req, res) => {
     const { id } = req.params;
     const { closing_remarks, operator_reply, final_reply_to_user, closing_media_s3_urls } = req.body;
 
-    const report = await QueryReport.findOne({ id });
+    const report = await QueryReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     report.status = 'CLOSED';
@@ -261,7 +263,7 @@ const closeReport = async (req, res) => {
     await report.save();
 
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       {
         $set: {
           'query_workflow.status': 'CLOSED'
@@ -283,7 +285,7 @@ const closeReport = async (req, res) => {
 const getReports = async (req, res) => {
   try {
     const { page = 1, limit = 50, platform, from, to, unique_code, sort, order, status } = req.query;
-    const query = {};
+    const query = withTenant(req, {});
 
     if (platform && platform !== 'all') query.platform = platform;
     if (status && status !== 'all') query.status = status;
@@ -344,7 +346,7 @@ const getReports = async (req, res) => {
  */
 const getReport = async (req, res) => {
   try {
-    const report = await QueryReport.findOne({ id: req.params.id }).lean();
+    const report = await QueryReport.findOne(withTenant(req, { id: req.params.id })).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
     res.json(report);
   } catch (error) {
@@ -359,7 +361,7 @@ const getReport = async (req, res) => {
 const exportReports = async (req, res) => {
   try {
     const { platform, from, to, unique_code } = req.query;
-    const query = {};
+    const query = withTenant(req, {});
 
     if (platform && platform !== 'all') query.platform = platform;
     if (unique_code) {
@@ -452,7 +454,7 @@ const getContacts = async (req, res) => {
   try {
     // Reuse criticism contacts for queries
     const CriticismContact = require('../models/CriticismContact');
-    const contacts = await CriticismContact.find({ is_active: true })
+    const contacts = await CriticismContact.find(withTenant(req, { is_active: true }))
       .sort({ name: 1 })
       .lean();
     res.json(contacts);
@@ -469,7 +471,7 @@ const generateReportPdf = async (req, res) => {
       ? { $or: [{ _id: id }, { id }, { unique_code: id }] }
       : { $or: [{ id }, { unique_code: id }] };
 
-    const report = await QueryReport.findOne(query).lean();
+    const report = await QueryReport.findOne(withTenant(req, query)).lean();
 
     if (!report) return res.status(404).json({ error: 'Report not found' });
 

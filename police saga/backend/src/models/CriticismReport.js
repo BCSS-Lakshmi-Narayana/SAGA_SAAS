@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 /**
@@ -10,6 +10,11 @@ const criticismReportSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   unique_code: {
     type: String,
@@ -102,3 +107,4 @@ criticismReportSchema.index({ created_at: -1 });
 criticismReportSchema.index({ platform: 1, created_at: -1 });
 
 module.exports = mongoose.model('CriticismReport', criticismReportSchema);
+

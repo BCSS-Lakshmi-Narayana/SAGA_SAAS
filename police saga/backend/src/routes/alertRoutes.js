@@ -34,13 +34,18 @@ const resolveAlertStatusFromBody = (req) => (
     normalizeAlertStatus(req.body.status || req.body.next_status)
 );
 
+// Dashboard-shared READ endpoints: accessible to users with EITHER /alerts OR /dashboard
+// page access (the Dashboard landing page widgets call these). Registered BEFORE the
+// broad /alerts gate so a dashboard-only user (e.g. level-1) isn't 403'd. Writes below
+// stay protected by the /alerts page gate + feature gates.
+router.get('/dashboard-stats', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getDashboardStats);
+router.get('/unread', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getUnreadCount);
+
 router.use(protect, requireAnyPageAccess(['/alerts']));
 
 router.get('/', requireFeatureAccess('/alerts', resolveAlertStatusFromQuery), getAlerts);
 router.get('/stats', getAlertStats);
 router.get('/summary', getAlertSummary);
-router.get('/dashboard-stats', getDashboardStats);
-router.get('/unread', requireFeatureAccess('/alerts', () => 'active'), getUnreadCount);
 router.post('/investigate', requireFeatureAccess('/alerts', () => 'active'), (req, res, next) => {
     console.log('[AlertRoutes] POST /investigate reached');
     investigateLink(req, res, next);

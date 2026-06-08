@@ -76,6 +76,7 @@ const syncRetweetRelationshipsForSource = async (
         const update = {
           $setOnInsert: {
             id: uuidv4(),
+            tenant_id: source.tenant_id,
             source_id: source.id,
             source_identifier: source.identifier,
             source_display_name: source.display_name,
@@ -120,6 +121,7 @@ const syncRetweetRelationshipsForSource = async (
       const contentFilter = content?.id
         ? { id: content.id }
         : {
+          tenant_id: source.tenant_id,
           platform: 'x',
           source_id: source.id,
           content_id: content.content_id
@@ -566,10 +568,11 @@ const getRetweetNetworkSummary = async ({
   };
 };
 
-const resolveSourceForRetweetNetwork = async ({ sourceId, handle }) => {
+const resolveSourceForRetweetNetwork = async ({ sourceId, handle, tenantId }) => {
+  const tenantScope = tenantId ? { tenant_id: tenantId } : {};
   if (sourceId) {
-    return Source.findOne({ id: sourceId, platform: 'x' })
-      .select('id identifier display_name profile_image_url category platform')
+    return Source.findOne({ ...tenantScope, id: sourceId, platform: 'x' })
+      .select('id identifier display_name profile_image_url category platform tenant_id')
       .lean();
   }
 
@@ -577,10 +580,11 @@ const resolveSourceForRetweetNetwork = async ({ sourceId, handle }) => {
   if (!normalized) return null;
   const escaped = escapeRegex(normalized);
   return Source.findOne({
+    ...tenantScope,
     platform: 'x',
     identifier: { $regex: new RegExp(`^@?${escaped}$`, 'i') }
   })
-    .select('id identifier display_name profile_image_url category platform')
+    .select('id identifier display_name profile_image_url category platform tenant_id')
     .lean();
 };
 

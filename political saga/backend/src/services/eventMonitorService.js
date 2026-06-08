@@ -20,9 +20,11 @@ const MAX_ITEMS_PER_AUTHOR = Number(process.env.EVENT_SCAN_MAX_PER_AUTHOR || 3);
 
 const nowUtc = () => new Date();
 
-const getActiveEvents = async () => {
+const getActiveEvents = async (tenantId = null) => {
   const now = nowUtc();
-  const events = await Event.find({ status: { $ne: 'archived' } }).sort({ start_date: 1 });
+  const query = { status: { $ne: 'archived' } };
+  if (tenantId) query.tenant_id = tenantId; // scope to one tenant when provided
+  const events = await Event.find(query).sort({ start_date: 1 });
   return events.filter((e) => now >= e.start_date && now <= e.end_date);
 };
 
@@ -105,12 +107,13 @@ const mergeKeywords = (globalKeywordDocs, event) => {
   });
 };
 
-const upsertEventContent = async ({ eventId, platform, contentId, payload }) => {
+const upsertEventContent = async ({ eventId, tenantId, platform, contentId, payload }) => {
   const existing = await Content.findOne({ platform, content_id: contentId });
 
   if (!existing) {
     const created = await Content.create({
       ...payload,
+      tenant_id: tenantId,
       platform,
       content_id: contentId,
       event_ids: [eventId]
@@ -186,6 +189,7 @@ const maybeCreatePriorityAlert = async ({ event, content, analysis, analysisData
 
   return await Alert.create({
     content_id: content.id,
+    tenant_id: event.tenant_id || content.tenant_id,
     analysis_id: analysis.id,
     event_id: event.id,
     risk_level: riskLevel,
@@ -214,7 +218,9 @@ const maybeCreatePriorityAlert = async ({ event, content, analysis, analysisData
 
 const scanEventOnce = async ({ event, settings }) => {
   const thresholds = computeEventThresholds(settings, event);
-  const globalKeywords = await Keyword.find({ is_active: true }).lean();
+  const kwQuery = { is_active: true };
+  if (event.tenant_id) kwQuery.tenant_id = event.tenant_id;
+  const globalKeywords = await Keyword.find(kwQuery).lean();
   const keywordDocs = mergeKeywords(globalKeywords, event);
 
   const searchQueries = pickSearchQueries(keywordDocs);
@@ -290,6 +296,7 @@ const scanEventOnce = async ({ event, settings }) => {
 
           const { isNew } = await upsertEventContent({
             eventId: event.id,
+            tenantId: event.tenant_id,
             platform: 'x',
             contentId: t.id,
             payload: {
@@ -336,6 +343,7 @@ const scanEventOnce = async ({ event, settings }) => {
 
           const { content, isNew } = await upsertEventContent({
             eventId: event.id,
+            tenantId: event.tenant_id,
             platform: 'youtube',
             contentId: v.id,
             payload: {
@@ -412,6 +420,7 @@ const scanEventOnce = async ({ event, settings }) => {
 
           const { content, isNew } = await upsertEventContent({
             eventId: event.id,
+            tenantId: event.tenant_id,
             platform: 'facebook',
             contentId: p.id,
             payload: {

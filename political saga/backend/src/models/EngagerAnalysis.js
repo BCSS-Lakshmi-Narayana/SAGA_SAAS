@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const engagerSchema = new mongoose.Schema({
@@ -23,6 +23,11 @@ const tweetSnapshotSchema = new mongoose.Schema({
 
 const engagerAnalysisSchema = new mongoose.Schema({
   id: { type: String, default: uuidv4, unique: true },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   handle: { type: String, required: true, index: true },
   handle_lower: { type: String, required: true, index: true },
   display_name: { type: String, default: null },
@@ -49,3 +54,4 @@ engagerAnalysisSchema.index({ handle_lower: 1, analyzed_at: -1 });
 engagerAnalysisSchema.index({ status: 1, analyzed_at: -1 });
 
 module.exports = mongoose.model('EngagerAnalysis', engagerAnalysisSchema);
+

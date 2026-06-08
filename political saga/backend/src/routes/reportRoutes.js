@@ -4,6 +4,7 @@ const reportService = require('../services/reportService');
 const Alert = require('../models/Alert');
 const cacheService = require('../services/cacheService');
 const { protect } = require('../middleware/authMiddleware');
+const { withTenant } = require('../utils/tenantFilter');
 const {
     loadUserPermissions,
     hasPageAccess,
@@ -34,13 +35,13 @@ router.get('/', async (req, res) => {
     try {
         // Cache the JSON keyed on query params so repeat visits & pagination flicks
         // skip the gate-cache + Report find + Alert/Content batch lookups entirely.
-        const cacheKey = `reports:list:v1:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `reports:list:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=15');
             return res.json(cached);
         }
-        const reports = await reportService.getAllReports(req.query);
+        const reports = await reportService.getAllReports(req.query, req);
         await cacheService.set(cacheKey, reports, 30);
         res.set('Cache-Control', 'private, max-age=15');
         res.json(reports);
@@ -51,7 +52,7 @@ router.get('/', async (req, res) => {
 
 router.get('/stats', async (req, res) => {
     try {
-        const stats = await reportService.getReportStats();
+        const stats = await reportService.getReportStats(req);
         res.json(stats);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -63,9 +64,9 @@ router.get('/stats', async (req, res) => {
  */
 router.post('/escalate/:id', async (req, res) => {
     try {
-        const report = await reportService.createReportFromAlert(req.params.id);
-        await cacheService.invalidatePrefix('reports:list:v1');
-        await cacheService.invalidatePrefix('reports:stats:v1');
+        const report = await reportService.createReportFromAlert(req.params.id, req);
+        await cacheService.invalidatePrefix(`reports:list:v1:tenant=${req.tenantId}`);
+        await cacheService.invalidatePrefix(`reports:stats:v1:tenant=${req.tenantId}`);
         res.status(201).json(report);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -83,13 +84,13 @@ router.post('/status/:id', async (req, res) => {
         }
 
         const alert = await Alert.findOneAndUpdate(
-            { id: req.params.id },
+            { ...withTenant(req), id: req.params.id },
             { status },
             { new: true }
         );
-        await cacheService.invalidatePrefix('alerts:list:v2');
-        await cacheService.invalidatePrefix('alerts:stats:v2');
-        await cacheService.invalidatePrefix('dashboard:v2');
+        await cacheService.invalidatePrefix(`alerts:list:v2:tenant=${req.tenantId}`);
+        await cacheService.invalidatePrefix(`alerts:stats:v2:tenant=${req.tenantId}`);
+        await cacheService.invalidatePrefix(`dashboard:v2:tenant=${req.tenantId}`);
 
         if (!alert) return res.status(404).json({ error: 'Alert not found' });
         res.json(alert);
@@ -103,8 +104,8 @@ router.post('/status/:id', async (req, res) => {
  */
 router.put('/:id', async (req, res) => {
     try {
-        const report = await reportService.updateReport(req.params.id, req.body);
-        await cacheService.invalidatePrefix('reports:list:v1');
+        const report = await reportService.updateReport(req.params.id, req.body, req);
+        await cacheService.invalidatePrefix(`reports:list:v1:tenant=${req.tenantId}`);
         res.json(report);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -117,7 +118,7 @@ router.put('/:id', async (req, res) => {
 router.post('/:id/finalize', async (req, res) => {
     try {
         const { html_content, template_id } = req.body;
-        const { pdfPath, report } = await reportService.finalizeReport(req.params.id, html_content, template_id);
+        const { pdfPath, report } = await reportService.finalizeReport(req.params.id, html_content, template_id, req);
         const filename = `${report.serial_number || 'report'}.pdf`;
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

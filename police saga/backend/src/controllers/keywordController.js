@@ -1,5 +1,6 @@
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -7,7 +8,7 @@ const { createAuditLog } = require('../services/auditService');
 const getKeywords = async (req, res) => {
   try {
     const { category } = req.query;
-    const query = {};
+    const query = withTenant(req);
 
     if (category) query.category = category;
 
@@ -23,10 +24,18 @@ const getKeywords = async (req, res) => {
 // @access  Private
 const createKeyword = async (req, res) => {
   try {
-    const keyword = await Keyword.create(req.body);
+    const payload = { ...req.body, tenant_id: req.tenantId };
+    if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
+    if (!payload.keyword) return res.status(400).json({ message: 'Keyword text is required' });
+    if (!payload.category) payload.category = 'other';
+
+    const keyword = await Keyword.create(payload);
     await createAuditLog(req.user, 'create', 'keyword', keyword.id, { keyword: keyword.keyword });
     res.status(201).json(keyword);
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ message: `Keyword "${req.body?.keyword}" already exists` });
+    }
     res.status(500).json({ message: error.message });
   }
 };
@@ -36,7 +45,7 @@ const createKeyword = async (req, res) => {
 // @access  Private
 const deleteKeyword = async (req, res) => {
   try {
-    const keyword = await Keyword.findOne({ id: req.params.id });
+    const keyword = await Keyword.findOne(withTenant(req, { id: req.params.id }));
 
     if (!keyword) {
       return res.status(404).json({ message: 'Keyword not found' });
@@ -58,7 +67,7 @@ const { rescanContent } = require('../services/monitorService');
 
 const triggerRescan = async (req, res) => {
   try {
-    const result = await rescanContent();
+    const result = await rescanContent(req.tenantId);
     await createAuditLog(req.user, 'scan', 'content', 'retroactive', { count: result.scanned });
     res.status(200).json({ message: 'Retroactive scan started', result });
   } catch (error) {

@@ -8,6 +8,11 @@ const retweetRelationshipSchema = new mongoose.Schema(
       default: uuidv4,
       unique: true
     },
+    tenant_id: {
+      type: String,
+      required: true,
+      index: true
+    },
     platform: {
       type: String,
       default: 'x',

@@ -1,6 +1,8 @@
 const AlertThreshold = require('../models/AlertThreshold');
+const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
 const { hasAnyRole } = require('../utils/authIdentity');
+const { ensureTenantThresholds } = require('../services/velocityAlertService');
 
 // @desc    Get all alert thresholds
 // @route   GET /api/alert-thresholds
@@ -8,9 +10,16 @@ const { hasAnyRole } = require('../utils/authIdentity');
 const getAlertThresholds = async (req, res) => {
     try {
         const { platform } = req.query;
-        const query = {};
+        const query = { ...withTenant(req) };
 
         if (platform) query.platform = platform;
+
+        // Lazily seed this tenant's default thresholds on first read so the Viral
+        // Alerts config always shows all platform rows (tenant-scoped).
+        if (req.tenantId) {
+            const count = await AlertThreshold.countDocuments({ ...withTenant(req) });
+            if (count === 0) await ensureTenantThresholds(req.tenantId);
+        }
 
         const thresholds = await AlertThreshold.find(query).sort({ platform: 1 });
         res.status(200).json(thresholds);
@@ -30,13 +39,14 @@ const createAlertThreshold = async (req, res) => {
 
         const { platform, low_threshold, medium_threshold, high_threshold, time_window_minutes } = req.body;
 
-        // Check if threshold already exists for this platform
-        const existing = await AlertThreshold.findOne({ platform });
+        // Check if threshold already exists for this platform in current tenant
+        const existing = await AlertThreshold.findOne({ ...withTenant(req), platform });
         if (existing) {
             return res.status(400).json({ message: 'Threshold already exists for this platform. Use PUT to update.' });
         }
 
         const threshold = new AlertThreshold({
+            ...withTenant(req),
             platform,
             low_threshold: low_threshold || 100,
             medium_threshold: medium_threshold || 500,
@@ -62,7 +72,7 @@ const updateAlertThreshold = async (req, res) => {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
-        const threshold = await AlertThreshold.findOne({ id: req.params.id });
+        const threshold = await AlertThreshold.findOne({ ...withTenant(req), id: req.params.id });
 
         if (!threshold) {
             return res.status(404).json({ message: 'Threshold not found' });
@@ -74,7 +84,7 @@ const updateAlertThreshold = async (req, res) => {
         };
 
         const updatedThreshold = await AlertThreshold.findOneAndUpdate(
-            { id: req.params.id },
+            { ...withTenant(req), id: req.params.id },
             updateDoc,
             { new: true }
         );
@@ -96,13 +106,13 @@ const deleteAlertThreshold = async (req, res) => {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
-        const threshold = await AlertThreshold.findOne({ id: req.params.id });
+        const threshold = await AlertThreshold.findOne({ ...withTenant(req), id: req.params.id });
 
         if (!threshold) {
             return res.status(404).json({ message: 'Threshold not found' });
         }
 
-        await AlertThreshold.findOneAndDelete({ id: req.params.id });
+        await AlertThreshold.findOneAndDelete({ ...withTenant(req), id: req.params.id });
         await createAuditLog(req.user, 'delete', 'alert_threshold', req.params.id, {});
 
         res.status(200).json({ message: 'Threshold deleted successfully' });
@@ -138,10 +148,10 @@ const bulkUpdateThresholds = async (req, res) => {
                 updated_at: new Date()
             };
 
-            // Now using platform-only matching (no metric field)
+            // Now using platform-only matching (no metric field), with tenant filter
             const updated = await AlertThreshold.findOneAndUpdate(
-                { platform: t.platform },
-                { $set: updateDoc, $setOnInsert: { platform: t.platform } },
+                { ...withTenant(req), platform: t.platform },
+                { $set: updateDoc, $setOnInsert: { ...withTenant(req), platform: t.platform } },
                 { new: true, upsert: true }
             );
 

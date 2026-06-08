@@ -10,7 +10,8 @@ const {
     hasPageAccess,
     hasFeatureAccess,
     denyPageAccess,
-    denyFeatureAccess
+    denyFeatureAccess,
+    requireAnyPageAccess
 } = require('../middleware/rbacMiddleware');
 
 const requireReportsAccess = (req, res, next) => {
@@ -26,6 +27,18 @@ const requireReportsAccess = (req, res, next) => {
     return denyPageAccess(res, ['/reports', '/unified-reports', '/alerts']);
 };
 
+// Dashboard-shared READ: the Dashboard widget reads report stats. Allow /dashboard access
+// (in addition to the report/alerts pages) here, BEFORE the stricter requireReportsAccess
+// gate below, so a dashboard-only user isn't 403'd. Report writes/exports stay protected.
+router.get('/stats', protect, requireAnyPageAccess(['/reports', '/unified-reports', '/alerts', '/dashboard']), async (req, res) => {
+    try {
+        const stats = await reportService.getReportStats(req.tenantId);
+        res.json(stats);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
 router.use(protect, loadUserPermissions, requireReportsAccess);
 
 /**
@@ -33,17 +46,8 @@ router.use(protect, loadUserPermissions, requireReportsAccess);
  */
 router.get('/', async (req, res) => {
     try {
-        const reports = await reportService.getAllReports(req.query);
+        const reports = await reportService.getAllReports(req.query, req.tenantId);
         res.json(reports);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
-});
-
-router.get('/stats', async (req, res) => {
-    try {
-        const stats = await reportService.getReportStats();
-        res.json(stats);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -54,7 +58,7 @@ router.get('/stats', async (req, res) => {
  */
 router.post('/escalate/:id', async (req, res) => {
     try {
-        const report = await reportService.createReportFromAlert(req.params.id);
+        const report = await reportService.createReportFromAlert(req.params.id, req.tenantId);
         res.status(201).json(report);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -72,7 +76,7 @@ router.post('/status/:id', async (req, res) => {
         }
 
         const alert = await Alert.findOneAndUpdate(
-            { id: req.params.id },
+            { id: req.params.id, tenant_id: req.tenantId },
             { status },
             { new: true }
         );
@@ -92,7 +96,7 @@ router.post('/status/:id', async (req, res) => {
  */
 router.put('/:id', async (req, res) => {
     try {
-        const report = await reportService.updateReport(req.params.id, req.body);
+        const report = await reportService.updateReport(req.params.id, req.body, req.tenantId);
         res.json(report);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -123,22 +127,6 @@ router.post('/:id/pdf', async (req, res) => {
     } catch (error) {
         console.error('PDF generation failed:', error);
         return res.status(500).json({ error: error.message || 'PDF generation failed' });
-    }
-});
-
-/**
- * POST /api/reports/:id/finalize — Finalize report HTML and generate PDF
- */
-router.post('/:id/finalize', async (req, res) => {
-    try {
-        const { html_content, template_id } = req.body;
-        const { pdfPath, report } = await reportService.finalizeReport(req.params.id, html_content, template_id);
-        const filename = `${report.serial_number || 'report'}.pdf`;
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        return res.sendFile(pdfPath);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
     }
 });
 

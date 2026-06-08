@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const createGrievanceMediaItemDefinition = () => ({
@@ -42,6 +42,11 @@ const grievanceSchema = new mongoose.Schema({
     default: uuidv4,
     unique: true
   },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   complaint_code: {
     type: String
   },
@@ -50,8 +55,7 @@ const grievanceSchema = new mongoose.Schema({
   // For Facebook: prefixed ids (e.g., facebook:post:<id>, facebook:comment:<id>).
   tweet_id: {
     type: String,
-    required: true,
-    unique: true
+    required: true
   },
   // The government account that was tagged
   tagged_account: {
@@ -308,6 +312,9 @@ grievanceSchema.pre('save', function (next) {
   next();
 });
 
+// Compound unique: one tweet_id per tenant (allows same tweet across tenants)
+grievanceSchema.index({ tweet_id: 1, tenant_id: 1 }, { unique: true });
+
 // Indexes for efficient queries
 grievanceSchema.index({ platform: 1 });
 grievanceSchema.index({ tagged_account: 1 });
@@ -356,3 +363,4 @@ grievanceSchema.methods.generateReportNumber = async function () {
 };
 
 module.exports = mongoose.model('Grievance', grievanceSchema);
+

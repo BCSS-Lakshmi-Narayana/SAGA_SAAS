@@ -3,6 +3,7 @@ const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
 const { fetchInstagramPostDetail } = require('../services/rapidApiInstagramService');
@@ -25,12 +26,12 @@ const parseDateBoundary = (value, { end = false } = {}) => {
 };
 
 // Match content against configured keywords and return matched keyword objects
-const matchConfiguredKeywords = async (contentText = '') => {
+const matchConfiguredKeywords = async (contentText = '', req) => {
   try {
     if (!contentText || typeof contentText !== 'string') return [];
 
     // Fetch all active keywords from the database
-    const keywords = await Keyword.find({ is_active: true }).lean();
+    const keywords = await Keyword.find(withTenant(req, { is_active: true })).lean();
     if (!keywords || keywords.length === 0) return [];
 
     const matched = [];
@@ -219,13 +220,10 @@ const getAlerts = async (req, res) => {
       limit = 20
     } = req.query;
 
-    const query = {};
+    const query = withTenant(req);
+    console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
     const allowedStatuses = getAllowedAlertStatuses(req);
-
-    // Gate filter: Always show only alerts with matched keywords
-    // This ensures we only show alerts relevant to configured keywords
-    query.matched_keywords = { $exists: true, $ne: [] };
 
     // Status Filter - only apply if a specific status is requested
     if (status && status !== 'all') {
@@ -318,7 +316,7 @@ const getAlerts = async (req, res) => {
           alerts: [],
           pagination: { total: 0, page: pageNum, totalPages: 0, hasMore: false, nextCursor: null }
         };
-        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' });
+        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' }, { req });
         return res.status(200).json(emptyPayload);
       }
 
@@ -360,7 +358,7 @@ const getAlerts = async (req, res) => {
           alerts: [],
           pagination: { total: 0, page: pageNum, totalPages: 0, hasMore: false, nextCursor: null }
         };
-        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' });
+        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' }, { req });
         return res.status(200).json(emptyPayload);
       }
     }
@@ -533,7 +531,7 @@ const getAlerts = async (req, res) => {
 
     // Kick off stats computation immediately — runs concurrently with joins below
     const statsPromise = includeStats
-      ? buildAlertStats({ ...req.query, search: hasSearch ? search : '' })
+      ? buildAlertStats({ ...req.query, search: hasSearch ? search : '' }, { req })
       : Promise.resolve(null);
 
     const contents = await Content.find({ id: { $in: contentIds } })
@@ -628,7 +626,7 @@ const getAlerts = async (req, res) => {
 const updateAlert = async (req, res) => {
   try {
     const { status, notes, source_id, risk_level } = req.body;
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
 
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
@@ -651,7 +649,7 @@ const updateAlert = async (req, res) => {
     }
 
     const updatedAlert = await Alert.findOneAndUpdate(
-      { id: req.params.id },
+      withTenant(req, { id: req.params.id }),
       updateDoc,
       { new: true }
     );
@@ -696,11 +694,11 @@ const updateAlert = async (req, res) => {
 // @access  Private
 const deleteAlert = async (req, res) => {
   try {
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
     }
-    await Alert.deleteOne({ id: req.params.id });
+    await Alert.deleteOne(withTenant(req, { id: req.params.id }));
     await clearAlertCache();
     await createAuditLog(req.user, 'delete', 'alert', req.params.id, {});
     res.status(200).json({ message: 'Alert deleted successfully' });
@@ -713,12 +711,11 @@ const deleteAlert = async (req, res) => {
 // @desc    Get alert stats
 // @route   GET /api/alerts/stats
 // @access  Private
-const buildAlertStats = async (params = {}, { skipPendingCount = true } = {}) => {
+const buildAlertStats = async (params = {}, options = {}) => {
+  const { req, skipPendingCount = true } = { skipPendingCount: true, ...options };
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category, topic_classification } = params;
-  const query = {};
-
-  // Gate filter: Always show only alerts with matched keywords
-  query.matched_keywords = { $exists: true, $ne: [] };
+  const query = req ? withTenant(req) : {};
+  console.log('[buildAlertStats] Query with tenant:', { tenant_id: query.tenant_id, req_tenantId: req?.tenantId });
 
   if (risk_level && risk_level !== 'all') query.risk_level = risk_level;
   if (platform && platform !== 'all') query.platform = platform;
@@ -745,12 +742,12 @@ const buildAlertStats = async (params = {}, { skipPendingCount = true } = {}) =>
 
   // Pre-resolve category → content IDs (avoids $lookup in pipeline)
   if (hasCategory) {
-    const catSources = await Source.find({ category }).select('id').lean();
+    const catSources = await Source.find(withTenant(req, { category })).select('id').lean();
     const catSourceIds = catSources.map(s => s.id);
     if (catSourceIds.length === 0) {
       return { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, escalated_pending_report: 0 };
     }
-    const catContents = await Content.find({ source_id: { $in: catSourceIds } }).select('id').lean();
+    const catContents = await Content.find(withTenant(req, { source_id: { $in: catSourceIds } })).select('id').lean();
     const catContentIds = catContents.map(c => c.id);
     if (catContentIds.length > 0) {
       query.$or = [{ content_id: { $in: catContentIds } }, { source_category: category }];
@@ -762,9 +759,9 @@ const buildAlertStats = async (params = {}, { skipPendingCount = true } = {}) =>
   // Pre-resolve keyword → content IDs
   if (hasKeyword) {
     const kw = String(keyword).trim().toLowerCase();
-    const kwContents = await Content.find({
+    const kwContents = await Content.find(withTenant(req, {
       'risk_factors.keyword': { $regex: `^${escapeRegex(kw)}`, $options: 'i' }
-    }).select('id').lean();
+    })).select('id').lean();
     const kwContentIds = kwContents.map(c => c.id);
     const kwOr = [{ matched_keywords_normalized: kw }];
     if (kwContentIds.length > 0) kwOr.push({ content_id: { $in: kwContentIds } });
@@ -858,7 +855,7 @@ const getAlertStats = async (req, res) => {
     const cachedStats = await readCache(statsCacheKey);
     if (cachedStats) return res.status(200).json(cachedStats);
 
-    const stats = await buildAlertStats(req.query || {}, { skipPendingCount: false });
+    const stats = await buildAlertStats(req.query || {}, { req, skipPendingCount: false });
     await writeCache(statsCacheKey, stats, 60);
     res.status(200).json(stats);
 
@@ -872,13 +869,13 @@ const getAlertStats = async (req, res) => {
 // @access  Private
 const getUnreadCount = async (req, res) => {
   try {
-    const unreadCacheKey = 'unread_count:v2';
+    const unreadCacheKey = `unread_count:v2:${req.tenantId}`;
     const cachedUnread = await readCache(unreadCacheKey);
     if (cachedUnread) return res.status(200).json(cachedUnread);
 
     const [count, latestAlert] = await Promise.all([
-      Alert.countDocuments({ is_read: false }),
-      Alert.findOne({ is_read: false })
+      Alert.countDocuments(withTenant(req, { is_read: false })),
+      Alert.findOne(withTenant(req, { is_read: false }))
         .sort({ created_at: -1 })
         .select('title risk_level description id')
         .lean()
@@ -898,7 +895,7 @@ const getUnreadCount = async (req, res) => {
 const markAllAsRead = async (req, res) => {
   try {
     await Alert.updateMany(
-      { is_read: false },
+      withTenant(req, { is_read: false }),
       { $set: { is_read: true } }
     );
     await clearAlertCache();
@@ -913,7 +910,7 @@ const markAllAsRead = async (req, res) => {
 // @access  Private
 const getAlertById = async (req, res) => {
   try {
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
 
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
@@ -922,7 +919,7 @@ const getAlertById = async (req, res) => {
     // Manual lookup for content details if needed by frontend
     // Alternatively, use an aggregate pipeline like in getAlerts
     const result = await Alert.aggregate([
-      { $match: { id: req.params.id } },
+      { $match: withTenant(req, { id: req.params.id }) },
       {
         $lookup: {
           from: 'contents',
@@ -1172,6 +1169,11 @@ const investigateLink = async (req, res) => {
     // 3. Analyze Content
     let analysis;
     const manualAnalysisId = uuidv4();
+    // Tenant AI context so manual investigation is framed around THIS tenant's politician.
+    let invTenantContext = null;
+    try {
+      invTenantContext = (await require('../services/pipeline/tenantContextService').getContext(req.tenantId))?.aiContext || null;
+    } catch (e) { /* non-fatal */ }
     try {
       analysis = await analyzeContent(metadata.text || metadata.description || metadata.title, {
         platform,
@@ -1181,7 +1183,8 @@ const investigateLink = async (req, res) => {
           media: metadata.media || (platform === 'youtube' ? [{ url: resolvedUrl, type: 'video' }] : [])
         },
         analysisId: manualAnalysisId,
-        skipForensics: true
+        skipForensics: true,
+        tenantContext: invTenantContext
       });
       console.log(`[Investigation] Analysis completed for ID: ${contentId}. Risk: ${analysis.risk_level}`);
     } catch (analysisError) {
@@ -1199,11 +1202,12 @@ const investigateLink = async (req, res) => {
     let contentRecord;
     try {
       // Check if content already exists
-      contentRecord = await Content.findOne({ platform, content_id: contentId });
+      contentRecord = await Content.findOne(withTenant(req, { platform, content_id: contentId }));
 
       if (!contentRecord) {
         // Create new content record
         contentRecord = await Content.create({
+          ...withTenant(req),
           platform,
           content_id: contentId,
           content_url: resolvedUrl,
@@ -1243,10 +1247,10 @@ const investigateLink = async (req, res) => {
       const identifiersToCheck = Array.from(handleVariants);
       console.log(`[Investigation] Checking monitoring status for platform: ${platformKeys.join(',')}, identifier: ${normalizedHandle}`);
 
-      existingSource = await Source.findOne({
+      existingSource = await Source.findOne(withTenant(req, {
         platform: { $in: platformKeys },
         identifier: { $in: identifiersToCheck }
-      });
+      }));
 
       if (existingSource) {
         is_monitored = true;
@@ -1262,6 +1266,7 @@ const investigateLink = async (req, res) => {
     let alertRecord;
     try {
       alertRecord = await Alert.create({
+        ...withTenant(req),
         content_id: contentRecord?.id || contentId,
         content_ref_id: contentRecord?.id || null,
         source_id: existingSource?.id || null, // Link to source if monitored
@@ -1273,7 +1278,7 @@ const investigateLink = async (req, res) => {
         platform,
         author: metadata.author || metadata.channelTitle || 'Unknown',
         author_handle: metadata.author_handle || metadata.channelId,
-        matched_keywords: await matchConfiguredKeywords(metadata.description || metadata.text || ''),
+        matched_keywords: await matchConfiguredKeywords(metadata.description || metadata.text || '', req),
         matched_keywords_normalized: [], // deprecated, use matched_keywords instead
         risk_level: analysis.risk_level || 'low',
         status: 'active',
@@ -1350,10 +1355,10 @@ const getAlertSummary = async (req, res) => {
 
     const [statusCounts, unreadCount] = await Promise.all([
       Alert.aggregate([
-        { $match: { matched_keywords: { $exists: true, $ne: [] } } },
+        { $match: {} },
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
-      Alert.countDocuments({ is_read: false, matched_keywords: { $exists: true, $ne: [] } })
+      Alert.countDocuments({ is_read: false })
     ]);
 
     const summary = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, unread: unreadCount };
@@ -1396,15 +1401,20 @@ const translateAlertContent = async (req, res) => {
 // @access  Private
 const getDashboardStats = async (req, res) => {
   try {
-    const dashCacheKey = 'dashboard:v2:alerts';
+    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}`;
+    console.log('[getDashboardStats] Cache key:', dashCacheKey, 'TenantId:', req.tenantId);
     const cached = await readCache(dashCacheKey);
-    if (cached) return res.status(200).json(cached);
+    if (cached) {
+      console.log('[getDashboardStats] RETURNING CACHED DATA for tenantId:', req.tenantId);
+      return res.status(200).json(cached);
+    }
 
     const platforms = ['twitter', 'x', 'youtube', 'facebook', 'instagram', 'whatsapp'];
     const statuses = ['active', 'acknowledged', 'escalated', 'false_positive'];
 
     // Single aggregation: group by platform + status
-    const gateFilter = { matched_keywords: { $exists: true, $ne: [] } };
+    const gateFilter = withTenant(req);
+    console.log('[getDashboardStats] Query filter:', JSON.stringify(gateFilter));
     const [statusByPlatform, pendingReports, velocityByPlatform] = await Promise.all([
       Alert.aggregate([
         { $match: gateFilter },
@@ -1651,14 +1661,11 @@ const getTopicClassificationCounts = async (req, res) => {
   try {
     const { status, platform, startDate, endDate, alert_type, risk_level, keyword, category } = req.query;
 
-    const topicCacheKey = getCacheKey('alerts:topic-counts:v1', req.query || {});
-    const cached = await readCache(topicCacheKey);
+    const topicCacheKey = `alerts:topic-counts:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
+    const cached = await cacheService.get(topicCacheKey);
     if (cached) return res.status(200).json(cached);
 
-    const matchQuery = {};
-
-    // Gate filter: Always show only alerts with matched keywords
-    matchQuery.matched_keywords = { $exists: true, $ne: [] };
+    const matchQuery = { ...withTenant(req) };
 
     // Only filter by status if a specific status is requested
     if (status && status !== 'all') {
@@ -1684,10 +1691,10 @@ const getTopicClassificationCounts = async (req, res) => {
       if (Object.keys(matchQuery.created_at).length === 0) delete matchQuery.created_at;
     }
 
-    // Only include alerts that have a meaningful topic classification
+    // Include all alerts that have a classification (including 'Normal')
     matchQuery['llm_analysis.grievance_type'] = {
       $exists: true,
-      $nin: [null, '', 'Normal', 'Not a Grievance']
+      $nin: [null, '']
     };
 
     const pipeline = [
@@ -1725,7 +1732,7 @@ const getTopicClassificationCounts = async (req, res) => {
       .map(([topic, count]) => ({ topic, count }))
       .sort((a, b) => b.count - a.count);
 
-    await writeCache(topicCacheKey, topicCounts, 30);
+    await cacheService.set(topicCacheKey, topicCounts, 30);
     res.status(200).json(topicCounts);
   } catch (error) {
     console.error('[getTopicClassificationCounts]', error);

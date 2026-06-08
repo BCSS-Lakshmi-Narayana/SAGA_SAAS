@@ -1,4 +1,5 @@
 const Keyword = require('../models/Keyword');
+const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
 
 // @desc    Get keywords
@@ -7,7 +8,7 @@ const { createAuditLog } = require('../services/auditService');
 const getKeywords = async (req, res) => {
   try {
     const { category } = req.query;
-    const query = {};
+    const query = { ...withTenant(req) };
 
     if (category) query.category = category;
 
@@ -23,7 +24,7 @@ const getKeywords = async (req, res) => {
 // @access  Private
 const createKeyword = async (req, res) => {
   try {
-    const payload = { ...(req.body || {}) };
+    const payload = { ...withTenant(req), ...(req.body || {}) };
     if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
     if (!payload.keyword) {
       return res.status(400).json({ message: 'Keyword text is required' });
@@ -59,7 +60,7 @@ const createKeyword = async (req, res) => {
 // @access  Private
 const deleteKeyword = async (req, res) => {
   try {
-    const keyword = await Keyword.findOne({ id: req.params.id });
+    const keyword = await Keyword.findOne({ ...withTenant(req), id: req.params.id });
 
     if (!keyword) {
       return res.status(404).json({ message: 'Keyword not found' });
@@ -81,7 +82,7 @@ const { rescanContent } = require('../services/monitorService');
 
 const triggerRescan = async (req, res) => {
   try {
-    const result = await rescanContent();
+    const result = await rescanContent(req.tenantId);
     await createAuditLog(req.user, 'scan', 'content', 'retroactive', { count: result.scanned });
     res.status(200).json({ message: 'Retroactive scan started', result });
   } catch (error) {

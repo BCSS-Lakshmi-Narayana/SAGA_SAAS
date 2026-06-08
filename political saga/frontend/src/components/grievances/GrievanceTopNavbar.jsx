@@ -78,7 +78,7 @@ export const GrievanceTopNavbar = ({
         { id: 'rss',     label: 'RSS News', icon: Rss,        color: 'text-violet-600' },
     ];
 
-    const selectedHandleData = sources.find(h => h.handle === selectedHandle || h.id === selectedHandle);
+    const selectedHandleData = sources.find(h => h.identifier === selectedHandle || h.id === selectedHandle);
 
     return (
         <div className="bg-white border-b border-slate-200 flex flex-col">
@@ -250,22 +250,22 @@ export const GrievanceTopNavbar = ({
                                 {/* Handle options */}
                                 {sources.map((source) => (
                                     <DropdownMenuItem
-                                        key={source.id || source.handle}
+                                        key={source.id || source.identifier}
                                         onClick={() => {
-                                            onHandleChange?.(source.handle);
+                                            onHandleChange?.(source.identifier);
                                             setIsHandleDropdownOpen(false);
                                         }}
                                         className={cn(
                                             'cursor-pointer transition-colors pr-1',
-                                            selectedHandle === source.handle
+                                            selectedHandle === source.identifier
                                                 ? 'bg-blue-50 text-blue-700 font-semibold'
                                                 : 'text-slate-700 hover:bg-slate-100'
                                         )}
                                     >
                                         <div className="flex items-center justify-between w-full gap-2">
                                             <div className="flex flex-col gap-0.5 min-w-0">
-                                                <span className="font-medium truncate">{source.display_name || source.handle}</span>
-                                                <span className="text-xs text-slate-500">@{source.handle}</span>
+                                                <span className="font-medium truncate">{source.display_name || source.identifier}</span>
+                                                <span className="text-xs text-slate-500">@{source.identifier}</span>
                                             </div>
                                             <button
                                                 type="button"

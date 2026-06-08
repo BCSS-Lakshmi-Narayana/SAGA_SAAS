@@ -415,12 +415,6 @@ const TodaysEventsWidget = () => {
       <div className="bg-gradient-to-br from-card via-card to-indigo-500/5 rounded-xl border border-border/5 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col h-[520px]">
         <div className="bg-gradient-to-r from-indigo-500/10 via-purple-500/5 to-transparent border-b border-border/5 p-2.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="relative">
-              <div className="bg-gradient-to-br from-indigo-500 to-purple-600 text-white px-2 py-0.5 text-[10px] font-bold uppercase rounded shadow-sm">
-                LIVE
-              </div>
-              <div className="absolute inset-0 bg-gradient-to-br from-indigo-500 to-purple-600 rounded animate-pulse opacity-50"></div>
-            </div>
             <div className="p-1 bg-indigo-500/10 rounded-lg">
               <CalendarDays className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
             </div>

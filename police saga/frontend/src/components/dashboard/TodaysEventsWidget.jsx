@@ -250,16 +250,10 @@ const TodaysEventsWidget = ({ className = '' }) => {
       {/* Header */}
       <div className="bg-gradient-to-r from-indigo-500/10 via-purple-500/5 to-transparent border-b border-border/5 p-2.5 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
-          <div className="relative">
-            <div className="bg-gradient-to-br from-indigo-500 to-purple-600 text-white px-2 py-0.5 text-[10px] font-bold uppercase rounded shadow-sm">
-              LIVE
-            </div>
-            <div className="absolute inset-0 bg-gradient-to-br from-indigo-500 to-purple-600 rounded animate-pulse opacity-50"></div>
-          </div>
           <div className="p-1 bg-indigo-500/10 rounded-lg">
             <CalendarDays className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <span className="text-xs font-bold"> Periscope Ongoing Events</span>
+          <span className="text-xs font-bold">Periscope Ongoing Events</span>
           <Badge variant="secondary" className="text-[10px] bg-black-500/10 text-indigo-600 dark:text-black-800 border-black-500/0">{totalCount}</Badge>
         </div>
         <Link to="/announcements" className="text-[10px] text-black-600 dark:text-indigo-400 hover:underline font-medium flex items-center gap-1">

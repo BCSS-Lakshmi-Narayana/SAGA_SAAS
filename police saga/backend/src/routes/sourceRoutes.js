@@ -17,29 +17,17 @@ const {
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
-const { requireAnyPageAccess, requirePlatformFeatureAccess } = require('../middleware/rbacMiddleware');
+const { authorize, requirePermission, requirePlatformFeatureAccess } = require('../middleware/rbacMiddleware');
 
-const SOURCE_ALLOWED_PAGES = [
-  '/sources',
-  '/global-search',
-  '/surveillance',
-  '/person-of-interest',
-  '/monitors',
-  '/x-monitor',
-  '/facebook-monitor',
-  '/instagram-monitor',
-  '/youtube-monitor'
-];
-
-router.use(protect, requireAnyPageAccess(SOURCE_ALLOWED_PAGES));
+router.use(protect);
 
 router.route('/')
-  .get(requirePlatformFeatureAccess('/monitors', (req) => req.query.platform), getSources)
-  .post(requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), createSource);
+  .get(getSources)
+  .post(requirePermission('manage:sources'), createSource);
 
-router.post('/bulk', requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), createSourcesBulk);
-router.post('/scan-all', requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), scanAllSources);
-router.post('/resolve-identity', requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), resolveSourceIdentity);
+router.post('/bulk', requirePermission('manage:sources'), createSourcesBulk);
+router.post('/scan-all', requirePermission('manage:sources'), scanAllSources);
+router.post('/resolve-identity', requirePermission('manage:sources'), resolveSourceIdentity);
 
 // Get escalation counts per source (count of Reports by matching handle to source identifier)
 router.get('/escalation-counts', async (req, res) => {

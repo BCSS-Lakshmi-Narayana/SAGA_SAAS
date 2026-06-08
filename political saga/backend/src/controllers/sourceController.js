@@ -1,6 +1,7 @@
 const Source = require('../models/Source');
 const POI = require('../models/POI');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const mongoose = require('mongoose');
 
@@ -106,7 +107,7 @@ const rapidApiXService = require('../services/rapidApiXService');
 const getSources = async (req, res) => {
   try {
     const { platform, is_active, search, suggest, category } = req.query;
-    const baseQuery = {};
+    const baseQuery = { ...withTenant(req) };
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
@@ -118,7 +119,7 @@ const getSources = async (req, res) => {
     // and small individual cost — skip caching them.
     const isCacheable = !search && !suggest && !req.query.limit;
     const cacheKey = isCacheable
-      ? `${SOURCES_CACHE_PREFIX}:${platform || ''}:${is_active || ''}:${category || ''}`
+      ? `${SOURCES_CACHE_PREFIX}:tenant=${req.tenantId}:${platform || ''}:${is_active || ''}:${category || ''}`
       : null;
     if (cacheKey) {
       const cached = await cacheService.get(cacheKey);
@@ -224,12 +225,13 @@ const createSource = async (req, res) => {
 
     identifier = normalizeIdentifier(platform, identifier);
 
-    const existing = await Source.findOne({ platform, identifier });
+    const existing = await Source.findOne({ ...withTenant(req), platform, identifier });
     if (existing) {
       return res.status(400).json({ message: 'profile already exist in sources' });
     }
 
     const source = await Source.create({
+      ...withTenant(req),
       platform,
       identifier,
       display_name,
@@ -280,6 +282,7 @@ const createSource = async (req, res) => {
         // or a POI whose realName exactly matches the display name (simple heuristics).
         // Since alias/names can overlap, we rely primarily on socialMedia handle matching.
         let poi = await POI.findOne({
+          ...withTenant(req),
           'socialMedia.handle': src.identifier,
           'socialMedia.platform': src.platform
         });
@@ -326,9 +329,10 @@ const createSource = async (req, res) => {
 
                 // Auto-create source if it doesn't exist
                 if (normId) {
-                  let exSource = await Source.findOne({ platform: sm.platform, identifier: normId });
+                  let exSource = await Source.findOne({ ...withTenant(req), platform: sm.platform, identifier: normId });
                   if (!exSource) {
                     exSource = await Source.create({
+                      ...withTenant(req),
                       platform: sm.platform,
                       identifier: normId,
                       display_name: sm.displayName || sm.handle,
@@ -393,6 +397,7 @@ const createSource = async (req, res) => {
 
           // Create new POI
           const newPoi = new POI({
+            ...withTenant(req),
             name: pData.realName || src.display_name,
             realName: pData.realName || src.display_name,
             aliasNames: pData.aliasNames || [],
@@ -439,10 +444,10 @@ const createSource = async (req, res) => {
 // @access  Private
 const updateSource = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne({ ...withTenant(req), id: req.params.id });
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne({ ...withTenant(req), _id: req.params.id });
     }
 
     if (!source) {
@@ -450,7 +455,7 @@ const updateSource = async (req, res) => {
     }
 
     // Use the found source's actual ID (UUID) for the update query if possible, or _id
-    const query = source.id ? { id: source.id } : { _id: source._id };
+    const query = { ...withTenant(req), ...(source.id ? { id: source.id } : { _id: source._id }) };
 
     const updateData = { ...req.body };
     if (updateData.category) {
@@ -467,7 +472,7 @@ const updateSource = async (req, res) => {
     if (updatedSource) {
       try {
         const poiData = req.body.poiData;
-        const linkedPois = await POI.find({ "socialMedia.sourceId": updatedSource.id });
+        const linkedPois = await POI.find({ ...withTenant(req), "socialMedia.sourceId": updatedSource.id });
 
         for (const poi of linkedPois) {
           let hasChanges = false;
@@ -540,10 +545,10 @@ const updateSource = async (req, res) => {
 // @access  Private
 const deleteSource = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne({ ...withTenant(req), id: req.params.id });
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne({ ...withTenant(req), _id: req.params.id });
     }
 
     if (!source) {
@@ -555,7 +560,7 @@ const deleteSource = async (req, res) => {
     // Cleanup: Remove this source from all linked POIs
     try {
       await POI.updateMany(
-        { 'socialMedia.sourceId': { $in: [source.id, source._id.toString()] } },
+        { ...withTenant(req), 'socialMedia.sourceId': { $in: [source.id, source._id.toString()] } },
         { $pull: { socialMedia: { sourceId: { $in: [source.id, source._id.toString()] } } } }
       );
     } catch (cleanupError) {
@@ -576,10 +581,10 @@ const deleteSource = async (req, res) => {
 // @access  Private
 const manualCheck = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne({ ...withTenant(req), id: req.params.id });
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne({ ...withTenant(req), _id: req.params.id });
     }
 
     if (!source) {
@@ -606,10 +611,10 @@ const manualCheck = async (req, res) => {
 // @access  Private
 const toggleSourceStatus = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne({ ...withTenant(req), id: req.params.id });
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne({ ...withTenant(req), _id: req.params.id });
     }
 
     if (!source) {
@@ -679,13 +684,14 @@ const createSourcesBulk = async (req, res) => {
 
         identifier = normalizeIdentifier(platform, identifier);
 
-        const existing = await Source.findOne({ platform, identifier });
+        const existing = await Source.findOne({ ...withTenant(req), platform, identifier });
         if (existing) {
           skipped.push({ identifier, reason: 'profile already exist in sources', id: existing.id });
           continue;
         }
 
         const source = await Source.create({
+          ...withTenant(req),
           platform,
           identifier,
           display_name,
@@ -698,6 +704,7 @@ const createSourcesBulk = async (req, res) => {
         const linkOrCreatePOIFromSource = async (src) => {
           try {
             let poi = await POI.findOne({
+              ...withTenant(req),
               'socialMedia.handle': src.identifier,
               'socialMedia.platform': src.platform
             });
@@ -715,6 +722,7 @@ const createSourcesBulk = async (req, res) => {
               }
             } else {
               const newPoi = new POI({
+                ...withTenant(req),
                 name: src.display_name,
                 realName: src.display_name,
                 profileImage: src.profile_image_url || '',
@@ -774,9 +782,9 @@ const getRetryAfterSeconds = (error) => {
 const scanNow = async (req, res) => {
   try {
     const { scanSourceOnce } = require('../services/monitorService');
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne({ ...withTenant(req), id: req.params.id });
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne({ ...withTenant(req), _id: req.params.id });
     }
     if (!source) {
       return res.status(404).json({ message: 'Source not found' });
@@ -827,7 +835,7 @@ const scanAllSources = async (req, res) => {
   try {
     const { scanSourceOnce } = require('../services/monitorService');
     const { platform } = req.body;
-    const query = { is_active: true };
+    const query = { ...withTenant(req), is_active: true };
     if (platform) query.platform = platform;
 
     if (platform === 'instagram') {
@@ -884,7 +892,7 @@ const scanAllSources = async (req, res) => {
 // @access  Private
 const getInstagramProfile = async (req, res) => {
   try {
-    const source = await Source.findOne({ id: req.params.id });
+    const source = await Source.findOne({ ...withTenant(req), id: req.params.id });
     if (!source) return res.status(404).json({ message: 'Source not found' });
     if (source.platform !== 'instagram') return res.status(400).json({ message: 'Source is not an Instagram account' });
 
@@ -950,7 +958,7 @@ const getInstagramProfile = async (req, res) => {
       view_count: source.statistics?.view_count || 0
     };
     if (Object.keys(updates).length > 0) {
-      await Source.findOneAndUpdate({ id: source.id }, { $set: updates });
+      await Source.findOneAndUpdate({ ...withTenant(req), id: source.id }, { $set: updates });
     }
 
     return res.json(profileData);
@@ -958,7 +966,7 @@ const getInstagramProfile = async (req, res) => {
     //console.error('[getInstagramProfile] Error:', error.message);
     // Fallback to cached source data
     try {
-      const source = await Source.findOne({ id: req.params.id });
+      const source = await Source.findOne({ ...withTenant(req), id: req.params.id });
       if (source) {
         return res.json({
           username: source.identifier,

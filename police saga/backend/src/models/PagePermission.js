@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const pagePermissionSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     user_id: {
         type: String,
         required: true,
@@ -32,3 +37,4 @@ pagePermissionSchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('PagePermission', pagePermissionSchema);
+

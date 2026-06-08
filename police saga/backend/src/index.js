@@ -23,6 +23,10 @@ const bcrypt = require('bcryptjs');
 const { seedRecurringEvents } = require('./controllers/masterCalendarController');
 const { syncCalendarToEvents } = require('./services/calendarEventSyncService');
 const fs = require('fs');
+const tenantMiddleware = require('./middleware/tenantMiddleware');
+const jwtMiddleware = require('./middleware/jwtMiddleware');
+const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
+const queryScopingMiddleware = require('./middleware/queryScopingMiddleware');
 
 const app = express();
 
@@ -34,15 +38,52 @@ app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: false 
 app.use(cors({
   origin: process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',').map(o => o.trim()) : '*',
   credentials: true,
-  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'x-requested-with']
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'x-requested-with', 'X-Tenant-Slug']
 }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(mongoSanitize());
 
+// Serve static files from public directory
+app.use(express.static(require('path').join(__dirname, '../public')));
+
+// Health check (public, used by Super Admin orchestrator)
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'police-saga', time: new Date().toISOString() }));
+
+// Super Admin (service-to-service) routes — guarded by a shared service key,
+// registered BEFORE tenant resolution so they don't require a tenant subdomain.
+app.use('/api/super-admin', require('./routes/superAdminRoutes'));
+
+// Media proxy/streaming — mounted BEFORE the tenant + JWT gates because native
+// <img>/<video> elements cannot attach an Authorization or X-Tenant-Slug header,
+// so they would otherwise 401 at the global JWT gate. Safe because:
+//  - the streaming endpoints (/stream, /downloads, /proxy, /status) enforce a CDN
+//    host allowlist (no open proxy) and carry no tenant-scoped data;
+//  - the mutating endpoints (/download, /download-video, /resolve, ...) self-protect
+//    via `protect` + RBAC at the route level (protect sets req.user/req.tenantId
+//    from the Bearer token independently).
+app.use('/api/media', require('./routes/media.routes'));
+
+// Tenant resolution (all requests)
+app.use(tenantMiddleware);
+
+// Public routes (no auth required)
+app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/tenant', require('./routes/tenantRoutes')); // Includes public /public-config endpoint
+
+// Protected routes (auth required)
+app.use(jwtMiddleware);
+app.use(tenantValidationMiddleware);
+// REMOVED: queryScopingMiddleware - use withTenant() utility instead for explicit filtering.
+// The global Query.prototype monkey-patch was unsafe: it shared a per-request tenantId across
+// the global mongoose prototype (cross-tenant leakage under concurrency), re-wrapped the prototype
+// on every request (memory/perf leak), and did not cover aggregate/countDocuments/create. All
+// controllers now scope explicitly via withTenant(req, ...).
+
 // Routes
 app.use('/api/deepfake', require('./routes/deepfakeRoutes'));
-app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/sources', require('./routes/sourceRoutes'));
 app.use('/api/content', require('./routes/contentRoutes'));
 app.use('/api/alerts', require('./routes/alertRoutes'));
@@ -53,7 +94,7 @@ app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
 app.use('/api/youtube', require('./routes/youtube.routes'));
 app.use('/api/x', require('./routes/x.routes'));
-app.use('/api/media', require('./routes/media.routes'));
+// NOTE: '/api/media' is mounted earlier (before the JWT gate) so media elements can load.
 app.use('/api/search', require('./routes/searchRoutes'));
 app.use('/api/events', require('./routes/eventRoutes'));
 app.use('/api/alert-thresholds', require('./routes/alertThresholdRoutes'));
@@ -67,6 +108,7 @@ app.use('/api/ongoing-events', require('./routes/ongoingEventRoutes'));
 app.use('/api/daily-programmes', require('./routes/dailyProgrammeRoutes'));
 app.use('/api/export', require('./routes/exportRoutes'));
 app.use('/api/uploads', require('./routes/uploadRoutes'));
+// Tenant-facing branding image upload removed (branding managed via Super Admin).
 app.use('/api/instagram-stories', require('./routes/instagramStoryRoutes'));
 app.use('/api/dial100-incidents', require('./routes/dial100IncidentRoutes'));
 app.use('/api/criticism', require('./routes/criticismRoutes'));
@@ -118,27 +160,6 @@ const createDefaultAdmin = async () => {
     }
   } catch (error) {
     //console.error(`Error creating default admin: ${error.message}`);
-  }
-};
-
-// Default Settings
-const createDefaultSettings = async () => {
-  try {
-    const settings = await Settings.findOne({ id: 'global_settings' });
-    if (!settings) {
-      await Settings.create({
-        id: 'global_settings',
-        high_risk_threshold: 70,
-        medium_risk_threshold: 40,
-        risk_threshold_high: 70,
-        risk_threshold_medium: 40,
-        monitoring_interval_minutes: 5,
-        enable_email_alerts: true
-      });
-      //console.log('Default settings created');
-    }
-  } catch (error) {
-    //console.error(`Error creating default settings: ${error.message}`);
   }
 };
 
@@ -226,12 +247,26 @@ const fixIndexes = async () => {
       //console.log('Legacy index dropped.');
     }
 
-    const compoundIndexName = 'platform_1_content_id_1';
-    const compoundIndex = indexes.find(idx => idx.name === compoundIndexName);
-    if (!compoundIndex) {
-      //console.log('Creating compound unique index platform_1_content_id_1 on contents collection...');
-      await Content.collection.createIndex({ platform: 1, content_id: 1 }, { unique: true, name: compoundIndexName });
-      //console.log('Compound index created.');
+    // Migrate the Content uniqueness from a GLOBAL (platform, content_id) key to a
+    // TENANT-SCOPED (tenant_id, platform, content_id) key, so the same public post
+    // can exist once per tenant and each tenant keeps its own isolated copy.
+    const oldGlobalUnique = 'platform_1_content_id_1';
+    if (indexes.find(idx => idx.name === oldGlobalUnique)) {
+      try {
+        await Content.collection.dropIndex(oldGlobalUnique);
+        console.log('[fixIndexes] Dropped old GLOBAL Content unique index platform_1_content_id_1');
+      } catch (e) {
+        if (e.code !== 27) console.warn('[fixIndexes] Could not drop platform_1_content_id_1:', e.message);
+      }
+    }
+
+    const tenantScopedUnique = 'tenant_id_1_platform_1_content_id_1';
+    if (!indexes.find(idx => idx.name === tenantScopedUnique)) {
+      await Content.collection.createIndex(
+        { tenant_id: 1, platform: 1, content_id: 1 },
+        { unique: true, name: tenantScopedUnique }
+      );
+      console.log('[fixIndexes] Created tenant-scoped Content unique index tenant_id_1_platform_1_content_id_1');
     }
   } catch (error) {
     if (error.code !== 27) {
@@ -265,6 +300,75 @@ const ensureSearchHistoryIndexes = async () => {
   } catch (error) {
     console.error('[SearchHistory] Failed to ensure indexes:', error.message);
   }
+
+  // Fix AlertThreshold index: was a GLOBAL unique on `platform` (only one threshold
+  // per platform across ALL tenants — breaks multitenancy), now tenant-scoped
+  // unique on { tenant_id, platform } so each tenant has its own viral thresholds.
+  try {
+    const AlertThreshold = require('./models/AlertThreshold');
+    const atIndexes = await AlertThreshold.collection.indexes();
+    if (atIndexes.find(idx => idx.name === 'platform_1')) {
+      await AlertThreshold.collection.dropIndex('platform_1');
+      console.log('[fixIndexes] Dropped old AlertThreshold global platform unique index');
+    }
+    if (!atIndexes.find(idx => idx.name === 'tenant_id_1_platform_1')) {
+      await AlertThreshold.collection.createIndex(
+        { tenant_id: 1, platform: 1 },
+        { unique: true, name: 'tenant_id_1_platform_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped AlertThreshold unique index');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing AlertThreshold indexes:', error.message);
+    }
+  }
+
+  // Fix TelegramGroup index: telegram_id was GLOBALLY unique (only one tenant could
+  // ever monitor a given Telegram channel). Now per-tenant accounts mean the same
+  // channel can be monitored independently by multiple tenants → tenant-scoped unique.
+  try {
+    const TelegramGroup = require('./models/TelegramGroup');
+    const tgIndexes = await TelegramGroup.collection.indexes();
+    if (tgIndexes.find(idx => idx.name === 'telegram_id_1')) {
+      await TelegramGroup.collection.dropIndex('telegram_id_1');
+      console.log('[fixIndexes] Dropped old GLOBAL TelegramGroup unique index telegram_id_1');
+    }
+    if (!tgIndexes.find(idx => idx.name === 'tenant_id_1_telegram_id_1')) {
+      await TelegramGroup.collection.createIndex(
+        { tenant_id: 1, telegram_id: 1 },
+        { unique: true, name: 'tenant_id_1_telegram_id_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped TelegramGroup unique index tenant_id_1_telegram_id_1');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing TelegramGroup indexes:', error.message);
+    }
+  }
+
+  // Fix GrievanceSource index: was GLOBAL unique on { platform, handle } (only one
+  // tenant could ever monitor a given handle). Now tenant-scoped so each tenant can
+  // monitor the same government handle independently.
+  try {
+    const GrievanceSource = require('./models/GrievanceSource');
+    const gsIndexes = await GrievanceSource.collection.indexes();
+    if (gsIndexes.find(idx => idx.name === 'platform_1_handle_1')) {
+      await GrievanceSource.collection.dropIndex('platform_1_handle_1');
+      console.log('[fixIndexes] Dropped old GLOBAL GrievanceSource unique index platform_1_handle_1');
+    }
+    if (!gsIndexes.find(idx => idx.name === 'tenant_id_1_platform_1_handle_1')) {
+      await GrievanceSource.collection.createIndex(
+        { tenant_id: 1, platform: 1, handle: 1 },
+        { unique: true, name: 'tenant_id_1_platform_1_handle_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped GrievanceSource unique index tenant_id_1_platform_1_handle_1');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing GrievanceSource indexes:', error.message);
+    }
+  }
 };
 
 const ensureReportIndexes = async () => {
@@ -274,6 +378,40 @@ const ensureReportIndexes = async () => {
   } catch (error) {
     console.error('[Report] Failed to ensure indexes:', error.message);
   }
+};
+
+// Migrate report-style collections from GLOBAL unique keys to TENANT-SCOPED ones.
+// These reports used to be a single global daily document; they are now per-tenant.
+// Drop the stale global unique indexes so each tenant can own its own daily report,
+// then (re)build the tenant-scoped compound unique indexes from the schemas.
+const migrateReportTenantIndexes = async () => {
+  const ComprehensiveReport = require('./models/ComprehensiveReport');
+  const DailyIntelligenceReport = require('./models/DailyIntelligenceReport');
+  const SoceyeReportSnapshot = require('./models/SoceyeReportSnapshot');
+  const targets = [
+    { model: ComprehensiveReport, stale: ['date_key_1'] },
+    { model: DailyIntelligenceReport, stale: ['date_key_1'] },
+    { model: SoceyeReportSnapshot, stale: ['date_key_1_window_hours_1'] },
+  ];
+  for (const { model, stale } of targets) {
+    try {
+      const existing = await model.collection.indexes();
+      for (const name of stale) {
+        if (existing.find(idx => idx.name === name)) {
+          try {
+            await model.collection.dropIndex(name);
+            console.log(`[fixIndexes] Dropped stale global unique index ${name} on ${model.collection.collectionName}`);
+          } catch (e) {
+            if (e.code !== 27) console.warn(`[fixIndexes] Could not drop ${name}:`, e.message);
+          }
+        }
+      }
+      await model.createIndexes(); // builds the new tenant-scoped compound unique index
+    } catch (error) {
+      console.error(`[fixIndexes] Report index migration failed for ${model.modelName}:`, error.message);
+    }
+  }
+  console.log('[fixIndexes] Report collections migrated to tenant-scoped unique indexes');
 };
 
 const buildSearchHistoryResultsText = (results) => {
@@ -335,65 +473,28 @@ const backfillSearchHistoryResultsText = async () => {
   }
 };
 
-// Grievance Auto-Fetch Scheduler - interval driven by api_config.grievances
-let grievanceSchedulerRunning = false;
+// Grievance Auto-Fetch Scheduler — tenant-aware (one job per active tenant per tick,
+// run in parallel + isolated by the shared tenant worker pool).
+const { scheduleTenantPipeline } = require('./services/pipeline/tenantScheduler');
 
-const startGrievanceScheduler = () => {
-  // Run immediately on startup (after a small delay to let everything initialize)
-  setTimeout(async () => {
-    await runGrievanceFetch();
-  }, 30000); // 30 second delay on startup
-
-  // Then run on a dynamic interval loop
-  const scheduleNext = async () => {
-    let intervalMs = 60 * 60 * 1000; // default 60 min
-    try {
-      const settings = await Settings.findOne({ id: 'global_settings' });
-      // Use the smaller of the two platform intervals (x, facebook)
-      const xMin = settings?.api_config?.grievances?.x || 60;
-      const fbMin = settings?.api_config?.grievances?.facebook || 60;
-      intervalMs = Math.min(xMin, fbMin) * 60 * 1000;
-    } catch (_) { /* use default */ }
-    setTimeout(async () => {
-      await runGrievanceFetch();
-      scheduleNext();
-    }, intervalMs);
-  };
-  scheduleNext();
+// Per-tenant grievance fetch (source-based), scoped to this tenant's grievance sources.
+const grievanceFetchTenant = async (tenant) => {
+  const today = new Date();
+  const todayStr = today.toISOString().split('T')[0];
+  await grievanceService.fetchAllGrievances(todayStr, todayStr, tenant.id);
 };
 
-const runGrievanceFetch = async () => {
-  // Prevent concurrent runs
-  if (grievanceSchedulerRunning) {
-    return;
-  }
-
-  try {
-    grievanceSchedulerRunning = true;
-
-    // Check if grievances are enabled in api_config
-    const settings = await Settings.findOne({ id: 'global_settings' });
-    if (settings?.api_config?.grievances?.enabled === false) {
-      return;
-    }
-
-    // Check if there are any active grievance sources
-    const activeSources = await GrievanceSource.countDocuments({ is_active: true });
-    if (activeSources === 0) {
-      return;
-    }
-
-    // Fetch grievances for today
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-
-    const result = await grievanceService.fetchAllGrievances(todayStr, todayStr);
-
-  } catch (error) {
-    console.error('[Grievance Scheduler] Error during auto-fetch:', error.message);
-  } finally {
-    grievanceSchedulerRunning = false;
-  }
+const startGrievanceScheduler = () => {
+  const intervalMs = Math.max(60000, (Number(process.env.GRIEVANCE_INTERVAL_MIN) || 60) * 60 * 1000);
+  const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
+  scheduleTenantPipeline({
+    name: 'grievance',
+    intervalMs,
+    startDelayMs: 30000,
+    jobFn: grievanceFetchTenant,
+    timeoutMs: jobTimeoutMs,
+  });
+  console.log(`[Grievance] Tenant-aware grievance fetch started (interval=${intervalMs / 60000}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 
 // ─── Content Availability Checker ──────────────────────────────────────────
@@ -433,8 +534,8 @@ const startServer = async () => {
   // Create default admin
   await createDefaultAdmin();
 
-  // Create default settings
-  await createDefaultSettings();
+  // NOTE: legacy global `global_settings` seed removed — Settings are per-tenant
+  // (created on demand by settingsController, scoped by tenant_id).
 
   // Seed sources
   // await seedSources();
@@ -442,6 +543,7 @@ const startServer = async () => {
   // Fix indexes
   await fixIndexes();
   await ensureReportIndexes();
+  await migrateReportTenantIndexes();
   await ensureSearchHistoryIndexes();
   await backfillSearchHistoryResultsText();
 

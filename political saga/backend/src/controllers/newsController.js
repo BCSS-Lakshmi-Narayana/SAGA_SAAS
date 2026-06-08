@@ -1,5 +1,7 @@
 const NewsArticle = require('../models/NewsArticle');
 const RssKeyword  = require('../models/RssKeyword');
+const { withTenant } = require('../utils/tenantFilter');
+
 const CONFIG_KEYWORDS = [
   // Bandi Sanjay
   'bandi sanjay',
@@ -38,7 +40,7 @@ exports.getArticles = async (req, res) => {
     const { page = 1, limit = 20, search, district, category, source_type, language } = req.query;
 
     const EXCLUDED_DOMAINS = ['indianexpress.com', 'news.google.com'];
-    const filter = { source_domain: { $nin: EXCLUDED_DOMAINS } };
+    const filter = { ...withTenant(req), source_domain: { $nin: EXCLUDED_DOMAINS } };
 
     if (search) {
       const rx = new RegExp(search, 'i');
@@ -75,11 +77,12 @@ exports.getArticles = async (req, res) => {
 // ── GET /api/news/stats ───────────────────────────────────────────────────────
 exports.getStats = async (req, res) => {
   try {
+    const tenantMatch = withTenant(req);
     const [total, byCategory, byLanguage, bySourceType] = await Promise.all([
-      NewsArticle.countDocuments(),
-      NewsArticle.aggregate([{ $group: { _id: '$category', count: { $sum: 1 } } }]),
-      NewsArticle.aggregate([{ $group: { _id: '$language',  count: { $sum: 1 } } }]),
-      NewsArticle.aggregate([{ $group: { _id: '$source_type', count: { $sum: 1 } } }]),
+      NewsArticle.countDocuments(tenantMatch),
+      NewsArticle.aggregate([{ $match: tenantMatch }, { $group: { _id: '$category', count: { $sum: 1 } } }]),
+      NewsArticle.aggregate([{ $match: tenantMatch }, { $group: { _id: '$language',  count: { $sum: 1 } } }]),
+      NewsArticle.aggregate([{ $match: tenantMatch }, { $group: { _id: '$source_type', count: { $sum: 1 } } }]),
     ]);
     res.json({ total, byCategory, byLanguage, bySourceType });
   } catch (err) {
@@ -93,7 +96,8 @@ exports.clearAll = async (req, res) => {
     return res.status(403).json({ message: 'Not authorized to delete news articles' });
   }
   try {
-    const result = await NewsArticle.deleteMany({});
+    // Scoped to this tenant only — never wipe other tenants' news.
+    const result = await NewsArticle.deleteMany(withTenant(req));
     res.json({ message: `Deleted ${result.deletedCount} articles`, count: result.deletedCount });
   } catch (err) {
     res.status(500).json({ message: 'Failed to clear articles' });
@@ -106,7 +110,7 @@ exports.deleteArticle = async (req, res) => {
     return res.status(403).json({ message: 'Not authorized to delete news articles' });
   }
   try {
-    const article = await NewsArticle.findByIdAndDelete(req.params.id);
+    const article = await NewsArticle.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!article) return res.status(404).json({ message: 'Article not found' });
     res.json({ message: 'Article deleted' });
   } catch (err) {
@@ -117,16 +121,16 @@ exports.deleteArticle = async (req, res) => {
 // ── GET /api/news/keywords ────────────────────────────────────────────────────
 exports.getKeywords = async (req, res) => {
   try {
-    // Seed any config keywords not yet in DB
-    const existing = await RssKeyword.find({}, { keyword: 1 }).lean();
+    // Seed any config keywords not yet in DB — for THIS tenant.
+    const existing = await RssKeyword.find(withTenant(req), { keyword: 1 }).lean();
     const existingSet = new Set(existing.map(k => k.keyword));
     const toInsert = CONFIG_KEYWORDS
       .filter(kw => !existingSet.has(kw))
-      .map(kw => ({ keyword: kw, is_active: true, source: 'config' }));
+      .map(kw => ({ tenant_id: req.tenantId, keyword: kw, is_active: true, source: 'config' }));
     if (toInsert.length > 0) {
       await RssKeyword.insertMany(toInsert, { ordered: false }).catch(() => {});
     }
-    const keywords = await RssKeyword.find().sort({ source: 1, keyword: 1 }).lean();
+    const keywords = await RssKeyword.find(withTenant(req)).sort({ source: 1, keyword: 1 }).lean();
     res.json(keywords);
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch RSS keywords' });
@@ -141,6 +145,7 @@ exports.addKeyword = async (req, res) => {
   }
   try {
     const kw = await RssKeyword.create({
+      tenant_id: req.tenantId,
       keyword:   keyword.trim().toLowerCase(),
       is_active: true,
       source:    'user',
@@ -158,7 +163,7 @@ exports.addKeyword = async (req, res) => {
 // ── PATCH /api/news/keywords/:id ─────────────────────────────────────────────
 exports.toggleKeyword = async (req, res) => {
   try {
-    const kw = await RssKeyword.findById(req.params.id);
+    const kw = await RssKeyword.findOne(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     kw.is_active = !kw.is_active;
     await kw.save();
@@ -171,7 +176,7 @@ exports.toggleKeyword = async (req, res) => {
 // ── DELETE /api/news/keywords/:id ─────────────────────────────────────────────
 exports.deleteKeyword = async (req, res) => {
   try {
-    const kw = await RssKeyword.findByIdAndDelete(req.params.id);
+    const kw = await RssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     res.json({ message: 'Keyword deleted' });
   } catch (err) {

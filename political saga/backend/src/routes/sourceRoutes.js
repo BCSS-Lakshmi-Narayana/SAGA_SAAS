@@ -15,28 +15,17 @@ const {
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
-const { requireAnyPageAccess, requirePlatformFeatureAccess } = require('../middleware/rbacMiddleware');
+const { authorize, requirePermission } = require('../middleware/rbacMiddleware');
 
-const SOURCE_ALLOWED_PAGES = [
-  '/sources',
-  '/global-search',
-  '/surveillance',
-  '/person-of-interest',
-  '/monitors',
-  '/x-monitor',
-  '/facebook-monitor',
-  '/instagram-monitor',
-  '/youtube-monitor'
-];
-
-router.use(protect, requireAnyPageAccess(SOURCE_ALLOWED_PAGES));
+// All authenticated users can view sources
+router.use(protect);
 
 router.route('/')
-  .get(requirePlatformFeatureAccess('/monitors', (req) => req.query.platform), getSources)
-  .post(requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), createSource);
+  .get(getSources)
+  .post(requirePermission('manage:sources'), createSource);
 
-router.post('/bulk', requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), createSourcesBulk);
-router.post('/scan-all', requirePlatformFeatureAccess('/monitors', (req) => req.body.platform), scanAllSources);
+router.post('/bulk', requirePermission('manage:sources'), createSourcesBulk);
+router.post('/scan-all', requirePermission('manage:sources'), scanAllSources);
 
 router.route('/:id')
   .put(updateSource)
@@ -45,6 +34,6 @@ router.route('/:id')
 router.post('/:id/check', manualCheck);
 router.post('/:id/scan', scanNow);
 router.put('/:id/toggle', toggleSourceStatus);
-router.get('/:id/instagram-profile', requirePlatformFeatureAccess('/monitors', () => 'instagram'), getInstagramProfile);
+router.get('/:id/instagram-profile', getInstagramProfile);
 
 module.exports = router;

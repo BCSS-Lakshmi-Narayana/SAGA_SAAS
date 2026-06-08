@@ -3,9 +3,10 @@ const PeriscopeUpload = require('../models/PeriscopeUpload');
 const { createAuditLog } = require('../services/auditService');
 const { uploadPeriscopeToS3, getPeriscopeDownloadUrl } = require('../services/periscopeS3Service');
 const cacheService = require('../services/cacheService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const PROGRAMMES_CACHE_PREFIX = 'daily-programmes:v1';
-const invalidateProgrammesCache = () => cacheService.invalidatePrefix(PROGRAMMES_CACHE_PREFIX);
+const invalidateProgrammesCache = (tenantId) => cacheService.invalidatePrefix(`${PROGRAMMES_CACHE_PREFIX}:tenant=${tenantId}`);
 
 // Helper to get start and end of a day
 const getDayRange = (dateStr) => {
@@ -26,7 +27,7 @@ const getProgrammesByDate = async (req, res) => {
             return res.status(400).json({ message: 'date query parameter is required' });
         }
 
-        const cacheKey = `${PROGRAMMES_CACHE_PREFIX}:${date}`;
+        const cacheKey = `${PROGRAMMES_CACHE_PREFIX}:tenant=${req.tenantId}:${date}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=15');
@@ -35,9 +36,9 @@ const getProgrammesByDate = async (req, res) => {
 
         const { start, end } = getDayRange(date);
 
-        const programmes = await DailyProgramme.find({
-            date: { $gte: start, $lte: end }
-        }).sort({ category: 1, slNo: 1 });
+        const programmes = await DailyProgramme.find(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        ).sort({ category: 1, slNo: 1 });
 
         // Group by category
         const grouped = {
@@ -83,9 +84,9 @@ const saveProgrammesBulk = async (req, res) => {
         const { start, end } = getDayRange(date);
 
         // Delete existing programmes for this date
-        await DailyProgramme.deleteMany({
-            date: { $gte: start, $lte: end }
-        });
+        await DailyProgramme.deleteMany(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        );
 
         // Prepare new programmes
         const programmeDate = new Date(date);
@@ -100,6 +101,7 @@ const saveProgrammesBulk = async (req, res) => {
 
             categoryProgrammes.forEach((p, index) => {
                 allProgrammes.push({
+                    ...withTenant(req),
                     date: programmeDate,
                     category,
                     categoryLabel: label,
@@ -125,7 +127,7 @@ const saveProgrammesBulk = async (req, res) => {
             count: created.length
         });
 
-        await invalidateProgrammesCache();
+        await invalidateProgrammesCache(req.tenantId);
         res.status(201).json({
             message: `Saved ${created.length} programmes for ${date}`,
             count: created.length
@@ -149,14 +151,16 @@ const createProgramme = async (req, res) => {
         const programmeDate = new Date(date);
         programmeDate.setHours(12, 0, 0, 0);
 
-        const programme = await DailyProgramme.create({
-            date: programmeDate,
-            category,
-            ...data,
-            createdBy: req.user?.email || req.user?.id || 'system'
-        });
+        const programme = await DailyProgramme.create(
+            withTenant(req, {
+                date: programmeDate,
+                category,
+                ...data,
+                createdBy: req.user?.email || req.user?.id || 'system'
+            })
+        );
 
-        await invalidateProgrammesCache();
+        await invalidateProgrammesCache(req.tenantId);
         res.status(201).json(programme);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -168,19 +172,21 @@ const createProgramme = async (req, res) => {
 // @access  Private
 const updateProgramme = async (req, res) => {
     try {
-        const programme = await DailyProgramme.findOne({ id: req.params.id });
+        const programme = await DailyProgramme.findOne(
+            withTenant(req, { id: req.params.id })
+        );
 
         if (!programme) {
             return res.status(404).json({ message: 'Programme not found' });
         }
 
         const updated = await DailyProgramme.findOneAndUpdate(
-            { id: req.params.id },
+            withTenant(req, { id: req.params.id }),
             { ...req.body, updatedAt: new Date() },
             { new: true }
         );
 
-        await invalidateProgrammesCache();
+        await invalidateProgrammesCache(req.tenantId);
         res.status(200).json(updated);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -192,15 +198,19 @@ const updateProgramme = async (req, res) => {
 // @access  Private
 const deleteProgramme = async (req, res) => {
     try {
-        const programme = await DailyProgramme.findOne({ id: req.params.id });
+        const programme = await DailyProgramme.findOne(
+            withTenant(req, { id: req.params.id })
+        );
 
         if (!programme) {
             return res.status(404).json({ message: 'Programme not found' });
         }
 
-        await DailyProgramme.deleteOne({ id: req.params.id });
+        await DailyProgramme.deleteOne(
+            withTenant(req, { id: req.params.id })
+        );
 
-        await invalidateProgrammesCache();
+        await invalidateProgrammesCache(req.tenantId);
         res.status(200).json({ message: 'Programme deleted' });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -215,15 +225,15 @@ const clearProgrammesByDate = async (req, res) => {
         const { date } = req.params;
         const { start, end } = getDayRange(date);
 
-        const result = await DailyProgramme.deleteMany({
-            date: { $gte: start, $lte: end }
-        });
+        const result = await DailyProgramme.deleteMany(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        );
 
         await createAuditLog(req.user, 'clear', 'daily_programmes', date, {
             deleted: result.deletedCount
         });
 
-        await invalidateProgrammesCache();
+        await invalidateProgrammesCache(req.tenantId);
         res.status(200).json({
             message: `Cleared ${result.deletedCount} programmes for ${date}`
         });
@@ -238,6 +248,7 @@ const clearProgrammesByDate = async (req, res) => {
 const getAvailableDates = async (req, res) => {
     try {
         const dates = await DailyProgramme.aggregate([
+            { $match: withTenant(req) },
             {
                 $group: {
                     _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
@@ -501,7 +512,9 @@ const uploadPeriscope = async (req, res) => {
         const { start, end } = getDayRange(date);
 
         // Delete existing programmes for this date
-        await DailyProgramme.deleteMany({ date: { $gte: start, $lte: end } });
+        await DailyProgramme.deleteMany(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        );
 
         // Prepare and insert
         const programmeDate = new Date(date);
@@ -513,6 +526,7 @@ const uploadPeriscope = async (req, res) => {
             const label = categoryLabels[category] || '';
             programmes[category].forEach((p, index) => {
                 allProgrammes.push({
+                    ...withTenant(req),
                     date: programmeDate,
                     category,
                     categoryLabel: label,
@@ -551,8 +565,9 @@ const uploadPeriscope = async (req, res) => {
         // ── Store / update upload metadata ──
         if (s3Info) {
             await PeriscopeUpload.findOneAndUpdate(
-                { date: programmeDate },
+                withTenant(req, { date: programmeDate }),
                 {
+                    ...withTenant(req),
                     date: programmeDate,
                     originalFilename: req.file.originalname || `Periscope_${date}.docx`,
                     s3Key: s3Info.key,
@@ -608,7 +623,9 @@ const getPeriscopeUploadInfo = async (req, res) => {
         const programmeDate = new Date(date);
         programmeDate.setHours(12, 0, 0, 0);
 
-        const upload = await PeriscopeUpload.findOne({ date: programmeDate });
+        const upload = await PeriscopeUpload.findOne(
+            withTenant(req, { date: programmeDate })
+        );
         if (!upload) {
             return res.status(200).json({ hasUpload: false });
         }
@@ -640,7 +657,9 @@ const downloadPeriscopeDoc = async (req, res) => {
         const programmeDate = new Date(date);
         programmeDate.setHours(12, 0, 0, 0);
 
-        const upload = await PeriscopeUpload.findOne({ date: programmeDate });
+        const upload = await PeriscopeUpload.findOne(
+            withTenant(req, { date: programmeDate })
+        );
         if (!upload || !upload.s3Key) {
             return res.status(404).json({ message: 'No original document found for this date' });
         }

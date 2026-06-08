@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const xBulkActionSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     batch_id: { type: String, required: true }, // groups all posts in one bulk run
     action_type: {
         type: String,
@@ -30,3 +35,4 @@ xBulkActionSchema.index({ created_at: -1 });
 xBulkActionSchema.index({ account_username: 1, created_at: -1 });
 
 module.exports = mongoose.model('XBulkAction', xBulkActionSchema);
+

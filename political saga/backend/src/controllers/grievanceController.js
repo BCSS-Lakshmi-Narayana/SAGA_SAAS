@@ -5,6 +5,7 @@ const grievanceService = require('../services/grievanceService');
 const { extractAndSaveLocation } = require('../services/grievanceService');
 const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
+const { withTenant } = require('../utils/tenantFilter');
 const {
     applyWorkflowTransition,
     inferWorkflowStatusFromLegacy,
@@ -288,40 +289,9 @@ const buildListQuery = (params = {}, options = {}) => {
         }
     }
 
-    // ─── BSK relevance filter ────────────────────────────────────────────
-    // Mentions feed should only show content actually about Bandi Sanjay
-    // Kumar / his son / BJP Telangana machinery. We enforce this at query
-    // time so anything ingested by legacy paths (keyword sweeps, manual
-    // imports, WhatsApp) is filtered out unless it mentions a hard BSK
-    // token. Pass `bsk_only=false` explicitly to opt out (admin / audit).
-    const bskOnly = String(params.bsk_only ?? 'true').toLowerCase() !== 'false';
-    if (bskOnly) {
-        const { HARD_BSK_TOKENS } = require('../services/bskRelevanceFilterService');
-        // Build one combined case-insensitive regex from the hard tokens.
-        const bskRegex = new RegExp(
-            HARD_BSK_TOKENS.map((t) => escapeRegex(t)).join('|'),
-            'i'
-        );
-        const bskOr = [
-            { 'content.text':            { $regex: bskRegex } },
-            { 'content.full_text':       { $regex: bskRegex } },
-            { 'posted_by.handle':        { $regex: bskRegex } },
-            { 'posted_by.display_name':  { $regex: bskRegex } },
-            { tagged_account:            { $regex: bskRegex } },
-            // Anything that came through the BSK or Alerts→Mentions pipeline
-            // is by construction relevant.
-            { tweet_id: { $regex: /^(x:pipe:|alert:)/ } }
-        ];
-
-        if (query.$or) {
-            query.$and = [...(query.$and || []), { $or: query.$or }, { $or: bskOr }];
-            delete query.$or;
-        } else if (query.$and) {
-            query.$and.push({ $or: bskOr });
-        } else {
-            query.$or = bskOr;
-        }
-    }
+    // Note: Tenant-specific relevance filtering is now handled in async context
+    // via buildBskRelevanceMatch(). This function no longer applies hardcoded
+    // filtering for backwards compatibility with synchronous callers.
 
     return query;
 };
@@ -333,22 +303,41 @@ const buildListQuery = (params = {}, options = {}) => {
  * endpoint returns. Returns an empty object when `bsk_only` is explicitly
  * disabled.
  */
-const buildBskRelevanceMatch = (params = {}) => {
+const buildBskRelevanceMatch = async (params = {}, req = null) => {
     const bskOnly = String(params.bsk_only ?? 'true').toLowerCase() !== 'false';
     if (!bskOnly) return {};
-    const { HARD_BSK_TOKENS } = require('../services/bskRelevanceFilterService');
-    const bskRegex = new RegExp(
-        HARD_BSK_TOKENS.map((t) => escapeRegex(t)).join('|'),
+
+    // Get tenant-specific keywords instead of hardcoded BSK tokens
+    let keywords = [];
+    if (req && req.tenantId) {
+        try {
+            const Keyword = require('../models/Keyword');
+            const docs = await Keyword.find({
+                tenant_id: req.tenantId,
+                is_active: { $ne: false }
+            }).select('keyword').lean();
+            keywords = docs.map(k => (k.keyword || '').toLowerCase().trim()).filter(Boolean);
+        } catch (err) {
+            console.error('[buildBskRelevanceMatch] Error fetching tenant keywords:', err.message);
+            return {};
+        }
+    }
+
+    if (keywords.length === 0) return {};
+
+    const keywordRegex = new RegExp(
+        keywords.map((t) => escapeRegex(t)).join('|'),
         'i'
     );
     return {
         $or: [
-            { 'content.text':            { $regex: bskRegex } },
-            { 'content.full_text':       { $regex: bskRegex } },
-            { 'posted_by.handle':        { $regex: bskRegex } },
-            { 'posted_by.display_name':  { $regex: bskRegex } },
-            { tagged_account:            { $regex: bskRegex } },
-            { tweet_id: { $regex: /^(x:pipe:|alert:)/ } }
+            { 'content.text':            { $regex: keywordRegex } },
+            { 'content.full_text':       { $regex: keywordRegex } },
+            { 'posted_by.handle':        { $regex: keywordRegex } },
+            { 'posted_by.display_name':  { $regex: keywordRegex } },
+            { tagged_account:            { $regex: keywordRegex } },
+            // Content from tenant-aware alert processing
+            { tweet_id: { $regex: /^(x:pipe:|alert:|tenant_aware_alerts:)/ } }
         ]
     };
 };
@@ -452,7 +441,7 @@ const sendTwilioAck = (res, statusCode = 200) => {
 const getSources = async (req, res) => {
     try {
         const platform = normalizePlatform(req.query.platform, 'all');
-        const query = {};
+        const query = { ...withTenant(req) };
         if (platform && platform !== 'all') {
             query.platform = platform;
         }
@@ -481,7 +470,7 @@ const addSource = async (req, res) => {
             return res.status(400).json({ message: 'Platform must be x or facebook' });
         }
 
-        const currentCount = await GrievanceSource.countDocuments({ platform });
+        const currentCount = await GrievanceSource.countDocuments({ ...withTenant(req), platform });
         if (currentCount >= MAX_SOURCES_PER_PLATFORM) {
             return res.status(400).json({
                 message: `Maximum limit of ${MAX_SOURCES_PER_PLATFORM} ${platform} accounts reached. Remove an existing account to add a new one.`
@@ -494,12 +483,13 @@ const addSource = async (req, res) => {
             cleanHandle = handle.replace('@', '').trim();
         }
 
-        // Check if already exists (same handle AND same platform)
+        // Check if already exists for THIS tenant (same handle AND same platform)
         const existing = await GrievanceSource.findOne({
             handle: platform === 'x'
                 ? { $regex: new RegExp(`^@?${escapeRegex(cleanHandle)}$`, 'i') }
                 : { $regex: new RegExp(`^${escapeRegex(cleanHandle)}$`, 'i') },
-            platform
+            platform,
+            tenant_id: req.tenantId
         });
 
         if (existing) {
@@ -530,7 +520,8 @@ const addSource = async (req, res) => {
 
         const existingByFinalHandle = await GrievanceSource.findOne({
             platform,
-            handle: { $regex: new RegExp(`^${escapeRegex(finalHandle)}$`, 'i') }
+            handle: { $regex: new RegExp(`^${escapeRegex(finalHandle)}$`, 'i') },
+            tenant_id: req.tenantId
         });
         if (existingByFinalHandle) {
             return res.status(400).json({ message: 'This account is already added' });
@@ -546,6 +537,7 @@ const addSource = async (req, res) => {
             designation,
             contact_number,
             platform,
+            tenant_id: req.tenantId,
             created_by: req.user?.id || 'system'
         });
 
@@ -569,7 +561,7 @@ const updateSource = async (req, res) => {
         const { id } = req.params;
         const { display_name, department, designation, contact_number, is_active } = req.body;
 
-        const source = await GrievanceSource.findOne({ id });
+        const source = await GrievanceSource.findOne(withTenant(req, { id }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
@@ -599,12 +591,12 @@ const deleteSource = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const source = await GrievanceSource.findOne({ id });
+        const source = await GrievanceSource.findOne(withTenant(req, { id }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
 
-        await GrievanceSource.deleteOne({ id });
+        await GrievanceSource.deleteOne(withTenant(req, { id }));
 
         await logAudit(req, 'DELETE', 'GRIEVANCE_SOURCE', id, `Deleted grievance source: ${source.handle}`);
 
@@ -710,7 +702,7 @@ const getGrievances = async (req, res) => {
         // when the user actively scrolls and are unique per session.
         const isFirstPage = !cursor;
         const cacheKey = isFirstPage
-            ? `grievances:list:v1:${JSON.stringify(req.query || {})}`
+            ? `grievances:list:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`
             : null;
         if (cacheKey) {
             const cached = await cacheService.get(cacheKey);
@@ -724,7 +716,8 @@ const getGrievances = async (req, res) => {
         const limitNum = Math.min(parseInt(limit, 10) || 50, 200); // cap at 200
         const pageNum = parseInt(page, 10);
         const skip = (pageNum - 1) * limitNum;
-        const findQuery = { ...query };
+        const findQuery = { ...withTenant(req), ...query };
+        console.log(`[getGrievances] tenantId=${req.tenantId} query=${JSON.stringify(findQuery).slice(0, 200)}`);
 
         // Cursor format: "<post_date_iso>|<id>"
         if (cursor) {
@@ -806,7 +799,7 @@ const getGrievances = async (req, res) => {
                 .limit(limitNum + 1)
                 .lean(),
             // Run count in parallel (skip for cursor-based loads — frontend already has total)
-            cursor ? Promise.resolve(undefined) : Grievance.countDocuments(query),
+            cursor ? Promise.resolve(undefined) : Grievance.countDocuments(findQuery),
             // Sentiment breakdown over the full filtered set, so the pill
             // counts on the Mentions UI reflect the true total at page 1
             // load — not just the items currently visible. Skip on cursor
@@ -814,7 +807,7 @@ const getGrievances = async (req, res) => {
             cursor
                 ? Promise.resolve(undefined)
                 : Grievance.aggregate([
-                    { $match: query },
+                    { $match: findQuery },
                     { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
                 ])
         ]);
@@ -869,7 +862,7 @@ const getGrievances = async (req, res) => {
 const getGrievance = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
 
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
@@ -996,7 +989,7 @@ const updateComplaintStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid status' });
         }
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1349,7 +1342,7 @@ const recordShare = async (req, res) => {
  */
 const getStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:stats:v2:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1357,7 +1350,7 @@ const getStats = async (req, res) => {
 
         const [facetRows, activeSources] = await Promise.all([
             Grievance.aggregate([
-                { $match: baseQuery },
+                { $match: { ...withTenant(req), ...baseQuery } },
                 {
                     $facet: {
                         total: [{ $count: 'count' }],
@@ -1388,6 +1381,7 @@ const getStats = async (req, res) => {
                 }
             ]),
             GrievanceSource.countDocuments({
+                ...withTenant(req),
                 is_active: true,
                 ...(req.query.platform && req.query.platform !== 'all' ? { platform: normalizePlatform(req.query.platform) } : {})
             })
@@ -1444,13 +1438,13 @@ const getDashboardStats = async (req, res) => {
         // Cache key reflects the BSK filter so toggling it returns the right
         // bucket. Default cache key = bsk_only=true.
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:dashboard:v1:bsk=${bskOnly}`;
+        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = buildBskRelevanceMatch(req.query);
+        const bskMatch = await buildBskRelevanceMatch(req.query, req);
         const rows = await Grievance.aggregate([
-            { $match: { is_active: true, ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, ...bskMatch } },
             {
                 $group: {
                     _id: '$platform',
@@ -1618,6 +1612,7 @@ const analyzeGrievance = async (req, res) => {
 const analyzeAllGrievances = async (req, res) => {
     try {
         const unanalyzed = await Grievance.find({
+            ...withTenant(req),
             $or: [
                 { 'analysis.analyzed_at': { $exists: false } },
                 { 'analysis.analyzed_at': null }
@@ -1646,15 +1641,15 @@ const analyzeAllGrievances = async (req, res) => {
 const getSentimentAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:sentiment-analytics:v1:bsk=${bskOnly}`;
+        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = buildBskRelevanceMatch(req.query);
+        const bskMatch = await buildBskRelevanceMatch(req.query, req);
 
         // 1) Sentiment distribution
         const sentimentRows = await Grievance.aggregate([
-            { $match: { is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...bskMatch } },
             { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
         ]);
         const distribution = { positive: 0, neutral: 0, negative: 0 };
@@ -1664,7 +1659,7 @@ const getSentimentAnalytics = async (req, res) => {
 
         // 2) Top 5 profiles posting negative content
         const topNegative = await Grievance.aggregate([
-            { $match: { is_active: true, 'analysis.sentiment': 'negative', ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': 'negative', ...bskMatch } },
             {
                 $group: {
                     _id: '$posted_by.handle',
@@ -1702,7 +1697,7 @@ const getSentimentAnalytics = async (req, res) => {
 const getSentimentLeaders = async (req, res) => {
     try {
         const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 100));
-        const cacheKey = `grievances:sentiment-leaders:v1:${limit}`;
+        const cacheKey = `grievances:sentiment-leaders:v1:tenant=${req.tenantId}:${limit}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1710,6 +1705,7 @@ const getSentimentLeaders = async (req, res) => {
             const rows = await Grievance.aggregate([
                 {
                     $match: {
+                        ...withTenant(req),
                         is_active: true,
                         'analysis.sentiment': sentimentValue,
                         'posted_by.handle': { $exists: true, $ne: null, $ne: '' }
@@ -1823,20 +1819,20 @@ const getDistinctCategories = async (req, res) => {
 const getCategoryAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:category-analytics:v2:bsk=${bskOnly}`;
+        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = buildBskRelevanceMatch(req.query);
+        const bskMatch = await buildBskRelevanceMatch(req.query, req);
 
         const [categoryRows, topicRows] = await Promise.all([
             Grievance.aggregate([
-                { $match: { is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...bskMatch } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...bskMatch } },
                 { $group: { _id: '$analysis.category', count: { $sum: 1 } } },
                 { $sort: { count: -1 } }
             ]),
             Grievance.aggregate([
-                { $match: { is_active: true, 'analysis.analyzed_at': { $exists: true }, ...bskMatch } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, ...bskMatch } },
                 {
                     $project: {
                         topic: {
@@ -1927,9 +1923,11 @@ const getMapGrievances = async (req, res) => {
 
         // Use only detected/tagged location fields (no text/keyword fallback).
         const results = {};
+        const tenantFilter = withTenant(req);
 
         const baseMatch = karimnagarScope
             ? {
+                ...tenantFilter,
                 is_active: true,
                 post_date: { $gte: since },
                 $or: [
@@ -1939,6 +1937,7 @@ const getMapGrievances = async (req, res) => {
                 ]
             }
             : {
+                ...tenantFilter,
                 is_active: true,
                 post_date: { $gte: since }
             };
@@ -2168,14 +2167,14 @@ const { isTelanganaLocation } = require('../config/telanganaLocations');
  */
 const getLocationStats = async (req, res) => {
     try {
-        const cacheKey = 'grievances:location-stats:v1';
+        const cacheKey = `grievances:location-stats:v1:tenant=${req.tenantId}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=30');
             return res.status(200).json(cached);
         }
 
-        const baseMatch = { is_active: true };
+        const baseMatch = { ...withTenant(req), is_active: true };
 
         const [cityAgg, districtAgg, constituencyAgg] = await Promise.all([
             Grievance.aggregate([
@@ -2265,7 +2264,8 @@ const getLocationSummary = async (req, res) => {
             ...req.query,
             location_city: locationValue
         };
-        const query = buildListQuery(params, { includeTab: true });
+        const baseQuery = buildListQuery(params, { includeTab: true });
+        const query = { ...withTenant(req), ...baseQuery };
 
         const [total, sentimentRows, categoryRows] = await Promise.all([
             Grievance.countDocuments(query),
@@ -2340,7 +2340,7 @@ const deleteGrievance = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -2534,19 +2534,83 @@ const importTweetByUrl = async (req, res) => {
  */
 const intakeFromAlerts = async (req, res) => {
     try {
-        const { runBatch } = require('../services/alertsToMentionsService');
+        const { runBatch } = require('../services/tenantAwareAlertsService');
         const stats = await runBatch({
-            limit:       Math.min(parseInt(req.body?.limit, 10) || 50, 500),
-            since:       req.body?.since || null,
-            status:      req.body?.status || null,
-            platform:    req.body?.platform || null,
-            dryRun:      !!req.body?.dryRun,
-            allowOllama: !req.body?.fast
+            dryRun: !!req.body?.dryRun,
+            limit: Math.min(parseInt(req.body?.limit, 10) || 50, 500)
         });
         return res.json({ ok: true, stats });
     } catch (err) {
         console.error('[intakeFromAlerts] failed:', err.message);
         return res.status(500).json({ ok: false, error: err.message || 'failed' });
+    }
+};
+
+// Per-CONSTITUENCY (assembly segment) grievance counts for the dynamic map.
+// Groups tenant-scoped grievances by detected_location.constituency (the AC name
+// written by the new dynamic tagging), returning total + sentiment + top topics.
+// The frontend keys these by normalized AC name to colour/hover the map.
+const getConstituencyStats = async (req, res) => {
+    try {
+        const { days = 365 } = req.query;
+        const since = new Date();
+        since.setDate(since.getDate() - parseInt(days, 10));
+
+        const rows = await Grievance.aggregate([
+            {
+                $match: {
+                    ...withTenant(req),
+                    is_active: true,
+                    post_date: { $gte: since },
+                    'detected_location.constituency': { $nin: [null, ''] }
+                }
+            },
+            {
+                $addFields: {
+                    _ac: { $toLower: { $trim: { input: '$detected_location.constituency' } } }
+                }
+            },
+            {
+                $group: {
+                    _id: '$_ac',
+                    count: { $sum: 1 },
+                    positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+                    negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+                    neutral: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'neutral'] }, 1, 0] } },
+                    categories: {
+                        $push: {
+                            $let: {
+                                vars: {
+                                    gt: { $trim: { input: { $ifNull: ['$analysis.grievance_type', ''] } } },
+                                    cat: { $trim: { input: { $ifNull: ['$analysis.category', ''] } } }
+                                },
+                                in: { $cond: [{ $gt: [{ $strLenCP: '$$gt' }, 0] }, '$$gt', { $cond: [{ $gt: [{ $strLenCP: '$$cat' }, 0] }, '$$cat', null] }] }
+                            }
+                        }
+                    }
+                }
+            }
+        ]);
+
+        const constituencies = {};
+        for (const r of rows) {
+            const key = String(r._id || '').replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+            if (!key) continue;
+            const catCounts = {};
+            for (const c of (r.categories || [])) { if (c) catCounts[c] = (catCounts[c] || 0) + 1; }
+            const categories = Object.entries(catCounts).sort((a, b) => b[1] - a[1]);
+            constituencies[key] = {
+                count: r.count || 0,
+                positive: r.positive || 0,
+                negative: r.negative || 0,
+                neutral: r.neutral || 0,
+                categories
+            };
+        }
+        res.json({ constituencies, total: rows.reduce((s, r) => s + (r.count || 0), 0) });
+    } catch (error) {
+        console.error('[getConstituencyStats]', error.message);
+        res.status(500).json({ message: error.message });
     }
 };
 
@@ -2587,5 +2651,6 @@ module.exports = {
     getCategoryAnalytics,
     getMapGrievances,
     getLocationStats,
-    getLocationSummary
+    getLocationSummary,
+    getConstituencyStats
 };

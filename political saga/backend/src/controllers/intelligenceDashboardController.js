@@ -10,6 +10,7 @@ const SuggestionReport = require('../models/SuggestionReport');
 const CriticismReport = require('../models/CriticismReport');
 const POI = require('../models/POI');
 const cacheService = require('../services/cacheService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const sendShortCacheHeaders = (res, browserSeconds = 15) => {
   res.set('Cache-Control', `private, max-age=${browserSeconds}`);
@@ -39,7 +40,7 @@ const safePct = (cur, prev) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getAlertsIntelligence = async (req, res) => {
   try {
-    const cacheKey = `intel:alerts:v1:${req.query.from || ''}:${req.query.to || ''}`;
+    const cacheKey = `intel:alerts:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -49,16 +50,17 @@ const getAlertsIntelligence = async (req, res) => {
     const now = new Date();
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
+    const tenantFilter = withTenant(req);
 
     // ── Total Accounts (Sources) ──
     const [totalSources, activeSources] = await Promise.all([
-      Source.countDocuments({}),
-      Source.countDocuments({ is_active: true })
+      Source.countDocuments(tenantFilter),
+      Source.countDocuments({ ...tenantFilter, is_active: true })
     ]);
 
     // ── Accounts added in date range by category & platform ──
     const sourcesInRange = await Source.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { platform: '$platform', category: '$category' },
@@ -80,7 +82,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Accounts trend (daily) ──
     const accountsTrend = await Source.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$created_at' } },
@@ -92,46 +94,46 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Risk Distribution ──
     const riskDistribution = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$risk_level', count: { $sum: 1 } } }
     ]);
 
     const riskByPlatform = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: { platform: '$platform', risk_level: '$risk_level' }, count: { $sum: 1 } } }
     ]);
 
     const riskByCategory = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: { category: '$source_category', risk_level: '$risk_level' }, count: { $sum: 1 } } }
     ]);
 
     // ── Alert Types Distribution ──
     const alertTypesDist = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$alert_type', count: { $sum: 1 } } }
     ]);
 
     // ── Platform-wise alerts ──
     const alertsByPlatform = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$platform', count: { $sum: 1 } } }
     ]);
 
     // ── Escalations (status-based) ──
     const escalationStats = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     const escalationByPlatform = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: { platform: '$platform', status: '$status' }, count: { $sum: 1 } } }
     ]);
 
     // ── Actions (reports generated/sent in date range) ──
     const actionsTrend = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { platform: '$platform' },
@@ -141,7 +143,7 @@ const getAlertsIntelligence = async (req, res) => {
     ]);
 
     const actionsTimeline = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$generated_at' } },
@@ -155,6 +157,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Keywords analytics ──
     const keywordStats = await Keyword.aggregate([
+      { $match: tenantFilter },
       {
         $group: {
           _id: '$category',
@@ -166,11 +169,12 @@ const getAlertsIntelligence = async (req, res) => {
     ]);
 
     const keywordsByLanguage = await Keyword.aggregate([
+      { $match: tenantFilter },
       { $group: { _id: '$language', count: { $sum: 1 } } }
     ]);
 
     const topMatchedKeywords = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $unwind: '$matched_keywords_normalized' },
       { $group: { _id: '$matched_keywords_normalized', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
@@ -179,12 +183,12 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Format & Share (Reports generated/shared) ──
     const reportStatusDist = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     const reportsByMonth = await Report.aggregate([
-      { $match: { generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m', date: '$generated_at' } },
@@ -196,7 +200,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Daily alerts trend ──
     const alertsDailyTrend = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: {
@@ -225,7 +229,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Alert status summary ──
     const alertStatusSummary = await Alert.aggregate([
-      { $match: { created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
@@ -235,10 +239,10 @@ const getAlertsIntelligence = async (req, res) => {
     const prevTo = endOfDay(addDays(from, -1));
 
     const [currentAlerts, prevAlerts, currentReports, prevReports] = await Promise.all([
-      Alert.countDocuments({ created_at: { $gte: from, $lte: to } }),
-      Alert.countDocuments({ created_at: { $gte: prevFrom, $lte: prevTo } }),
-      Report.countDocuments({ generated_at: { $gte: from, $lte: to } }),
-      Report.countDocuments({ generated_at: { $gte: prevFrom, $lte: prevTo } })
+      Alert.countDocuments({ ...tenantFilter, created_at: { $gte: from, $lte: to } }),
+      Alert.countDocuments({ ...tenantFilter, created_at: { $gte: prevFrom, $lte: prevTo } }),
+      Report.countDocuments({ ...tenantFilter, generated_at: { $gte: from, $lte: to } }),
+      Report.countDocuments({ ...tenantFilter, generated_at: { $gte: prevFrom, $lte: prevTo } })
     ]);
 
     const alertsIntelPayload = {
@@ -309,7 +313,7 @@ const getAlertsIntelligence = async (req, res) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getGrievancesIntelligence = async (req, res) => {
   try {
-    const cacheKey = `intel:grievances:v1:${req.query.from || ''}:${req.query.to || ''}`;
+    const cacheKey = `intel:grievances:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -319,66 +323,67 @@ const getGrievancesIntelligence = async (req, res) => {
     const now = new Date();
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
+    const tenantFilter = withTenant(req);
     const dateMatch = { post_date: { $gte: from, $lte: to } };
     const reportDateMatch = { post_date: { $gte: from, $lte: to } };
 
     // ── Total Grievances ──
     const [totalGrievances, grievancesInRange] = await Promise.all([
-      Grievance.countDocuments({ is_active: true }),
-      Grievance.countDocuments({ is_active: true, ...dateMatch })
+      Grievance.countDocuments({ ...tenantFilter, is_active: true }),
+      Grievance.countDocuments({ ...tenantFilter, is_active: true, ...dateMatch })
     ]);
 
     // ── Platform Distribution ──
     const byPlatform = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       { $group: { _id: '$platform', count: { $sum: 1 } } }
     ]);
 
     // ── Workflow Status Distribution ──
     const workflowStatusDist = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       { $group: { _id: '$workflow_status', count: { $sum: 1 } } }
     ]);
 
     // ── Classification Distribution ──
     const classificationDist = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       { $group: { _id: '$classification', count: { $sum: 1 } } }
     ]);
 
     // ── Priority Distribution (complaints) ──
     const priorityDist = await Grievance.aggregate([
-      { $match: { is_active: true, classification: 'complaint', ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, classification: 'complaint', ...dateMatch } },
       { $group: { _id: '$complaint.priority', count: { $sum: 1 } } }
     ]);
 
     // ── Grievance Workflow Reports by Status ──
     const gwrStatusDist = await GrievanceWorkflowReport.aggregate([
-      { $match: reportDateMatch },
+      { $match: { ...tenantFilter, ...reportDateMatch } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     // ── Grievance Workflow Reports by Category ──
     const gwrCategoryDist = await GrievanceWorkflowReport.aggregate([
-      { $match: reportDateMatch },
+      { $match: { ...tenantFilter, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Suggestion Reports category ──
     const suggCategoryDist = await SuggestionReport.aggregate([
-      { $match: reportDateMatch },
+      { $match: { ...tenantFilter, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Criticism Reports category ──
     const critCategoryDist = await CriticismReport.aggregate([
-      { $match: reportDateMatch },
+      { $match: { ...tenantFilter, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Daily trend ──
     const dailyTrend = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } },
@@ -390,20 +395,20 @@ const getGrievancesIntelligence = async (req, res) => {
 
     // ── Platform + workflow status cross-tab ──
     const platformWorkflowCross = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       { $group: { _id: { platform: '$platform', status: '$workflow_status' }, count: { $sum: 1 } } }
     ]);
 
     // ── Escalation count distribution ──
     const escalationCountDist = await Grievance.aggregate([
-      { $match: { is_active: true, escalation_count: { $gt: 0 }, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, escalation_count: { $gt: 0 }, ...dateMatch } },
       { $group: { _id: '$escalation_count', count: { $sum: 1 } } },
       { $sort: { _id: 1 } }
     ]);
 
     // ── Tagged account distribution (top) ──
     const taggedAccountDist = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       { $group: { _id: '$tagged_account_normalized', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
       { $limit: 15 }
@@ -411,7 +416,7 @@ const getGrievancesIntelligence = async (req, res) => {
 
     // ── Engagement metrics aggregation ──
     const engagementAgg = await Grievance.aggregate([
-      { $match: { is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
       {
         $group: {
           _id: null,
@@ -427,30 +432,30 @@ const getGrievancesIntelligence = async (req, res) => {
 
     // ── Sentiment distribution (from analysis) ──
     const sentimentDist = await Grievance.aggregate([
-      { $match: { is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch } },
       { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
     ]);
 
     // ── Urgency distribution ──
     const urgencyDist = await Grievance.aggregate([
-      { $match: { is_active: true, 'analysis.urgency': { $exists: true }, ...dateMatch } },
+      { $match: { ...tenantFilter, is_active: true, 'analysis.urgency': { $exists: true }, ...dateMatch } },
       { $group: { _id: '$analysis.urgency', count: { $sum: 1 } } }
     ]);
 
     // ── Reports shared (grievance workflow shared_at exists) ──
     const [gwrTotal, gwrShared, gwrPending, gwrEscalated, gwrClosed] = await Promise.all([
-      GrievanceWorkflowReport.countDocuments(reportDateMatch),
-      GrievanceWorkflowReport.countDocuments({ ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
-      GrievanceWorkflowReport.countDocuments({ ...reportDateMatch, status: 'PENDING' }),
-      GrievanceWorkflowReport.countDocuments({ ...reportDateMatch, status: 'ESCALATED' }),
-      GrievanceWorkflowReport.countDocuments({ ...reportDateMatch, status: 'CLOSED' })
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'PENDING' }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'ESCALATED' }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'CLOSED' })
     ]);
 
     const [suggTotal, suggShared, critTotal, critShared] = await Promise.all([
-      SuggestionReport.countDocuments(reportDateMatch),
-      SuggestionReport.countDocuments({ ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
-      CriticismReport.countDocuments(reportDateMatch),
-      CriticismReport.countDocuments({ ...reportDateMatch, shared_at: { $exists: true, $ne: null } })
+      SuggestionReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
+      SuggestionReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
+      CriticismReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
+      CriticismReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } })
     ]);
 
     // Previous period comparison
@@ -458,8 +463,8 @@ const getGrievancesIntelligence = async (req, res) => {
     const prevFrom = addDays(from, -periodLength);
     const prevTo = endOfDay(addDays(from, -1));
     const [currentCount, prevCount] = await Promise.all([
-      Grievance.countDocuments({ is_active: true, ...dateMatch }),
-      Grievance.countDocuments({ is_active: true, post_date: { $gte: prevFrom, $lte: prevTo } })
+      Grievance.countDocuments({ ...tenantFilter, is_active: true, ...dateMatch }),
+      Grievance.countDocuments({ ...tenantFilter, is_active: true, post_date: { $gte: prevFrom, $lte: prevTo } })
     ]);
 
     const grievancesIntelPayload = {
@@ -591,25 +596,34 @@ const getGrievanceReportsFeed = async (req, res) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getProfilesIntelligence = async (req, res) => {
   try {
+    const cacheKey = `intel:profiles:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
+    const cached = await cacheService.get(cacheKey);
+    if (cached) {
+      sendShortCacheHeaders(res);
+      return res.status(200).json(cached);
+    }
+
     const now = new Date();
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
+    const tenantFilter = withTenant(req);
 
     // ── Total Profiles ──
     const [totalProfiles, activeProfiles, archivedProfiles] = await Promise.all([
-      POI.countDocuments({}),
-      POI.countDocuments({ status: 'active' }),
-      POI.countDocuments({ status: 'archived' })
+      POI.countDocuments(tenantFilter),
+      POI.countDocuments({ ...tenantFilter, status: 'active' }),
+      POI.countDocuments({ ...tenantFilter, status: 'archived' })
     ]);
 
     // ── Profiles added in date range ──
     const profilesInRange = await POI.countDocuments({
+      ...tenantFilter,
       createdAt: { $gte: from, $lte: to }
     });
 
     // ── Profiles trend ──
     const profilesTrend = await POI.aggregate([
-      { $match: { createdAt: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, createdAt: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
@@ -621,14 +635,14 @@ const getProfilesIntelligence = async (req, res) => {
 
     // ── Platform distribution (count social media entries) ──
     const platformDist = await POI.aggregate([
-      { $match: { status: 'active' } },
+      { $match: { ...tenantFilter, status: 'active' } },
       { $unwind: '$socialMedia' },
       { $group: { _id: '$socialMedia.platform', count: { $sum: 1 } } }
     ]);
 
     // ── District/Commisionerate distribution ──
     const districtDist = await POI.aggregate([
-      { $match: { status: 'active', districtCommisionerate: { $ne: '' } } },
+      { $match: { ...tenantFilter, status: 'active', districtCommisionerate: { $ne: '' } } },
       { $group: { _id: '$districtCommisionerate', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
       { $limit: 15 }
@@ -636,19 +650,21 @@ const getProfilesIntelligence = async (req, res) => {
 
     // ── Profiles with FIR details ──
     const profilesWithFIR = await POI.countDocuments({
+      ...tenantFilter,
       status: 'active',
       'firDetails.0': { $exists: true }
     });
 
     // ── Profiles with reports (s3ReportUrl) ──
     const profilesWithReports = await POI.countDocuments({
+      ...tenantFilter,
       status: 'active',
       s3ReportUrl: { $ne: '' }
     });
 
     // ── Social media coverage (profiles with linked platforms) ──
     const socialCoverageAgg = await POI.aggregate([
-      { $match: { status: 'active' } },
+      { $match: { ...tenantFilter, status: 'active' } },
       {
         $project: {
           linkedPlatforms: { $size: { $ifNull: ['$socialMedia', []] } }
@@ -665,7 +681,7 @@ const getProfilesIntelligence = async (req, res) => {
 
     // ── Profiles with deleted profiles tracked ──
     const profilesWithDeleted = await POI.aggregate([
-      { $match: { status: 'active' } },
+      { $match: { ...tenantFilter, status: 'active' } },
       {
         $project: {
           hasDeleted: {
@@ -690,7 +706,7 @@ const getProfilesIntelligence = async (req, res) => {
 
     // ── Profiles by creator ──
     const profilesByCreator = await POI.aggregate([
-      { $match: { status: 'active' } },
+      { $match: { ...tenantFilter, status: 'active' } },
       { $group: { _id: '$createdBy', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
       { $limit: 10 }
@@ -698,6 +714,7 @@ const getProfilesIntelligence = async (req, res) => {
 
     // ── Monthly creation trend ──
     const monthlyTrend = await POI.aggregate([
+      { $match: tenantFilter },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } },
@@ -711,7 +728,7 @@ const getProfilesIntelligence = async (req, res) => {
     // ── Cross-reference: POI linked alerts ──
     // Get all social media handles from POIs and count alerts against them
     const poiHandles = await POI.aggregate([
-      { $match: { status: 'active' } },
+      { $match: { ...tenantFilter, status: 'active' } },
       { $unwind: '$socialMedia' },
       {
         $project: {
@@ -727,10 +744,11 @@ const getProfilesIntelligence = async (req, res) => {
     const prevFrom = addDays(from, -periodLength);
     const prevTo = endOfDay(addDays(from, -1));
     const prevProfilesInRange = await POI.countDocuments({
+      ...tenantFilter,
       createdAt: { $gte: prevFrom, $lte: prevTo }
     });
 
-    res.status(200).json({
+    const profilesIntelPayload = {
       generatedAt: now.toISOString(),
       dateRange: { from: from.toISOString(), to: to.toISOString() },
       summary: {
@@ -753,7 +771,11 @@ const getProfilesIntelligence = async (req, res) => {
         previous: prevProfilesInRange,
         changePct: safePct(profilesInRange, prevProfilesInRange)
       }
-    });
+    };
+
+    await cacheService.set(cacheKey, profilesIntelPayload, 45);
+    sendShortCacheHeaders(res);
+    res.status(200).json(profilesIntelPayload);
   } catch (error) {
     console.error('Profiles intelligence error:', error);
     res.status(500).json({ message: error.message });

@@ -183,11 +183,13 @@ class Assistant:
         vector_collection: str,
         top_k: int = 10,
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ):
         self.llm_model = llm_model
         self.ollama_base_url = ollama_base_url.rstrip("/")
         self.top_k = top_k
         self.source_collection = source_collection
+        self.tenant_id = tenant_id
 
         self.embedder = OllamaEmbedder(base_url=ollama_base_url, model=embed_model)
         self.store = VectorStore(uri=mongo_uri, db_name=db_name, collection_name=vector_collection)
@@ -232,6 +234,7 @@ class Assistant:
             top_k=retrieve_k,
             query_text=question,
             source_collection=self.source_collection,
+            tenant_id=self.tenant_id,
         )
         if doc_id_filter is not None:
             results = [r for r in results if str(r.get("metadata", {}).get("document_id", "")) in doc_id_filter][: self.top_k]

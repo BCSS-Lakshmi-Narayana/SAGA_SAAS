@@ -23,9 +23,12 @@ const {
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
+// Dashboard-shared READ: the Dashboard widget lists events, so allow /dashboard access
+// here (registered before the broad /events gate). Event writes below keep /events + role gates.
+router.get('/', protect, requireAnyPageAccess(['/events', '/dashboard']), listEvents);
+
 router.use(protect, requireAnyPageAccess(['/events']));
 
-router.get('/', listEvents);
 router.get('/report', getEventsReport);
 router.get('/:id', getEvent);
 router.get('/:id/dashboard', getEventDashboard);

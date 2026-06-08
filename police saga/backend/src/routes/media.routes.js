@@ -41,6 +41,7 @@ const mockUser = (req, res, next) => {
 const logAction = async (user, action, resourceType, resourceId, details) => {
   try {
     await AuditLog.create({
+      tenant_id: user.tenant_id || user.tenantId,
       user_id: user.id,
       user_email: user.email,
       user_name: user.name,

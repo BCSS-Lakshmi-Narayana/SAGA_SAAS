@@ -1,6 +1,7 @@
 const TwitterAccount = require('../models/TwitterAccount');
 const { getHealthyAccount, closeBrowser } = require('../services/scraperService');
 const bcrypt = require('bcryptjs');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Add a new Twitter bot account
 // @route   POST /api/settings/accounts
@@ -18,6 +19,7 @@ const addAccount = async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, salt);
 
         const account = await TwitterAccount.create({
+            tenant_id: req.tenantId,
             username,
             password: hashedPassword,
             email,
@@ -38,7 +40,7 @@ const addAccount = async (req, res) => {
 // @access  Private
 const getAccounts = async (req, res) => {
     try {
-        const accounts = await TwitterAccount.find().select('-password');
+        const accounts = await TwitterAccount.find(withTenant(req)).select('-password');
         res.status(200).json(accounts);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -50,7 +52,7 @@ const getAccounts = async (req, res) => {
 // @access  Private
 const deleteAccount = async (req, res) => {
     try {
-        await TwitterAccount.findOneAndDelete({ _id: req.params.id });
+        await TwitterAccount.findOneAndDelete(withTenant(req, { _id: req.params.id }));
         res.status(200).json({ message: 'Account removed' });
     } catch (error) {
         res.status(500).json({ message: error.message });

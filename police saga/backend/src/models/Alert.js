@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const alertSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const alertSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   content_id: {
     type: String,
@@ -160,7 +165,7 @@ const alertSchema = new mongoose.Schema({
   }
 });
 
-// Performance Indexes — sorted by content_published_at (actual post date on platform)
+// Performance Indexes â€” sorted by content_published_at (actual post date on platform)
 alertSchema.index({ status: 1, content_published_at: -1 });
 alertSchema.index({ risk_level: 1, content_published_at: -1 });
 alertSchema.index({ platform: 1, content_published_at: -1 });
@@ -186,3 +191,4 @@ alertSchema.index({ content_ref_id: 1 });
 alertSchema.index({ status: 1, created_at: -1 });
 
 module.exports = mongoose.model('Alert', alertSchema);
+

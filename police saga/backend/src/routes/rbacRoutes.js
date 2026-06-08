@@ -19,13 +19,13 @@ router.use(protect);
 // Current user's own permissions (any authenticated user)
 router.get('/my-permissions', getMyPermissions);
 
-// Admin-only routes
-router.get('/pages', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getAllPages);
-router.get('/users', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getAllUsers);
-router.post('/users', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), createUser);
-router.put('/users/:userId', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUser);
-router.delete('/users/:userId', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), deleteUser);
-router.get('/permissions/:userId', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getUserPermissions);
-router.put('/permissions/:userId', authorize('superadmin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUserPermissions);
+// Tenant Admin routes - can manage their own tenant's users and permissions
+router.get('/pages', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getAllPages);
+router.get('/users', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getAllUsers);
+router.post('/users', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), createUser);
+router.put('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUser);
+router.delete('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), deleteUser);
+router.get('/permissions/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getUserPermissions);
+router.put('/permissions/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUserPermissions);
 
 module.exports = router;

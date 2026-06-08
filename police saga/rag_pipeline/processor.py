@@ -100,8 +100,13 @@ class MongoStreamProcessor:
         self,
         skip_ids: Optional[set] = None,
         since: Optional[datetime] = None,
+        extra_filter: Optional[dict] = None,
     ) -> Generator[Dict[str, Any], None, None]:
-        """Legacy streaming interface — yields all documents one by one."""
+        """Legacy streaming interface — yields all documents one by one.
+
+        ``extra_filter`` (e.g. {"tenant_id": ...}) is merged into every query so
+        ingestion can be scoped to a single tenant's documents.
+        """
         skip_ids = skip_ids or set()
         collection = self._connect()
 
@@ -117,6 +122,9 @@ class MongoStreamProcessor:
                     pass
             if oid_list:
                 query = {"_id": {"$nin": oid_list}}
+
+        if extra_filter:
+            query.update(extra_filter)
 
         cursor = collection.find(
             query,

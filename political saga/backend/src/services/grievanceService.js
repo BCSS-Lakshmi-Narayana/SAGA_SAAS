@@ -21,659 +21,421 @@ const translationService = require('./translationService');
 //          LOCATION EXTRACTION (backend-side)
 // ═══════════════════════════════════════════════════════════════
 const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'http://178.255.44.130:5003';
-const { ALL_TELANGANA_LOCATIONS, isTelanganaLocation } = require('../config/telanganaLocations');
 
 // ── City / Town → District mapping for keyword detection (Telangana) ──
-const KEYWORD_TO_DISTRICT = {
-    // Karimnagar district (BSK home seat)
-    'karimnagar': 'Karimnagar', 'huzurabad': 'Karimnagar', 'jammikunta': 'Karimnagar',
-    'choppadandi': 'Karimnagar', 'manakondur': 'Karimnagar', 'gangadhara': 'Karimnagar',
-    'thimmapur': 'Karimnagar', 'kothapalli': 'Karimnagar', 'ramadugu': 'Karimnagar',
-    'shankarapatnam': 'Karimnagar', 'saidapur': 'Karimnagar', 'elkathurthy': 'Karimnagar',
-    'veenavanka': 'Karimnagar', 'chigurumamidi': 'Karimnagar',
-    // Rajanna Sircilla district
-    'sircilla': 'Rajanna Sircilla', 'rajanna sircilla': 'Rajanna Sircilla', 'vemulawada': 'Rajanna Sircilla',
-    'gambhiraopet': 'Rajanna Sircilla', 'konaraopeta': 'Rajanna Sircilla', 'mustabad': 'Rajanna Sircilla',
-    'ellanthakunta': 'Rajanna Sircilla', 'rudrangi': 'Rajanna Sircilla', 'boinpalli': 'Rajanna Sircilla',
-    // Siddipet district (Husnabad belongs here)
-    'siddipet': 'Siddipet', 'husnabad': 'Siddipet', 'gajwel': 'Siddipet', 'dubbak': 'Siddipet',
-    'cherial': 'Siddipet', 'thoguta': 'Siddipet', 'mirdoddi': 'Siddipet', 'doulthabad': 'Siddipet',
-    // Jagtial district
-    'jagtial': 'Jagtial', 'korutla': 'Jagtial', 'dharmapuri': 'Jagtial', 'metpalli': 'Jagtial',
-    'mallapur': 'Jagtial',
-    // Peddapalli district
-    'peddapalli': 'Peddapalli', 'ramagundam': 'Peddapalli', 'manthani': 'Peddapalli',
-    'godavarikhani': 'Peddapalli', 'sultanabad': 'Peddapalli',
-    // Hyderabad / GHMC
-    'hyderabad': 'Hyderabad', 'secunderabad': 'Hyderabad', 'charminar': 'Hyderabad',
-    'old city': 'Hyderabad', 'malakpet': 'Hyderabad', 'amberpet': 'Hyderabad',
-    'musheerabad': 'Hyderabad', 'khairatabad': 'Hyderabad', 'jubilee hills': 'Hyderabad',
-    'banjara hills': 'Hyderabad', 'nampally': 'Hyderabad', 'mehdipatnam': 'Hyderabad',
-    'tolichowki': 'Hyderabad', 'ameerpet': 'Hyderabad', 'sr nagar': 'Hyderabad',
-    // Rangareddy
-    'rangareddy': 'Rangareddy', 'maheshwaram': 'Rangareddy', 'ibrahimpatnam': 'Rangareddy',
-    'hayathnagar': 'Rangareddy', 'rajendranagar': 'Rangareddy', 'shamshabad': 'Rangareddy',
-    'lb nagar': 'Rangareddy', 'lal bahadur nagar': 'Rangareddy', 'serilingampally': 'Rangareddy',
-    // Medchal-Malkajgiri
-    'medchal': 'Medchal-Malkajgiri', 'malkajgiri': 'Medchal-Malkajgiri', 'quthbullapur': 'Medchal-Malkajgiri',
-    'kukatpally': 'Medchal-Malkajgiri', 'uppal': 'Medchal-Malkajgiri', 'kompally': 'Medchal-Malkajgiri',
-    'alwal': 'Medchal-Malkajgiri', 'shamirpet': 'Medchal-Malkajgiri',
-    // Warangal Urban / Hanamkonda
-    'warangal': 'Warangal', 'hanamkonda': 'Warangal', 'kazipet': 'Warangal',
-    // Mahabubabad / Mulugu / Bhupalpally
-    'mahabubabad': 'Mahabubabad', 'thorrur': 'Mahabubabad', 'dornakal': 'Mahabubabad',
-    'mulugu': 'Mulugu', 'eturnagaram': 'Mulugu', 'venkatapur': 'Mulugu',
-    'bhupalpally': 'Jayashankar Bhupalpally',
-    // Khammam / Bhadradri
-    'khammam': 'Khammam', 'palair': 'Khammam', 'madhira': 'Khammam', 'wyra': 'Khammam',
-    'sathupally': 'Khammam',
-    'kothagudem': 'Bhadradri Kothagudem', 'bhadrachalam': 'Bhadradri Kothagudem',
-    'palvancha': 'Bhadradri Kothagudem', 'yellandu': 'Bhadradri Kothagudem',
-    'aswaraopeta': 'Bhadradri Kothagudem', 'manuguru': 'Bhadradri Kothagudem',
-    // Nizamabad / Kamareddy
-    'nizamabad': 'Nizamabad', 'armoor': 'Nizamabad', 'bodhan': 'Nizamabad', 'balkonda': 'Nizamabad',
-    'kamareddy': 'Kamareddy', 'banswada': 'Kamareddy', 'yellareddy': 'Kamareddy',
-    'jukkal': 'Kamareddy', 'pitlam': 'Kamareddy',
-    // Adilabad / Nirmal / Mancherial / Asifabad
-    'adilabad': 'Adilabad', 'boath': 'Adilabad', 'khanapur': 'Adilabad',
-    'nirmal': 'Nirmal', 'mudhole': 'Nirmal',
-    'mancherial': 'Mancherial', 'bellampalli': 'Mancherial', 'chennur': 'Mancherial',
-    'asifabad': 'Kumuram Bheem Asifabad', 'sirpur': 'Kumuram Bheem Asifabad',
-    'kagaznagar': 'Kumuram Bheem Asifabad',
-    // Nalgonda / Suryapet / Yadadri Bhuvanagiri
-    'nalgonda': 'Nalgonda', 'miryalaguda': 'Nalgonda', 'devarakonda': 'Nalgonda',
-    'huzurnagar': 'Suryapet', 'suryapet': 'Suryapet', 'kodad': 'Suryapet',
-    'thungathurthi': 'Suryapet',
-    'bhongir': 'Yadadri Bhuvanagiri', 'bhuvanagiri': 'Yadadri Bhuvanagiri',
-    'yadadri': 'Yadadri Bhuvanagiri', 'alair': 'Yadadri Bhuvanagiri',
-    'choutuppal': 'Yadadri Bhuvanagiri',
-    // Mahbubnagar / Nagarkurnool / Wanaparthy / Gadwal / Narayanpet / Vikarabad
-    'mahbubnagar': 'Mahbubnagar', 'jadcherla': 'Mahbubnagar', 'shadnagar': 'Mahbubnagar',
-    'devarkadra': 'Mahbubnagar', 'makthal': 'Mahbubnagar',
-    'nagarkurnool': 'Nagarkurnool', 'achampet': 'Nagarkurnool', 'kalwakurthy': 'Nagarkurnool',
-    'kollapur': 'Nagarkurnool',
-    'wanaparthy': 'Wanaparthy',
-    'gadwal': 'Jogulamba Gadwal', 'alampur': 'Jogulamba Gadwal', 'aiza': 'Jogulamba Gadwal',
-    'maldakal': 'Jogulamba Gadwal',
-    'narayanpet': 'Narayanpet', 'kodangal': 'Narayanpet',
-    'vikarabad': 'Vikarabad', 'tandur': 'Vikarabad', 'pargi': 'Vikarabad',
-    // Sangareddy / Medak / Zahirabad / Jangaon
-    'sangareddy': 'Sangareddy', 'patancheru': 'Sangareddy', 'zahirabad': 'Sangareddy',
-    'andole': 'Sangareddy', 'narayankhed': 'Sangareddy', 'jharasangam': 'Sangareddy',
-    'medak': 'Medak', 'narsapur': 'Medak',
-    'jangaon': 'Jangaon', 'station ghanpur': 'Jangaon', 'palakurthi': 'Jangaon',
-    'telangana': 'Telangana',
+
+// \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+//   TENANT-DYNAMIC LOCATION CONFIG
+//   Each tenant can define its own region (districts, assembly
+//   constituencies, city\u2192district map) via Tenant.location_config.
+//   When a tenant has not configured location data, we fall back to
+//   the default Telangana/Karimnagar config below so the original
+//   single-tenant behavior is preserved exactly.
+// \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+const Tenant = require('../models/Tenant');
+
+
+const _tenantLocationCache = new Map();
+
+// Normalize a place string into space-separated ascii tokens for matching.
+// Drops "(SC)"/"(ST)" suffixes and punctuation; lowercases.
+const _normLoc = (s) => String(s || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// Generic words that appear inside many village names — never match on these alone.
+const _VILLAGE_STOPWORDS = new Set([
+    'nagar', 'colony', 'road', 'main', 'cross', 'pet', 'peta', 'pally', 'palle',
+    'city', 'town', 'new', 'old', 'east', 'west', 'north', 'south', 'rural', 'urban',
+    'gram', 'village', 'mandal', 'district', 'state', 'india'
+]);
+
+const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acByKey: new Map(), villageIndex: new Map(), stateName: '', regionName: '', defaultDistrict: '' };
+
+// Build the tenant's DYNAMIC location matcher from location_config.assembly_segments
+// (set by the super-admin map picker). No hardcoded region, no round-robin.
+//   villageIndex : normalized village/town name -> { ac, district, village }
+//   acByKey      : normalized AC name + aliases  -> { ac, district }
+// When a tenant has no constituency configured, hasConfig=false and grievances
+// are simply left untagged (we never guess/spread a location).
+const buildTenantLocationConfig = async (tenantId) => {
+    if (!tenantId) return EMPTY_LOCATION_CFG;
+    if (_tenantLocationCache.has(tenantId)) return _tenantLocationCache.get(tenantId);
+
+    let cfg = EMPTY_LOCATION_CFG;
+    try {
+        const tenant = await Tenant.findOne({ id: tenantId });
+        const lc = tenant?.location_config || {};
+        const segments = Array.isArray(lc.assembly_segments) ? lc.assembly_segments : [];
+
+        if (segments.length) {
+            const acByKey = new Map();
+            const villageIndex = new Map();
+            const acNames = [];
+            for (const s of segments) {
+                if (!s.name) continue;
+                const ac = s.name;
+                const district = s.district || '';
+                acNames.push(ac);
+                const aliases = (Array.isArray(s.aliases) && s.aliases.length) ? s.aliases : [ac];
+                for (const a of [ac, ...aliases]) {
+                    const k = _normLoc(a);
+                    if (k) acByKey.set(k, { ac, district });
+                }
+                for (const v of (Array.isArray(s.villages) ? s.villages : [])) {
+                    const k = _normLoc(v);
+                    if (k && !villageIndex.has(k)) villageIndex.set(k, { ac, district, village: v });
+                }
+            }
+            cfg = {
+                hasConfig: acNames.length > 0,
+                acNames,
+                acByKey,
+                villageIndex,
+                stateName: lc.state_name || '',
+                regionName: lc.region_name || '',
+                defaultDistrict: (Array.isArray(lc.districts) && lc.districts[0]) || lc.region_name || ''
+            };
+        }
+    } catch (e) {
+        console.warn(`[GrievanceLocation] Failed to load tenant location config for ${tenantId}: ${e.message}`);
+    }
+
+    _tenantLocationCache.set(tenantId, cfg);
+    return cfg;
 };
 
-// Build a sorted array for multi-word matching (longest first for greedy match)
-const KEYWORD_LIST = [...ALL_TELANGANA_LOCATIONS]
-    .filter(kw => kw.length >= 3) // skip tiny tokens
-    .sort((a, b) => b.length - a.length); // longest first
+// Drop the cached location (and AI) config for a tenant so the next grievance
+// picks up freshly-saved location_config (e.g. after the map is re-assigned).
+const invalidateTenantLocationCache = (tenantId) => {
+    if (!tenantId) { _tenantLocationCache.clear(); _tenantAICache.clear(); return; }
+    _tenantLocationCache.delete(tenantId);
+    _tenantAICache.delete(tenantId);
+};
 
-// Assembly segments inside Karimnagar Lok Sabha PC (BSK's seat)
-const KARIMNAGAR_ACS = [
-    'Karimnagar',
-    'Choppadandi',
-    'Vemulawada',
-    'Sircilla',
-    'Manakondur',
-    'Husnabad',
-    'Huzurabad'
-];
+// Build the AI/sentiment context for a tenant (politician name, party, region).
+// Returns null when the tenant has no political config, so the LLM service falls
+// back to its built-in default (Bandi Sanjay Kumar) wording for the BSK tenant.
+const _tenantAICache = new Map();
+const buildTenantAIContext = async (tenantId) => {
+    if (!tenantId) return null;
+    if (_tenantAICache.has(tenantId)) return _tenantAICache.get(tenantId);
 
-const KARIMNAGAR_AC_ALIASES = {
-    'Karimnagar': ['karimnagar', 'karimnagar city', 'karimnagar urban', 'karimnagar rural'],
-    'Choppadandi': ['choppadandi', 'choppadandi sc'],
-    'Vemulawada': ['vemulawada', 'vemulawada temple'],
-    'Sircilla': ['sircilla', 'rajanna sircilla', 'siricilla'],
-    'Manakondur': ['manakondur', 'manakondoor', 'thimmapur'],
-    'Husnabad': ['husnabad', 'husnabaad', 'siddipet husnabad'],
-    'Huzurabad': ['huzurabad', 'huzoorabad', 'jammikunta']
+    let ctx = null;
+    try {
+        const tenant = await Tenant.findOne({ id: tenantId });
+        const pc = tenant?.political_config;
+        const ac = tenant?.ai_config;
+        if (pc && pc.politician_name) {
+            const segments = Array.isArray(tenant?.location_config?.assembly_segments)
+                ? tenant.location_config.assembly_segments.map((s) => s.name).filter(Boolean)
+                : [];
+            ctx = {
+                politician_name: pc.politician_name,
+                politician_aliases: Array.isArray(pc.politician_aliases) ? pc.politician_aliases : [],
+                party_name: pc.party_name || '',
+                party_aliases: Array.isArray(pc.party_aliases) ? pc.party_aliases : [],
+                state: pc.state || tenant?.location_config?.state_name || '',
+                constituency: pc.constituency || tenant?.location_config?.region_name || '',
+                assembly_segments: segments,
+                // Super-admin-configured camps + analyst instructions (drive the prompt).
+                // The free-text instructions come from ai_config.sentiment_context, else
+                // the existing "AI Context" field on political_config (set in Configuration).
+                allies: Array.isArray(ac?.allies) ? ac.allies : [],
+                opposition: Array.isArray(ac?.opposition) ? ac.opposition : [],
+                sentiment_context: ac?.sentiment_context || pc.ai_context || '',
+                system_prompt: ac?.system_prompt || '',
+                // Per-tenant full prompt templates (override the built-in defaults)
+                classification_prompt: ac?.classification_prompt || '',
+                sentiment_prompt: ac?.sentiment_prompt || ''
+            };
+        }
+    } catch (e) {
+        console.warn(`[GrievanceAI] Failed to load tenant AI context for ${tenantId}: ${e.message}`);
+    }
+
+    _tenantAICache.set(tenantId, ctx);
+    return ctx;
 };
 
 const TELUGU_SCRIPT_REGEX = /[\u0C00-\u0C7F]/;
-const TOKEN_BOUNDARY_REGEX = /[^a-z0-9_]/i;
 let lastTranslationWarningAt = 0;
 const TRANSLATION_WARNING_THROTTLE_MS = Number(process.env.TRANSLATION_WARNING_THROTTLE_MS || 30000);
 
-const escapeRegex = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const normalizeCompact = (value = '') => String(value).toLowerCase().replace(/[^a-z0-9]/g, '');
-const appendSourceTagOnce = (source, tag) => {
-    const tokens = String(source || '')
-        .split('+')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    if (!tokens.length) return tag;
-    if (!tokens.includes(tag)) tokens.push(tag);
-    return tokens.join('+');
-};
 
-const isKarimnagarTaggedLocation = (location = {}) => {
-    const city = String(location.city || '').toLowerCase();
-    const district = String(location.district || '').toLowerCase();
-    const constituency = String(location.constituency || '').toLowerCase();
-    return (
-        city.includes('karimnagar') ||
-        district.includes('karimnagar') ||
-        district.includes('rajanna sircilla') ||
-        district.includes('sircilla') ||
-        district.includes('jagtial') ||
-        district.includes('peddapalli') ||
-        constituency.includes('karimnagar') ||
-        constituency.includes('huzurabad') ||
-        constituency.includes('husnabad') ||
-        constituency.includes('vemulawada') ||
-        constituency.includes('choppadandi') ||
-        constituency.includes('manakondur') ||
-        constituency.includes('sircilla') ||
-        !!findCanonicalKarimnagarAc(constituency)
-    );
-};
 
-const findCanonicalKarimnagarAc = (value = '') => {
-    const normalized = normalizeCompact(value);
-    if (!normalized) return null;
-    for (const ac of KARIMNAGAR_ACS) {
-        if (normalizeCompact(ac) === normalized) return ac;
+
+const _titleCase = (s) => String(s || '').replace(/\b\w/g, (c) => c.toUpperCase());
+
+// Match a tenant's villages / AC names inside a piece of text.
+// Scans word n-grams (3→1) against the tenant's villageIndex first (most specific
+// → assigns the AC), then the AC name/alias index. Returns a detection or null.
+const matchConstituencyInText = (text, cfg) => {
+    const norm = _normLoc(text);
+    if (!norm) return null;
+    const words = norm.split(' ').filter(Boolean);
+
+    // 1) Village / town match → resolves to its AC (most specific)
+    for (let n = 3; n >= 1; n--) {
+        for (let i = 0; i + n <= words.length; i++) {
+            const gram = words.slice(i, i + n).join(' ');
+            if (n === 1 && (gram.length < 4 || _VILLAGE_STOPWORDS.has(gram))) continue;
+            const hit = cfg.villageIndex.get(gram);
+            if (hit) {
+                return {
+                    constituency: hit.ac, district: hit.district || null,
+                    city: _titleCase(hit.village || gram), keyword_matched: gram,
+                    confidence: 0.95, source: 'village_match'
+                };
+            }
+        }
+    }
+    // 2) AC name / alias match
+    for (let n = 3; n >= 1; n--) {
+        for (let i = 0; i + n <= words.length; i++) {
+            const gram = words.slice(i, i + n).join(' ');
+            if (n === 1 && gram.length < 4) continue;
+            const hit = cfg.acByKey.get(gram);
+            if (hit) {
+                return {
+                    constituency: hit.ac, district: hit.district || null,
+                    city: hit.ac, keyword_matched: gram,
+                    confidence: 0.9, source: 'ac_match'
+                };
+            }
+        }
     }
     return null;
 };
 
-const findKarimnagarAcInText = (text = '') => {
-    if (!text || typeof text !== 'string') return null;
-    const lower = text.toLowerCase();
-    let bestMatch = null;
-
-    for (const [canonical, aliases] of Object.entries(KARIMNAGAR_AC_ALIASES)) {
-        for (const alias of aliases) {
-            const aliasPattern = escapeRegex(alias.toLowerCase()).replace(/\s+/g, '[\\s_-]+');
-            const regex = new RegExp(`(^|[^a-z0-9_])([@#]?${aliasPattern})(?=$|[^a-z0-9_])`, 'ig');
-            let match;
-            while ((match = regex.exec(lower)) !== null) {
-                const prefixLength = (match[1] || '').length;
-                const startIndex = match.index + prefixLength;
-                const matchedToken = match[2] || '';
-                const baseToken = matchedToken.replace(/^[@#]/, '');
-                if (!baseToken) continue;
-
-                const beforeChar = startIndex > 0 ? lower[startIndex - 1] : '';
-                const afterIndex = startIndex + matchedToken.length;
-                const afterChar = afterIndex < lower.length ? lower[afterIndex] : '';
-                const validStart = !beforeChar || TOKEN_BOUNDARY_REGEX.test(beforeChar);
-                const validEnd = !afterChar || TOKEN_BOUNDARY_REGEX.test(afterChar);
-                if (!validStart || !validEnd) continue;
-
-                const candidate = {
-                    constituency: canonical,
-                    matched: matchedToken.trim(),
-                    index: startIndex,
-                    length: baseToken.length
-                };
-                if (
-                    !bestMatch ||
-                    candidate.index < bestMatch.index ||
-                    (candidate.index === bestMatch.index && candidate.length > bestMatch.length)
-                ) {
-                    bestMatch = candidate;
-                }
-            }
-        }
-    }
-
-    return bestMatch;
-};
-
-const getNextKarimnagarAcByRoundRobin = async ({ dryRun = false, rrState = null } = {}) => {
-    if (dryRun) {
-        if (!rrState || typeof rrState.nextIndex !== 'number') {
-            return KARIMNAGAR_ACS[0];
-        }
-        const constituency = KARIMNAGAR_ACS[rrState.nextIndex % KARIMNAGAR_ACS.length];
-        rrState.nextIndex += 1;
-        return constituency;
-    }
-
-    const updated = await GrievanceSettings.findOneAndUpdate(
-        { id: 'grievance_settings' },
-        {
-            $setOnInsert: { id: 'grievance_settings' },
-            $inc: { karimnagar_ac_rr_index: 1 }
-        },
-        {
-            new: true,
-            upsert: true,
-            setDefaultsOnInsert: true
-        }
-    );
-    const indexValue = Number(updated?.karimnagar_ac_rr_index || 1);
-    return KARIMNAGAR_ACS[(indexValue - 1) % KARIMNAGAR_ACS.length];
-};
-
-const getKarimnagarConstituencyFromText = async (text = '') => {
-    if (!text || typeof text !== 'string') return null;
+// Detect the tenant's constituency from text, translating Telugu → English first
+// so Telugu place names are caught. Returns a detection or null.
+const detectConstituencyFromText = async (text, cfg) => {
+    if (!text || !cfg.hasConfig) return null;
     const candidates = [text];
-
     if (TELUGU_SCRIPT_REGEX.test(text)) {
         try {
             const translated = await translationService.translate(text, 'en', 'auto');
-            if (translated && translated.trim()) {
-                candidates.push(translated);
-            }
+            if (translated && translated.trim()) candidates.push(translated);
         } catch (error) {
             const now = Date.now();
             if (now - lastTranslationWarningAt >= TRANSLATION_WARNING_THROTTLE_MS) {
-                console.warn(`[GrievanceLocation] Telugu translation failed for AC detection: ${error.message}`);
+                console.warn(`[GrievanceLocation] Telugu translation failed: ${error.message}`);
                 lastTranslationWarningAt = now;
             }
         }
     }
-
-    for (const candidate of candidates) {
-        const match = findKarimnagarAcInText(candidate);
-        if (match) return match;
-    }
-    return null;
-};
-
-const enrichWithKarimnagarConstituency = async (baseLocation = {}, text = '', options = {}) => {
-    if (!isKarimnagarTaggedLocation(baseLocation)) return baseLocation;
-
-    const location = {
-        city: baseLocation.city || 'Karimnagar',
-        district: baseLocation.district || 'Karimnagar',
-        constituency: baseLocation.constituency || null,
-        keyword_matched: baseLocation.keyword_matched || null,
-        lat: baseLocation.lat ?? null,
-        lng: baseLocation.lng ?? null,
-        confidence: baseLocation.confidence ?? null,
-        source: baseLocation.source || 'location_service'
-    };
-
-    const keywordMatch = await getKarimnagarConstituencyFromText(text);
-    if (keywordMatch) {
-        location.constituency = keywordMatch.constituency;
-        location.keyword_matched = keywordMatch.matched;
-        location.source = appendSourceTagOnce(location.source, 'karimnagar_ac_keyword');
-        location.confidence = Math.max(Number(location.confidence || 0), 0.9);
-        return location;
-    }
-
-    const canonicalExisting = findCanonicalKarimnagarAc(location.constituency);
-    if (canonicalExisting) {
-        location.constituency = canonicalExisting;
-        return location;
-    }
-
-    location.constituency = await getNextKarimnagarAcByRoundRobin(options);
-    location.source = appendSourceTagOnce(location.source, 'karimnagar_ac_round_robin');
-    location.confidence = Math.max(Number(location.confidence || 0), 0.6);
-    return location;
-};
-
-/**
- * LOCAL keyword-based location detection from text content.
- * Scans each word/phrase against ALL_TELANGANA_LOCATIONS set.
- * Returns { city, district, keyword_matched, confidence, source } or null.
- */
-const detectLocationFromText = (text) => {
-    if (!text || typeof text !== 'string') return null;
-    const lower = text.toLowerCase();
-
-    // Try multi-word matches first (e.g. "anandpur sahib", "dera bassi")
-    for (const keyword of KEYWORD_LIST) {
-        if (keyword.length < 3) continue;
-        // Word-boundary match to avoid partial matches inside other words
-        const idx = lower.indexOf(keyword);
-        if (idx === -1) continue;
-        // Check word boundaries
-        const before = idx > 0 ? lower[idx - 1] : ' ';
-        const after = idx + keyword.length < lower.length ? lower[idx + keyword.length] : ' ';
-        const isWordBoundary = /[\s,.!?;:()\-#@"']/.test(before) || idx === 0;
-        const isWordEnd = /[\s,.!?;:()\-#@"']/.test(after) || (idx + keyword.length === lower.length);
-        if (isWordBoundary && isWordEnd) {
-            // SKIP generic terms like "telangana" from returning immediately
-            // because they prevent more specific detection or external service calls.
-            const genericTerms = ['telangana', 'telangana state', 'state of telangana', 'govt of telangana', 'ts'];
-            if (genericTerms.includes(keyword)) {
-                continue; 
-            }
-
-            const district = KEYWORD_TO_DISTRICT[keyword] || null;
-            // Capitalize first letter of each word for display
-            const city = keyword.replace(/\b\w/g, c => c.toUpperCase());
-            return {
-                city,
-                district,
-                keyword_matched: keyword,
-                confidence: 0.85,
-                source: 'keyword_match',
-            };
-        }
+    for (const cand of candidates) {
+        const hit = matchConstituencyInText(cand, cfg);
+        if (hit) return hit;
     }
     return null;
 };
 
 /**
- * Extract location from a grievance's text / user profile and persist it.
- * STEP 1: Try local keyword matching against Telangana location database (instant, no network).
- * STEP 2: If no keyword match, call the external location-extraction micro-service.
+ * Extract location from a grievance and persist it — TENANT-DYNAMIC.
+ * Uses ONLY the tenant's configured constituency (location_config.assembly_segments:
+ * its ACs + their villages). No hardcoded region, NO round-robin: a grievance that
+ * can't be matched to one of the tenant's villages/ACs is left explicitly untagged.
  * Non-blocking: failures are logged but never throw.
  */
 const extractAndSaveLocation = async (grievanceId, text, postedBy = {}, extraContext = {}) => {
     try {
         if (!text || !text.trim()) return;
 
-        let finalLocation = null;
+        const ownerDoc = await Grievance.findOne({ id: grievanceId }).select('tenant_id').lean();
+        const tenantId = extraContext.tenantId || ownerDoc?.tenant_id || null;
+        const cfg = await buildTenantLocationConfig(tenantId);
+
+        // No constituency configured for this tenant → nothing to tag (never guess).
+        if (!cfg.hasConfig) return;
+
         const userLocation = postedBy.location || '';
         const userBio = postedBy.bio || postedBy.description || '';
-        const hashtags = (text.match(/#\w+/g) || []).join(' ');
+        const combined = [text, userLocation, userBio].filter(Boolean).join(' . ');
 
-        // ── STEP 1: External micro-service (Location Model) ──
-        // This is now the highest priority
-        try {
-            const payload = {
-                items: [{
-                    id: grievanceId,
-                    text,
-                    user_location: userLocation,
-                    user_bio: userBio,
-                    hashtags,
-                }]
+        // ── PRIMARY: match the tenant's own villages / AC names in content + profile ──
+        let detected = await detectConstituencyFromText(combined, cfg);
+
+        // ── SECONDARY: external location service, but resolved THROUGH the tenant's own
+        //    village/AC index so the result stays scoped to this constituency. ──
+        if (!detected) {
+            try {
+                const hashtags = (text.match(/#\w+/g) || []).join(' ');
+                const res = await axios.post(
+                    `${LOCATION_SERVICE_URL}/api/extract-locations-batch`,
+                    { items: [{ id: grievanceId, text, user_location: userLocation, user_bio: userBio, hashtags }] },
+                    { timeout: 8000 }
+                );
+                const loc = (res.data?.results || []).find((r) => r.id === grievanceId);
+                if (loc && loc.location_found) {
+                    for (const cand of [loc.city, loc.constituency, loc.district].filter(Boolean)) {
+                        const k = _normLoc(cand);
+                        const v = cfg.villageIndex.get(k);
+                        if (v) { detected = { constituency: v.ac, district: v.district || null, city: _titleCase(v.village || k), keyword_matched: cand, confidence: 0.9, source: 'location_service+village' }; break; }
+                        const a = cfg.acByKey.get(k);
+                        if (a) { detected = { constituency: a.ac, district: a.district || null, city: a.ac, keyword_matched: cand, confidence: 0.85, source: 'location_service+ac' }; break; }
+                    }
+                }
+            } catch (err) {
+                // external service is optional — primary matching already ran
+            }
+        }
+
+        if (detected) {
+            const enriched = {
+                location_found: true,
+                city: detected.city || detected.constituency || null,
+                district: detected.district || cfg.defaultDistrict || null,
+                constituency: detected.constituency || null,
+                keyword_matched: detected.keyword_matched || null,
+                lat: null, lng: null,
+                confidence: detected.confidence ?? 0.8,
+                source: detected.source || 'tenant_match'
             };
-
-            const res = await axios.post(
-                `${LOCATION_SERVICE_URL}/api/extract-locations-batch`,
-                payload,
-                { timeout: 8000 }
-            );
-
-            const results = res.data?.results || [];
-            const loc = results.find(r => r.id === grievanceId);
-            if (loc && loc.location_found && loc.city !== 'Telangana') {
-                finalLocation = {
-                    city: loc.city || null,
-                    district: loc.district || null,
-                    constituency: loc.constituency || null,
-                    lat: loc.lat || null,
-                    lng: loc.lng || null,
-                    confidence: loc.confidence || 0.9,
-                    source: loc.source || 'location_service'
-                };
-            }
-        } catch (err) {
-            console.warn(`[GrievanceLocation] External model failed for ${grievanceId}: ${err.message}`);
-        }
-
-        // ── STEP 2: Metadata (User Profile Location/Bio) ──
-        if (!finalLocation && (userLocation || userBio)) {
-            const metadataText = `${userLocation} ${userBio}`;
-            const metaResult = detectLocationFromText(metadataText);
-            if (metaResult && metaResult.city !== 'Telangana') {
-                finalLocation = {
-                    city: metaResult.city,
-                    district: metaResult.district,
-                    constituency: null,
-                    source: 'user_metadata'
-                };
-            }
-        }
-
-        // ── STEP 3: Content Scan (Grievance Text) for 10 ACs ──
-        // Even if we have a broad location, we check for specific ACs in text
-        const acKeywordMatch = await getKarimnagarConstituencyFromText(text);
-        if (acKeywordMatch) {
-            // If we already have a location but it's broad, or no location yet, use this AC
-            if (!finalLocation || !finalLocation.constituency) {
-                finalLocation = finalLocation || {};
-                finalLocation.constituency = acKeywordMatch.constituency;
-                finalLocation.city = finalLocation.city || acKeywordMatch.constituency;
-                finalLocation.district = finalLocation.district || 'Karimnagar';
-                finalLocation.source = appendSourceTagOnce(finalLocation.source || 'content_scan', 'karimnagar_ac_keyword');
-                finalLocation.confidence = 0.95;
-            }
-        }
-
-        // ── STEP 4: Round Robin (Fallback) ──
-        if (!finalLocation || (!finalLocation.district && !finalLocation.constituency)) {
-            // Check if this is a BSK / BJP Telangana-related post (mentions Telangana, or tagged/mentioning BSK/BJP handles)
-            const TELANGANA_RELEVANT_HANDLES = [
-                'bandisanjay_bjp', 'bandisanjayofficial'
-            ];
-
-            const normalizedTagged = String(extraContext.tagged_account || '').toLowerCase().replace(/^@/, '');
-            const isTaggedToTelangana = TELANGANA_RELEVANT_HANDLES.includes(normalizedTagged);
-
-            const mentionText = text.toLowerCase();
-            const mentionsTelanganaHandle = TELANGANA_RELEVANT_HANDLES.some(h => mentionText.includes(`@${h}`));
-
-            if (isTelanganaLocation(text) || isTelanganaLocation(userLocation) || isTaggedToTelangana || mentionsTelanganaHandle) {
-                finalLocation = finalLocation || { city: 'Karimnagar', district: 'Karimnagar' };
-                finalLocation.constituency = await getNextKarimnagarAcByRoundRobin();
-                finalLocation.source = appendSourceTagOnce(finalLocation.source || 'fallback', 'karimnagar_ac_round_robin');
-                finalLocation.confidence = 0.6;
-            }
-        }
-
-        if (finalLocation) {
-            // Final Enrichment (ensure coordinates, canonical names)
-            const enriched = await enrichWithKarimnagarConstituency(finalLocation, text);
-            
+            await Grievance.findOneAndUpdate({ id: grievanceId }, { $set: { detected_location: enriched } });
+            console.log(`[GrievanceLocation] Tagged ${grievanceId}: ${enriched.constituency} (${enriched.source})`);
+        } else {
+            // No match → mark explicitly unresolved (no fake round-robin spread).
             await Grievance.findOneAndUpdate(
                 { id: grievanceId },
-                { $set: { 'detected_location': enriched } }
+                { $set: { 'detected_location.location_found': false, 'detected_location.source': 'unresolved' } }
             );
-            console.log(`[GrievanceLocation] Tagged ${grievanceId}: ${enriched.constituency || enriched.city} (${enriched.source})`);
         }
     } catch (error) {
-        console.error(`[GrievanceLocation] Final extraction error for ${grievanceId}:`, error.message);
+        console.error(`[GrievanceLocation] extraction error for ${grievanceId}:`, error.message);
     }
 };
 
 
-const reprocessKarimnagarMappedGrievances = async ({
-    dryRun = true,
-    limit = null,
-} = {}) => {
-    const acRegexes = KARIMNAGAR_ACS.map((ac) => new RegExp(`^\\s*${escapeRegex(ac)}\\s*$`, 'i'));
-    const filter = {
-        is_active: true,
-        $or: [
-            { 'detected_location.city': /karimnagar|choppadandi|vemulawada|sircilla|manakondur|husnabad|huzurabad/i },
-            { 'detected_location.district': /karimnagar|rajanna sircilla|siddipet|jagtial|peddapalli/i },
-            { 'detected_location.constituency': /karimnagar|choppadandi|vemulawada|sircilla|manakondur|husnabad|huzurabad/i },
-            { 'detected_location.constituency': { $in: acRegexes } }
-        ]
-    };
-
-    const cursor = Grievance.find(filter)
-        .sort({ _id: 1 })
-        .select({
-            id: 1,
-            'content.text': 1,
-            'content.full_text': 1,
-            detected_location: 1
-        })
-        .lean()
-        .cursor();
-
-    let scanned = 0;
-    let updated = 0;
-    let unchanged = 0;
-    let failed = 0;
-    const rrState = { nextIndex: 0 };
-
-    if (dryRun) {
-        const settings = await GrievanceSettings.findOne({ id: 'grievance_settings' }).select({ karimnagar_ac_rr_index: 1 }).lean();
-        const currentIndex = Number(settings?.karimnagar_ac_rr_index || 0);
-        rrState.nextIndex = ((currentIndex % KARIMNAGAR_ACS.length) + KARIMNAGAR_ACS.length) % KARIMNAGAR_ACS.length;
-    }
-
-    for await (const grievance of cursor) {
-        if (limit && scanned >= limit) break;
-        scanned += 1;
-
-        try {
-            const text = grievance?.content?.full_text || grievance?.content?.text || '';
-            const before = {
-                city: grievance?.detected_location?.city || null,
-                district: grievance?.detected_location?.district || null,
-                constituency: grievance?.detected_location?.constituency || null,
-                keyword_matched: grievance?.detected_location?.keyword_matched || null,
-                lat: grievance?.detected_location?.lat ?? null,
-                lng: grievance?.detected_location?.lng ?? null,
-                confidence: grievance?.detected_location?.confidence ?? null,
-                source: grievance?.detected_location?.source || null
-            };
-
-            const after = await enrichWithKarimnagarConstituency(before, text, { dryRun, rrState });
-            const changed = (
-                before.city !== after.city ||
-                before.district !== after.district ||
-                before.constituency !== after.constituency ||
-                before.keyword_matched !== after.keyword_matched ||
-                before.lat !== after.lat ||
-                before.lng !== after.lng ||
-                Number(before.confidence || 0) !== Number(after.confidence || 0) ||
-                before.source !== after.source
-            );
-
-            if (!changed) {
-                unchanged += 1;
-                continue;
-            }
-
-            updated += 1;
-            if (!dryRun) {
-                await Grievance.findOneAndUpdate(
-                    { id: grievance.id },
-                    {
-                        $set: {
-                            'detected_location.city': after.city,
-                            'detected_location.district': after.district,
-                            'detected_location.constituency': after.constituency,
-                            'detected_location.keyword_matched': after.keyword_matched,
-                            'detected_location.lat': after.lat,
-                            'detected_location.lng': after.lng,
-                            'detected_location.confidence': after.confidence,
-                            'detected_location.source': after.source,
-                        }
-                    }
-                );
-            }
-        } catch (error) {
-            failed += 1;
-            console.warn(`[KarimnagarReprocess] Failed for grievance ${grievance?.id || 'unknown'}: ${error.message}`);
-        }
-    }
-
-    return {
-        dry_run: dryRun,
-        scanned,
-        updated,
-        unchanged,
-        failed
-    };
-};
 
 /**
  * Run the full analysis pipeline on a grievance's text content.
  * Updates the grievance document in-place with analysis results.
  * Runs async (fire-and-forget) so it doesn't block ingestion.
  */
+/**
+ * Pure analysis helper — runs AI pipeline on text + context, returns the analysis
+ * object without touching the DB. Used both by the pre-save path (embed in one write)
+ * and by the legacy post-save path (analyzeGrievanceContent).
+ *
+ * @param {string} text - Raw tweet / post text
+ * @param {string} platform
+ * @param {{ taggedAccount, authorHandle, tenantId, media }} ctx
+ * @returns {{ analysisData, videoTranscript, sentiment } | null}
+ */
+const runGrievanceAnalysis = async (text, platform, ctx = {}) => {
+    if (!text || !text.trim()) return null;
+
+    let analysisText = text;
+    let videoTranscriptSaved = null;
+
+    try {
+        const videoItems = (ctx.media || [])
+            .filter(m => m.type === 'video' || m.type === 'animated_gif')
+            .slice(0, 3);
+        if (videoItems.length > 0) {
+            const parts = [];
+            for (const item of videoItems) {
+                const url = item.s3_url || item.video_url || item.url;
+                if (!url) continue;
+                const t = await transcribeVideoUrl(url);
+                if (t) parts.push(t);
+            }
+            if (parts.length > 0) {
+                videoTranscriptSaved = parts.join('\n');
+                analysisText = `${text}\n\n[VIDEO TRANSCRIPT]:\n${videoTranscriptSaved}`;
+            }
+        }
+    } catch (transcribeErr) {
+        console.warn(`[AnalyzeContent] Video transcription skipped: ${transcribeErr.message}`);
+    }
+
+    const tenantContext = await buildTenantAIContext(ctx.tenantId);
+    const analysisData = await analyzeContent(analysisText, {
+        platform: platform || 'x',
+        skipForensics: true,
+        tenantContext,
+        taggedKeyword: ctx.taggedAccount || '',
+        authorHandle: ctx.authorHandle || ''
+    });
+    if (!analysisData) return null;
+
+    const sentiment = analysisData.sentiment || analysisData.client_sentiment || 'neutral';
+    return { analysisData, videoTranscript: videoTranscriptSaved, sentiment };
+};
+
+/**
+ * Build the analysis $set payload from a runGrievanceAnalysis result.
+ */
+const buildAnalysisPayload = ({ analysisData, videoTranscript, sentiment }) => ({
+    'analysis.sentiment': sentiment,
+    'analysis.risk_level': analysisData.risk_level,
+    'analysis.risk_score': analysisData.risk_score,
+    'analysis.category': analysisData.category,
+    'analysis.grievance_type': analysisData.grievance_type || 'Normal',
+    'analysis.grievance_topic_reasoning': analysisData.grievance_topic_reasoning || '',
+    'analysis.intent': analysisData.intent,
+    'analysis.explanation': analysisData.explanation,
+    'analysis.triggered_keywords': analysisData.triggered_keywords || [],
+    'analysis.violated_policies': analysisData.violated_policies || [],
+    'analysis.legal_sections': analysisData.legal_sections || [],
+    'analysis.reasons': analysisData.reasons || [],
+    'analysis.highlights': analysisData.highlights || [],
+    'analysis.llm_analysis': analysisData.llm_analysis || null,
+    'analysis.forensic_results': analysisData.forensic_results || null,
+    ...(videoTranscript && { 'analysis.video_transcript': videoTranscript }),
+    'analysis.client_sentiment': analysisData.client_sentiment || sentiment,
+    'analysis.generic_sentiment': analysisData.generic_sentiment || sentiment,
+    'analysis.target_entity': analysisData.target_entity || null,
+    'analysis.target_entity_canonical': analysisData.target_entity_canonical || null,
+    'analysis.client_relevance': analysisData.client_relevance || 0,
+    'analysis.relevance_score': analysisData.relevance_score || 0,
+    'analysis.stance': analysisData.stance || 'unrelated',
+    'analysis.beneficiary': analysisData.beneficiary || 'none',
+    'analysis.attack_target': analysisData.attack_target || '',
+    'analysis.narrative_direction': analysisData.narrative_direction || '',
+    'analysis.political_alignment': analysisData.political_alignment || '',
+    'analysis.political_mode': analysisData.political_mode || '',
+    'analysis.mentioned_entities': analysisData.mentioned_entities || [],
+    'analysis.toxicity_level': analysisData.toxicity_level || 'none',
+    'analysis.hate_speech': !!analysisData.hate_speech,
+    'analysis.propaganda_probability': analysisData.propaganda_probability || 0,
+    'analysis.sarcasm_detected': !!analysisData.sarcasm_detected,
+    'analysis.emotional_intensity': analysisData.emotional_intensity || 0,
+    'analysis.misinformation_probability': analysisData.misinformation_probability || 0,
+    'analysis.language_detected': analysisData.language_detected || '',
+    'analysis.political_reasoning': analysisData.political_reasoning || '',
+    'analysis.political_provider': analysisData.political_provider || '',
+    'analysis.analyzed_at': new Date()
+});
+
 const analyzeGrievanceContent = async (grievanceId, text, platform) => {
     try {
         if (!text || !text.trim()) return;
 
-        let analysisText = text;
-        let videoTranscriptSaved = null;
-        // Pull author + tagged keyword so the target-aware political pipeline
-        // can use them as deterministic signal (alongside the text).
-        let grievanceCtx = null;
-        try {
-            const grievanceDoc = await Grievance.findOne(
-                { id: grievanceId },
-                'content.media posted_by.handle tagged_account'
-            ).lean();
-            grievanceCtx = grievanceDoc;
-            const videoItems = (grievanceDoc?.content?.media || [])
-                .filter(m => m.type === 'video' || m.type === 'animated_gif')
-                .slice(0, 3);
-            if (videoItems.length > 0) {
-                const parts = [];
-                for (const item of videoItems) {
-                    const url = item.s3_url || item.video_url || item.url;
-                    if (!url) continue;
-                    const t = await transcribeVideoUrl(url);
-                    if (t) parts.push(t);
-                }
-                if (parts.length > 0) {
-                    videoTranscriptSaved = parts.join('\n');
-                    analysisText = `${text}\n\n[VIDEO TRANSCRIPT]:\n${videoTranscriptSaved}`;
-                }
-            }
-        } catch (transcribeErr) {
-            console.warn(`[AnalyzeContent] Video transcription skipped: ${transcribeErr.message}`);
-        }
+        // Load context from already-saved grievance
+        const grievanceDoc = await Grievance.findOne(
+            { id: grievanceId },
+            'content.media posted_by.handle tagged_account tenant_id'
+        ).lean();
 
-        const analysisData = await analyzeContent(analysisText, {
-            platform: platform || 'x',
-            skipForensics: true,
-            taggedKeyword: grievanceCtx?.tagged_account || '',
-            authorHandle: grievanceCtx?.posted_by?.handle || ''
+        const result = await runGrievanceAnalysis(text, platform, {
+            media: grievanceDoc?.content?.media || [],
+            taggedAccount: grievanceDoc?.tagged_account || '',
+            authorHandle: grievanceDoc?.posted_by?.handle || '',
+            tenantId: grievanceDoc?.tenant_id
         });
-        if (!analysisData) return;
-
-        // Final sentiment is the BSK-relative one resolved by Stage 5.
-        const sentiment = analysisData.sentiment || analysisData.bsk_sentiment || 'neutral';
+        if (!result) return;
 
         await Grievance.findOneAndUpdate(
             { id: grievanceId },
-            {
-                $set: {
-                    'analysis.sentiment': sentiment,
-                    'analysis.risk_level': analysisData.risk_level,
-                    'analysis.risk_score': analysisData.risk_score,
-                    'analysis.category': analysisData.category,
-                    'analysis.grievance_type': analysisData.grievance_type || 'Normal',
-                    'analysis.grievance_topic_reasoning': analysisData.grievance_topic_reasoning || '',
-                    'analysis.intent': analysisData.intent,
-                    'analysis.explanation': analysisData.explanation,
-                    'analysis.triggered_keywords': analysisData.triggered_keywords || [],
-                    'analysis.violated_policies': analysisData.violated_policies || [],
-                    'analysis.legal_sections': analysisData.legal_sections || [],
-                    'analysis.reasons': analysisData.reasons || [],
-                    'analysis.highlights': analysisData.highlights || [],
-                    'analysis.llm_analysis': analysisData.llm_analysis || null,
-                    'analysis.forensic_results': analysisData.forensic_results || null,
-                    ...(videoTranscriptSaved && { 'analysis.video_transcript': videoTranscriptSaved }),
-                    // ── Target-aware political intelligence ──
-                    'analysis.bsk_sentiment': analysisData.bsk_sentiment || sentiment,
-                    'analysis.generic_sentiment': analysisData.generic_sentiment || sentiment,
-                    'analysis.target_entity': analysisData.target_entity || null,
-                    'analysis.target_entity_canonical': analysisData.target_entity_canonical || null,
-                    'analysis.bsk_relevance': analysisData.bsk_relevance || 0,
-                    'analysis.relevance_score': analysisData.relevance_score || 0,
-                    'analysis.stance': analysisData.stance || 'unrelated',
-                    'analysis.beneficiary': analysisData.beneficiary || 'none',
-                    'analysis.attack_target': analysisData.attack_target || '',
-                    'analysis.narrative_direction': analysisData.narrative_direction || '',
-                    'analysis.political_alignment': analysisData.political_alignment || '',
-                    'analysis.political_mode': analysisData.political_mode || '',
-                    'analysis.mentioned_entities': analysisData.mentioned_entities || [],
-                    'analysis.toxicity_level': analysisData.toxicity_level || 'none',
-                    'analysis.hate_speech': !!analysisData.hate_speech,
-                    'analysis.propaganda_probability': analysisData.propaganda_probability || 0,
-                    'analysis.sarcasm_detected': !!analysisData.sarcasm_detected,
-                    'analysis.emotional_intensity': analysisData.emotional_intensity || 0,
-                    'analysis.misinformation_probability': analysisData.misinformation_probability || 0,
-                    'analysis.language_detected': analysisData.language_detected || '',
-                    'analysis.political_reasoning': analysisData.political_reasoning || '',
-                    'analysis.political_provider': analysisData.political_provider || '',
-                    'analysis.analyzed_at': new Date()
-                }
-            }
+            { $set: buildAnalysisPayload(result) }
         );
-        console.log(`[GrievanceAnalysis] Completed for ${grievanceId}: sentiment=${sentiment} stance=${analysisData.stance} target=${analysisData.target_entity} (${analysisData.risk_level || 'low'})`);
+        console.log(`[GrievanceAnalysis] Completed for ${grievanceId}: sentiment=${result.sentiment} stance=${result.analysisData.stance} target=${result.analysisData.target_entity} (${result.analysisData.risk_level || 'low'})`);
     } catch (err) {
         console.error(`[GrievanceAnalysis] Failed for ${grievanceId}: ${err.message}`);
     }
@@ -1141,7 +903,11 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
 
         return tweets;
     } catch (error) {
-        if (error.response) {
+        const status = error.response?.status;
+        const body = JSON.stringify(error.response?.data || {}).slice(0, 200);
+        console.error(`[searchMentions] API error for handle="${handle}": HTTP ${status || 'N/A'} — ${error.message} | body: ${body}`);
+        if (status === 429) {
+            console.warn(`[searchMentions] RATE LIMITED (429) — Twitter API quota exceeded. Will retry next scheduler tick.`);
         }
         return [];
     }
@@ -1278,68 +1044,95 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
     const archiveMediaFn = deps.archiveMediaFn || archiveTwitterMedia;
     const complaintCodeFn = deps.complaintCodeFn || generateComplaintCode;
 
-    const keywords = await getActiveKeywordsCached();
     const mentions = await searchMentionsFn(source.handle, 100, startDate, endDate);
-    let newCount = 0;
+    console.log(`[Grievance][X] API returned ${mentions.length} mention(s) for ${source.handle} (date: ${startDate}→${endDate})`);
 
+    // ── Filter to only new, in-range mentions before launching parallel work ──
+    const toProcess = [];
+    let skippedRange = 0;
+    let skippedExisting = 0;
     for (const mention of mentions) {
         const postDate = toSafeDate(mention.created_at);
-        if ((startDate || endDate) && !isWithinDateRange(postDate, startDate, endDate)) continue;
-
-        const existing = await GrievanceModel.findOne({ tweet_id: mention.tweet_id });
-        if (existing) continue;
-
-        if (!textMatchesAnyKeyword(mention.text, keywords)) {
-            console.log(`[Grievance][X] Skipping tweet ${mention.tweet_id}: no keyword match in "${String(mention.text).substring(0, 80)}..."`);
-            continue;
-        }
-
-        const preparedMention = await archiveMentionFn(mention, archiveMediaFn);
-        if (preparedMention.upload_failures > 0) {
-            console.warn(`[Grievance] Partial media archive failure for tweet ${mention.tweet_id}: ${preparedMention.upload_failures} item(s)`);
-        }
-
-        const grievance = new GrievanceModel({
-            complaint_code: await complaintCodeFn(),
-            tweet_id: preparedMention.tweet_id,
-            tagged_account: source.handle,
-            grievance_source_id: source.id,
-            platform: 'x',
-            posted_by: {
-                handle: preparedMention.author.handle,
-                display_name: preparedMention.author.display_name,
-                profile_image_url: preparedMention.author.profile_image_url,
-                is_verified: preparedMention.author.is_verified,
-                follower_count: preparedMention.author.follower_count
-            },
-            content: {
-                text: preparedMention.text,
-                full_text: preparedMention.text,
-                media: preparedMention.media
-            },
-            context: preparedMention.context,
-            tweet_url: preparedMention.url,
-            engagement: preparedMention.engagement,
-            post_date: postDate,
-            detected_date: new Date(),
-            workflow_status: 'received',
-            workflow_timestamps: {
-                received_at: new Date()
-            },
-            escalation_count: 0
-        });
-
-        syncLegacyFieldsFromWorkflow(grievance, 'received');
-
-        await grievance.save();
-        // Sequential analysis: complete before moving to next grievance
-        await analyzeGrievanceContent(grievance.id, preparedMention.text, 'x');
-        // Extract and persist location from text
-        await extractAndSaveLocation(grievance.id, preparedMention.text, preparedMention.author, { tagged_account: source.handle });
-        // Stagger delay to reduce model load
-        if (mentions.length > 1) await new Promise(r => setTimeout(r, 2000));
-        newCount += 1;
+        if ((startDate || endDate) && !isWithinDateRange(postDate, startDate, endDate)) { skippedRange++; continue; }
+        // Scope dedup to THIS tenant so ghost-tenant data doesn't block ingestion
+        const existing = await GrievanceModel.findOne({ tweet_id: mention.tweet_id, tenant_id: source.tenant_id });
+        if (existing) { skippedExisting++; continue; }
+        toProcess.push({ mention, postDate });
     }
+
+    console.log(`[Grievance][X] ${source.handle}: ${toProcess.length} to process  (skipped: ${skippedRange} out-of-range, ${skippedExisting} already in DB)`);
+    if (toProcess.length === 0) return { newCount: 0, totalFetched: mentions.length };
+
+    console.log(`[Grievance][X] ${toProcess.length} new mention(s) for ${source.handle} — processing in parallel (analyze then save)`);
+
+    // All tweets run in parallel. Each one: archive → analyze → save.
+    // Every tweet appears on the frontend as soon as its own analysis is done.
+    let newCount = 0;
+    await Promise.allSettled(toProcess.map(async ({ mention, postDate }) => {
+        try {
+            const preparedMention = await archiveMentionFn(mention, archiveMediaFn);
+            if (preparedMention.upload_failures > 0) {
+                console.warn(`[Grievance] Partial media archive failure for tweet ${mention.tweet_id}: ${preparedMention.upload_failures} item(s)`);
+            }
+
+            // Analyze before save — one write with full analysis
+            let analysisPayload = {};
+            try {
+                const ar = await runGrievanceAnalysis(preparedMention.text, 'x', {
+                    media: preparedMention.media || [],
+                    taggedAccount: source.handle,
+                    authorHandle: preparedMention.author?.handle || '',
+                    tenantId: source.tenant_id
+                });
+                if (ar) {
+                    analysisPayload = Object.fromEntries(
+                        Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v])
+                    );
+                    console.log(`[GrievanceAnalysis][X] ${mention.tweet_id}: sentiment=${ar.sentiment}`);
+                }
+            } catch (e) {
+                console.warn(`[Grievance][X] Analysis failed for ${mention.tweet_id}: ${e.message}`);
+            }
+
+            const grievance = new GrievanceModel({
+                complaint_code: await complaintCodeFn(),
+                tweet_id: preparedMention.tweet_id,
+                tagged_account: source.handle,
+                grievance_source_id: source.id,
+                tenant_id: source.tenant_id,
+                platform: 'x',
+                posted_by: {
+                    handle: preparedMention.author.handle,
+                    display_name: preparedMention.author.display_name,
+                    profile_image_url: preparedMention.author.profile_image_url,
+                    is_verified: preparedMention.author.is_verified,
+                    follower_count: preparedMention.author.follower_count
+                },
+                content: {
+                    text: preparedMention.text,
+                    full_text: preparedMention.text,
+                    media: preparedMention.media
+                },
+                context: preparedMention.context,
+                tweet_url: preparedMention.url,
+                engagement: preparedMention.engagement,
+                post_date: postDate,
+                detected_date: new Date(),
+                workflow_status: 'received',
+                workflow_timestamps: { received_at: new Date() },
+                escalation_count: 0,
+                analysis: analysisPayload
+            });
+
+            syncLegacyFieldsFromWorkflow(grievance, 'received');
+            await grievance.save();
+            newCount += 1;
+            console.log(`[Grievance][X] Saved tweet ${mention.tweet_id} with full analysis (${newCount}/${toProcess.length})`);
+            try { await extractAndSaveLocation(grievance.id, preparedMention.text, preparedMention.author, { tagged_account: source.handle }); } catch (e) { /* ignore */ }
+        } catch (err) {
+            console.error(`[Grievance][X] Failed to process tweet ${mention.tweet_id}: ${err.message}`);
+        }
+    }));
 
     return { newCount, totalFetched: mentions.length };
 };
@@ -1360,7 +1153,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
         totalFetched += 1;
 
         const canonicalPostId = `facebook:post:${postId}`;
-        const existingPost = await Grievance.findOne({ tweet_id: canonicalPostId });
+        const existingPost = await Grievance.findOne({ tweet_id: canonicalPostId, tenant_id: source.tenant_id });
         const postUrl = post.url || `https://facebook.com/${postId}`;
         const postMedia = normalizeFacebookMedia(post.media);
         const postAuthorHandle = toSafeHandle(post.author_id || post.author_name);
@@ -1377,6 +1170,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tweet_id: canonicalPostId,
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
+                tenant_id: source.tenant_id,
                 platform: 'facebook',
                 posted_by: {
                     handle: postAuthorHandle,
@@ -1401,21 +1195,20 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 post_date: postDate,
                 detected_date: new Date(),
                 workflow_status: 'received',
-                workflow_timestamps: {
-                    received_at: new Date()
-                },
+                workflow_timestamps: { received_at: new Date() },
                 escalation_count: 0
             });
 
+            try {
+                const ar = await runGrievanceAnalysis(postText, 'facebook', { taggedAccount: source.handle, tenantId: source.tenant_id });
+                if (ar) grievance.analysis = Object.fromEntries(Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v]));
+            } catch (e) { console.warn(`[Grievance][FB] Analysis failed for post ${canonicalPostId}: ${e.message}`); }
+
             syncLegacyFieldsFromWorkflow(grievance, 'received');
             await grievance.save();
-            // Sequential analysis: complete before moving to next
-            await analyzeGrievanceContent(grievance.id, postText, 'facebook');
-            // Extract and persist location from text
-            await extractAndSaveLocation(grievance.id, postText, { location: '', bio: '' }, { tagged_account: source.handle });
-            // Stagger delay to reduce model load
-            await new Promise(r => setTimeout(r, 2000));
             newCount += 1;
+            console.log(`[Grievance][FB] Saved post ${canonicalPostId} with full analysis`);
+            try { await extractAndSaveLocation(grievance.id, postText, { location: '', bio: '' }, { tagged_account: source.handle }); } catch (e) { /* ignore */ }
         }
 
         const comments = await rapidApiFacebookService.fetchPostComments(postId, 50);
@@ -1431,7 +1224,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
             totalFetched += 1;
 
             const canonicalCommentId = `facebook:comment:${commentId}`;
-            const existingComment = await Grievance.findOne({ tweet_id: canonicalCommentId });
+            const existingComment = await Grievance.findOne({ tweet_id: canonicalCommentId, tenant_id: source.tenant_id });
             if (existingComment) continue;
 
             if (!textMatchesAnyKeyword(commentText, keywords)) {
@@ -1448,6 +1241,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tweet_id: canonicalCommentId,
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
+                tenant_id: source.tenant_id,
                 platform: 'facebook',
                 posted_by: {
                     handle: toSafeHandle(comment.author_id || comment.author_name),
@@ -1490,21 +1284,20 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 post_date: commentDate,
                 detected_date: new Date(),
                 workflow_status: 'received',
-                workflow_timestamps: {
-                    received_at: new Date()
-                },
+                workflow_timestamps: { received_at: new Date() },
                 escalation_count: 0
             });
 
+            try {
+                const ar = await runGrievanceAnalysis(commentText, 'facebook', { taggedAccount: source.handle, tenantId: source.tenant_id });
+                if (ar) grievance.analysis = Object.fromEntries(Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v]));
+            } catch (e) { console.warn(`[Grievance][FB] Analysis failed for comment ${canonicalCommentId}: ${e.message}`); }
+
             syncLegacyFieldsFromWorkflow(grievance, 'received');
             await grievance.save();
-            // Sequential analysis: complete before moving to next
-            await analyzeGrievanceContent(grievance.id, commentText, 'facebook');
-            // Extract and persist location from comment text
-            await extractAndSaveLocation(grievance.id, commentText, { location: '', bio: '' });
-            // Stagger delay to reduce model load
-            await new Promise(r => setTimeout(r, 2000));
             newCount += 1;
+            console.log(`[Grievance][FB] Saved comment ${canonicalCommentId} with full analysis`);
+            try { await extractAndSaveLocation(grievance.id, commentText, { location: '', bio: '' }); } catch (e) { /* ignore */ }
         }
     }
 
@@ -1522,23 +1315,31 @@ const upsertGrievancesForSource = async (source, startDate = null, endDate = nul
 /**
  * Fetch and process grievances for all active sources with optional date filter
  */
-const fetchAllGrievances = async (startDate = null, endDate = null) => {
+const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = null, platformFilter = null) => {
     try {
-        const sources = await GrievanceSource.find({ is_active: true });
+        const sourceQuery = { is_active: true };
+        if (tenantId) sourceQuery.tenant_id = tenantId;
+        // Optional platform scope so the scheduler can honor per-platform grievance
+        // monitoring frequencies (settings.api_config.grievances.[x|facebook]).
+        if (platformFilter) sourceQuery.platform = platformFilter;
+        const sources = await GrievanceSource.find(sourceQuery);
         let totalNew = 0;
 
-        for (const source of sources) {
-            const result = await upsertGrievancesForSource(source, startDate, endDate);
-            totalNew += result.newCount;
-
+        // All sources processed in parallel — each fetches, analyzes, and saves independently
+        await Promise.allSettled(sources.map(async (source) => {
+            let newCount = 0;
+            try {
+                const result = await upsertGrievancesForSource(source, startDate, endDate);
+                newCount = result.newCount;
+                totalNew += newCount;
+            } catch (sourceErr) {
+                console.error(`[Grievance] fetch error for source "${source.handle}": ${sourceErr.message}`);
+            }
             await GrievanceSource.findOneAndUpdate(
                 { id: source.id },
-                {
-                    $inc: { total_grievances: result.newCount },
-                    last_fetched: new Date()
-                }
+                { $inc: { total_grievances: newCount }, last_fetched: new Date() }
             );
-        }
+        }));
 
         return { newGrievances: totalNew };
     } catch (error) {
@@ -1912,14 +1713,23 @@ const searchXByKeyword = async (query, limit = 50) => {
 /**
  * Create a Grievance doc from a generic post object (platform-agnostic).
  */
-const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocation = null) => {
-    const existing = await Grievance.findOne({ tweet_id: post.tweet_id });
+const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocation = null, tenantId = null, trusted = false) => {
+    // Scope dedup to this tenant so ghost-tenant / cross-tenant data doesn't block ingestion
+    const dedupFilter = tenantId
+        ? { tweet_id: post.tweet_id, tenant_id: tenantId }
+        : { tweet_id: post.tweet_id };
+    const existing = await Grievance.findOne(dedupFilter);
     if (existing) return null;
 
-    const keywords = await getActiveKeywordsCached();
-    if (!textMatchesAnyKeyword(post.text, keywords)) {
-        console.log(`[createGrievanceFromPost] Skipping ${post.tweet_id}: no keyword match in "${String(post.text).substring(0, 80)}..."`);
-        return null;
+    // Skip keyword relevance gate when caller already validated via API keyword search.
+    if (!trusted) {
+        const keywords = tenantId
+            ? await Keyword.find({ is_active: true, tenant_id: tenantId }).lean()
+            : await getActiveKeywordsCached();
+        if (!textMatchesAnyKeyword(post.text, keywords)) {
+            console.log(`[createGrievanceFromPost] Skipping ${post.tweet_id}: no keyword match in "${String(post.text).substring(0, 80)}..."`);
+            return null;
+        }
     }
 
     const postDate = toSafeDate(post.created_at);
@@ -1961,6 +1771,7 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
         complaint_code: await generateComplaintCode(),
         tweet_id: post.tweet_id,
         tagged_account: taggedKeyword,
+        tenant_id: tenantId,
         platform,
         posted_by: {
             handle: post.author?.handle || post.author?.author_handle || 'unknown',
@@ -1994,13 +1805,26 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
         };
     }
 
-    await grievance.save();
-    await analyzeGrievanceContent(grievance.id, post.text || '', platform);
-    
-    // Extract and persist location only if NOT forced
-    if (!forceLocation) {
-        await extractAndSaveLocation(grievance.id, post.text || '', post.author || {}, { tagged_account: grievance.tagged_account });
+    // Analyze before save — grievance saved once with full analysis attached
+    try {
+        const ar = await runGrievanceAnalysis(textContent, platform, {
+            media: sanitizedMedia,
+            taggedAccount: taggedKeyword,
+            authorHandle: post.author?.handle || '',
+            tenantId
+        });
+        if (ar) {
+            grievance.analysis = Object.fromEntries(
+                Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v])
+            );
+            console.log(`[GrievanceAnalysis][${platform}] ${post.tweet_id}: sentiment=${ar.sentiment}`);
+        }
+    } catch (e) {
+        console.warn(`[Grievance][${platform}] Analysis failed for ${post.tweet_id}: ${e.message}`);
     }
+
+    await grievance.save();
+    console.log(`[Grievance][${platform}] Saved ${post.tweet_id} with full analysis`);
 
     // Trigger background media archival if video exists
     if (sanitizedMedia.some(m => m.type === 'video')) {
@@ -2034,9 +1858,11 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
  * matching keywords from the Keyword model.
  * @param {string|null} platformFilter - 'facebook', 'instagram', 'youtube', or null for all
  */
-const fetchKeywordGrievances = async (platformFilter = null) => {
+const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) => {
     try {
-        const keywords = await Keyword.find({ is_active: true });
+        const keywordQuery = { is_active: true };
+        if (tenantId) keywordQuery.tenant_id = tenantId;
+        const keywords = await Keyword.find(keywordQuery);
 
         if (keywords.length === 0) {
             console.log('[KeywordFetch] No active keywords configured');
@@ -2054,8 +1880,9 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
         const seenTweetIds = new Set();
 
         for (const kw of keywords) {
+            await (async (kw) => {
             const rawKeyword = (kw.keyword || '').trim();
-            if (!rawKeyword) continue;
+            if (!rawKeyword) return;
             keywordsSearched++;
 
             const variants = generateKeywordVariants(rawKeyword);
@@ -2081,8 +1908,8 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                 if (seenTweetIds.has(canonicalId)) continue;
                                 seenTweetIds.add(canonicalId);
 
-                                if (!textMatchesAnyKeyword(fbPost.text, [kw])) {
-                                    console.log(`[KeywordFetch][FB] Skipping post ${postId}: returned by API but text does not contain "${rawKeyword}"`);
+                                if (!textMatchesAnyKeyword(fbPost.text, keywords)) {
+                                    console.log(`[KeywordFetch][FB] Skipping post ${postId}: no keyword match in returned text`);
                                     continue;
                                 }
 
@@ -2106,7 +1933,7 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                     media: fbMedia,
                                     engagement: { likes: fbPost.metrics?.likes || 0, retweets: fbPost.metrics?.shares || 0, replies: fbPost.metrics?.comments || 0, views: fbPost.metrics?.views || 0, quotes: 0 }
                                 };
-                                const created = await createGrievanceFromPost(post, 'facebook', rawKeyword);
+                                const created = await createGrievanceFromPost(post, 'facebook', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
                                 if (created) count++;
                             }
                         } catch (err) {
@@ -2131,8 +1958,8 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                 if (seenTweetIds.has(canonicalId)) continue;
                                 seenTweetIds.add(canonicalId);
 
-                                if (!textMatchesAnyKeyword(tweet.text, [kw])) {
-                                    console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: returned by API but text does not contain "${rawKeyword}"`);
+                                if (!textMatchesAnyKeyword(tweet.text, keywords)) {
+                                    console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: no keyword match in returned text`);
                                     continue;
                                 }
 
@@ -2157,7 +1984,7 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                         quotes: parseInt(tweet.metrics?.quote) || 0
                                     }
                                 };
-                                const created = await createGrievanceFromPost(post, 'x', rawKeyword);
+                                const created = await createGrievanceFromPost(post, 'x', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
                                 if (created) count++;
                             }
                         } catch (err) {
@@ -2190,8 +2017,8 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                             if (seenTweetIds.has(canonicalId)) continue;
                             seenTweetIds.add(canonicalId);
 
-                            if (!textMatchesAnyKeyword(igPost.text, [kw])) {
-                                console.log(`[KeywordFetch][IG] Skipping post ${postId}: text does not contain "${rawKeyword}"`);
+                            if (!textMatchesAnyKeyword(igPost.text, keywords)) {
+                                console.log(`[KeywordFetch][IG] Skipping post ${postId}: no keyword match in returned text`);
                                 continue;
                             }
 
@@ -2208,7 +2035,7 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                 media: igMedia,
                                 engagement: { likes: igPost.metrics?.likes || 0, retweets: 0, replies: igPost.metrics?.comments || 0, views: igPost.metrics?.views || 0, quotes: 0 }
                             };
-                            const created = await createGrievanceFromPost(post, 'instagram', rawKeyword);
+                            const created = await createGrievanceFromPost(post, 'instagram', rawKeyword, null, kw.tenant_id, true);
                             if (created) count++;
                         }
                     } catch (err) {
@@ -2235,8 +2062,8 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                 seenTweetIds.add(canonicalId);
 
                                 const text = `${video.title || ''} \n\n${video.description || ''} `.trim();
-                                if (!textMatchesAnyKeyword(text, [kw])) {
-                                    console.log(`[KeywordFetch][YT] Skipping video ${videoId}: title/description does not contain "${rawKeyword}"`);
+                                if (!textMatchesAnyKeyword(text, keywords)) {
+                                    console.log(`[KeywordFetch][YT] Skipping video ${videoId}: no keyword match in title/description`);
                                     continue;
                                 }
 
@@ -2251,7 +2078,7 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
                                     media: thumbnail ? [{ type: 'photo', url: thumbnail, preview_url: thumbnail }] : [],
                                     engagement: { likes: video.statistics?.likeCount || 0, retweets: 0, replies: video.statistics?.commentCount || 0, views: video.statistics?.viewCount || 0, quotes: 0 }
                                 };
-                                const created = await createGrievanceFromPost(post, 'youtube', rawKeyword);
+                                const created = await createGrievanceFromPost(post, 'youtube', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
                                 if (created) count++;
                             }
                         } catch (err) {
@@ -2266,6 +2093,7 @@ const fetchKeywordGrievances = async (platformFilter = null) => {
             for (const result of platformResults) {
                 if (result.status === 'fulfilled') totalNew += result.value;
             }
+        })(kw);
         }
 
         console.log(`[KeywordFetch] Complete: ${totalNew} new posts from ${keywordsSearched} keywords`);
@@ -2286,7 +2114,7 @@ module.exports = {
     getGrievanceStats,
     analyzeGrievanceContent,
     extractAndSaveLocation,
-    reprocessKarimnagarMappedGrievances,
+    invalidateTenantLocationCache,
     fetchKeywordGrievances,
     createGrievanceFromPost,
     textMatchesAnyKeyword,

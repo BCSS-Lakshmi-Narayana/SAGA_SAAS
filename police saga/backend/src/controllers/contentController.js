@@ -1,5 +1,6 @@
 const Content = require('../models/Content');
 const Analysis = require('../models/Analysis');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get content feed with alerts (Paginated)
 // @route   GET /api/content/feed
@@ -22,7 +23,7 @@ const getContentFeed = async (req, res) => {
       category // Added support for category filtering
     } = req.query;
 
-    const matchStage = {};
+    const matchStage = withTenant(req);
     if (platform && platform !== 'all') matchStage.platform = platform;
 
     const mongoose = require('mongoose');
@@ -31,7 +32,7 @@ const getContentFeed = async (req, res) => {
     // Handle category filtering by pre-fetching source IDs
     let categorySourceIds = null;
     if (category && category !== 'all') {
-      const sourcesInCategory = await Source.find({ category: category.toLowerCase() }).select('id').lean();
+      const sourcesInCategory = await Source.find(withTenant(req, { category: category.toLowerCase() })).select('id').lean();
       categorySourceIds = sourcesInCategory.map(s => s.id);
     }
 
@@ -42,7 +43,7 @@ const getContentFeed = async (req, res) => {
       const validObjectIds = explicitSourceIds.filter(id => mongoose.Types.ObjectId.isValid(id));
       let sourceMetaData = [];
       if (validObjectIds.length > 0) {
-        sourceMetaData = await Source.find({ _id: { $in: validObjectIds } }).select('id').lean();
+        sourceMetaData = await Source.find(withTenant(req, { _id: { $in: validObjectIds } })).select('id').lean();
       }
 
       const sourceIdValues = [];
@@ -372,7 +373,7 @@ const getContent = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const basePipeline = [];
-    const matchStage = {};
+    const matchStage = withTenant(req);
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -383,7 +384,7 @@ const getContent = async (req, res) => {
     if (category && category !== 'all') {
       const mongoose = require('mongoose');
       const Source = mongoose.model('Source');
-      const categoryQuery = { category: category.toLowerCase() };
+      const categoryQuery = withTenant(req, { category: category.toLowerCase() });
       if (platform && platform !== 'all') categoryQuery.platform = platform;
       const sourcesInCategory = await Source.find(categoryQuery).select('id').lean();
       const categorySourceIds = sourcesInCategory.map(s => s.id);
@@ -497,7 +498,7 @@ const getContent = async (req, res) => {
 const getContentStats = async (req, res) => {
   try {
     const { platform, source_id, media_type } = req.query;
-    const matchStage = {};
+    const matchStage = withTenant(req);
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -528,7 +529,7 @@ const getContentStats = async (req, res) => {
 const getContentDetail = async (req, res) => {
   try {
     const pipeline = [
-      { $match: { id: req.params.id } },
+      { $match: withTenant(req, { id: req.params.id }) },
       {
         $lookup: {
           from: 'analyses',
@@ -596,7 +597,7 @@ const checkContentAvailability = async (req, res) => {
 const getUnavailableContent = async (req, res) => {
   try {
     const { platform, status = 'all', limit = 50, page = 1 } = req.query;
-    const filter = {};
+    const filter = withTenant(req);
 
     if (platform && platform !== 'all') filter.platform = platform;
 

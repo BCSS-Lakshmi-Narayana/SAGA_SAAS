@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const platformPolicySchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     platform: {
         type: String,
         enum: ['x', 'youtube', 'instagram', 'general'],
@@ -34,3 +39,4 @@ const platformPolicySchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('PlatformPolicy', platformPolicySchema);
+

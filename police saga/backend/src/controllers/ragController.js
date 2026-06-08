@@ -9,6 +9,11 @@ const ragApi = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+// Every RAG call MUST carry the caller's tenant_id so the Python service can scope
+// its MongoDB reads + vector retrieval to that tenant only (no cross-tenant answers).
+// Sent both as a header (X-Tenant-Id) and in the body/query for robustness.
+const tenantHeaders = (req) => ({ headers: { 'X-Tenant-Id': req.tenantId || '' } });
+
 // GET /api/rag/health
 exports.health = async (req, res) => {
   try {
@@ -26,7 +31,7 @@ exports.health = async (req, res) => {
 // GET /api/rag/collections
 exports.collections = async (req, res) => {
   try {
-    const { data } = await ragApi.get('/api/rag/collections');
+    const { data } = await ragApi.get('/api/rag/collections', { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Collections fetch failed:', error.message);
@@ -37,6 +42,7 @@ exports.collections = async (req, res) => {
 // POST /api/rag/query  { question, collection, top_k }
 exports.query = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { question, collection, top_k, time_window_days, use_db } = req.body;
     if (!question || !question.trim()) {
       return res.status(400).json({ error: 'question is required' });
@@ -47,7 +53,8 @@ exports.query = async (req, res) => {
       top_k: top_k || 5,
       time_window_days: time_window_days ?? 7,
       use_db: use_db ?? true,
-    });
+      tenant_id: req.tenantId,
+    }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Query failed:', error.message);
@@ -60,6 +67,7 @@ exports.query = async (req, res) => {
 // POST /api/rag/query/async  { question, collection, top_k }
 exports.queryAsync = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { question, collection, top_k, time_window_days } = req.body;
     if (!question || !question.trim()) {
       return res.status(400).json({ error: 'question is required' });
@@ -69,7 +77,8 @@ exports.queryAsync = async (req, res) => {
       collection: collection || null,
       top_k: top_k || 12,
       time_window_days: time_window_days ?? 7,
-    });
+      tenant_id: req.tenantId,
+    }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Async query failed:', error.message);
@@ -82,7 +91,9 @@ exports.queryAsync = async (req, res) => {
 // GET /api/rag/jobs/:id
 exports.getJob = async (req, res) => {
   try {
-    const { data } = await ragApi.get(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`);
+    const { data } = await ragApi.get(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`, {
+      params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
+    });
     res.json(data);
   } catch (error) {
     const status = error.response?.status || 500;
@@ -94,7 +105,9 @@ exports.getJob = async (req, res) => {
 // GET /api/rag/jobs?collection=&limit=&status=
 exports.listJobs = async (req, res) => {
   try {
-    const { data } = await ragApi.get('/api/rag/jobs', { params: req.query });
+    const { data } = await ragApi.get('/api/rag/jobs', {
+      params: { ...req.query, tenant_id: req.tenantId }, ...tenantHeaders(req)
+    });
     res.json(data);
   } catch (error) {
     const status = error.response?.status || 500;
@@ -106,7 +119,9 @@ exports.listJobs = async (req, res) => {
 // DELETE /api/rag/jobs/:id
 exports.deleteJob = async (req, res) => {
   try {
-    const { data } = await ragApi.delete(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`);
+    const { data } = await ragApi.delete(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`, {
+      params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
+    });
     res.json(data);
   } catch (error) {
     const status = error.response?.status || 500;
@@ -118,11 +133,14 @@ exports.deleteJob = async (req, res) => {
 // POST /api/rag/ingest  { collection }
 exports.ingest = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { collection } = req.body;
     if (!collection) {
       return res.status(400).json({ error: 'collection is required' });
     }
-    const { data } = await ragApi.post('/api/rag/ingest', { collection });
+    const { data } = await ragApi.post('/api/rag/ingest', {
+      collection, tenant_id: req.tenantId
+    }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Ingest failed:', error.message);
@@ -135,7 +153,9 @@ exports.ingest = async (req, res) => {
 // GET /api/rag/stats
 exports.stats = async (req, res) => {
   try {
-    const { data } = await ragApi.get('/api/rag/stats');
+    const { data } = await ragApi.get('/api/rag/stats', {
+      params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
+    });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Stats failed:', error.message);
@@ -146,7 +166,9 @@ exports.stats = async (req, res) => {
 // POST /api/rag/top-alerts/by-category
 exports.topAlertsByCategory = async (req, res) => {
   try {
-    const { data } = await ragApi.post('/api/rag/top-alerts/by-category', req.body || {});
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { data } = await ragApi.post('/api/rag/top-alerts/by-category',
+      { ...(req.body || {}), tenant_id: req.tenantId }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Top alerts by category failed:', error.message);
@@ -159,7 +181,9 @@ exports.topAlertsByCategory = async (req, res) => {
 // GET /api/rag/top-alerts/cached
 exports.topAlertsCached = async (req, res) => {
   try {
-    const { data } = await ragApi.get('/api/rag/top-alerts/cached', { params: req.query });
+    const { data } = await ragApi.get('/api/rag/top-alerts/cached', {
+      params: { ...req.query, tenant_id: req.tenantId }, ...tenantHeaders(req)
+    });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Cached top alerts failed:', error.message);

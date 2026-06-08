@@ -1,5 +1,7 @@
 const AlertThreshold = require('../models/AlertThreshold');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
+const { ensureTenantThresholds } = require('../services/velocityAlertService');
 
 // @desc    Get all alert thresholds
 // @route   GET /api/alert-thresholds
@@ -7,9 +9,16 @@ const { createAuditLog } = require('../services/auditService');
 const getAlertThresholds = async (req, res) => {
     try {
         const { platform } = req.query;
-        const query = {};
+        const query = withTenant(req);
 
         if (platform) query.platform = platform;
+
+        // Lazily seed this tenant's default thresholds on first read so the Viral
+        // Alerts config always shows all platform rows (tenant-scoped).
+        if (req.tenantId) {
+            const count = await AlertThreshold.countDocuments(withTenant(req));
+            if (count === 0) await ensureTenantThresholds(req.tenantId);
+        }
 
         const thresholds = await AlertThreshold.find(query).sort({ platform: 1 }).lean();
         res.status(200).json(thresholds);
@@ -23,19 +32,20 @@ const getAlertThresholds = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const createAlertThreshold = async (req, res) => {
     try {
-        if (!['superadmin', 'analyst'].includes(req.user.role)) {
+        if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
         const { platform, low_threshold, medium_threshold, high_threshold, time_window_minutes } = req.body;
 
         // Check if threshold already exists for this platform
-        const existing = await AlertThreshold.findOne({ platform });
+        const existing = await AlertThreshold.findOne(withTenant(req, { platform }));
         if (existing) {
             return res.status(400).json({ message: 'Threshold already exists for this platform. Use PUT to update.' });
         }
 
         const threshold = new AlertThreshold({
+            tenant_id: req.tenantId,
             platform,
             low_threshold: low_threshold || 100,
             medium_threshold: medium_threshold || 500,
@@ -57,11 +67,11 @@ const createAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const updateAlertThreshold = async (req, res) => {
     try {
-        if (!['superadmin', 'analyst'].includes(req.user.role)) {
+        if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
-        const threshold = await AlertThreshold.findOne({ id: req.params.id });
+        const threshold = await AlertThreshold.findOne(withTenant(req, { id: req.params.id }));
 
         if (!threshold) {
             return res.status(404).json({ message: 'Threshold not found' });
@@ -73,7 +83,7 @@ const updateAlertThreshold = async (req, res) => {
         };
 
         const updatedThreshold = await AlertThreshold.findOneAndUpdate(
-            { id: req.params.id },
+            withTenant(req, { id: req.params.id }),
             updateDoc,
             { new: true }
         );
@@ -91,17 +101,17 @@ const updateAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const deleteAlertThreshold = async (req, res) => {
     try {
-        if (!['superadmin', 'analyst'].includes(req.user.role)) {
+        if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
-        const threshold = await AlertThreshold.findOne({ id: req.params.id });
+        const threshold = await AlertThreshold.findOne(withTenant(req, { id: req.params.id }));
 
         if (!threshold) {
             return res.status(404).json({ message: 'Threshold not found' });
         }
 
-        await AlertThreshold.findOneAndDelete({ id: req.params.id });
+        await AlertThreshold.findOneAndDelete(withTenant(req, { id: req.params.id }));
         await createAuditLog(req.user, 'delete', 'alert_threshold', req.params.id, {});
 
         res.status(200).json({ message: 'Threshold deleted successfully' });
@@ -115,7 +125,9 @@ const deleteAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const bulkUpdateThresholds = async (req, res) => {
     try {
-        if (!['superadmin', 'analyst'].includes(req.user.role)) {
+        // 'admin' is the tenant's full-access role (per rbacMiddleware) and MUST be able to
+        // edit its own thresholds; 'superadmin' is the orchestrator/legacy alias; 'analyst' retained.
+        if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
@@ -139,8 +151,8 @@ const bulkUpdateThresholds = async (req, res) => {
 
             // Now using platform-only matching (no metric field)
             const updated = await AlertThreshold.findOneAndUpdate(
-                { platform: t.platform },
-                { $set: updateDoc, $setOnInsert: { platform: t.platform } },
+                withTenant(req, { platform: t.platform }),
+                { $set: updateDoc, $setOnInsert: { platform: t.platform, tenant_id: req.tenantId } },
                 { new: true, upsert: true }
             );
 

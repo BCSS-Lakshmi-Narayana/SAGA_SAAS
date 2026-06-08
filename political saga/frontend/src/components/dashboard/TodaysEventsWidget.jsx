@@ -91,12 +91,6 @@ const TodaysEventsWidget = ({ className = '' }) => {
     <div className={`bg-gradient-to-br from-card via-card to-indigo-500/5 rounded-xl border border-border/5 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col ${className}`}>
       <div className="bg-gradient-to-r from-indigo-500/10 via-purple-500/5 to-transparent border-b border-border/5 px-2.5 py-1.5 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-1.5">
-          <div className="relative">
-            <div className="bg-gradient-to-br from-indigo-500 to-purple-600 text-white px-1.5 py-0.5 text-[8px] font-bold uppercase rounded shadow-sm">
-              LIVE
-            </div>
-            <div className="absolute inset-0 bg-gradient-to-br from-indigo-500 to-purple-600 rounded animate-pulse opacity-50"></div>
-          </div>
           <CalendarDays className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
           <span className="text-[11px] font-bold">Ongoing Events - Periscope</span>
           <Badge variant="secondary" className="text-[9px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20 px-1.5 py-0">{totalCount}</Badge>

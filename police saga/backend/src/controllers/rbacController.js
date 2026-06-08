@@ -1,6 +1,7 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+const { withTenant } = require('../utils/tenantFilter');
 
 const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
 const FEATURE_IDS_BY_PAGE = Object.fromEntries(
@@ -33,7 +34,7 @@ const buildDefaultPermissions = () => ({
   '/dashboard': { enabled: true, features: [] }
 });
 
-const buildSuperAdminPermissions = () => {
+const buildAdminPermissions = () => {
   const permissions = {};
   ALL_PAGES.forEach((page) => {
     permissions[page.path] = {
@@ -134,7 +135,7 @@ const getAllPages = async (req, res) => {
 // @access  Private (superadmin only)
 const getAllUsers = async (req, res) => {
   try {
-    const users = await User.find({})
+    const users = await User.find(withTenant(req))
       .select('id email full_name role is_active')
       .sort({ full_name: 1 });
     res.json(users);
@@ -179,7 +180,7 @@ const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Invalid full_name length' });
     }
 
-    if (!['superadmin', 'level-1', 'level-2'].includes(normalizedRole)) {
+    if (!['admin', 'level-1', 'level-2'].includes(normalizedRole)) {
       return res.status(400).json({ message: 'Invalid role' });
     }
 
@@ -197,6 +198,7 @@ const createUser = async (req, res) => {
       password: hashedPassword,
       full_name: normalizedName,
       role: normalizedRole,
+      tenant_id: req.tenantId,
     });
 
     return res.status(201).json({
@@ -224,12 +226,12 @@ const getUserPermissions = async (req, res) => {
   try {
     const { userId } = req.params;
 
-    const user = await User.findOne({ id: userId });
+    const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const permissionDoc = await PagePermission.findOne({ user_id: userId });
+    const permissionDoc = await PagePermission.findOne({ ...withTenant(req), user_id: userId });
 
     if (!permissionDoc) {
       const defaultPermissions = buildDefaultPermissions();
@@ -270,13 +272,13 @@ const updateUserPermissions = async (req, res) => {
       return res.status(400).json({ message: 'permissions must be an object' });
     }
 
-    const user = await User.findOne({ id: userId });
+    const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (user.role === 'superadmin') {
-      return res.status(403).json({ message: 'Cannot modify superadmin permissions' });
+    if (user.role === 'admin') {
+      return res.status(403).json({ message: 'Cannot modify admin permissions' });
     }
 
     const { sanitized, errors } = validateAndNormalizePermissions(permissions);
@@ -289,8 +291,9 @@ const updateUserPermissions = async (req, res) => {
 
     const allowedPages = enabledPagesFromPermissions(sanitized);
 
+    // Tenant-scoped: the filter's tenant_id is auto-applied to the doc on upsert.
     const permissionDoc = await PagePermission.findOneAndUpdate(
-      { user_id: userId },
+      { ...withTenant(req), user_id: userId },
       {
         user_id: userId,
         allowed_pages: allowedPages,
@@ -320,16 +323,16 @@ const updateUserPermissions = async (req, res) => {
 // @access  Private
 const getMyPermissions = async (req, res) => {
   try {
-    if (req.user.role === 'superadmin') {
-      const permissions = buildSuperAdminPermissions();
+    if (req.user.role === 'admin') {
+      const permissions = buildAdminPermissions();
       return res.json({
         allowed_pages: enabledPagesFromPermissions(permissions),
         permissions,
-        is_super_admin: true
+        is_admin: true
       });
     }
 
-    const permissionDoc = await PagePermission.findOne({ user_id: req.user.id });
+    const permissionDoc = await PagePermission.findOne({ ...withTenant(req), user_id: req.user.id });
     if (!permissionDoc) {
       const defaultPermissions = buildDefaultPermissions();
       return res.json({
@@ -365,21 +368,22 @@ const updateUser = async (req, res) => {
     const { userId } = req.params;
     const { full_name, email, role, password } = req.body;
 
-    const user = await User.findOne({ id: userId });
+    const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Prevent downgrading the last superadmin (basic safeguard)
-    if (user.role === 'superadmin' && role !== 'superadmin') {
-      const superAdminCount = await User.countDocuments({ role: 'superadmin' });
-      if (superAdminCount <= 1) {
-        return res.status(400).json({ message: 'Cannot change the role of the last superadmin' });
+    // Prevent downgrading the last admin (basic safeguard)
+    if (user.role === 'admin' && role !== 'admin') {
+      const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+      if (adminCount <= 1) {
+        return res.status(400).json({ message: 'Cannot change the role of the last admin in this tenant' });
       }
     }
 
     user.full_name = full_name || user.full_name;
-    user.email = email || user.email;
+    // Normalize email so it matches the login lookup (lowercase + trim).
+    if (email) user.email = String(email).toLowerCase().trim();
     user.role = role || user.role;
 
     // Only update password if provided
@@ -416,15 +420,15 @@ const deleteUser = async (req, res) => {
   try {
     const { userId } = req.params;
 
-    const user = await User.findOne({ id: userId });
+    const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (user.role === 'superadmin') {
-      const superAdminCount = await User.countDocuments({ role: 'superadmin' });
-      if (superAdminCount <= 1) {
-        return res.status(400).json({ message: 'Cannot delete the last superadmin' });
+    if (user.role === 'admin') {
+      const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+      if (adminCount <= 1) {
+        return res.status(400).json({ message: 'Cannot delete the last admin in this tenant' });
       }
     }
 
@@ -433,10 +437,10 @@ const deleteUser = async (req, res) => {
       return res.status(400).json({ message: 'Cannot delete your own account' });
     }
 
-    await User.findOneAndDelete({ id: userId });
+    await User.findOneAndDelete({ ...withTenant(req), id: userId });
 
     // Cleanup related permissions
-    await PagePermission.findOneAndDelete({ user_id: userId });
+    await PagePermission.findOneAndDelete({ ...withTenant(req), user_id: userId });
 
     res.json({ message: 'User deleted successfully' });
   } catch (error) {

@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const analysisSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const analysisSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   content_id: {
     type: String,
@@ -114,3 +119,4 @@ const analysisSchema = new mongoose.Schema({
 analysisSchema.index({ content_id: 1 });
 
 module.exports = mongoose.model('Analysis', analysisSchema);
+

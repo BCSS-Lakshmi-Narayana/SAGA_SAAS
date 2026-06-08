@@ -1,0 +1,1644 @@
+const Tenant = require('../models/Tenant');
+const User = require('../models/User');
+const SuperAdmin = require('../models/SuperAdmin');
+const Settings = require('../models/Settings');
+const Keyword = require('../models/Keyword');
+const Grievance = require('../models/Grievance');
+const Alert = require('../models/Alert');
+const Content = require('../models/Content');
+const AuditLog = require('../models/AuditLog');
+const bcrypt = require('bcryptjs');
+const { v4: uuidv4 } = require('uuid');
+const jwt = require('jsonwebtoken');
+
+// Existing tenant-facing controllers. The super admin reuses these EXACT functions
+// (no reimplementation) so profiles created/edited from the super admin behave
+// identically to those created by the tenant — same Source creation, POI linking,
+// background scan (tenant-tagged via source.tenant_id) and audit logging.
+const sourceController = require('./sourceController');
+const poiController = require('./poiController');
+const keywordController = require('./keywordController');
+const mapReference = require('../services/mapReferenceService');
+
+/**
+ * Build a tenant location_config from a chosen constituency (the map picker
+ * selection). Resolved server-side from the bundled map library so the data
+ * (AC segments + villages + district map) is authoritative and tenant-isolated.
+ * Returns null when no/invalid selection so the caller can fall back.
+ */
+function buildLocationConfigFromSelection(sel) {
+  if (!sel || !sel.state_slug || !sel.constituency) return null;
+  const resolved = mapReference.resolveConstituency(sel.state_slug, sel.level || 'pc', sel.constituency);
+  if (!resolved) return null;
+
+  const villagesByAc = resolved.villages_by_ac || {};
+  const city_to_district_map = {};
+  const assembly_segments = resolved.assembly_segments.map((seg) => {
+    const key = mapReference.normAC(seg.name);
+    const villages = villagesByAc[key] || [];
+    for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
+    return { name: seg.name, district: seg.district || '', aliases: [seg.name], villages };
+  });
+
+  return {
+    region_type: 'constituency',
+    region_name: resolved.label,
+    country: 'India',
+    state_name: resolved.state,
+    state_slug: resolved.state_slug,
+    constituency_level: resolved.level,
+    selected_constituency: resolved.label,
+    geojson_local_file: resolved.state_slug,         // bundled state geojson key
+    districts: resolved.districts,
+    constituencies: assembly_segments.map((s) => s.name),
+    assembly_segments,
+    city_to_district_map,
+  };
+}
+const eventController = require('./eventController');
+const grievanceController = require('./grievanceController');
+const settingsController = require('./settingsController');
+const alertThresholdController = require('./alertThresholdController');
+const rbacController = require('./rbacController');
+const authController = require('./authController');
+const Source = require('../models/Source');
+const { withTenant } = require('../utils/tenantFilter');
+
+// Resolve a tenant by its UUID and impersonate it on the request, so the delegated
+// tenant controllers scope every query/write to this tenant via withTenant(req).
+// A synthetic super-admin "user" is attached for created_by / audit-log fields.
+const actAsTenant = async (req, tenantId) => {
+  const tenant = await Tenant.findOne({ id: tenantId });
+  if (!tenant) return null;
+  req.tenantId = tenant.id;
+  req.tenantSlug = tenant.slug;
+  req.user = {
+    id: 'super-admin',
+    email: 'superadmin@saga-platform.in',
+    full_name: 'Super Admin',
+    role: 'admin',
+    tenant_id: tenant.id
+  };
+  return tenant;
+};
+
+const superAdminController = {
+  // Super Admin Authentication
+  loginSuperAdmin: async (req, res) => {
+    try {
+      const { email, password } = req.body;
+
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password required' });
+      }
+
+      const superAdmin = await SuperAdmin.findOne({ email });
+
+      if (!superAdmin || !superAdmin.is_active) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+
+      const isMatch = await bcrypt.compare(password, superAdmin.password);
+      if (!isMatch) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+
+      // Update last login
+      await SuperAdmin.findByIdAndUpdate(superAdmin._id, { last_login: new Date() });
+
+      // Generate JWT token (separate from regular user tokens)
+      const token = jwt.sign(
+        { id: superAdmin.id, email: superAdmin.email, role: 'super_admin' },
+        process.env.JWT_SECRET || 'your-secret-key',
+        { expiresIn: '7d' }
+      );
+
+      res.json({
+        ok: true,
+        token,
+        super_admin: {
+          id: superAdmin.id,
+          email: superAdmin.email,
+          full_name: superAdmin.full_name
+        }
+      });
+    } catch (error) {
+      console.error('[loginSuperAdmin]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Get all tenants with stats
+  getAllTenants: async (req, res) => {
+    try {
+      const tenants = await Tenant.find()
+        .select('id slug type name status plan client_name client_email created_at')
+        .sort({ created_at: -1 });
+
+      // Get stats for each tenant
+      const tenantsWithStats = await Promise.all(
+        tenants.map(async (tenant) => {
+          const userCount = await User.countDocuments({ tenant_id: tenant.id });
+          return {
+            ...tenant.toObject(),
+            user_count: userCount
+          };
+        })
+      );
+
+      res.json({
+        ok: true,
+        total: tenantsWithStats.length,
+        tenants: tenantsWithStats
+      });
+    } catch (error) {
+      console.error('[getAllTenants]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Get tenant detail
+  getTenantDetail: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) {
+        return res.status(404).json({ message: 'Tenant not found' });
+      }
+
+      const userCount = await User.countDocuments({ tenant_id: tenant.id });
+      const adminUsers = await User.find({ tenant_id: tenant.id, role: 'admin' }).select('email full_name');
+
+      res.json({
+        ok: true,
+        tenant: {
+          ...tenant.toObject(),
+          user_count: userCount,
+          admin_users: adminUsers
+        }
+      });
+    } catch (error) {
+      console.error('[getTenantDetail]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Start onboarding wizard - Step 1: Tenant Type Selection
+  startOnboarding: async (req, res) => {
+    try {
+      const { type, plan } = req.body;
+
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type. Must be political or police.' });
+      }
+
+      if (!['starter', 'professional', 'enterprise'].includes(plan || 'starter')) {
+        return res.status(400).json({ message: 'Invalid plan.' });
+      }
+
+      // Initialize wizard session
+      const wizardSession = {
+        id: uuidv4(),
+        type,
+        plan: plan || 'starter',
+        step: 1,
+        status: 'in_progress',
+        data: {
+          type,
+          plan: plan || 'starter'
+        },
+        created_at: new Date(),
+        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hour expiry
+      };
+
+      // Store in memory or cache (for production, use Redis)
+      // For now, return session to client for storage
+      res.json({
+        ok: true,
+        wizard_session: wizardSession,
+        next_step: 2
+      });
+    } catch (error) {
+      console.error('[startOnboarding]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 2: Client Details
+  setClientDetails: async (req, res) => {
+    try {
+      const { wizard_id, client_name, client_email, client_phone, subdomain } = req.body;
+
+      // Validate subdomain format
+      if (!subdomain || subdomain.length < 3 || !/^[a-z0-9-]+$/.test(subdomain)) {
+        return res.status(400).json({ message: 'Invalid subdomain. Use lowercase letters, numbers, and hyphens.' });
+      }
+
+      // Check if subdomain already exists
+      const existing = await Tenant.findOne({ slug: subdomain });
+      if (existing) {
+        return res.status(400).json({ message: 'Subdomain already taken.' });
+      }
+
+      // Validate email format
+      if (!client_email.match(/^[^\s@]+@[^\s@]+\.[^\s@]+$/)) {
+        return res.status(400).json({ message: 'Invalid email format.' });
+      }
+
+      res.json({
+        ok: true,
+        message: 'Client details validated',
+        next_step: 3,
+        data: {
+          client_name,
+          client_email,
+          client_phone,
+          subdomain
+        }
+      });
+    } catch (error) {
+      console.error('[setClientDetails]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 3a: Domain Config (Political)
+  setPoliticalConfig: async (req, res) => {
+    try {
+      const {
+        politician_name,
+        party_name,
+        constituency,
+        state,
+        monitoring_languages,
+        default_keywords,
+        ai_context
+      } = req.body;
+
+      if (!politician_name || !party_name || !state) {
+        return res.status(400).json({
+          message: 'Missing required fields: politician_name, party_name, state'
+        });
+      }
+
+      res.json({
+        ok: true,
+        message: 'Political configuration validated',
+        next_step: 4,
+        data: {
+          politician_name,
+          party_name,
+          constituency: constituency || '',
+          state,
+          monitoring_languages: monitoring_languages || ['en'],
+          default_keywords: default_keywords || [],
+          ai_context: ai_context || `Monitor mentions and sentiment for ${politician_name}`
+        }
+      });
+    } catch (error) {
+      console.error('[setPoliticalConfig]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 3b: Domain Config (Police)
+  setPoliceConfig: async (req, res) => {
+    try {
+      const {
+        department_name,
+        state,
+        districts,
+        commandant_name,
+        ai_context
+      } = req.body;
+
+      if (!department_name || !state) {
+        return res.status(400).json({
+          message: 'Missing required fields: department_name, state'
+        });
+      }
+
+      res.json({
+        ok: true,
+        message: 'Police configuration validated',
+        next_step: 4,
+        data: {
+          department_name,
+          state,
+          districts: districts || [],
+          commandant_name: commandant_name || '',
+          ai_context: ai_context || `Monitor intelligence for ${department_name}`
+        }
+      });
+    } catch (error) {
+      console.error('[setPoliceConfig]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 4: Location Configuration
+  setLocationConfig: async (req, res) => {
+    try {
+      const {
+        region_type,
+        region_name,
+        state_name,
+        state_code,
+        districts,
+        constituencies,
+        city_to_district_map,
+        geojson_url
+      } = req.body;
+
+      if (!region_type || !state_name) {
+        return res.status(400).json({
+          message: 'Missing required fields: region_type, state_name'
+        });
+      }
+
+      res.json({
+        ok: true,
+        message: 'Location configuration validated',
+        next_step: 5,
+        data: {
+          region_type,
+          region_name: region_name || state_name,
+          state_name,
+          state_code: state_code || '',
+          districts: districts || [],
+          constituencies: constituencies || [],
+          city_to_district_map: city_to_district_map || {},
+          geojson_url: geojson_url || '',
+          generic_location_terms: [],
+          primary_locations: [],
+          secondary_locations: []
+        }
+      });
+    } catch (error) {
+      console.error('[setLocationConfig]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 5: AI Configuration
+  setAIConfig: async (req, res) => {
+    try {
+      const {
+        model,
+        temperature,
+        max_tokens,
+        system_prompt,
+        sentiment_context,
+        analysis_focus_areas
+      } = req.body;
+
+      res.json({
+        ok: true,
+        message: 'AI configuration validated',
+        next_step: 6,
+        data: {
+          model: model || 'gpt-4',
+          temperature: temperature !== undefined ? temperature : 0.7,
+          max_tokens: max_tokens || 2000,
+          system_prompt: system_prompt || 'You are a content analysis expert.',
+          sentiment_context: sentiment_context || '',
+          analysis_focus_areas: analysis_focus_areas || []
+        }
+      });
+    } catch (error) {
+      console.error('[setAIConfig]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 6: Branding
+  setBranding: async (req, res) => {
+    try {
+      const {
+        app_name,
+        tagline,
+        logo_url,
+        politician_photo_url,
+        favicon_url,
+        primary_color,
+        secondary_color,
+        accent_color,
+        dark_mode_default
+      } = req.body;
+
+      res.json({
+        ok: true,
+        message: 'Branding validated',
+        next_step: 7,
+        data: {
+          app_name: app_name || 'SAGA',
+          tagline: tagline || 'Monitor & Analyze',
+          logo_url: logo_url || '',
+          politician_photo_url: politician_photo_url || '',
+          favicon_url: favicon_url || '',
+          primary_color: primary_color || '#FF6B00',
+          secondary_color: secondary_color || '#1F2937',
+          accent_color: accent_color || '#3B82F6',
+          dark_mode_default: dark_mode_default || false
+        }
+      });
+    } catch (error) {
+      console.error('[setBranding]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Step 7: Feature Flags
+  setFeatureFlags: async (req, res) => {
+    try {
+      const {
+        enable_location_tagging,
+        enable_ai_analysis,
+        enable_sentiment_analysis,
+        enable_map_visualization,
+        enable_grievance_workflow,
+        enable_real_time_alerts,
+        enable_report_generation
+      } = req.body;
+
+      res.json({
+        ok: true,
+        message: 'Feature flags validated',
+        next_step: 8,
+        data: {
+          enable_location_tagging: enable_location_tagging !== false,
+          enable_ai_analysis: enable_ai_analysis !== false,
+          enable_sentiment_analysis: enable_sentiment_analysis !== false,
+          enable_map_visualization: enable_map_visualization !== false,
+          enable_grievance_workflow: enable_grievance_workflow !== false,
+          enable_real_time_alerts: enable_real_time_alerts !== false,
+          enable_report_generation: enable_report_generation !== false
+        }
+      });
+    } catch (error) {
+      console.error('[setFeatureFlags]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Final Step: Complete Onboarding & Create Tenant
+  completeOnboarding: async (req, res) => {
+    try {
+      const tenantData = req.body;
+
+      // Minimal required fields for the simple onboarding flow:
+      // name (becomes app name), client_email, password.
+      const appName = tenantData.app_name || tenantData.name || tenantData.client_name;
+      if (!tenantData.client_email || !appName) {
+        return res.status(400).json({ message: 'Name and email are required' });
+      }
+
+      // Resolve a unique subdomain slug (auto-generate from name/email when not provided).
+      const base = (tenantData.subdomain || appName || tenantData.client_email.split('@')[0])
+        .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'tenant';
+      let slug = base;
+      let n = 1;
+      while (await Tenant.findOne({ slug })) {
+        slug = `${base}-${n++}`;
+      }
+
+      // Ensure the email isn't already used by another user
+      const emailTaken = await User.findOne({ email: tenantData.client_email });
+      if (emailTaken) {
+        return res.status(400).json({ message: 'A user with this email already exists' });
+      }
+
+      // Use the password provided by the super admin, or generate a temporary one.
+      const providedPassword = (tenantData.password || '').trim();
+      const adminPassword = providedPassword || (uuidv4().split('-')[0].toUpperCase() + Math.random().toString(36).substr(2, 9));
+      const hashedPassword = await bcrypt.hash(adminPassword, 10);
+
+      // Create Tenant
+      const tenantId = uuidv4();
+      const newTenant = new Tenant({
+        id: tenantId,
+        slug,
+        type: tenantData.type || 'political',
+        name: appName,
+        status: 'active',
+        plan: tenantData.plan || 'starter',
+        client_name: tenantData.client_name || appName,
+        client_email: tenantData.client_email,
+        client_phone: tenantData.client_phone || '',
+        branding: {
+          app_name: appName,
+          tagline: tenantData.tagline || 'Monitor & Analyze',
+          logo_url: tenantData.logo_url || '',
+          politician_photo_url: tenantData.politician_photo_url || '',
+          favicon_url: tenantData.favicon_url || '',
+          primary_color: tenantData.primary_color || '#FF6B00',
+          secondary_color: tenantData.secondary_color || '#1F2937',
+          accent_color: tenantData.accent_color || '#3B82F6',
+          dark_mode_default: tenantData.dark_mode_default || false
+        },
+        // The Super Admin onboarding form sends these under a nested
+        // political_config / police_config object; older/flat callers send them at
+        // the top level. Accept both so politician/party/constituency/state are
+        // saved and flow to the tenant app (map + dashboard).
+        political_config: tenantData.type === 'political' ? {
+          politician_name: tenantData.political_config?.politician_name || tenantData.politician_name || '',
+          politician_aliases: tenantData.political_config?.politician_aliases || tenantData.politician_aliases || [],
+          party_name: tenantData.political_config?.party_name || tenantData.party_name || '',
+          party_aliases: tenantData.political_config?.party_aliases || tenantData.party_aliases || [],
+          constituency: tenantData.political_config?.constituency || tenantData.constituency || '',
+          state: tenantData.political_config?.state || tenantData.state || '',
+          monitoring_languages: tenantData.political_config?.monitoring_languages || tenantData.monitoring_languages || ['en'],
+          default_keywords: tenantData.political_config?.default_keywords || tenantData.default_keywords || [],
+          ai_context: tenantData.political_config?.ai_context || tenantData.ai_context || ''
+        } : undefined,
+        police_config: tenantData.type === 'police' ? {
+          department_name: tenantData.police_config?.department_name || tenantData.department_name || '',
+          department_aliases: tenantData.police_config?.department_aliases || tenantData.department_aliases || [],
+          state: tenantData.police_config?.state || tenantData.state || '',
+          districts: tenantData.police_config?.districts || tenantData.districts || [],
+          commandant_name: tenantData.police_config?.commandant_name || tenantData.commandant_name || '',
+          ai_context: tenantData.police_config?.ai_context || tenantData.ai_context || ''
+        } : undefined,
+        // location_config: prefer the resolved map-picker selection (authoritative
+        // AC segments + villages from the bundled library); else fall back to any
+        // flat fields a legacy caller may have sent.
+        location_config: buildLocationConfigFromSelection(tenantData.location_selection) || {
+          region_type: tenantData.region_type || 'state',
+          region_name: tenantData.region_name || tenantData.state_name || '',
+          state_name: tenantData.state_name || '',
+          state_code: tenantData.state_code || '',
+          districts: tenantData.districts || [],
+          constituencies: tenantData.constituencies || [],
+          city_to_district_map: tenantData.city_to_district_map || {},
+          geojson_url: tenantData.geojson_url || '',
+          geojson_local_file: ''
+        },
+        ai_config: {
+          model: tenantData.model || 'gpt-4',
+          temperature: tenantData.temperature !== undefined ? tenantData.temperature : 0.7,
+          max_tokens: tenantData.max_tokens || 2000,
+          system_prompt: tenantData.system_prompt || 'You are a content analysis expert.',
+          sentiment_context: tenantData.sentiment_context || '',
+          analysis_focus_areas: tenantData.analysis_focus_areas || []
+        },
+        feature_flags: {
+          enable_location_tagging: tenantData.enable_location_tagging !== false,
+          enable_ai_analysis: tenantData.enable_ai_analysis !== false,
+          enable_sentiment_analysis: tenantData.enable_sentiment_analysis !== false,
+          enable_map_visualization: tenantData.enable_map_visualization !== false,
+          enable_grievance_workflow: tenantData.enable_grievance_workflow !== false,
+          enable_real_time_alerts: tenantData.enable_real_time_alerts !== false,
+          enable_report_generation: tenantData.enable_report_generation !== false
+        },
+        onboarding: {
+          wizard_completed: true,
+          branding_set: !!tenantData.logo_url,
+          location_set: !!tenantData.state_name,
+          ai_set: !!tenantData.system_prompt,
+          first_login_done: false,
+          tutorials_dismissed: [],
+          wizard_step: 0,
+          wizard_data: tenantData
+        },
+        trial_ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days
+      });
+
+      const tenant = await newTenant.save();
+
+      // Create admin user for this tenant
+      const adminUser = new User({
+        id: uuidv4(),
+        email: tenantData.client_email,
+        password: hashedPassword,
+        full_name: tenantData.client_name || 'Admin',
+        role: 'admin',
+        tenant_id: tenantId,
+        is_active: true
+      });
+
+      await adminUser.save();
+
+      // Store admin_user_id in tenant
+      tenant.admin_user_id = adminUser.id;
+      await tenant.save();
+
+      // Create default Settings record with tenant_id
+      const settings = new Settings({
+        id: uuidv4(),
+        tenant_id: tenantId,
+        alert_emails: [tenantData.client_email],
+        alert_threshold: 0.5,
+        daily_report_time: '08:00'
+      });
+      await settings.save();
+
+      // Seed default keywords from political_config
+      if (tenantData.type === 'political' && tenantData.default_keywords) {
+        const keywords = await Promise.all(
+          tenantData.default_keywords.map(keyword =>
+            new Keyword({
+              id: uuidv4(),
+              tenant_id: tenantId,
+              keyword: keyword,
+              category: 'political',
+              weight: 1
+            }).save()
+          )
+        );
+      }
+
+      res.json({
+        ok: true,
+        message: 'Tenant created successfully',
+        tenant: {
+          id: tenant.id,
+          slug: tenant.slug,
+          name: tenant.name,
+          type: tenant.type,
+          status: tenant.status,
+          // Return the configs the saga actually built (location_config is resolved
+          // server-side from the map selection) so the Super Admin can mirror them.
+          political_config: tenant.political_config,
+          location_config: tenant.location_config
+        },
+        admin_credentials: {
+          email: tenantData.client_email,
+          password: adminPassword,
+          temporary: !providedPassword,
+          note: providedPassword ? 'Password set by admin' : 'User should change password on first login'
+        },
+        subdomain_url: `https://${slug}.saga.in`,
+        slug,
+        api_key: `api_${tenant.id}_${Math.random().toString(36).substr(2, 9)}`
+      });
+    } catch (error) {
+      console.error('[completeOnboarding]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Update tenant status (suspend, activate, terminate)
+  updateTenantStatus: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const { status } = req.body;
+
+      if (!['trial', 'active', 'suspended', 'terminated'].includes(status)) {
+        return res.status(400).json({ message: 'Invalid status' });
+      }
+
+      const tenant = await Tenant.findOneAndUpdate(
+        { id: tenantId },
+        { $set: { status } },
+        { new: true }
+      );
+
+      if (!tenant) {
+        return res.status(404).json({ message: 'Tenant not found' });
+      }
+
+      res.json({
+        ok: true,
+        message: `Tenant status updated to ${status}`,
+        tenant
+      });
+    } catch (error) {
+      console.error('[updateTenantStatus]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Update tenant configuration (branding / political_config / location / ai / feature_flags)
+  updateTenant: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const allowed = ['name', 'plan', 'client_name', 'client_email', 'client_phone',
+        'branding', 'political_config', 'police_config', 'location_config', 'ai_config', 'feature_flags'];
+      const update = {};
+      for (const key of allowed) {
+        if (req.body[key] !== undefined) update[key] = req.body[key];
+      }
+      update.updated_at = new Date();
+
+      const tenant = await Tenant.findOneAndUpdate(
+        { id: tenantId },
+        { $set: update },
+        { new: true }
+      );
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      // If political/ai/location config changed, drop cached AI + location context
+      // so the LLM prompts and tagging pick up the new values immediately.
+      if (update.political_config || update.ai_config || update.location_config) {
+        try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+      }
+
+      res.json({ ok: true, message: 'Tenant updated', tenant });
+    } catch (error) {
+      console.error('[updateTenant]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Return the DEFAULT analysis prompts for a tenant, with the tenant's politician
+  // profile filled in (runtime/data placeholders left intact). Used by the Super
+  // Admin "AI Prompts" editor to pre-fill a reviewable starting prompt.
+  getTenantDefaultPrompts: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const pc = tenant.political_config || {};
+      const ac = tenant.ai_config || {};
+      const tenantContext = {
+        politician_name: pc.politician_name || '',
+        party_name: pc.party_name || '',
+        constituency: pc.constituency || tenant.location_config?.region_name || '',
+        state: pc.state || tenant.location_config?.state_name || '',
+        allies: ac.allies || [],
+        opposition: ac.opposition || pc.opposition || [],
+        sentiment_context: ac.sentiment_context || pc.ai_context || ''
+      };
+
+      const { buildSentimentSection } = require('../services/llmService');
+      const { getDefaultPrompts } = require('../services/promptTemplateService');
+      const sentimentSection = buildSentimentSection(tenantContext);
+      const defaults = getDefaultPrompts(tenantContext, sentimentSection);
+
+      res.json(defaults); // { classification_prompt, sentiment_prompt }
+    } catch (error) {
+      console.error('[getTenantDefaultPrompts]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Assign / change the tenant's constituency map. Body: { state_slug, level, constituency }.
+  // Resolves the slice server-side (authoritative villages + AC segments), updates
+  // location_config, syncs political_config constituency/state, and invalidates the
+  // grievance location cache so tagging immediately uses the new region.
+  updateTenantLocation: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const sel = {
+        state_slug: req.body.state_slug,
+        level: req.body.level || 'pc',
+        constituency: req.body.constituency,
+      };
+      const location_config = buildLocationConfigFromSelection(sel);
+      if (!location_config) return res.status(400).json({ message: 'Invalid state/constituency selection' });
+
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      tenant.location_config = location_config;
+      // keep the politician's profile region in sync with the map pick
+      if (tenant.political_config) {
+        tenant.political_config.constituency = location_config.region_name;
+        tenant.political_config.state = location_config.state_name;
+      }
+      tenant.updated_at = new Date();
+      await tenant.save();
+
+      // refresh tagging config for this tenant
+      try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+
+      res.json({ ok: true, message: 'Constituency map updated', tenant });
+    } catch (error) {
+      console.error('[updateTenantLocation]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Update the tenant's PRIMARY ACCOUNT: app name + the admin (login) user's email
+  // and/or password. Lets the super admin reset/manage the tenant's main
+  // credentials. Operates directly on the tenant + its admin User, scoped by
+  // tenant id (the admin user's UUID is resolved server-side, never trusted from
+  // the client). Body: { app_name?, email?, password? }.
+  updateTenantPrimaryAccount: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const { app_name, email, password } = req.body;
+
+      // Resolve the tenant's primary admin user (by admin_user_id, else first admin).
+      let adminUser = null;
+      if (tenant.admin_user_id) {
+        adminUser = await User.findOne({ tenant_id: tenantId, id: tenant.admin_user_id });
+      }
+      if (!adminUser) {
+        adminUser = await User.findOne({ tenant_id: tenantId, role: 'admin' }).sort({ created_at: 1 });
+      }
+
+      // App name → tenant.name + branding.app_name (drives the application navbar title).
+      if (app_name !== undefined && String(app_name).trim()) {
+        const name = String(app_name).trim();
+        tenant.name = name;
+        if (!tenant.branding) tenant.branding = {};
+        tenant.branding.app_name = name;
+        tenant.markModified('branding');
+      }
+
+      // Email → admin user's login email + tenant.client_email (kept in sync).
+      if (email !== undefined && String(email).trim()) {
+        const normEmail = String(email).trim().toLowerCase();
+        const taken = await User.findOne({ email: normEmail, id: { $ne: adminUser?.id || '__none__' } });
+        if (taken) return res.status(400).json({ message: 'A user with this email already exists' });
+        if (adminUser) adminUser.email = normEmail;
+        tenant.client_email = normEmail;
+      }
+
+      // Password reset.
+      if (password !== undefined && String(password).trim()) {
+        if (!adminUser) return res.status(404).json({ message: 'No admin user found for this tenant' });
+        adminUser.password = await bcrypt.hash(String(password), 10);
+      }
+
+      if (adminUser) await adminUser.save();
+      await tenant.save();
+
+      res.json({
+        ok: true,
+        message: 'Primary account updated',
+        app_name: tenant.branding?.app_name || tenant.name,
+        email: adminUser?.email || tenant.client_email
+      });
+    } catch (error) {
+      console.error('[updateTenantPrimaryAccount]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/branding-upload
+  // Accepts a base64 data-URL image and stores it on THIS saga's public folder
+  // (where the tenant app already loads branding from). Returns the public URL.
+  // The file is named with the tenant id so assets are clearly per-tenant.
+  // Body: { image: 'data:image/...;base64,...', kind: 'logo' | 'photo' }
+  uploadTenantBranding: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const { image, kind } = req.body;
+      const k = ['logo', 'photo'].includes(kind) ? kind : 'logo';
+      const m = /^data:(image\/(png|jpe?g|webp|gif|avif|svg\+xml));base64,(.+)$/i.exec(image || '');
+      if (!m) return res.status(400).json({ message: 'Invalid image data' });
+
+      const ext = m[2].toLowerCase() === 'jpeg' ? 'jpg' : (m[2].toLowerCase() === 'svg+xml' ? 'svg' : m[2].toLowerCase());
+      const buf = Buffer.from(m[3], 'base64');
+      if (buf.length > 5 * 1024 * 1024) return res.status(400).json({ message: 'Image too large (max 5MB)' });
+
+      const fs = require('fs');
+      const path = require('path');
+      const dir = path.join(__dirname, '../../public/uploads/branding');
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `${tenantId}-${k}-${Date.now()}.${ext}`;
+      fs.writeFileSync(path.join(dir, filename), buf);
+
+      const base = process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`;
+      res.json({ ok: true, url: `${base}/uploads/branding/${filename}` });
+    } catch (error) {
+      console.error('[uploadTenantBranding]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/branding
+  // Targeted update of branding fields (never replaces the whole branding object).
+  // Body: { logo_url?, politician_photo_url?, favicon_url?, primary_color?,
+  //         secondary_color?, accent_color?, app_name?, tagline? }
+  updateTenantBranding: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const set = { updated_at: new Date() };
+      ['logo_url', 'politician_photo_url', 'favicon_url', 'primary_color', 'secondary_color', 'accent_color', 'app_name', 'tagline']
+        .forEach((key) => { if (req.body[key] !== undefined) set[`branding.${key}`] = req.body[key]; });
+
+      const tenant = await Tenant.findOneAndUpdate({ id: tenantId }, { $set: set }, { new: true });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      res.json({ ok: true, branding: tenant.branding });
+    } catch (error) {
+      console.error('[updateTenantBranding]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Per-tenant usage stats
+  getTenantStats: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const [users, grievances, alerts, content, keywords] = await Promise.all([
+        User.countDocuments({ tenant_id: tenantId }),
+        Grievance.countDocuments({ tenant_id: tenantId }),
+        Alert.countDocuments({ tenant_id: tenantId }),
+        Content.countDocuments({ tenant_id: tenantId }),
+        Keyword.countDocuments({ tenant_id: tenantId })
+      ]);
+
+      res.json({
+        ok: true,
+        stats: { users, grievances, alerts, content, keywords }
+      });
+    } catch (error) {
+      console.error('[getTenantStats]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Recent activity for a tenant (latest audit-log entries)
+  getTenantActivity: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const limit = Math.min(Number(req.query.limit) || 25, 100);
+      let activity = [];
+      try {
+        activity = await AuditLog.find({ tenant_id: tenantId })
+          .sort({ created_at: -1, timestamp: -1, _id: -1 })
+          .limit(limit)
+          .lean();
+      } catch (_) { activity = []; }
+      res.json({ ok: true, activity });
+    } catch (error) {
+      console.error('[getTenantActivity]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Delete a tenant and purge its data
+  deleteTenant: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const purge = String(req.query.purge || 'false') === 'true';
+      let purged = {};
+      if (purge) {
+        const [users, grievances, alerts, content, keywords, settings] = await Promise.all([
+          User.deleteMany({ tenant_id: tenantId }),
+          Grievance.deleteMany({ tenant_id: tenantId }),
+          Alert.deleteMany({ tenant_id: tenantId }),
+          Content.deleteMany({ tenant_id: tenantId }),
+          Keyword.deleteMany({ tenant_id: tenantId }),
+          Settings.deleteMany({ tenant_id: tenantId })
+        ]);
+        purged = {
+          users: users.deletedCount,
+          grievances: grievances.deletedCount,
+          alerts: alerts.deletedCount,
+          content: content.deletedCount,
+          keywords: keywords.deletedCount,
+          settings: settings.deletedCount
+        };
+      }
+
+      await Tenant.deleteOne({ id: tenantId });
+
+      res.json({
+        ok: true,
+        message: purge ? 'Tenant and all its data deleted' : 'Tenant deleted (data retained)',
+        purged
+      });
+    } catch (error) {
+      console.error('[deleteTenant]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Profile Management (monitoring profiles / sources + linked POI)
+  //
+  // These endpoints let the super admin configure a tenant's monitoring profiles
+  // on the tenant's behalf. They impersonate the tenant (actAsTenant) and then
+  // delegate to the SAME sourceController functions the tenant app uses, so the
+  // behaviour is identical: Source creation + POI auto-link/create + background
+  // profile fetch & initial scan + audit logging — all scoped to the tenant.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/profiles
+  // Server-side paginated, tenant-scoped list of monitoring profiles (sources)
+  // plus aggregate counts (per-platform totals/active + risk levels) so the admin
+  // UI can render metrics & platform badges without loading every record.
+  // Query: ?platform=&search=&category=&status=&page=&limit=
+  listTenantProfiles: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const { platform, search, category, status } = req.query;
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+      const skip = (page - 1) * limit;
+
+      // Page query (tenant-scoped + active filters)
+      const query = { ...withTenant(req) };
+      if (platform && platform !== 'all') query.platform = platform;
+      if (category && category !== 'all') query.category = String(category).toLowerCase();
+      if (status === 'active') query.is_active = true;
+      else if (status === 'paused') query.is_active = false;
+      if (search) {
+        const esc = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const rx = { $regex: esc, $options: 'i' };
+        query.$or = [{ identifier: rx }, { display_name: rx }];
+      }
+
+      // Counts query: tenant-scoped, honours search/category/status but NOT platform
+      // (so platform tab badges show totals across platforms for the current filters).
+      const countsQuery = { ...withTenant(req) };
+      if (category && category !== 'all') countsQuery.category = String(category).toLowerCase();
+      if (status === 'active') countsQuery.is_active = true;
+      else if (status === 'paused') countsQuery.is_active = false;
+      if (search) {
+        const esc = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const rx = { $regex: esc, $options: 'i' };
+        countsQuery.$or = [{ identifier: rx }, { display_name: rx }];
+      }
+
+      const [data, total, byPlatform] = await Promise.all([
+        Source.find(query).sort({ created_at: -1 }).skip(skip).limit(limit).lean(),
+        Source.countDocuments(query),
+        Source.aggregate([
+          { $match: countsQuery },
+          {
+            $group: {
+              _id: '$platform',
+              total: { $sum: 1 },
+              active: { $sum: { $cond: ['$is_active', 1, 0] } },
+              high: { $sum: { $cond: [{ $in: ['$risk_level', ['high', 'critical']] }, 1, 0] } },
+              medium: { $sum: { $cond: [{ $eq: ['$risk_level', 'medium'] }, 1, 0] } }
+            }
+          }
+        ])
+      ]);
+
+      const platformCounts = {};
+      for (const p of byPlatform) {
+        platformCounts[p._id] = { total: p.total, active: p.active, high: p.high, medium: p.medium };
+      }
+
+      res.json({
+        data,
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit) || 1,
+        platformCounts
+      });
+    } catch (error) {
+      console.error('[listTenantProfiles]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/profiles
+  createTenantProfile: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return sourceController.createSource(req, res);
+    } catch (error) {
+      console.error('[createTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/profiles/:id
+  updateTenantProfile: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return sourceController.updateSource(req, res);
+    } catch (error) {
+      console.error('[updateTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/profiles/:id
+  deleteTenantProfile: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return sourceController.deleteSource(req, res);
+    } catch (error) {
+      console.error('[deleteTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/profiles/:id/toggle
+  toggleTenantProfile: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return sourceController.toggleSourceStatus(req, res);
+    } catch (error) {
+      console.error('[toggleTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/profiles/:id/scan
+  scanTenantProfile: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return sourceController.scanNow(req, res);
+    } catch (error) {
+      console.error('[scanTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/profiles/:id/poi
+  // Returns the POI linked to a source (used to populate the edit form, mirrors
+  // the tenant app's /poi/by-source/:sourceId call).
+  getTenantProfilePOI: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      // poiController.getPoiBySourceId reads req.params.sourceId
+      req.params.sourceId = req.params.id;
+      return poiController.getPoiBySourceId(req, res);
+    } catch (error) {
+      console.error('[getTenantProfilePOI]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Keyword Management (monitoring keywords for grievance fetching +
+  // matched-keyword detection in alert content from profile monitoring).
+  // Impersonates the tenant and delegates to the SAME keywordController the
+  // tenant app uses, so behaviour & tenant scoping are identical.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/keywords
+  listTenantKeywords: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return keywordController.getKeywords(req, res);
+    } catch (error) {
+      console.error('[listTenantKeywords]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/keywords
+  createTenantKeyword: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return keywordController.createKeyword(req, res);
+    } catch (error) {
+      console.error('[createTenantKeyword]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/keywords/:id
+  deleteTenantKeyword: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return keywordController.deleteKeyword(req, res);
+    } catch (error) {
+      console.error('[deleteTenantKeyword]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/keywords/scan
+  // Retroactively re-scans this tenant's recent content against its keywords.
+  scanTenantKeywords: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return keywordController.triggerRescan(req, res);
+    } catch (error) {
+      console.error('[scanTenantKeywords]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Event Management (event-based monitoring: name, location, date range,
+  // multilingual keywords + polling interval). Impersonates the tenant and
+  // delegates to the SAME eventController the tenant app uses, so behaviour,
+  // payload normalization, status lifecycle and tenant scoping are identical.
+  //
+  // NOTE: the tenant eventController reads the event id from req.params.id, so
+  // these routes must use :id (not :eventId).
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/events  (?status=)
+  listTenantEvents: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.listEvents(req, res);
+    } catch (error) {
+      console.error('[listTenantEvents]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/events
+  createTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.createEvent(req, res);
+    } catch (error) {
+      console.error('[createTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/events/:id
+  updateTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.updateEvent(req, res);
+    } catch (error) {
+      console.error('[updateTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/events/:id
+  deleteTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.deleteEvent(req, res);
+    } catch (error) {
+      console.error('[deleteTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/events/:id/pause
+  pauseTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.pauseEvent(req, res);
+    } catch (error) {
+      console.error('[pauseTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/events/:id/resume
+  resumeTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.resumeEvent(req, res);
+    } catch (error) {
+      console.error('[resumeTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/events/:id/archive
+  archiveTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.archiveEvent(req, res);
+    } catch (error) {
+      console.error('[archiveTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/events/:id/scan
+  // Manually fetch & analyse new content for the event ("Fetch Now").
+  scanTenantEvent: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return eventController.runEventScan(req, res);
+    } catch (error) {
+      console.error('[scanTenantEvent]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Grievance Management (POLITICAL).
+  //
+  // CONFIG = the monitored government "mention handles" (GrievanceSource records)
+  // used for grievance content fetching. The rest is read-only analytics for the
+  // grievance visuals (totals, sentiment positive/moderate/negative, platform-wise,
+  // category-wise, topics). Keywords used for grievance keyword-search live in the
+  // shared Keyword collection (managed under the Keywords config tab).
+  //
+  // Impersonates the tenant and delegates to the SAME grievanceController the
+  // tenant app uses — identical behaviour, profile lookup, caps and tenant scoping.
+  // (grievanceController source handlers read the source id from req.params.id.)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/grievance-sources  (?platform=)
+  listTenantGrievanceSources: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return grievanceController.getSources(req, res);
+    } catch (error) {
+      console.error('[listTenantGrievanceSources]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/grievance-sources
+  createTenantGrievanceSource: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return grievanceController.addSource(req, res);
+    } catch (error) {
+      console.error('[createTenantGrievanceSource]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/grievance-sources/:id
+  updateTenantGrievanceSource: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return grievanceController.updateSource(req, res);
+    } catch (error) {
+      console.error('[updateTenantGrievanceSource]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/grievance-sources/:id
+  deleteTenantGrievanceSource: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return grievanceController.deleteSource(req, res);
+    } catch (error) {
+      console.error('[deleteTenantGrievanceSource]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/grievance-stats
+  getTenantGrievanceStats: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return grievanceController.getStats(req, res);
+    } catch (error) {
+      console.error('[getTenantGrievanceStats]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/grievance-dashboard  (platform-wise)
+  // Force bsk_only=false so the platform totals reflect ALL grievances and
+  // reconcile with the Total card (the tenant app's getDashboardStats otherwise
+  // defaults to the BSK-relevant subset).
+  getTenantGrievanceDashboard: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      req.query = { ...req.query, bsk_only: 'false' };
+      return grievanceController.getDashboardStats(req, res);
+    } catch (error) {
+      console.error('[getTenantGrievanceDashboard]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/grievance-sentiment  (political-only)
+  // Returns { distribution: { positive, neutral, negative } }.
+  //
+  // IMPORTANT: this mirrors the tenant Grievances page's pill counts (the
+  // `sentiment_counts` computed inside grievanceController.getGrievances), NOT
+  // getSentimentAnalytics. The pills count EVERY active grievance and bucket
+  // anything that isn't explicitly positive/negative (including null / not-yet-
+  // analyzed) into "neutral", with no BSK filter — so the three buckets sum to
+  // the Total. getSentimentAnalytics instead excludes un-analyzed rows and
+  // applies bsk_only=true, which under-counts and won't reconcile with the Total.
+  getTenantGrievanceSentiment: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const rows = await Grievance.aggregate([
+        { $match: { ...withTenant(req), is_active: true } },
+        { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
+      ]);
+
+      const distribution = { positive: 0, neutral: 0, negative: 0 };
+      for (const r of rows) {
+        const k = r._id === 'positive' || r._id === 'negative' ? r._id : 'neutral';
+        distribution[k] += r.count || 0;
+      }
+
+      res.json({ distribution });
+    } catch (error) {
+      console.error('[getTenantGrievanceSentiment]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/grievance-categories  (political-only)
+  // Returns { categories: [{name,count}], topics: [{name,count}] }.
+  // Force bsk_only=false so the breakdown spans ALL analyzed grievances,
+  // consistent with the unfiltered totals shown elsewhere on the page.
+  getTenantGrievanceCategories: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      req.query = { ...req.query, bsk_only: 'false' };
+      return grievanceController.getCategoryAnalytics(req, res);
+    } catch (error) {
+      console.error('[getTenantGrievanceCategories]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Threshold / Configuration Management.
+  //
+  // Lets the super admin control a tenant's monitoring configuration: the
+  // per-platform/per-category monitoring frequency matrix, events & grievance
+  // intervals + on/off switches, risk levels (all in Settings.api_config), and
+  // the per-platform viral velocity thresholds (AlertThreshold). Impersonates the
+  // tenant and delegates to the SAME settings / alert-threshold controllers the
+  // tenant app uses — identical behaviour and tenant scoping.
+  //
+  // The tenant settings/threshold controllers gate writes on a superadmin/analyst
+  // role, so we elevate the synthetic actor's role accordingly before delegating.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/settings
+  getTenantSettings: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return settingsController.getSettings(req, res);
+    } catch (error) {
+      console.error('[getTenantSettings]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/settings
+  updateTenantSettings: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      req.user.role = 'superadmin'; // pass the controller's role gate
+      return settingsController.updateSettings(req, res);
+    } catch (error) {
+      console.error('[updateTenantSettings]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/alert-thresholds
+  getTenantAlertThresholds: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return alertThresholdController.getAlertThresholds(req, res);
+    } catch (error) {
+      console.error('[getTenantAlertThresholds]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/alert-thresholds/bulk
+  updateTenantAlertThresholds: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      req.user.role = 'superadmin'; // pass the controller's role gate
+      return alertThresholdController.bulkUpdateThresholds(req, res);
+    } catch (error) {
+      console.error('[updateTenantAlertThresholds]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Access Management (officers/users + page/feature permissions).
+  //
+  // Lets the super admin create application users for a tenant and assign
+  // page/feature-level permissions. Impersonates the tenant (actAsTenant) and
+  // delegates to the SAME rbacController / authController the tenant app uses, so
+  // every read/write is tenant-scoped (withTenant + tenant_id binding) exactly
+  // like the tenant's own Access Management page.
+  //
+  // NOTE: rbac handlers read the user id from req.params.userId.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/super-admin/tenants/:tenantId/users
+  listTenantUsers: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.getAllUsers(req, res);
+    } catch (error) {
+      console.error('[listTenantUsers]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/access-pages
+  // The catalog of pages + their features (static; same for every tenant).
+  getTenantAccessPages: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.getAllPages(req, res);
+    } catch (error) {
+      console.error('[getTenantAccessPages]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/users
+  // Create an application user bound to this tenant. actAsTenant sets req.tenantId
+  // from the URL, and rbacController.createUser binds the new user to req.tenantId —
+  // so the user can only ever belong to the targeted tenant.
+  createTenantUser: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.createUser(req, res);
+    } catch (error) {
+      console.error('[createTenantUser]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/users/:userId
+  updateTenantUser: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.updateUser(req, res);
+    } catch (error) {
+      console.error('[updateTenantUser]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/users/:userId
+  deleteTenantUser: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.deleteUser(req, res);
+    } catch (error) {
+      console.error('[deleteTenantUser]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/super-admin/tenants/:tenantId/users/:userId/permissions
+  getTenantUserPermissions: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.getUserPermissions(req, res);
+    } catch (error) {
+      console.error('[getTenantUserPermissions]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/users/:userId/permissions
+  updateTenantUserPermissions: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return rbacController.updateUserPermissions(req, res);
+    } catch (error) {
+      console.error('[updateTenantUserPermissions]', error);
+      res.status(500).json({ message: error.message });
+    }
+  }
+};
+
+module.exports = superAdminController;

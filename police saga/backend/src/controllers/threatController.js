@@ -12,8 +12,8 @@ const analyzeText = async (req, res) => {
       return res.status(400).json({ message: 'Text is required for analysis' });
     }
 
-    // 1. Fetch Global Custom Keywords from Settings
-    const settings = await Settings.findOne({ id: 'global_settings' });
+    // 1. Fetch tenant Custom Keywords from Settings
+    const settings = await Settings.findOne({ tenant_id: req.tenantId });
     let customKeywords = [];
     if (settings && settings.threat_keywords) {
         customKeywords = settings.threat_keywords;

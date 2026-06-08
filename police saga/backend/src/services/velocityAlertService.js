@@ -11,6 +11,7 @@ const checkVelocity = async (content, settings) => {
     if (!settings.velocity_alerts_enabled) return null;
 
     const threshold = await AlertThreshold.findOne({
+        tenant_id: content.tenant_id,
         platform: content.platform,
         is_active: true
     });
@@ -75,8 +76,9 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
         // const hasRiskEvidence = Array.isArray(content.risk_factors) && content.risk_factors.length > 0;
         // if (!hasRiskLevel && !hasRiskEvidence) return;
 
-        // Get unified threshold for this platform
+        // Get unified threshold for this platform (tenant-scoped)
         const threshold = await AlertThreshold.findOne({
+            tenant_id: content.tenant_id,
             platform: content.platform,
             is_active: true
         });
@@ -195,6 +197,7 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
         const finalRiskScore = Math.max(Number(content.risk_score) || 0, velocityRiskScore);
 
         const alertData = {
+            tenant_id: content.tenant_id,
             content_id: content.id,
             content_published_at: content.published_at || new Date(),
             alert_type: 'velocity',
@@ -256,7 +259,7 @@ const createNewPostAlert = async (content, settings) => {
         });
 
         if (!existingAlert) {
-            const sameContents = await Content.find({ content_id: content.content_id, platform: content.platform });
+            const sameContents = await Content.find({ tenant_id: content.tenant_id, content_id: content.content_id, platform: content.platform });
             const sameContentIds = sameContents.map(c => c.id);
 
             existingAlert = await Alert.findOne({
@@ -288,6 +291,7 @@ const createNewPostAlert = async (content, settings) => {
         console.log(`[NewPostAlert] Creating alert for ${content.id}. RiskLevel:${rLevel}, OriginalScore:${content.risk_score}, FinalScore:${finalScore}`);
 
         const alert = new Alert({
+            tenant_id: content.tenant_id,
             content_id: content.id,
             content_published_at: content.published_at || new Date(),
             alert_type: 'new_post',
@@ -370,24 +374,31 @@ const updateEngagementHistory = async (contentId, engagement) => {
     }
 };
 
-//Seed default thresholds - ONE per platform (unified for all metrics)
+const DEFAULT_THRESHOLD_PLATFORMS = ['x', 'instagram', 'facebook', 'youtube'];
+
+// Ensure a tenant has one viral threshold row per platform (idempotent, tenant-scoped).
+// Used both at startup (for every active tenant) and lazily when a tenant's
+// thresholds are first read. Existing (possibly edited) rows are left untouched.
+const ensureTenantThresholds = async (tenantId) => {
+    if (!tenantId) return;
+    for (const platform of DEFAULT_THRESHOLD_PLATFORMS) {
+        await AlertThreshold.findOneAndUpdate(
+            { tenant_id: tenantId, platform },
+            { $setOnInsert: { tenant_id: tenantId, platform, low_threshold: 100, medium_threshold: 500, high_threshold: 1000, time_window_minutes: 60 } },
+            { upsert: true, new: true }
+        );
+    }
+};
+
+// Seed default viral thresholds PER TENANT (each tenant gets its own rows).
 const seedDefaultThresholds = async () => {
     try {
-        const defaults = [
-            // One unified threshold per platform
-            { platform: 'x', low_threshold: 100, medium_threshold: 500, high_threshold: 1000, time_window_minutes: 60 },
-            { platform: 'instagram', low_threshold: 100, medium_threshold: 500, high_threshold: 1000, time_window_minutes: 60 },
-            { platform: 'facebook', low_threshold: 100, medium_threshold: 500, high_threshold: 1000, time_window_minutes: 60 },
-            { platform: 'youtube', low_threshold: 100, medium_threshold: 500, high_threshold: 1000, time_window_minutes: 60 }
-        ];
-
-        for (const threshold of defaults) {
-            await AlertThreshold.findOneAndUpdate(
-                { platform: threshold.platform },
-                { $setOnInsert: threshold },
-                { upsert: true, new: true }
-            );
+        const Tenant = require('../models/Tenant');
+        const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } }).select('id').lean();
+        for (const tenant of tenants) {
+            await ensureTenantThresholds(tenant.id);
         }
+        console.log(`[ViralAlert] Ensured default thresholds for ${tenants.length} tenant(s)`);
     } catch (error) {
         console.error(`[ViralAlert] Error seeding thresholds: ${error.message}`);
     }
@@ -398,6 +409,7 @@ module.exports = {
     createNewPostAlert,
     updateEngagementHistory,
     seedDefaultThresholds,
+    ensureTenantThresholds,
     getPriorityWeight,
     checkVelocity
 };

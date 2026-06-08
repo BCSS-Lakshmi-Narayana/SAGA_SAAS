@@ -150,6 +150,7 @@ class VectorStore:
         batch_size: int = 5000,
         query_text: str = "",
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Cosine similarity search.
 
@@ -157,17 +158,22 @@ class VectorStore:
         whose ``metadata.source_collection`` matches it (so a query against
         "users" never returns tweet chunks, etc.).
 
+        If ``tenant_id`` is provided, results are restricted to chunks whose
+        ``metadata.tenant_id`` matches it — this is a HARD multi-tenant boundary
+        so one tenant's RAG query can never surface another tenant's chunks.
+        (Chunks ingested before tenant-tagging have no tenant_id and are excluded.)
+
         Uses local numpy cache if available, otherwise falls back to
         server-side MongoDB text pre-filter + local cosine re-rank.
         """
         # Fast path: use numpy cache if already loaded or on disk
         if self._cache_loaded or self._cache_exists_on_disk():
-            return self._search_with_cache(query_vector, top_k, source_collection=source_collection)
+            return self._search_with_cache(query_vector, top_k, source_collection=source_collection, tenant_id=tenant_id)
 
         # Slow path: text pre-filter + local cosine (fast) or sampled search (fallback)
         logger.info("No local cache — running server-side search...")
         return self._search_server_side(
-            query_vector, top_k, query_text=query_text, source_collection=source_collection
+            query_vector, top_k, query_text=query_text, source_collection=source_collection, tenant_id=tenant_id
         )
 
     def _cache_exists_on_disk(self) -> bool:
@@ -180,6 +186,7 @@ class VectorStore:
         query_vector: List[float],
         top_k: int,
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Search using the local numpy cache."""
         self._ensure_cache()
@@ -206,6 +213,14 @@ class VectorStore:
                 return []
             scores = np.where(mask, scores, -np.inf)
 
+        if tenant_id:
+            # HARD tenant boundary: exclude any chunk not tagged with this tenant_id.
+            tmask = np.array([m.get("tenant_id") == tenant_id for m in self._metas], dtype=bool)
+            if not tmask.any():
+                logger.warning("Cache has no chunks for tenant_id=%s", tenant_id)
+                return []
+            scores = np.where(tmask, scores, -np.inf)
+
         top_indices = np.argsort(scores)[::-1][:top_k]
 
         results = []
@@ -225,6 +240,7 @@ class VectorStore:
         top_k: int,
         query_text: str = "",
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Search using server-side computation.
 
@@ -245,7 +261,7 @@ class VectorStore:
         if query_text.strip():
             try:
                 results = self._text_prefilter_search(
-                    col, q_normalized, top_k, query_text, source_collection=source_collection
+                    col, q_normalized, top_k, query_text, source_collection=source_collection, tenant_id=tenant_id
                 )
                 if results:
                     return results
@@ -254,13 +270,13 @@ class VectorStore:
 
         # Strategy 2: $sample + $function
         logger.info("Using sampled search (2K random chunks)...")
-        results = self._sampled_search(col, q_normalized.tolist(), top_k, source_collection=source_collection)
+        results = self._sampled_search(col, q_normalized.tolist(), top_k, source_collection=source_collection, tenant_id=tenant_id)
         if results:
             return results
 
         # Strategy 3: brute-force fetch + local cosine (reliable fallback)
         logger.info("Sampled search returned nothing — fetching chunks for local cosine...")
-        return self._brute_force_search(col, q_normalized, top_k, source_collection=source_collection)
+        return self._brute_force_search(col, q_normalized, top_k, source_collection=source_collection, tenant_id=tenant_id)
 
     def _text_prefilter_search(
         self,
@@ -269,6 +285,7 @@ class VectorStore:
         top_k: int,
         query_text: str,
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Use MongoDB text index to find candidate chunks, then re-rank by cosine.
 
@@ -279,6 +296,8 @@ class VectorStore:
         mongo_filter: Dict[str, Any] = {"$text": {"$search": query_text}}
         if source_collection:
             mongo_filter["metadata.source_collection"] = source_collection
+        if tenant_id:
+            mongo_filter["metadata.tenant_id"] = tenant_id
 
         candidates = list(
             col.find(
@@ -319,6 +338,7 @@ class VectorStore:
         q_list: List[float],
         top_k: int,
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """$sample random docs from MongoDB, compute cosine similarity via $function."""
         SAMPLE_SIZE = 2000
@@ -335,8 +355,13 @@ class VectorStore:
         )
 
         pipeline: List[Dict[str, Any]] = []
+        match_stage: Dict[str, Any] = {}
         if source_collection:
-            pipeline.append({"$match": {"metadata.source_collection": source_collection}})
+            match_stage["metadata.source_collection"] = source_collection
+        if tenant_id:
+            match_stage["metadata.tenant_id"] = tenant_id
+        if match_stage:
+            pipeline.append({"$match": match_stage})
         pipeline.extend([
             {"$sample": {"size": SAMPLE_SIZE}},
             {
@@ -373,6 +398,7 @@ class VectorStore:
         q_normalized: np.ndarray,
         top_k: int,
         source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Fetch chunks from MongoDB and compute cosine similarity locally.
 
@@ -383,6 +409,8 @@ class VectorStore:
         mongo_filter: Dict[str, Any] = {}
         if source_collection:
             mongo_filter["metadata.source_collection"] = source_collection
+        if tenant_id:
+            mongo_filter["metadata.tenant_id"] = tenant_id
 
         try:
             candidates = list(

@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const xOAuthAccountSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     display_name: { type: String, required: true },
     username: { type: String, required: true, unique: true },
     x_user_id: { type: String },
@@ -8,7 +13,7 @@ const xOAuthAccountSchema = new mongoose.Schema({
     // OAuth 1.0a tokens (kept for read operations)
     access_token: { type: String },
     access_token_secret: { type: String },
-    // Scraper cookies (agent-twitter-client) — used for write operations, no API plan needed
+    // Scraper cookies (agent-twitter-client) â€” used for write operations, no API plan needed
     scraper_cookies: { type: mongoose.Schema.Types.Mixed, default: null },
     auth_method: {
         type: String,
@@ -40,3 +45,4 @@ xOAuthAccountSchema.methods.resetDailyIfNeeded = function () {
 };
 
 module.exports = mongoose.model('XOAuthAccount', xOAuthAccountSchema);
+

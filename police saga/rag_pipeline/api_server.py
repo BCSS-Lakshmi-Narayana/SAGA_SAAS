@@ -104,10 +104,15 @@ class QueryRequest(BaseModel):
     # question as a pure conversational LLM (general knowledge, casual chat).
     # The frontend toggles this with a "Use database" checkbox.
     use_db: bool = True
+    # HARD multi-tenant boundary. The Node proxy injects the caller's tenant_id;
+    # every Mongo read + vector search below is scoped to it so one tenant can
+    # never see another tenant's data. Required for all data-backed answers.
+    tenant_id: str | None = None
 
 
 class IngestRequest(BaseModel):
     collection: str
+    tenant_id: str | None = None
 
 
 # Common timestamp field names found across the BluraSaga collections.
@@ -117,10 +122,16 @@ TIMESTAMP_FIELDS = (
 )
 
 
-def _allow_ids_within_window(collection: str, days: int) -> Optional[set]:
+def _tenant_filter(tenant_id: Optional[str]) -> dict:
+    """Return a Mongo filter fragment that scopes a query to one tenant.
+    Empty dict when no tenant_id (should only happen on non-data/admin paths)."""
+    return {"tenant_id": tenant_id} if tenant_id else {}
+
+
+def _allow_ids_within_window(collection: str, days: int, tenant_id: Optional[str] = None) -> Optional[set]:
     """Return a set of stringified _id values whose timestamp is within the
-    last *days* days. Returns None if no timestamp field can be detected
-    (caller should treat None as "no filter")."""
+    last *days* days (scoped to tenant_id). Returns None if no timestamp field
+    can be detected (caller should treat None as "no filter")."""
     if not days or days <= 0:
         return None
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
@@ -136,7 +147,7 @@ def _allow_ids_within_window(collection: str, days: int) -> Optional[set]:
         if not ts_field:
             client.close()
             return None  # cannot filter — fall back to no-window
-        cur = col.find({ts_field: {"$gte": cutoff}}, {"_id": 1}).limit(50000)
+        cur = col.find({ts_field: {"$gte": cutoff}, **_tenant_filter(tenant_id)}, {"_id": 1}).limit(50000)
         ids = {str(d["_id"]) for d in cur}
         client.close()
         return ids
@@ -266,9 +277,9 @@ _COUNT_TIME_PATTERNS = [
 ]
 
 
-def _count_fast_path(question: str, default_window_days: Optional[int]) -> Optional[dict]:
+def _count_fast_path(question: str, default_window_days: Optional[int], tenant_id: Optional[str] = None) -> Optional[dict]:
     """Detect 'how many <thing> in last N days/hours' and answer with a real Mongo count.
-    Returns None if the question doesn't fit the count template."""
+    Returns None if the question doesn't fit the count template. Counts are scoped to tenant_id."""
     q = question.lower().strip()
     if not re.search(r"\bhow\s+many\b|\bcount\b|\bnumber\s+of\b|\btotal\s+(number\s+of\s+)?\b", q):
         return None
@@ -300,7 +311,8 @@ def _count_fast_path(question: str, default_window_days: Optional[int]) -> Optio
             return {"answer": f"The `{target_col}` collection isn't present in the database.",
                     "sources": [], "question": question, "scope": "count"}
         col = db[target_col]
-        total = col.estimated_document_count()
+        tfilt = _tenant_filter(tenant_id)
+        total = col.count_documents(tfilt) if tfilt else col.estimated_document_count()
         if delta is None:
             client.close()
             return {
@@ -309,12 +321,12 @@ def _count_fast_path(question: str, default_window_days: Optional[int]) -> Optio
                 "count": total, "collection": target_col,
             }
         cutoff = datetime.now(timezone.utc) - delta
-        sample = col.find_one({}, sort=[("_id", DESCENDING)]) or {}
+        sample = col.find_one(tfilt, sort=[("_id", DESCENDING)]) or {}
         ts_field = next((f for f in TIMESTAMP_FIELDS if f in sample), None)
         if not ts_field:
             client.close()
             return None  # fall back to vector search
-        n = col.count_documents({ts_field: {"$gte": cutoff}})
+        n = col.count_documents({ts_field: {"$gte": cutoff}, **tfilt})
         client.close()
         nice_window = matched_phrase
         return {
@@ -925,9 +937,9 @@ def _detect_extra_collections(question: str) -> list:
     return list(extra)
 
 
-def _build_db_context(question: str, window_days: Optional[int], limit_per: int = 15) -> tuple:
+def _build_db_context(question: str, window_days: Optional[int], limit_per: int = 15, tenant_id: Optional[str] = None) -> tuple:
     """
-    Pull data from ALL relevant modules in Mongo.
+    Pull data from ALL relevant modules in Mongo (scoped to tenant_id).
     Returns (snippets_list, total_docs_pulled).
     Always returns data — this is the backbone of every non-count answer.
     """
@@ -935,7 +947,8 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         db = client[DB_NAME]
 
-        base_q: dict = {}
+        # HARD tenant boundary applied to every query built from base_q / col_q below.
+        base_q: dict = _tenant_filter(tenant_id)
         if window_days and window_days > 0:
             cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
             base_q["created_at"] = {"$gte": cutoff}
@@ -1019,8 +1032,8 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
                 continue
             fields, formatter, ts_field, default_limit = reg
 
-            # Build a time-windowed query for this collection
-            col_q: dict = {}
+            # Build a time-windowed query for this collection (tenant-scoped)
+            col_q: dict = _tenant_filter(tenant_id)
             if window_days and window_days > 0 and ts_field:
                 cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
                 col_q[ts_field] = {"$gte": cutoff}
@@ -1063,7 +1076,7 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
         return [], 0
 
 
-def _global_query(question: str, top_k: int, time_window_days: Optional[int]) -> dict:
+def _global_query(question: str, top_k: int, time_window_days: Optional[int], tenant_id: Optional[str] = None) -> dict:
     """
     Unified query engine — architecture:
 
@@ -1079,13 +1092,13 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int]) ->
     if smalltalk is not None:
         return {"answer": smalltalk, "sources": [], "question": question, "smalltalk": True}
 
-    fast = _count_fast_path(question, time_window_days)
+    fast = _count_fast_path(question, time_window_days, tenant_id=tenant_id)
     if fast is not None:
         return fast
 
     # ── Step 3: Universal DB context (ALWAYS runs) ───────────────────────────
     days = time_window_days if time_window_days else 7
-    db_snippets, db_doc_count = _build_db_context(question, window_days=days, limit_per=20)
+    db_snippets, db_doc_count = _build_db_context(question, window_days=days, limit_per=20, tenant_id=tenant_id)
 
     # ── Step 4: Vector enrichment (bonus — only if embeddings exist) ─────────
     vec_extra_parts = []
@@ -1099,7 +1112,8 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int]) ->
             for vc in vec_cols:
                 try:
                     store = _get_store(vc)
-                    results = store.cosine_search(query_vector=q_vec, top_k=per_store_k, query_text=question)
+                    # tenant_id scopes retrieval to this tenant's chunks only.
+                    results = store.cosine_search(query_vector=q_vec, top_k=per_store_k, query_text=question, tenant_id=tenant_id)
                     vec_hits.extend(results)
                 except Exception:
                     pass
@@ -1201,7 +1215,7 @@ def query(req: QueryRequest):
         return _chat_only_answer(req.question)
     raw_col = (req.collection or "").strip().lower()
     if raw_col in ("", "all", "*", "global", "everything"):
-        out = _global_query(req.question, req.top_k, req.time_window_days)
+        out = _global_query(req.question, req.top_k, req.time_window_days, tenant_id=req.tenant_id)
         out["time_window_days"] = req.time_window_days
         return out
     collection = req.collection
@@ -1229,9 +1243,10 @@ def query(req: QueryRequest):
         vector_collection=vec_col,
         top_k=req.top_k,
         source_collection=collection if use_source_filter else None,
+        tenant_id=req.tenant_id,
     )
 
-    allow_ids = _allow_ids_within_window(collection, req.time_window_days or 0)
+    allow_ids = _allow_ids_within_window(collection, req.time_window_days or 0, tenant_id=req.tenant_id)
     result = bot.ask(req.question, doc_id_filter=allow_ids)
     bot.close()
     # Backstop: enforce the 10-line / always-include-links contract even when
@@ -1375,7 +1390,8 @@ def _auto_ingest_if_needed(collection: str) -> tuple:
 
 
 def _process_job(job_id: str, question: str, collection: str, top_k: int,
-                 vec_col: str, use_source_filter: bool, time_window_days: Optional[int] = 7):
+                 vec_col: str, use_source_filter: bool, time_window_days: Optional[int] = 7,
+                 tenant_id: Optional[str] = None):
     """Background worker — runs the actual RAG query and stores the result."""
     col = _jobs_col()
     started = datetime.now(timezone.utc)
@@ -1449,8 +1465,9 @@ def _process_job(job_id: str, question: str, collection: str, top_k: int,
             vector_collection=vec_col,
             top_k=top_k,
             source_collection=collection if use_source_filter else None,
+            tenant_id=tenant_id,
         )
-        allow_ids = _allow_ids_within_window(collection, time_window_days or 0)
+        allow_ids = _allow_ids_within_window(collection, time_window_days or 0, tenant_id=tenant_id)
         result = bot.ask(question, doc_id_filter=allow_ids)
         bot.close()
 
@@ -1521,6 +1538,7 @@ def query_async(req: QueryRequest):
         "vector_collection": vec_col,
         "scoped_via_metadata": use_source_filter,
         "top_k": req.top_k,
+        "tenant_id": req.tenant_id,  # jobs are tenant-scoped (list/get/delete filter on this)
         "created_at": now,
         "answer": None,
         "sources": [],
@@ -1528,7 +1546,7 @@ def query_async(req: QueryRequest):
 
     t = threading.Thread(
         target=_process_job,
-        args=(job_id, req.question, collection, req.top_k, vec_col, use_source_filter, req.time_window_days),
+        args=(job_id, req.question, collection, req.top_k, vec_col, use_source_filter, req.time_window_days, req.tenant_id),
         daemon=True,
     )
     t.start()
@@ -1553,18 +1571,18 @@ def _serialize_job(doc: dict) -> dict:
 
 
 @app.get("/api/rag/jobs/{job_id}")
-def get_job(job_id: str):
-    """Return the current status / result of a job."""
-    doc = _jobs_col().find_one({"job_id": job_id})
+def get_job(job_id: str, tenant_id: Optional[str] = None):
+    """Return the current status / result of a job (scoped to tenant_id)."""
+    doc = _jobs_col().find_one({"job_id": job_id, **_tenant_filter(tenant_id)})
     if not doc:
         raise HTTPException(status_code=404, detail="Job not found")
     return _serialize_job(doc)
 
 
 @app.get("/api/rag/jobs")
-def list_jobs(collection: Optional[str] = None, limit: int = 50, status: Optional[str] = None):
-    """Return recent jobs, newest first. Optionally filter by collection / status."""
-    q: dict = {}
+def list_jobs(collection: Optional[str] = None, limit: int = 50, status: Optional[str] = None, tenant_id: Optional[str] = None):
+    """Return recent jobs for this tenant, newest first. Optionally filter by collection / status."""
+    q: dict = dict(_tenant_filter(tenant_id))
     if collection:
         q["collection"] = collection
     if status:
@@ -1577,9 +1595,9 @@ def list_jobs(collection: Optional[str] = None, limit: int = 50, status: Optiona
 
 
 @app.delete("/api/rag/jobs/{job_id}")
-def delete_job(job_id: str):
-    """Remove a job from history."""
-    res = _jobs_col().delete_one({"job_id": job_id})
+def delete_job(job_id: str, tenant_id: Optional[str] = None):
+    """Remove a job from history (scoped to tenant_id)."""
+    res = _jobs_col().delete_one({"job_id": job_id, **_tenant_filter(tenant_id)})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Job not found")
     return {"deleted": True, "job_id": job_id}
@@ -1617,14 +1635,16 @@ def _record_run(doc: dict):
         logger.warning("Could not persist ingest run record: %s", e)
 
 
-def _run_ingest(collection: str) -> dict:
+def _run_ingest(collection: str, tenant_id: Optional[str] = None) -> dict:
     """Incrementally ingest new docs from a source collection into its vector store.
 
-    Skips documents whose `_id` is already embedded, so it's safe to call repeatedly
-    (e.g. on a schedule) — only new data hits Ollama.
+    Scoped to *tenant_id*: only that tenant's source docs are streamed, and every
+    stored chunk is tagged with ``metadata.tenant_id`` so retrieval can enforce a
+    hard tenant boundary. Skips documents whose `_id` is already embedded, so it's
+    safe to call repeatedly (e.g. on a schedule) — only new data hits Ollama.
     """
     vec_col = f"{VECTOR_COLLECTION}_{collection}"
-    logger.info("Ingestion start: '%s' → '%s'", collection, vec_col)
+    logger.info("Ingestion start: '%s' → '%s' (tenant=%s)", collection, vec_col, tenant_id)
 
     streamer = MongoStreamProcessor(MONGODB_URI, DB_NAME, collection, BATCH_SIZE)
     converter = DocumentConverter()
@@ -1636,15 +1656,16 @@ def _run_ingest(collection: str) -> dict:
         store.close()
         raise RuntimeError("Ollama embedding model not available")
 
+    tenant_q = {"tenant_id": tenant_id} if tenant_id else None
     already_done = store.get_embedded_doc_ids()
-    total_docs = streamer.count_documents()
+    total_docs = streamer.count_documents(tenant_q)
 
     docs_processed = 0
     chunks_stored = 0
     embed_failures = 0
     pending = []
 
-    for doc in streamer.stream_documents(skip_ids=already_done):
+    for doc in streamer.stream_documents(skip_ids=already_done, extra_filter=tenant_q):
         doc_id = str(doc.get("_id", ""))
         text = converter.convert(doc)
         if not text.strip():
@@ -1664,6 +1685,8 @@ def _run_ingest(collection: str) -> dict:
                     "document_id": chunk.metadata.document_id,
                     "chunk_index": chunk.metadata.chunk_index,
                     "total_chunks": chunk.metadata.total_chunks,
+                    # tenant tag → cosine_search filters retrieval on this.
+                    "tenant_id": doc.get("tenant_id", tenant_id),
                 },
             })
 
@@ -1702,7 +1725,7 @@ def _run_ingest(collection: str) -> dict:
 def ingest(req: IngestRequest):
     """Trigger incremental ingestion for a specific collection (runs synchronously)."""
     try:
-        return _run_ingest(req.collection)
+        return _run_ingest(req.collection, tenant_id=req.tenant_id)
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
@@ -1865,26 +1888,31 @@ def scheduler_runs(limit: int = 20):
 
 
 @app.get("/api/rag/stats")
-def stats():
-    """Return ingestion stats across all vector collections."""
+def stats(tenant_id: Optional[str] = None):
+    """Return ingestion stats across all vector collections (scoped to tenant_id)."""
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         db = client[DB_NAME]
         all_cols = db.list_collection_names()
         vec_cols = [c for c in all_cols if c.startswith(VECTOR_COLLECTION)]
 
+        chunk_filter = {"metadata.tenant_id": tenant_id} if tenant_id else {}
         result = {}
         for vc in vec_cols:
             col = db[vc]
-            count = col.estimated_document_count()
+            count = col.count_documents(chunk_filter) if chunk_filter else col.estimated_document_count()
             unique = 0
             if count > 0:
                 # Aggregation avoids the 16MB cap that `distinct` hits on large collections.
                 try:
-                    agg = list(col.aggregate([
+                    pipeline = []
+                    if chunk_filter:
+                        pipeline.append({"$match": chunk_filter})
+                    pipeline.extend([
                         {"$group": {"_id": "$metadata.document_id"}},
                         {"$count": "n"},
-                    ], allowDiskUse=True))
+                    ])
+                    agg = list(col.aggregate(pipeline, allowDiskUse=True))
                     unique = agg[0]["n"] if agg else 0
                 except Exception as e:
                     logger.warning("unique-doc count failed for %s: %s", vc, e)
@@ -2209,6 +2237,7 @@ def _start_dsr_scheduler():
 class TopAlertsRequest(BaseModel):
     hours: int = 24          # look-back window in hours (default 24h)
     top_n: int = 50          # number of top alerts to return
+    tenant_id: str | None = None  # HARD tenant boundary (injected by Node proxy)
 
 
 @app.post("/api/rag/top-alerts")
@@ -2223,7 +2252,7 @@ def top_alerts(req: TopAlertsRequest):
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         db = client[DB_NAME]
         raw_docs = list(db.alerts.find(
-            {"created_at": {"$gte": cutoff}},
+            {"created_at": {"$gte": cutoff}, **_tenant_filter(req.tenant_id)},
             ALERT_FIELDS
         ).sort("created_at", DESCENDING).limit(2000))
         client.close()
@@ -2429,6 +2458,7 @@ class TopAlertsByCategoryRequest(BaseModel):
     hours: int = 24                  # look-back window
     top_n_per_category: int = 50     # max per category
     categories: Optional[list] = None  # restrict to a subset; default = all
+    tenant_id: str | None = None     # HARD tenant boundary (injected by Node proxy)
 
 
 def _rank_category_via_ollama(category: str, candidates: list, top_n: int, hours: int) -> list:
@@ -2542,7 +2572,7 @@ def top_alerts_by_category(req: TopAlertsByCategoryRequest):
         db = client[DB_NAME]
         # Larger pool than the single-LLM endpoint since we're partitioning across categories
         raw_docs = list(db.alerts.find(
-            {"created_at": {"$gte": cutoff}},
+            {"created_at": {"$gte": cutoff}, **_tenant_filter(req.tenant_id)},
             ALERT_FIELDS,
         ).sort("created_at", DESCENDING).limit(5000))
         client.close()
@@ -2671,10 +2701,10 @@ def top_alerts_by_category(req: TopAlertsByCategoryRequest):
     try:
         client2 = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         col2 = client2[DB_NAME]["rag_top_alerts"]
-        col2.create_index([("date", 1), ("hours", 1), ("mode", 1)])
+        col2.create_index([("tenant_id", 1), ("date", 1), ("hours", 1), ("mode", 1)])
         col2.update_one(
-            {"date": date_key, "hours": hours, "mode": "by_category"},
-            {"$set": run_doc},
+            {"date": date_key, "hours": hours, "mode": "by_category", **_tenant_filter(req.tenant_id)},
+            {"$set": {**run_doc, "tenant_id": req.tenant_id}},
             upsert=True,
         )
         client2.close()
@@ -3480,8 +3510,8 @@ def top_alerts_history(limit: int = 14):
 
 
 @app.get("/api/rag/top-alerts/cached")
-def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optional[str] = None):
-    """Return the cached top-alerts for a given date (default=today).
+def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optional[str] = None, tenant_id: Optional[str] = None):
+    """Return the cached top-alerts for a given date (default=today), scoped to tenant_id.
     `mode` can be omitted (legacy single-list cache) or "by_category" for the
     per-category cache. Returns alert_ids + alert_meta so frontend can fetch
     full cards via /api/alerts/bulk."""
@@ -3490,10 +3520,10 @@ def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optiona
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         col = client[DB_NAME]["rag_top_alerts"]
         if mode == "by_category":
-            query = {"date": date_key, "hours": hours, "mode": "by_category"}
+            query = {"date": date_key, "hours": hours, "mode": "by_category", **_tenant_filter(tenant_id)}
         else:
             # Legacy cache docs were written without a `mode` field; match those.
-            query = {"date": date_key, "hours": hours, "mode": {"$exists": False}}
+            query = {"date": date_key, "hours": hours, "mode": {"$exists": False}, **_tenant_filter(tenant_id)}
         doc = col.find_one(query, {"_id": 0})
         client.close()
         if not doc:

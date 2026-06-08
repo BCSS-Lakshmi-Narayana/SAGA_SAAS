@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 /**
@@ -11,6 +11,11 @@ const grievanceSourceSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   // X handle (e.g., @TGPolice, @Collector_HYD) or Facebook Page/URL
   handle: {
@@ -98,9 +103,12 @@ grievanceSourceSchema.pre('save', function(next) {
   next();
 });
 
-// Indexes for efficient and platform-safe lookups
-grievanceSourceSchema.index({ platform: 1, handle: 1 }, { unique: true });
+// Indexes for efficient and platform-safe lookups.
+// Uniqueness is PER TENANT: the same handle on the same platform can be monitored
+// independently by different tenants (each has their own grievance program).
+grievanceSourceSchema.index({ tenant_id: 1, platform: 1, handle: 1 }, { unique: true });
 grievanceSourceSchema.index({ platform: 1, is_active: 1 });
 grievanceSourceSchema.index({ is_active: 1 });
 
 module.exports = mongoose.model('GrievanceSource', grievanceSourceSchema);
+

@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const sourceSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const sourceSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   platform: {
     type: String,
@@ -87,12 +92,17 @@ const sourceSchema = new mongoose.Schema({
   }]
 });
 
-// Compound index to prevent duplicates
-sourceSchema.index({ platform: 1, identifier: 1 }, { unique: true });
+// Compound index to prevent duplicates within a tenant
+sourceSchema.index({ tenant_id: 1, platform: 1, identifier: 1 }, { unique: true });
 sourceSchema.index({ id: 1 }); // Used by alert $lookup pipelines
 sourceSchema.index({ category: 1 }); // Used by source category filter
 sourceSchema.index({ created_at: -1 }); // Default sort for getSources
 sourceSchema.index({ is_active: 1, created_at: -1 }); // is_active filter + default sort
 sourceSchema.index({ platform: 1, created_at: -1 }); // platform filter + default sort
+// Tenant-leading indexes for fast tenant-scoped listing & pagination (admin + app)
+sourceSchema.index({ tenant_id: 1, created_at: -1 }); // tenant list sorted (paginated)
+sourceSchema.index({ tenant_id: 1, platform: 1, created_at: -1 }); // tenant + platform list (paginated)
+sourceSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
 
 module.exports = mongoose.model('Source', sourceSchema);
+

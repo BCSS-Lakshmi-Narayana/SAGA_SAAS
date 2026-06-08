@@ -1,5 +1,6 @@
 const Dial100Incident = require('../models/Dial100Incident');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const getDayRange = (dateStr) => {
   const date = new Date(dateStr);
@@ -34,9 +35,9 @@ const getIncidentsByDate = async (req, res) => {
       return res.status(400).json({ message: 'date or startDate/endDate query parameters are required' });
     }
 
-    const incidents = await Dial100Incident.find({
+    const incidents = await Dial100Incident.find(withTenant(req, {
       date: { $gte: start, $lte: end }
-    }).sort({ category: 1, slNo: 1 });
+    })).sort({ category: 1, slNo: 1 });
 
     res.status(200).json({
       date: date || null,
@@ -63,9 +64,9 @@ const saveIncidentsBulk = async (req, res) => {
 
     const { start, end } = getDayRange(date);
 
-    await Dial100Incident.deleteMany({
+    await Dial100Incident.deleteMany(withTenant(req, {
       date: { $gte: start, $lte: end }
-    });
+    }));
 
     const incidentDate = new Date(date);
     incidentDate.setHours(12, 0, 0, 0);
@@ -74,6 +75,7 @@ const saveIncidentsBulk = async (req, res) => {
 
     const prepared = incidents.map((incident, index) => ({
       id: incident.id || undefined,
+      tenant_id: req.tenantId,
       date: incidentDate,
       category: incident.category,
       slNo: incident.slNo || index + 1,
@@ -148,7 +150,8 @@ const incidentPayloadFromBody = (body) => {
 // @access  Public
 const getPublicIncidents = async (req, res) => {
   try {
-    const incidents = await Dial100Incident.find().sort({ date: -1 }).lean();
+    // Tenant-scoped: this route is JWT-protected, so req.tenantId is set.
+    const incidents = await Dial100Incident.find(withTenant(req)).sort({ date: -1 }).lean();
 
     res.status(200).json({
       total: incidents.length,
@@ -171,11 +174,13 @@ const savePublicIncidents = async (req, res) => {
     }
 
     const prepared = rawPayload.map(normalizePublicIncident);
+    // Stamp every incident with the caller's tenant so it stays tenant-isolated.
+    prepared.forEach((p) => { p.tenant_id = req.tenantId; });
     const operations = prepared.map((incident) => {
       if (incident.id) {
         return {
           updateOne: {
-            filter: { id: incident.id },
+            filter: { tenant_id: req.tenantId, id: incident.id },
             update: { $set: incident },
             upsert: true
           }

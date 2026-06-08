@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const alertThresholdSchema = new mongoose.Schema({
@@ -7,11 +7,17 @@ const alertThresholdSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     platform: {
         type: String,
         enum: ['youtube', 'x', 'instagram', 'facebook'],
-        required: true,
-        unique: true
+        required: true
+        // Uniqueness is PER TENANT (compound index below), not global — otherwise
+        // only one tenant could ever own a given platform's threshold.
     },
     // Unified thresholds - applies to ALL metrics (likes, retweets, comments, views)
     low_threshold: {
@@ -45,4 +51,8 @@ const alertThresholdSchema = new mongoose.Schema({
     }
 });
 
+// One threshold per platform PER TENANT.
+alertThresholdSchema.index({ tenant_id: 1, platform: 1 }, { unique: true });
+
 module.exports = mongoose.model('AlertThreshold', alertThresholdSchema);
+

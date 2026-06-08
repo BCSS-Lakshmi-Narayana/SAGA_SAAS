@@ -6,19 +6,19 @@
  * Pure-JS, deterministic, NO LLM call. Given a piece of social-media
  * text, this service produces a structured snapshot of which political
  * entities are mentioned, who the primary target is, and how the content
- * relates to Bandi Sanjay Kumar (BSK).
+ * relates to the TENANT's configured politician (no hardcoded entity graph).
  *
  * The downstream `politicalSentimentService` injects this snapshot into
- * its LLM prompt so the model reasons about sentiment RELATIVE TO BSK
- * rather than performing generic positive/negative classification.
+ * its LLM prompt so the model reasons about sentiment RELATIVE TO the tenant's
+ * politician rather than performing generic positive/negative classification.
  *
  *   buildPoliticalContext(text, { taggedKeyword, authorHandle, platform })
  *     → {
  *         mentioned_entities: [{ key, canonical, alignment, ... }],
  *         primary_target,            // entity key with highest priority
  *         primary_target_alignment,  // 'ally' | 'opposition' | 'neutral' | null
- *         bsk_relevance,             // 0..1 (deterministic heuristic)
- *         mode,                      // 'about_bsk' | 'about_opposition'
+ *         client_relevance,             // 0..1 (deterministic heuristic)
+ *         mode,                      // 'about_client' | 'about_opposition'
  *                                    // | 'general_politics' | 'civic_grievance'
  *                                    // | 'irrelevant'
  *         has_bsk_mention,
@@ -28,15 +28,6 @@
  *         summary,                   // human-readable one-liner for prompt
  *       }
  */
-
-const {
-    POLITICAL_ENTITIES,
-    ALIAS_INDEX,
-    isAlly,
-    isOpposition,
-    isNeutral,
-    isBskTarget,
-} = require('../config/politicalEntities');
 
 /* ─── language / script detection ──────────────────────────────────── */
 
@@ -76,145 +67,83 @@ const CIVIC_GRIEVANCE_TOKENS = [
 const containsCivicSignal = (lowerText) =>
     CIVIC_GRIEVANCE_TOKENS.some((t) => lowerText.includes(t.toLowerCase()));
 
-/* ─── alias matching ───────────────────────────────────────────────── */
-
-/**
- * Walk the sorted alias index once and collect every match. Multiple
- * occurrences of the same entity count once. Returns entity keys in
- * the order of first appearance + a per-entity match metadata bag.
- */
-const findMentionedEntities = (text) => {
-    const lower = ` ${String(text || '').toLowerCase()} `; // pad for boundary detection
-    const seen  = new Map();
-
-    for (const { alias, entityKey } of ALIAS_INDEX) {
-        if (seen.has(entityKey)) continue;
-        if (!lower.includes(alias)) continue;
-
-        // For short purely-alphanumeric aliases, require a non-word boundary
-        // so 'bjp' doesn't match inside 'bjpsupporter' but DOES match 'bjp4india'.
-        if (/^[a-z0-9]+$/.test(alias) && alias.length <= 4) {
-            const rx = new RegExp(`(?:^|[^a-z0-9_])${alias}(?:[^a-z0-9_]|$)`, 'i');
-            if (!rx.test(text)) continue;
-        }
-
-        const ent = POLITICAL_ENTITIES[entityKey];
-        seen.set(entityKey, {
-            key: entityKey,
-            canonical: ent.canonical,
-            type: ent.type,
-            party: ent.party || null,
-            alignment: ent.alignment,
-            priority: ent.priority || 0,
-            alias_matched: alias,
-        });
-    }
-
-    return [...seen.values()];
-};
-
-/* ─── relevance score & mode ───────────────────────────────────────── */
-
-const computeBskRelevance = (mentions, taggedKeyword, authorHandle) => {
-    const tagged = String(taggedKeyword || '').toLowerCase();
-    const author = String(authorHandle || '').toLowerCase();
-
-    const hasBsk        = mentions.some((m) => isBskTarget(m.key));
-    const hasAlly       = mentions.some((m) => isAlly(m.key));
-    const hasOpposition = mentions.some((m) => isOpposition(m.key));
-
-    // Direct BSK mention → very high relevance
-    if (hasBsk) return 1.0;
-
-    // Tagged-keyword bootstrap: the fetcher saved the keyword that pulled
-    // this post; if the keyword itself was a BSK alias, treat as high.
-    const bskAliases = POLITICAL_ENTITIES.bsk.aliases.concat(
-        POLITICAL_ENTITIES.bsk_son.aliases
-    );
-    if (bskAliases.some((a) => tagged.includes(a.toLowerCase()))) return 0.9;
-
-    if (hasOpposition && hasAlly) return 0.8;
-    if (hasOpposition)            return 0.55; // opposition-only — often relevant to BSK indirectly
-    if (hasAlly)                  return 0.5;
-    return 0.1;
-};
-
-const decideMode = ({ mentions, bskRelevance, hasCivic }) => {
-    const hasBsk        = mentions.some((m) => isBskTarget(m.key));
-    const hasAlly       = mentions.some((m) => isAlly(m.key));
-    const hasOpposition = mentions.some((m) => isOpposition(m.key));
-
-    if (hasBsk && hasCivic)        return 'civic_grievance';
-    if (hasBsk)                    return 'about_bsk';
-    if (hasOpposition && hasAlly)  return 'about_bsk';        // comparative
-    if (hasOpposition)             return 'about_opposition';
-    if (hasAlly)                   return 'about_bsk';        // praising BJP indirectly helps BSK
-    if (hasCivic)                  return 'civic_grievance';
-    if (bskRelevance < 0.2)        return 'irrelevant';
-    return 'general_politics';
-};
-
-/* ─── primary target selection ─────────────────────────────────────── */
-
-const pickPrimaryTarget = (mentions) => {
-    if (mentions.length === 0) return null;
-
-    // 1. BSK / BSK son always wins if present.
-    const bskHit = mentions.find((m) => isBskTarget(m.key));
-    if (bskHit) return bskHit;
-
-    // 2. Otherwise pick the highest-priority entity.
-    return mentions.slice().sort((a, b) => b.priority - a.priority)[0];
-};
-
 /* ─── public API ───────────────────────────────────────────────────── */
 
-const buildPoliticalContext = (text, opts = {}) => {
-    const { taggedKeyword = '', authorHandle = '', platform = '' } = opts;
-    const raw = String(text || '');
-    const lower = raw.toLowerCase();
+// ── Tenant-driven relevance (generic, no hardcoded entity graph) ──
+// When a tenant political profile is supplied we compute relevance/mode against
+// the tenant's OWN politician + party aliases, so the pipeline works for any
+// cloned tenant. When no profile is given it returns a neutral, generic context.
+const buildTenantPoliticalContext = (raw, lower, opts) => {
+    const tc = opts.tenantContext || {};
+    const norm = (s) => String(s || '').toLowerCase().trim();
+    const politicianTerms = [tc.politician_name, ...(tc.politician_aliases || [])].map(norm).filter(Boolean);
+    const partyTerms = [tc.party_name, ...(tc.party_aliases || [])].map(norm).filter(Boolean);
+    const oppositionTerms = (tc.opposition || []).map(norm).filter(Boolean);
+    const tagged = norm(opts.taggedKeyword);
 
-    const mentions       = findMentionedEntities(raw);
-    const hasCivic       = containsCivicSignal(lower);
-    const bskRelevance   = computeBskRelevance(mentions, taggedKeyword, authorHandle);
-    const primary        = pickPrimaryTarget(mentions);
-    const mode           = decideMode({ mentions, bskRelevance, hasCivic });
-    const languageHints  = detectLanguageHints(raw);
+    const mentionsAny = (terms) => terms.some((t) => t && (lower.includes(t) || tagged.includes(t)));
+    const hasPolitician = mentionsAny(politicianTerms);
+    const hasParty = mentionsAny(partyTerms);
+    const hasOpposition = mentionsAny(oppositionTerms);
+    const hasCivic = containsCivicSignal(lower);
 
-    const hasBsk        = mentions.some((m) => isBskTarget(m.key));
-    const hasAlly       = mentions.some((m) => isAlly(m.key));
-    const hasOpposition = mentions.some((m) => isOpposition(m.key));
+    let relevance = 0.1;
+    if (hasPolitician) relevance = 1.0;
+    else if (hasParty && hasOpposition) relevance = 0.8;
+    else if (hasParty) relevance = 0.6;
+    else if (hasOpposition) relevance = 0.5;
+    else if (hasCivic) relevance = 0.4;
+
+    let mode = 'irrelevant';
+    if (hasPolitician && hasCivic) mode = 'civic_grievance';
+    else if (hasPolitician || hasParty) mode = 'about_client';
+    else if (hasOpposition) mode = 'about_opposition';
+    else if (hasCivic) mode = 'civic_grievance';
+    else if (relevance >= 0.2) mode = 'general_politics';
+
+    const mentioned = [];
+    if (hasPolitician) mentioned.push({ key: 'client', canonical: tc.politician_name, alignment: 'ally', party: tc.party_name || null });
+    if (hasParty) mentioned.push({ key: 'party', canonical: tc.party_name, alignment: 'ally', party: tc.party_name || null });
+    if (hasOpposition) mentioned.push({ key: 'opposition', canonical: 'Opposition', alignment: 'opposition', party: null });
 
     const summaryParts = [];
-    if (hasBsk)        summaryParts.push('mentions BSK directly');
-    if (hasAlly && !hasBsk) summaryParts.push('mentions BSK ally (BJP)');
+    if (hasPolitician) summaryParts.push(`mentions ${tc.politician_name} directly`);
+    if (hasParty && !hasPolitician) summaryParts.push(`mentions party (${tc.party_name})`);
     if (hasOpposition) summaryParts.push('mentions opposition');
-    if (hasCivic)      summaryParts.push('contains civic grievance signal');
-    if (summaryParts.length === 0) summaryParts.push('no clear political target detected');
+    if (hasCivic) summaryParts.push('contains civic grievance signal');
+    if (!summaryParts.length) summaryParts.push('no clear political target detected');
 
     return {
-        mentioned_entities: mentions,
-        primary_target: primary?.key || null,
-        primary_target_canonical: primary?.canonical || null,
-        primary_target_alignment: primary?.alignment || null,
-        has_bsk_mention: hasBsk,
-        has_ally_mention: hasAlly,
+        mentioned_entities: mentioned,
+        primary_target: hasPolitician ? 'client' : (hasParty ? 'party' : (hasOpposition ? 'opposition' : null)),
+        primary_target_canonical: hasPolitician ? tc.politician_name : (hasParty ? tc.party_name : (hasOpposition ? 'Opposition' : null)),
+        primary_target_alignment: hasPolitician || hasParty ? 'ally' : (hasOpposition ? 'opposition' : null),
+        has_bsk_mention: hasPolitician,
+        has_ally_mention: hasParty,
         has_opposition_mention: hasOpposition,
         has_civic_signal: hasCivic,
-        bsk_relevance: bskRelevance,
+        client_relevance: relevance,
         mode,
-        language_hints: languageHints,
-        tagged_keyword: taggedKeyword || null,
-        author_handle: authorHandle || null,
-        platform: platform || null,
+        language_hints: detectLanguageHints(raw),
+        tagged_keyword: opts.taggedKeyword || null,
+        author_handle: opts.authorHandle || null,
+        platform: opts.platform || null,
         summary: summaryParts.join('; '),
+        tenant_profile: true,
     };
+};
+
+// ALWAYS tenant-scoped: relevance/mode/target are computed from the tenant's own
+// politician + party + opposition aliases. There is NO hardcoded entity graph.
+const buildPoliticalContext = (text, opts = {}) => {
+    const raw = String(text || '');
+    const lower = raw.toLowerCase();
+    return buildTenantPoliticalContext(raw, lower, opts);
 };
 
 module.exports = {
     buildPoliticalContext,
     // exposed for unit tests
-    findMentionedEntities,
     detectLanguageHints,
     containsCivicSignal,
 };

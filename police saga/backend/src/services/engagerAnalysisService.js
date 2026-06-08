@@ -9,33 +9,34 @@ const normalizeHandle = (value) => String(value || '').replace(/^@/, '').trim().
  * Returns { status, handle, analysisId, analysis, blocked_by? }
  *   status: 'already_processing' | 'blocked' | 'started'
  */
-const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null } = {}) => {
+const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null, tenantId = null } = {}) => {
   const cleanHandle = normalizeHandle(handle);
   if (!cleanHandle) throw new Error('handle is required');
+  if (!tenantId) throw new Error('tenantId is required');
 
-  // Reset ALL stuck "processing" records older than 10 minutes (global cleanup)
+  // Reset this tenant's stuck "processing" records older than 10 minutes
   await EngagerAnalysis.updateMany(
-    { status: 'processing', analyzed_at: { $lt: new Date(Date.now() - 10 * 60 * 1000) } },
+    { tenant_id: tenantId, status: 'processing', analyzed_at: { $lt: new Date(Date.now() - 10 * 60 * 1000) } },
     { $set: { status: 'failed', error: 'Analysis timed out' } }
   );
 
-  // Check if THIS handle already has a processing record
-  const sameHandleProcessing = await EngagerAnalysis.findOne({ handle_lower: cleanHandle, status: 'processing' });
+  // Check if THIS handle already has a processing record (this tenant)
+  const sameHandleProcessing = await EngagerAnalysis.findOne({ tenant_id: tenantId, handle_lower: cleanHandle, status: 'processing' });
   if (sameHandleProcessing) {
     console.log(`[EngagerAnalysis] Already processing @${cleanHandle}, skipping`);
     return { status: 'already_processing', handle: cleanHandle };
   }
 
-  // Check if ANY other analysis is currently processing
-  const anyProcessing = await EngagerAnalysis.findOne({ status: 'processing' });
+  // Check if ANY other analysis is currently processing for THIS tenant
+  const anyProcessing = await EngagerAnalysis.findOne({ tenant_id: tenantId, status: 'processing' });
   if (anyProcessing) {
     console.log(`[EngagerAnalysis] Blocked — @${anyProcessing.handle} is already processing`);
     return { status: 'blocked', handle: cleanHandle, blocked_by: anyProcessing.handle };
   }
 
   // Find the best existing record to reuse (prefer completed, then any)
-  // Also clean up duplicates — keep only one record per handle
-  const allRecords = await EngagerAnalysis.find({ handle_lower: cleanHandle }).sort({ analyzed_at: -1 });
+  // Also clean up duplicates — keep only one record per handle (this tenant)
+  const allRecords = await EngagerAnalysis.find({ tenant_id: tenantId, handle_lower: cleanHandle }).sort({ analyzed_at: -1 });
   let analysis;
   if (allRecords.length > 0) {
     const completed = allRecords.find(r => r.status === 'completed');
@@ -54,6 +55,7 @@ const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null 
   } else {
     analysis = await EngagerAnalysis.create({
       id: uuidv4(),
+      tenant_id: tenantId,
       handle: cleanHandle,
       handle_lower: cleanHandle,
       source_id: sourceId,
@@ -74,8 +76,8 @@ const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null 
  * 4. Build frequency hierarchy across all tweets
  * 5. Store the analysis persistently
  */
-const runEngagerAnalysis = async (handle, { periodDays = 30, sourceId = null } = {}) => {
-  const prepResult = await prepareAnalysisRecord(handle, { periodDays, sourceId });
+const runEngagerAnalysis = async (handle, { periodDays = 30, sourceId = null, tenantId = null } = {}) => {
+  const prepResult = await prepareAnalysisRecord(handle, { periodDays, sourceId, tenantId });
   if (prepResult.status !== 'started') return prepResult;
   return executeAnalysisWork(prepResult.analysisId, normalizeHandle(handle), periodDays, prepResult.analysis);
 };
@@ -307,10 +309,10 @@ const executeAnalysisWork = async (analysisId, cleanHandle, periodDays, analysis
 /**
  * Get the latest completed analysis for a handle
  */
-const getLatestAnalysis = async (handle) => {
+const getLatestAnalysis = async (handle, tenantId) => {
   const cleanHandle = normalizeHandle(handle);
-  if (!cleanHandle) return null;
-  return EngagerAnalysis.findOne({ handle_lower: cleanHandle, status: 'completed' })
+  if (!cleanHandle || !tenantId) return null;
+  return EngagerAnalysis.findOne({ tenant_id: tenantId, handle_lower: cleanHandle, status: 'completed' })
     .sort({ analyzed_at: -1 })
     .lean();
 };
@@ -318,10 +320,10 @@ const getLatestAnalysis = async (handle) => {
 /**
  * Get analysis history for a handle (all past runs)
  */
-const getAnalysisHistory = async (handle, limit = 20) => {
+const getAnalysisHistory = async (handle, tenantId, limit = 20) => {
   const cleanHandle = normalizeHandle(handle);
-  if (!cleanHandle) return [];
-  return EngagerAnalysis.find({ handle_lower: cleanHandle })
+  if (!cleanHandle || !tenantId) return [];
+  return EngagerAnalysis.find({ tenant_id: tenantId, handle_lower: cleanHandle })
     .sort({ analyzed_at: -1 })
     .limit(limit)
     .select('id handle display_name avatar analyzed_at status period_days tweets_analyzed unique_retweeters total_retweet_events summary error')
@@ -329,18 +331,18 @@ const getAnalysisHistory = async (handle, limit = 20) => {
 };
 
 /**
- * Get a specific analysis by ID
+ * Get a specific analysis by ID (tenant-scoped)
  */
-const getAnalysisById = async (analysisId) => {
-  return EngagerAnalysis.findOne({ id: analysisId }).lean();
+const getAnalysisById = async (analysisId, tenantId) => {
+  return EngagerAnalysis.findOne({ id: analysisId, ...(tenantId ? { tenant_id: tenantId } : {}) }).lean();
 };
 
 /**
  * Get all handles that have been analyzed (for the history panel)
  */
-const getAnalyzedHandles = async () => {
+const getAnalyzedHandles = async (tenantId) => {
   const results = await EngagerAnalysis.aggregate([
-    { $match: { status: 'completed' } },
+    { $match: { tenant_id: tenantId, status: 'completed' } },
     { $sort: { analyzed_at: -1 } },
     {
       $group: {
@@ -365,21 +367,22 @@ const getAnalyzedHandles = async () => {
  * Get count of currently processing analyses.
  * Also resets any stuck processing records older than 10 minutes.
  */
-const getPendingCount = async () => {
-  // Auto-cleanup stuck processing records
+const getPendingCount = async (tenantId) => {
+  // Auto-cleanup this tenant's stuck processing records
   await EngagerAnalysis.updateMany(
-    { status: 'processing', analyzed_at: { $lt: new Date(Date.now() - 10 * 60 * 1000) } },
+    { tenant_id: tenantId, status: 'processing', analyzed_at: { $lt: new Date(Date.now() - 10 * 60 * 1000) } },
     { $set: { status: 'failed', error: 'Analysis timed out' } }
   );
-  return EngagerAnalysis.countDocuments({ status: 'processing' });
+  return EngagerAnalysis.countDocuments({ tenant_id: tenantId, status: 'processing' });
 };
 
 /**
  * Get all analysis records (one per handle) for the Frequent Engagers panel.
  * Returns only the latest record per handle via aggregation.
  */
-const getAllAnalyses = async () => {
+const getAllAnalyses = async (tenantId) => {
   return EngagerAnalysis.aggregate([
+    { $match: { tenant_id: tenantId } },
     { $sort: { analyzed_at: -1 } },
     {
       $group: {

@@ -1,6 +1,7 @@
 const PDFDocument = require('pdfkit');
 const { Document, Packer, Paragraph, Table, TableRow, TableCell, WidthType, AlignmentType, HeadingLevel, TextRun, BorderStyle, ShadingType } = require('docx');
 const DailyProgramme = require('../models/DailyProgramme');
+const { withTenant } = require('../utils/tenantFilter');
 
 // Category labels mapping
 const defaultCategoryLabels = {
@@ -86,9 +87,9 @@ exports.generatePDF = async (req, res) => {
 
         const { start, end } = getDayRange(date);
 
-        const programmes = await DailyProgramme.find({
-            date: { $gte: start, $lte: end }
-        }).sort({ category: 1, slNo: 1 });
+        const programmes = await DailyProgramme.find(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        ).sort({ category: 1, slNo: 1 });
 
         if (!programmes || programmes.length === 0) {
             return res.status(404).json({ error: 'No programmes found for this date' });
@@ -340,9 +341,9 @@ exports.generateWord = async (req, res) => {
 
         const { start, end } = getDayRange(date);
 
-        const programmes = await DailyProgramme.find({
-            date: { $gte: start, $lte: end }
-        }).sort({ category: 1, slNo: 1 });
+        const programmes = await DailyProgramme.find(
+            withTenant(req, { date: { $gte: start, $lte: end } })
+        ).sort({ category: 1, slNo: 1 });
 
         if (!programmes || programmes.length === 0) {
             return res.status(404).json({ error: 'No programmes found for this date' });

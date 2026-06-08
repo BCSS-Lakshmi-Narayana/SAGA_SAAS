@@ -1,16 +1,17 @@
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
 const { hasAnyRole } = require('../utils/authIdentity');
+const tenantContextService = require('../services/pipeline/tenantContextService');
 
 // @desc    Get settings
 // @route   GET /api/settings
 // @access  Private
 const getSettings = async (req, res) => {
   try {
-    let settings = await Settings.findOne({ id: 'global_settings' });
+    let settings = await Settings.findOne({ tenant_id: req.tenantId });
 
     if (!settings) {
-      settings = await Settings.create({ id: 'global_settings' });
+      settings = await Settings.create({ tenant_id: req.tenantId });
     }
 
     // Ensure UI-facing fields are present even for older docs
@@ -36,6 +37,13 @@ const updateSettings = async (req, res) => {
 
     const updateDoc = { ...req.body, updated_at: new Date() };
 
+    // Never let the request body reassign identity / tenant ownership. The doc is
+    // always located by req.tenantId; tenant_id/id/_id must not be overwritten
+    // (defense-in-depth — matters for the super-admin delegated update path too).
+    delete updateDoc.tenant_id;
+    delete updateDoc._id;
+    delete updateDoc.id;
+
     // Normalize threshold field names (UI uses risk_threshold_*; backend uses *_risk_threshold)
     if (updateDoc.risk_threshold_high !== undefined) {
       updateDoc.high_risk_threshold = updateDoc.risk_threshold_high;
@@ -53,12 +61,17 @@ const updateSettings = async (req, res) => {
     }
 
     const settings = await Settings.findOneAndUpdate(
-      { id: 'global_settings' },
+      { tenant_id: req.tenantId },
       updateDoc,
       { new: true, upsert: true }
     );
 
-    await createAuditLog(req.user, 'update', 'settings', 'global_settings', updateDoc);
+    await createAuditLog(req.user, 'update', 'settings', req.tenantId, updateDoc);
+
+    // Drop the cached tenant context so the monitoring pipeline picks up the new
+    // settings (frequencies / thresholds / on-off switches) on its next tick
+    // instead of waiting out the context cache TTL.
+    tenantContextService.invalidate(req.tenantId);
 
     res.status(200).json(settings);
   } catch (error) {

@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const reportSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const reportSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     serial_number: {
         type: String,
         required: true,
@@ -69,27 +74,28 @@ const reportSchema = new mongoose.Schema({
 });
 
 
-// ─── Lookup and join indexes ───
+// â”€â”€â”€ Lookup and join indexes â”€â”€â”€
 reportSchema.index({ alert_id: 1 });
 reportSchema.index({ alert_id: 1, generated_at: -1 });
 
-// ─── Primary sort indexes (all queries sort by generated_at) ───
+// â”€â”€â”€ Primary sort indexes (all queries sort by generated_at) â”€â”€â”€
 reportSchema.index({ generated_at: -1, id: -1 });
 
-// ─── Single filter + sort ───
+// â”€â”€â”€ Single filter + sort â”€â”€â”€
 reportSchema.index({ platform: 1, generated_at: -1, id: -1 });
 reportSchema.index({ status: 1, generated_at: -1, id: -1 });
 
-// ─── Common filter combinations + sort ───
+// â”€â”€â”€ Common filter combinations + sort â”€â”€â”€
 reportSchema.index({ platform: 1, status: 1, generated_at: -1, id: -1 });
 reportSchema.index({ status: 1, platform: 1, generated_at: -1 });
 
-// ─── Date range filtering (for startDate/endDate) ───
+// â”€â”€â”€ Date range filtering (for startDate/endDate) â”€â”€â”€
 reportSchema.index({ generated_at: 1 });
 
-// ─── Search indexes ───
+// â”€â”€â”€ Search indexes â”€â”€â”€
 reportSchema.index({ 'target_user_details.handle': 1 });
 reportSchema.index({ 'target_user_details.name': 1 });
 reportSchema.index({ serial_number: 1 });
 
 module.exports = mongoose.model('Report', reportSchema);
+

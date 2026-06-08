@@ -14,9 +14,12 @@ const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 router.get('/public', protect, getPublicIncidents);
 router.post('/public', protect, savePublicIncidents);
 
+// Dashboard-shared READ (the Dial-100 feed widget on the Dashboard reads incidents by date).
+// Allow /dashboard here; the bulk write below stays behind the dial-100 page gate.
+router.get('/', protect, requireAnyPageAccess(['/dial-100-incident-reporting', '/dashboard']), getIncidentsByDate);
+
 router.use(protect, requireAnyPageAccess(['/dial-100-incident-reporting']));
 
-router.get('/', getIncidentsByDate);
 router.post('/bulk', saveIncidentsBulk);
 
 module.exports = router;

@@ -47,21 +47,21 @@ router.get('/download-periscope', downloadPeriscopeDoc);
 router.get('/', getProgrammesByDate);
 
 // Upload Periscope .docx and parse into programmes
-router.post('/upload-periscope', authorize('super_admin','superadmin', 'analyst', 'viewer'), upload.single('file'), uploadPeriscope);
+router.post('/upload-periscope', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst', 'viewer'), upload.single('file'), uploadPeriscope);
 
 // Save bulk programmes for a date
-router.post('/bulk', authorize('super_admin','superadmin' ,'analyst', 'viewer'), saveProgrammesBulk);
+router.post('/bulk', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst', 'viewer'), saveProgrammesBulk);
 
 // Create single programme
-router.post('/', authorize('super_admin','superadmin' ,'analyst', 'viewer'), createProgramme);
+router.post('/', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst', 'viewer'), createProgramme);
 
 // Update single programme
-router.put('/:id', authorize('super_admin', 'analyst','superadmin', 'viewer'), updateProgramme);
+router.put('/:id', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst', 'viewer'), updateProgramme);
 
 // Delete single programme
-router.delete('/:id', authorize('super_admin', 'analyst','superadmin' ,'viewer'), deleteProgramme);
+router.delete('/:id', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst', 'viewer'), deleteProgramme);
 
 // Clear all programmes for a date
-router.delete('/date/:date', authorize('super_admin','superadmin' ,'analyst'), clearProgrammesByDate);
+router.delete('/date/:date', authorize('super_admin', 'superadmin', 'admin', 'tenant_admin', 'analyst'), clearProgrammesByDate);
 
 module.exports = router;

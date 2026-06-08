@@ -167,6 +167,7 @@ async function upsertContent(item, source) {
 
   const baseFields = {
     source_id: source?.id || item.source_id || null,
+    tenant_id: source?.tenant_id || item.tenant_id || null,
     platform: item.platform,
     content_id: normalized.content_id,
     content_url: normalized.content_url || `https://${item.platform}.com`,
@@ -182,7 +183,9 @@ async function upsertContent(item, source) {
     event_ids: item.event_id ? [item.event_id] : []
   };
 
-  const existing = await Content.findOne({ platform: item.platform, content_id: normalized.content_id });
+  // Tenant-scoped dedup: each tenant keeps its own copy of a post even if another
+  // tenant monitors the same source/post (content is tenant-partitioned).
+  const existing = await Content.findOne({ tenant_id: baseFields.tenant_id, platform: item.platform, content_id: normalized.content_id });
   if (!existing) {
     const created = await Content.create(baseFields);
     return { content: created, shouldAnalyze: true };
@@ -230,9 +233,19 @@ async function processOneItem(item, settings, keywords) {
   const { content, shouldAnalyze } = await upsertContent(item, source);
 
   if (shouldAnalyze) {
-    await performFullAnalysis(content, settings, keywords, {
+    // Use the content's tenant context for analysis (settings/keywords/AI); fall back to globals.
+    const tenantId = content.tenant_id || source?.tenant_id || null;
+    let tSettings = settings;
+    let tKeywords = keywords;
+    let aiContext = null;
+    if (tenantId) {
+      const ctx = await require('./pipeline/tenantContextService').getContext(tenantId);
+      if (ctx) { tSettings = ctx.settings; tKeywords = ctx.keywords; aiContext = ctx.aiContext; }
+    }
+    await performFullAnalysis(content, tSettings, tKeywords, {
       skipAlert: false,
-      requireLLM: isStrictAnalysisMode()
+      requireLLM: isStrictAnalysisMode(),
+      tenantContext: aiContext
     });
   }
 }
@@ -263,8 +276,33 @@ async function markSourceCheckedFromTemp(item) {
   );
 }
 
-async function processClaimedItem(item, settings, keywords) {
+// Per-cycle cache of each tenant's {settings, keywords} so engine-mode processing
+// scopes analysis to the item's OWN tenant — never a global/shared keyword set.
+const tenantCfgCache = new Map();
+const getTenantCfg = async (tenantId) => {
+  if (!tenantId) return { settings: null, keywords: [] };
+  if (tenantCfgCache.has(tenantId)) return tenantCfgCache.get(tenantId);
+  const [settings, keywords] = await Promise.all([
+    Settings.findOne({ tenant_id: tenantId }),
+    Keyword.find({ tenant_id: tenantId, is_active: true })
+  ]);
+  const cfg = { settings, keywords };
+  tenantCfgCache.set(tenantId, cfg);
+  return cfg;
+};
+
+async function processClaimedItem(item) {
   try {
+    // Resolve THIS item's tenant config (settings + that tenant's keywords only).
+    const tenantId = item.tenant_id || null;
+    const { settings, keywords } = await getTenantCfg(tenantId);
+    if (!settings) {
+      await TempContent.updateOne(
+        { _id: item._id },
+        { $set: { status: 'done', processed_at: new Date(), error_message: 'no tenant settings — skipped' } }
+      );
+      return;
+    }
     await processOneItem(item, settings, keywords);
 
     await TempContent.updateOne(
@@ -320,9 +358,9 @@ async function runCycle() {
       { $set: { status: 'done', processed_at: new Date(), error_message: null } }
     );
 
-    const settings = await Settings.findOne({ id: 'global_settings' });
-    if (!settings) return 0;
-    const keywords = await Keyword.find({ is_active: true });
+    // Per-tenant config is loaded per item inside processClaimedItem (no global
+    // settings/keywords). Clear the per-cycle cache so config edits are picked up.
+    tenantCfgCache.clear();
 
     // --- On-Prem Health Gate ---
     // If models are unreachable, items stay in temp DB until models come back.
@@ -395,7 +433,7 @@ async function runCycle() {
       }
 
       claimedCount += 1;
-      await processClaimedItem(item, settings, keywords);
+      await processClaimedItem(item);
     });
 
     // Cleanup old done items

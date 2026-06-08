@@ -6,6 +6,7 @@ const XBulkAction = require('../models/XBulkAction');
 const Content = require('../models/Content');
 const Alert = require('../models/Alert');
 const Grievance = require('../models/Grievance');
+const { withTenant } = require('../utils/tenantFilter');
 
 // ── Scraper session cache (reuse logged-in scrapers per account) ───────────────
 const scraperCache = new Map(); // username → Scraper instance
@@ -202,13 +203,13 @@ const getScraperForAccount = async (accountUsername) => {
  * Fetch X posts from DB with filter options.
  * Filters: sentiment, keyword, dateFrom, dateTo, riskLevel, handle
  */
-const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLevel, handle, source, limit = 50, page = 1 }) => {
+const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLevel, handle, source, limit = 50, page = 1 }, req) => {
     const skip = (page - 1) * limit;
 
     // ── ALERTS: pre-resolve sentiment from Content (same approach as alertController)
     // then query Alert collection and join Content only for display fields ──────
     if (source === 'alerts') {
-        const alertMatch = { platform: 'x' };
+        const alertMatch = { ...withTenant(req), platform: 'x' };
         if (riskLevel && riskLevel !== 'all') alertMatch.risk_level = riskLevel;
         if (handle) alertMatch.author_handle = { $regex: handle, $options: 'i' };
         if (dateFrom || dateTo) {
@@ -221,7 +222,7 @@ const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLeve
         // was deleted or whose content_id format differs — same pattern alertController uses)
         if (sentiment && sentiment !== 'all') {
             const contentWithSentiment = await Content.find(
-                { platform: 'x', sentiment },
+                { ...withTenant(req), platform: 'x', sentiment },
                 { id: 1, _id: 0 }
             ).lean();
             const ids = contentWithSentiment.map(c => c.id);
@@ -232,7 +233,7 @@ const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLeve
         // Pre-resolve keyword → match against Alert fields + Content text
         if (keyword) {
             const kwContents = await Content.find(
-                { platform: 'x', text: { $regex: keyword, $options: 'i' } },
+                { ...withTenant(req), platform: 'x', text: { $regex: keyword, $options: 'i' } },
                 { id: 1, _id: 0 }
             ).lean();
             const kwIds = kwContents.map(c => c.id);
@@ -284,6 +285,7 @@ const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLeve
     // ── GRIEVANCES: query Grievance collection, use inline content ──────────────
     if (source === 'grievances') {
         const gMatch = {
+            ...withTenant(req),
             platform: 'x',
             is_active: true,
             // Exclude alert-promoted grievances (tweet_id = "alert:<uuid>") — no real tweet ID for actions
@@ -330,7 +332,7 @@ const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLeve
 
     // ── ALL POSTS: union of Content + Grievances ────────────────────────────────
     // Content and Grievances are separate collections — both must be queried.
-    const contentMatch = { platform: 'x' };
+    const contentMatch = { ...withTenant(req), platform: 'x' };
     if (sentiment && sentiment !== 'all') contentMatch.sentiment = sentiment;
     if (riskLevel && riskLevel !== 'all') contentMatch.risk_level = riskLevel;
     if (handle)  contentMatch['raw_data.handle'] = { $regex: handle,  $options: 'i' };
@@ -342,6 +344,7 @@ const getFilteredPosts = async ({ sentiment, keyword, dateFrom, dateTo, riskLeve
     }
 
     const grievanceMatch = {
+        ...withTenant(req),
         platform: 'x',
         is_active: true,
         tweet_id: { $not: /^alert:/ }
@@ -710,7 +713,7 @@ const executeBulkAction = async ({
     tweetUrls = {},
     tweetTexts = {},
     executedBy
-}) => {
+}, req) => {
     const batchId = uuidv4();
     // Load cookies directly from DB — we use raw fetch instead of the scraper library
     const account = await XOAuthAccount.findOne({ username: accountUsername, status: 'active' });
@@ -724,6 +727,7 @@ const executeBulkAction = async ({
 
     for (const tweetId of tweetIds) {
         const actionDoc = {
+            ...withTenant(req),
             batch_id: batchId,
             action_type: actionType,
             account_username: accountUsername,
@@ -794,7 +798,7 @@ const executeBulkActionMulti = async ({
     tweetUrls = {},
     tweetTexts = {},
     executedBy
-}) => {
+}, req) => {
     const overallBatchId = uuidv4();
     const perAccountResults = [];
     let totalSuccess = 0;
@@ -813,7 +817,7 @@ const executeBulkActionMulti = async ({
                 tweetUrls,
                 tweetTexts,
                 executedBy
-            });
+            }, req);
             totalSuccess += result.success;
             totalFailed += result.failed;
             perAccountResults.push({ accountUsername, ...result });
@@ -844,31 +848,31 @@ const executeBulkActionMulti = async ({
     };
 };
 
-const deletePost = async (contentId) => {
-    const content = await Content.findOne({ content_id: contentId });
+const deletePost = async (contentId, req) => {
+    const content = await Content.findOne({ ...withTenant(req), content_id: contentId });
 
     if (content) {
         // Alert.content_id = Content.id (UUID) — NOT the tweet ID
-        await Alert.deleteMany({ content_id: content.id });
+        await Alert.deleteMany({ ...withTenant(req), content_id: content.id });
         // Hard-delete any grievances whose tweet_id matches this tweet ID
-        await Grievance.deleteMany({ tweet_id: contentId });
-        await Content.deleteOne({ content_id: contentId });
+        await Grievance.deleteMany({ ...withTenant(req), tweet_id: contentId });
+        await Content.deleteOne({ ...withTenant(req), content_id: contentId });
     } else {
         // No Content found — treat contentId as a Grievance.tweet_id (standalone grievance)
-        const grievance = await Grievance.findOne({ tweet_id: contentId });
+        const grievance = await Grievance.findOne({ ...withTenant(req), tweet_id: contentId });
         if (!grievance) throw new Error('Post not found');
         // Also delete any alerts that were promoted from this grievance
-        await Alert.deleteMany({ content_id: grievance.id });
-        await Grievance.deleteOne({ tweet_id: contentId });
+        await Alert.deleteMany({ ...withTenant(req), content_id: grievance.id });
+        await Grievance.deleteOne({ ...withTenant(req), tweet_id: contentId });
     }
 };
 
-const updatePost = async (contentId, { text, sentiment, risk_level }) => {
+const updatePost = async (contentId, { text, sentiment, risk_level }, req) => {
     const update = {};
     if (text !== undefined) update.text = text;
     if (sentiment !== undefined) update.sentiment = sentiment;
     if (risk_level !== undefined) update.risk_level = risk_level;
-    const doc = await Content.findOneAndUpdate({ content_id: contentId }, { $set: update }, { new: true });
+    const doc = await Content.findOneAndUpdate({ ...withTenant(req), content_id: contentId }, { $set: update }, { new: true });
     if (!doc) throw new Error('Post not found');
     return doc;
 };
@@ -883,8 +887,8 @@ const removeAccount = async (username) => {
     return XOAuthAccount.findOneAndDelete({ username });
 };
 
-const getActionHistory = async ({ batchId, accountUsername, page = 1, limit = 50 }) => {
-    const query = {};
+const getActionHistory = async ({ batchId, accountUsername, page = 1, limit = 50 }, req) => {
+    const query = { ...withTenant(req) };
     if (batchId) query.batch_id = batchId;
     if (accountUsername) query.account_username = accountUsername;
 

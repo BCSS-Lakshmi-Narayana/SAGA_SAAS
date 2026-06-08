@@ -7,6 +7,11 @@ const alertSchema = new mongoose.Schema({
     default: uuidv4,
     unique: true
   },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   content_id: {
     type: String,
     required: true,
@@ -181,6 +186,26 @@ const alertSchema = new mongoose.Schema({
     reason:       { type: String, default: null },
     heuristic:    { type: Boolean, default: false },
     processed_at: { type: Date,   default: null }
+  },
+  // Multi-tenant pipeline tracking — which tenants have processed this alert
+  processed_by_tenants: {
+    type: [String],
+    default: [],
+    index: true
+  },
+  // Per-tenant processing results from tenantAwareAlertsService
+  tenant_pipeline: {
+    type: Map,
+    of: {
+      processed: Boolean,
+      processed_at: Date,
+      decision: String,
+      reason: String,
+      confidence: Number,
+      matched_keywords: [String],
+      grievance_id: String
+    },
+    default: {}
   }
 });
 
@@ -192,6 +217,9 @@ alertSchema.pre('save', function (next) {
 
 // Pipeline lookup index — find unprocessed alerts fast
 alertSchema.index({ 'bsk_pipeline.processed': 1, created_at: -1 });
+
+// Multi-tenant pipeline index — find alerts not yet processed by any tenant
+alertSchema.index({ processed_by_tenants: 1 });
 
 // ─── Sort by published_at (posted time on platform) — primary sort key ───
 alertSchema.index({ published_at: -1, id: -1 });

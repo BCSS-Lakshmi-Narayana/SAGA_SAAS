@@ -8,6 +8,7 @@ const SuggestionReport = require('../models/SuggestionReport');
 const CriticismReport = require('../models/CriticismReport');
 const QueryReport = require('../models/QueryReport');
 const cacheService = require('../services/cacheService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const sendShortCacheHeaders = (res, browserSeconds = 15) => {
   res.set('Cache-Control', `private, max-age=${browserSeconds}`);
@@ -67,12 +68,12 @@ const safePctChange = (current, previous) => {
   return Number((((current - previous) / previous) * 100).toFixed(1));
 };
 
-const countByRange = (model, dateField, start, end) =>
-  model.countDocuments(buildDateQuery(dateField, start, end));
+const countByRange = (model, dateField, start, end, req) =>
+  model.countDocuments(withTenant(req, buildDateQuery(dateField, start, end)));
 
-const getDailySeries = async (model, dateField, start, end) => {
+const getDailySeries = async (model, dateField, start, end, req) => {
   const rows = await model.aggregate([
-    { $match: buildDateQuery(dateField, start, end) },
+    { $match: withTenant(req, buildDateQuery(dateField, start, end)) },
     {
       $group: {
         _id: {
@@ -90,8 +91,9 @@ const getDailySeries = async (model, dateField, start, end) => {
   return Object.fromEntries(rows.map((row) => [row._id, row.count]));
 };
 
-const getAlertsStatus = async () => {
+const getAlertsStatus = async (req) => {
   const grouped = await Report.aggregate([
+    { $match: withTenant(req) },
     {
       $group: {
         _id: '$status',
@@ -109,30 +111,30 @@ const getAlertsStatus = async () => {
   return status;
 };
 
-const getGrievanceStatus = async () => {
+const getGrievanceStatus = async (req) => {
   const [pending, escalated, closed, fir] = await Promise.all([
-    GrievanceWorkflowReport.countDocuments({ status: 'PENDING' }),
-    GrievanceWorkflowReport.countDocuments({ status: 'ESCALATED' }),
-    GrievanceWorkflowReport.countDocuments({ status: 'CLOSED' }),
-    GrievanceWorkflowReport.countDocuments({ fir_status: { $nin: ['', 'No', null] } })
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'PENDING' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'ESCALATED' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'CLOSED' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { fir_status: { $nin: ['', 'No', null] } }))
   ]);
 
   return { pending, escalated, closed, fir };
 };
 
-const getQueryStatus = async () => {
+const getQueryStatus = async (req) => {
   const [pending, closed] = await Promise.all([
-    QueryReport.countDocuments({ status: 'PENDING' }),
-    QueryReport.countDocuments({ status: 'CLOSED' })
+    QueryReport.countDocuments(withTenant(req, { status: 'PENDING' })),
+    QueryReport.countDocuments(withTenant(req, { status: 'CLOSED' }))
   ]);
 
   return { pending, closed };
 };
 
-const getActionedStatus = async (model) => {
+const getActionedStatus = async (model, req) => {
   const [total, actionTaken] = await Promise.all([
-    model.countDocuments({}),
-    model.countDocuments({ action_taken_at: { $exists: true, $ne: null } })
+    model.countDocuments(withTenant(req)),
+    model.countDocuments(withTenant(req, { action_taken_at: { $exists: true, $ne: null } }))
   ]);
 
   return {
@@ -141,25 +143,27 @@ const getActionedStatus = async (model) => {
   };
 };
 
-const getAlertPlatformBreakdown = async () => {
+const getAlertPlatformBreakdown = async (req) => {
   const grouped = await Report.aggregate([
+    { $match: withTenant(req) },
     { $group: { _id: '$platform', count: { $sum: 1 } } }
   ]);
   return Object.fromEntries(grouped.map(({ _id, count }) => [_id || 'unknown', count]));
 };
 
-const getGrievanceCategoryBreakdown = async () => {
+const getGrievanceCategoryBreakdown = async (req) => {
   const grouped = await GrievanceWorkflowReport.aggregate([
+    { $match: withTenant(req) },
     { $group: { _id: '$category', count: { $sum: 1 } } }
   ]);
   return Object.fromEntries(grouped.map(({ _id, count }) => [_id || 'Uncategorized', count]));
 };
 
-const getWeeklyHourlyActivity = async () => {
+const getWeeklyHourlyActivity = async (req) => {
   const now = new Date();
   const weekAgo = addDays(startOfDay(now), -6);
   const rows = await Report.aggregate([
-    { $match: { generated_at: { $gte: weekAgo } } },
+    { $match: withTenant(req, { generated_at: { $gte: weekAgo } }) },
     {
       $group: {
         _id: { $dayOfWeek: '$generated_at' },
@@ -180,7 +184,7 @@ const getWeeklyHourlyActivity = async () => {
 // @access  Private
 const getAnalyticsOverview = async (req, res) => {
   try {
-    const cacheKey = 'analytics:overview:v1';
+    const cacheKey = `analytics:overview:v1:tenant=${req.tenantId}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -195,12 +199,13 @@ const getAnalyticsOverview = async (req, res) => {
       totalAlerts,
       riskDist
     ] = await Promise.all([
-      Source.countDocuments({}),
-      Source.countDocuments({ is_active: true }),
-      Content.countDocuments({}),
-      Alert.countDocuments({ status: 'active' }),
-      Alert.countDocuments({}),
+      Source.countDocuments(withTenant(req)),
+      Source.countDocuments(withTenant(req, { is_active: true })),
+      Content.countDocuments(withTenant(req)),
+      Alert.countDocuments(withTenant(req, { status: 'active' })),
+      Alert.countDocuments(withTenant(req)),
       Analysis.aggregate([
+        { $match: withTenant(req) },
         {
           $group: {
             _id: '$risk_level',
@@ -218,7 +223,7 @@ const getAnalyticsOverview = async (req, res) => {
       total_alerts: totalAlerts,
       risk_distribution: riskDist
     };
-    await cacheService.set('analytics:overview:v1', payload, 30);
+    await cacheService.set(cacheKey, payload, 30);
     sendShortCacheHeaders(res);
     res.status(200).json(payload);
   } catch (error) {
@@ -236,7 +241,7 @@ const getTrends = async (req, res) => {
     startDate.setDate(startDate.getDate() - days);
 
     const contentTrend = await Content.aggregate([
-      { $match: { created_at: { $gte: startDate } } },
+      { $match: withTenant(req, { created_at: { $gte: startDate } }) },
       {
         $group: {
           _id: { $dateToString: { format: "%Y-%m-%d", date: "$created_at" } },
@@ -247,7 +252,7 @@ const getTrends = async (req, res) => {
     ]);
 
     const alertTrend = await Alert.aggregate([
-      { $match: { created_at: { $gte: startDate } } },
+      { $match: withTenant(req, { created_at: { $gte: startDate } }) },
       {
         $group: {
           _id: {
@@ -276,7 +281,7 @@ const getUnifiedReportsAnalytics = async (req, res) => {
   try {
     const fromKey = (req.query.from || '').toString();
     const toKey = (req.query.to || '').toString();
-    const cacheKey = `analytics:unified-reports:v1:${fromKey}:${toKey}`;
+    const cacheKey = `analytics:unified-reports:v1:tenant=${req.tenantId}:${fromKey}:${toKey}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -352,14 +357,14 @@ const getUnifiedReportsAnalytics = async (req, res) => {
           previousCustomCount,
           dailySeries
         ] = await Promise.all([
-          countByRange(model, dateField, windows.weekly.start, windows.weekly.end),
-          countByRange(model, dateField, windows.monthly.start, windows.monthly.end),
-          countByRange(model, dateField, windows.overall.start, windows.overall.end),
-          hasCustomRange ? countByRange(model, dateField, windows.custom.start, windows.custom.end) : Promise.resolve(0),
-          countByRange(model, dateField, previousWeeklyStart, previousWeeklyEnd),
-          countByRange(model, dateField, previousMonthStart, previousMonthlyEnd),
-          hasCustomRange ? countByRange(model, dateField, previousCustomStart, previousCustomEnd) : Promise.resolve(0),
-          getDailySeries(model, dateField, trendStart, trendEnd)
+          countByRange(model, dateField, windows.weekly.start, windows.weekly.end, req),
+          countByRange(model, dateField, windows.monthly.start, windows.monthly.end, req),
+          countByRange(model, dateField, windows.overall.start, windows.overall.end, req),
+          hasCustomRange ? countByRange(model, dateField, windows.custom.start, windows.custom.end, req) : Promise.resolve(0),
+          countByRange(model, dateField, previousWeeklyStart, previousWeeklyEnd, req),
+          countByRange(model, dateField, previousMonthStart, previousMonthlyEnd, req),
+          hasCustomRange ? countByRange(model, dateField, previousCustomStart, previousCustomEnd, req) : Promise.resolve(0),
+          getDailySeries(model, dateField, trendStart, trendEnd, req)
         ]);
 
         totals.weekly[domainKey] = weeklyCount;
@@ -412,14 +417,14 @@ const getUnifiedReportsAnalytics = async (req, res) => {
       grievanceCategoryBreakdown,
       weeklyActivity
     ] = await Promise.all([
-      getAlertsStatus(),
-      getGrievanceStatus(),
-      getActionedStatus(SuggestionReport),
-      getActionedStatus(CriticismReport),
-      getQueryStatus(),
-      getAlertPlatformBreakdown(),
-      getGrievanceCategoryBreakdown(),
-      getWeeklyHourlyActivity()
+      getAlertsStatus(req),
+      getGrievanceStatus(req),
+      getActionedStatus(SuggestionReport, req),
+      getActionedStatus(CriticismReport, req),
+      getQueryStatus(req),
+      getAlertPlatformBreakdown(req),
+      getGrievanceCategoryBreakdown(req),
+      getWeeklyHourlyActivity(req)
     ]);
 
     const responsePayload = {

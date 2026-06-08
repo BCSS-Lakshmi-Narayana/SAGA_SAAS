@@ -10,6 +10,7 @@ const { performFullAnalysis } = require('./monitorService');
 const { generateComplaintCode } = require('./complaintCodeService');
 const { analyzeGrievanceContent, extractAndSaveLocation, textMatchesAnyKeyword, getActiveKeywordsCached } = require('./grievanceService');
 const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
+const tenantContextService = require('./pipeline/tenantContextService');
 
 const BATCH_SIZE = Number(process.env.ENGINE_TEMP_BATCH_SIZE || 40);
 const POLL_MS = Number(process.env.ENGINE_TEMP_POLL_MS || 30000);
@@ -163,6 +164,7 @@ async function upsertContent(item, source) {
 
   const baseFields = {
     source_id: source?.id || item.source_id || null,
+    tenant_id: source?.tenant_id || item.tenant_id || null,
     platform: item.platform,
     content_id: normalized.content_id,
     content_url: normalized.content_url || `https://${item.platform}.com`,
@@ -364,6 +366,7 @@ async function upsertGrievanceFromTemp(item) {
     tweet_id: n.canonicalId,
     tagged_account: n.taggedAccount,
     grievance_source_id: grievanceSource?.id || null,
+    tenant_id: grievanceSource?.tenant_id || item.tenant_id || null,
     platform: item.platform,
     posted_by: {
       handle: n.authorHandle,
@@ -417,7 +420,17 @@ async function processOneItem(item, settings, keywords) {
   const { content, shouldAnalyze } = await upsertContent(item, source);
 
   if (shouldAnalyze) {
-    await performFullAnalysis(content, settings, keywords, { skipAlert: false, requireLLM: true });
+    // Use the content's tenant context for analysis (settings/keywords/AI), so the
+    // result is judged against the right tenant. Falls back to the passed globals.
+    const tenantId = content.tenant_id || source?.tenant_id || null;
+    let tSettings = settings;
+    let tKeywords = keywords;
+    let aiContext = null;
+    if (tenantId) {
+      const ctx = await tenantContextService.getContext(tenantId);
+      if (ctx) { tSettings = ctx.settings; tKeywords = ctx.keywords; aiContext = ctx.aiContext; }
+    }
+    await performFullAnalysis(content, tSettings, tKeywords, { skipAlert: false, requireLLM: true, tenantContext: aiContext });
   }
 }
 

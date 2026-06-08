@@ -1,5 +1,6 @@
 const Content = require('../models/Content');
 const Analysis = require('../models/Analysis');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get content feed with alerts (Paginated)
 // @route   GET /api/content/feed
@@ -22,7 +23,7 @@ const getContentFeed = async (req, res) => {
       category // Added support for category filtering
     } = req.query;
 
-    const matchStage = {};
+    const matchStage = withTenant(req);
     if (platform && platform !== 'all') matchStage.platform = platform;
 
     const mongoose = require('mongoose');
@@ -31,7 +32,7 @@ const getContentFeed = async (req, res) => {
     // Handle category filtering by pre-fetching source IDs
     let categorySourceIds = null;
     if (category && category !== 'all') {
-      const sourcesInCategory = await Source.find({ category: category.toLowerCase() }).select('id').lean();
+      const sourcesInCategory = await Source.find(withTenant(req, { category: category.toLowerCase() })).select('id').lean();
       categorySourceIds = sourcesInCategory.map(s => s.id);
     }
 
@@ -372,7 +373,7 @@ const getContent = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const basePipeline = [];
-    const matchStage = {};
+    const matchStage = withTenant(req);
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -497,7 +498,7 @@ const getContent = async (req, res) => {
 const getContentStats = async (req, res) => {
   try {
     const { platform, source_id, media_type } = req.query;
-    const matchStage = {};
+    const matchStage = { ...withTenant(req) };
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -528,7 +529,7 @@ const getContentStats = async (req, res) => {
 const getContentDetail = async (req, res) => {
   try {
     const pipeline = [
-      { $match: { id: req.params.id } },
+      { $match: withTenant(req, { id: req.params.id }) },
       {
         $lookup: {
           from: 'analyses',

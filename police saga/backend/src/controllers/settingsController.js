@@ -1,14 +1,14 @@
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
 
-// In-memory cache for settings (avoids DB round-trip on every GET)
-let _settingsCache = null;
-let _settingsCacheTime = 0;
+// In-memory cache for settings (avoids DB round-trip on every GET).
+// Keyed per-tenant to prevent serving one tenant's settings to another.
+const _settingsCache = new Map(); // tenantId -> { doc, time }
 const SETTINGS_CACHE_TTL = 30000; // 30 seconds
 
-const invalidateSettingsCache = () => {
-  _settingsCache = null;
-  _settingsCacheTime = 0;
+const invalidateSettingsCache = (tenantId) => {
+  if (tenantId) _settingsCache.delete(tenantId);
+  else _settingsCache.clear();
 };
 
 // @desc    Get settings
@@ -16,15 +16,16 @@ const invalidateSettingsCache = () => {
 // @access  Private
 const getSettings = async (req, res) => {
   try {
-    // Return cached response if fresh
-    if (_settingsCache && (Date.now() - _settingsCacheTime) < SETTINGS_CACHE_TTL) {
-      return res.status(200).json(_settingsCache);
+    // Return cached response if fresh (per-tenant)
+    const _cached = _settingsCache.get(req.tenantId);
+    if (_cached && (Date.now() - _cached.time) < SETTINGS_CACHE_TTL) {
+      return res.status(200).json(_cached.doc);
     }
 
-    let settings = await Settings.findOne({ id: 'global_settings' }).lean();
+    let settings = await Settings.findOne({ tenant_id: req.tenantId }).lean();
 
     if (!settings) {
-      const created = await Settings.create({ id: 'global_settings' });
+      const created = await Settings.create({ tenant_id: req.tenantId });
       settings = created.toObject();
     }
 
@@ -90,9 +91,8 @@ const getSettings = async (req, res) => {
       }
     }
 
-    // Cache the built response
-    _settingsCache = doc;
-    _settingsCacheTime = Date.now();
+    // Cache the built response (per-tenant)
+    _settingsCache.set(req.tenantId, { doc, time: Date.now() });
 
     res.status(200).json(doc);
   } catch (error) {
@@ -105,11 +105,20 @@ const getSettings = async (req, res) => {
 // @access  Private (Admin/Analyst only)
 const updateSettings = async (req, res) => {
   try {
-    if (!['superadmin', 'analyst'].includes(req.user.role)) {
+    // 'admin' is the tenant's full-access role (per rbacMiddleware) and MUST be able to
+    // edit its own settings; 'superadmin' is the orchestrator/legacy alias; 'analyst' retained.
+    if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Insufficient permissions' });
     }
 
     const updateDoc = { ...req.body, updated_at: new Date() };
+
+    // Never let the request body reassign identity / tenant ownership. The doc is
+    // always located by req.tenantId; tenant_id/id/_id must not be overwritten
+    // (defense-in-depth — matters for the super-admin delegated update path too).
+    delete updateDoc.tenant_id;
+    delete updateDoc._id;
+    delete updateDoc.id;
 
     // Normalize threshold field names (UI uses risk_threshold_*; backend uses *_risk_threshold)
     if (updateDoc.risk_threshold_high !== undefined) {
@@ -128,13 +137,13 @@ const updateSettings = async (req, res) => {
     }
 
     const settings = await Settings.findOneAndUpdate(
-      { id: 'global_settings' },
+      { tenant_id: req.tenantId },
       updateDoc,
       { new: true, upsert: true }
     );
 
-    // Invalidate cache so next GET fetches fresh data
-    invalidateSettingsCache();
+    // Invalidate cache so next GET fetches fresh data (this tenant only)
+    invalidateSettingsCache(req.tenantId);
 
     await createAuditLog(req.user, 'update', 'settings', 'global_settings', updateDoc);
 
@@ -155,13 +164,14 @@ const getAllSettingsData = async (req, res) => {
 
     // If settings cache is fresh, use it; otherwise fetch from DB
     let settingsDoc;
-    if (_settingsCache && (Date.now() - _settingsCacheTime) < SETTINGS_CACHE_TTL) {
-      settingsDoc = _settingsCache;
+    const _cachedAll = _settingsCache.get(req.tenantId);
+    if (_cachedAll && (Date.now() - _cachedAll.time) < SETTINGS_CACHE_TTL) {
+      settingsDoc = _cachedAll.doc;
     } else {
       // Fetch settings and build the doc (same logic as getSettings)
-      let settings = await Settings.findOne({ id: 'global_settings' }).lean();
+      let settings = await Settings.findOne({ tenant_id: req.tenantId }).lean();
       if (!settings) {
-        const created = await Settings.create({ id: 'global_settings' });
+        const created = await Settings.create({ tenant_id: req.tenantId });
         settings = created.toObject();
       }
       const doc = settings;
@@ -197,16 +207,15 @@ const getAllSettingsData = async (req, res) => {
           else { for (const key of Object.keys(defaultApiConfig[mod])) { if (doc.api_config[mod][key] === undefined) doc.api_config[mod][key] = defaultApiConfig[mod][key]; } }
         }
       }
-      _settingsCache = doc;
-      _settingsCacheTime = Date.now();
+      _settingsCache.set(req.tenantId, { doc, time: Date.now() });
       settingsDoc = doc;
     }
 
     // Fetch keywords, thresholds, templates in parallel (single DB round-trip batch)
     const [keywords, thresholds, templates] = await Promise.all([
-      Keyword.find({}).limit(1000).lean(),
-      AlertThreshold.find({}).sort({ platform: 1 }).lean(),
-      Template.find().sort({ created_at: -1 }).lean()
+      Keyword.find({ tenant_id: req.tenantId }).limit(1000).lean(),
+      AlertThreshold.find({ tenant_id: req.tenantId }).sort({ platform: 1 }).lean(),
+      Template.find({ tenant_id: req.tenantId }).sort({ created_at: -1 }).lean()
     ]);
 
     res.status(200).json({

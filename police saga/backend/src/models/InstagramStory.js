@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const instagramStorySchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const instagramStorySchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   source_id: {
     type: String,
@@ -164,3 +169,4 @@ instagramStorySchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('InstagramStory', instagramStorySchema);
+

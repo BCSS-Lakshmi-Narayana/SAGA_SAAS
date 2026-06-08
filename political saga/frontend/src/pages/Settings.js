@@ -1,7 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import api from '../lib/api';
-import { Save, Plus, Trash2, TrendingUp, Wand2 } from 'lucide-react';
+import { Save, Plus, Trash2, TrendingUp, Wand2, Activity, ShieldAlert, Zap, Radio, MessageSquare, Youtube, Facebook, Instagram, Loader2, AlertTriangle } from 'lucide-react';
+import { cn } from '../lib/utils';
 import { Card } from '../components/ui/card';
+
+// Inline X (Twitter) logo — lucide has no brand mark for X.
+const XLogo = ({ className }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+  </svg>
+);
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { Input } from '../components/ui/input';
@@ -28,6 +36,8 @@ const Settings = () => {
 
   const [thresholdsLoading, setThresholdsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('unrest');
+  const [monPlatformTab, setMonPlatformTab] = useState('x');
+  const [isSaving, setIsSaving] = useState(false);
 
 
 
@@ -153,7 +163,7 @@ const Settings = () => {
   };
 
   const handleSaveSettings = async (e) => {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     try {
       await api.put('/settings', settings);
       toast.success('Settings saved successfully');
@@ -205,141 +215,327 @@ const Settings = () => {
           <TabsTrigger value="sources" className="text-xs px-4">Profiles</TabsTrigger>
           <TabsTrigger value="keywords" className="text-xs px-4">Keywords</TabsTrigger>
           <TabsTrigger value="access" className="text-xs px-4">Access Management</TabsTrigger>
-          <TabsTrigger value="general" className="text-xs px-4">Risk Thresholds</TabsTrigger>
+          <TabsTrigger value="general" className="text-xs px-4">Configuration</TabsTrigger>
         </TabsList>
 
         {/* General Settings */}
         <TabsContent value="general" className="space-y-4">
-          {/* Risk Thresholds */}
-          <Card className="p-3">
-            <form onSubmit={handleSaveSettings}>
-              <div className="flex items-center gap-4">
-                <span className="text-xs font-medium whitespace-nowrap">Risk Thresholds</span>
+          {/* ── Row 1: Profile Monitoring + Risk Levels + Viral Alerts ── */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Profile Monitoring (per-platform × per-category frequency, in hours) */}
+            <Card className="border shadow-sm">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1">
-                    <Label className="text-[10px] text-muted-foreground">High</Label>
-                    <Input
-                      type="number" min="0" max="100"
-                      value={settings?.risk_threshold_high || 70}
-                      onChange={(e) => setSettings({ ...settings, risk_threshold_high: parseInt(e.target.value) })}
-                      className="h-7 w-16 text-xs"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Label className="text-[10px] text-muted-foreground">Medium</Label>
-                    <Input
-                      type="number" min="0" max="100"
-                      value={settings?.risk_threshold_medium || 40}
-                      onChange={(e) => setSettings({ ...settings, risk_threshold_medium: parseInt(e.target.value) })}
-                      className="h-7 w-16 text-xs"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Label className="text-[10px] text-muted-foreground">Interval</Label>
-                    <Input
-                      type="number" min="5" max="1440"
-                      value={settings?.monitoring_interval_minutes || 15}
-                      onChange={(e) => setSettings({ ...settings, monitoring_interval_minutes: parseInt(e.target.value) })}
-                      className="h-7 w-16 text-xs"
-                    />
-                  </div>
+                  <Activity className="h-4 w-4 text-primary" />
+                  <h3 className="text-sm font-semibold">Profile Monitoring</h3>
                 </div>
-                <Button type="submit" size="sm" className="h-7 px-2 text-[10px]">
-                  <Save className="h-3 w-3 mr-1" /> Save
-                </Button>
+                <Switch className="scale-90"
+                  checked={settings?.api_config?.monitoring?.enabled !== false}
+                  onCheckedChange={(checked) => setSettings(prev => ({
+                    ...prev,
+                    api_config: { ...prev?.api_config, monitoring: { ...prev?.api_config?.monitoring, enabled: checked } }
+                  }))}
+                />
               </div>
-            </form>
-          </Card>
-
-          {/* Viral Detection */}
-          <Card className="p-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-primary" />
-                  <h3 className="text-sm font-semibold">Viral Detection</h3>
+              <div className="p-4 space-y-3">
+                <div className="flex gap-0.5 bg-muted/50 p-0.5 rounded-md">
+                  {[
+                    { key: 'x', label: 'X', Icon: XLogo },
+                    { key: 'instagram', label: 'Instagram', Icon: Instagram },
+                    { key: 'facebook', label: 'Facebook', Icon: Facebook },
+                    { key: 'youtube', label: 'YouTube', Icon: Youtube }
+                  ].map(({ key, label, Icon }) => (
+                    <button key={key} onClick={() => setMonPlatformTab(key)}
+                      className={cn(
+                        'flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-all',
+                        monPlatformTab === key
+                          ? 'bg-primary text-primary-foreground shadow-md ring-1 ring-primary/30 font-semibold'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5" /> {label}
+                    </button>
+                  ))}
                 </div>
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <Label className="text-[11px]">Enabled</Label>
-                    <Switch
-                      checked={settings?.velocity_alerts_enabled ?? true}
-                      onCheckedChange={(checked) => setSettings({ ...settings, velocity_alerts_enabled: checked })}
-                      className="scale-75"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Label className="text-[11px]">All Posts</Label>
-                    <Switch
-                      checked={settings?.alert_for_every_post ?? false}
-                      onCheckedChange={(checked) => setSettings({ ...settings, alert_for_every_post: checked })}
-                      className="scale-75"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Platform Threshold Cards */}
-              {['x', 'youtube'].map(platform => {
-                const threshold = thresholds.find(t => t.platform === platform);
-                if (!threshold) return null;
-                return (
-                  <div key={platform} className="border rounded-lg p-4 mb-4">
-                    <div className="flex items-center gap-2 mb-2">
-                      <TrendingUp className="h-4 w-4" />
-                      <h3 className="font-semibold">{platform === 'x' ? 'X (Twitter)' : 'YouTube'}</h3>
-                    </div>
-                    <p className="text-xs text-muted-foreground mb-4">
-                      Alert when ANY metric (likes, retweets, comments, views) crosses these thresholds within the time window
-                    </p>
-                    <div className="grid grid-cols-4 gap-4">
-                      <div className="space-y-2">
-                        <Label className="text-xs text-green-600 font-medium">LOW Threshold</Label>
+                <div className="space-y-1.5">
+                  {[
+                    { key: 'political', label: 'Political' },
+                    { key: 'communal', label: 'Communal' },
+                    { key: 'trouble_makers', label: 'Trouble Makers' },
+                    { key: 'defamation', label: 'Defamation' },
+                    { key: 'narcotics', label: 'Narcotics' },
+                    { key: 'history_sheeters', label: 'History Sheeters' },
+                    { key: 'others', label: 'Others' }
+                  ].map(({ key, label }) => (
+                    <div key={key} className="flex items-center justify-between">
+                      <span className="text-xs">{label}</span>
+                      <div className="flex items-center gap-1.5">
                         <Input
-                          type="number"
-                          value={threshold.low_threshold}
-                          onChange={(e) => updateThreshold(threshold.platform, null, 'low_threshold', e.target.value)}
-                          placeholder="100"
+                          type="text" inputMode="numeric"
+                          value={Math.round((settings?.api_config?.monitoring?.frequencies?.[monPlatformTab]?.[key] ?? 0) / 60)}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '');
+                            const hrs = raw === '' ? 0 : parseInt(raw);
+                            setSettings(prev => ({
+                              ...prev,
+                              api_config: {
+                                ...prev?.api_config,
+                                monitoring: {
+                                  ...prev?.api_config?.monitoring,
+                                  frequencies: {
+                                    ...prev?.api_config?.monitoring?.frequencies,
+                                    [monPlatformTab]: {
+                                      ...prev?.api_config?.monitoring?.frequencies?.[monPlatformTab],
+                                      [key]: hrs * 60
+                                    }
+                                  }
+                                }
+                              }
+                            }));
+                          }}
+                          className="h-7 w-16 text-xs text-center"
+                          disabled={settings?.api_config?.monitoring?.enabled === false}
                         />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs text-amber-600 font-medium">MEDIUM Threshold</Label>
-                        <Input
-                          type="number"
-                          value={threshold.medium_threshold}
-                          onChange={(e) => updateThreshold(threshold.platform, null, 'medium_threshold', e.target.value)}
-                          placeholder="500"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs text-red-600 font-medium">HIGH Threshold</Label>
-                        <Input
-                          type="number"
-                          value={threshold.high_threshold}
-                          onChange={(e) => updateThreshold(threshold.platform, null, 'high_threshold', e.target.value)}
-                          placeholder="1000"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs font-medium">Time Window (min)</Label>
-                        <Input
-                          type="number"
-                          value={threshold.time_window_minutes}
-                          onChange={(e) => updateThreshold(threshold.platform, null, 'time_window_minutes', e.target.value)}
-                          placeholder="60"
-                        />
+                        <span className="text-[10px] text-muted-foreground">hrs</span>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  ))}
+                </div>
+              </div>
+            </Card>
 
-              <Button onClick={handleSaveThresholds} variant="secondary">
-                <Save className="h-4 w-4 mr-2" />
-                Save Thresholds
-              </Button>
-            </div>
-          </Card>
+            {/* Risk Levels */}
+            <Card className="border shadow-sm">
+              <div className="flex items-center gap-2 px-4 py-2.5 border-b">
+                <ShieldAlert className="h-4 w-4 text-red-500" />
+                <h3 className="text-sm font-semibold">Risk Levels</h3>
+              </div>
+              <div className="p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-red-500" /> High Risk
+                  </Label>
+                  <span className="text-[10px] text-red-500 font-medium">{settings?.risk_threshold_high ?? 70} – 100</span>
+                </div>
+                <Input
+                  type="text" inputMode="numeric"
+                  value={settings?.risk_threshold_high ?? 70}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/[^0-9]/g, '');
+                    setSettings({ ...settings, risk_threshold_high: raw === '' ? 0 : parseInt(raw) });
+                  }}
+                  className="h-8 text-xs"
+                />
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-amber-500" /> Medium Risk
+                  </Label>
+                  <span className="text-[10px] text-amber-500 font-medium">{settings?.risk_threshold_medium ?? 40} – {(settings?.risk_threshold_high ?? 70) - 1}</span>
+                </div>
+                <Input
+                  type="text" inputMode="numeric"
+                  value={settings?.risk_threshold_medium ?? 40}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/[^0-9]/g, '');
+                    setSettings({ ...settings, risk_threshold_medium: raw === '' ? 0 : parseInt(raw) });
+                  }}
+                  className="h-8 text-xs"
+                />
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-green-500" /> Low Risk
+                  </Label>
+                  <span className="text-[10px] text-green-500 font-medium">0 – {(settings?.risk_threshold_medium ?? 40) - 1}</span>
+                </div>
+              </div>
+            </Card>
+
+            {/* Viral Alerts */}
+            <Card className="border shadow-sm">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b">
+                <div className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-purple-500" />
+                  <h3 className="text-sm font-semibold">Viral Alerts</h3>
+                </div>
+                <Switch className="scale-90"
+                  checked={settings?.velocity_alerts_enabled ?? true}
+                  onCheckedChange={(checked) => setSettings({ ...settings, velocity_alerts_enabled: checked })}
+                />
+              </div>
+              <div className="p-4">
+                <div className="rounded border overflow-hidden">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-muted/30">
+                        <th className="text-left font-medium px-2 py-1.5 text-muted-foreground"></th>
+                        <th className="text-center font-medium px-1 py-1.5 text-green-600">Low</th>
+                        <th className="text-center font-medium px-1 py-1.5 text-amber-600">Med</th>
+                        <th className="text-center font-medium px-1 py-1.5 text-red-600">High</th>
+                        <th className="text-center font-medium px-1 py-1.5 text-muted-foreground">Hrs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        { platform: 'x', name: 'X', Icon: XLogo },
+                        { platform: 'instagram', name: 'Instagram', Icon: Instagram },
+                        { platform: 'facebook', name: 'Facebook', Icon: Facebook },
+                        { platform: 'youtube', name: 'YouTube', Icon: Youtube }
+                      ].map(({ platform, name, Icon }) => {
+                        const t = thresholds.find(th => th.platform === platform);
+                        if (!t) return null;
+                        return (
+                          <tr key={platform} className="border-t">
+                            <td className="px-2 py-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                                <span className="font-medium">{name}</span>
+                              </div>
+                            </td>
+                            <td className="px-0.5 py-1.5">
+                              <Input type="text" inputMode="numeric" value={t.low_threshold}
+                                onChange={(e) => { const raw = e.target.value.replace(/[^0-9]/g, ''); updateThreshold(platform, null, 'low_threshold', raw === '' ? 0 : raw); }}
+                                className="h-6 text-xs text-center px-1" />
+                            </td>
+                            <td className="px-0.5 py-1.5">
+                              <Input type="text" inputMode="numeric" value={t.medium_threshold}
+                                onChange={(e) => { const raw = e.target.value.replace(/[^0-9]/g, ''); updateThreshold(platform, null, 'medium_threshold', raw === '' ? 0 : raw); }}
+                                className="h-6 text-xs text-center px-1" />
+                            </td>
+                            <td className="px-0.5 py-1.5">
+                              <Input type="text" inputMode="numeric" value={t.high_threshold}
+                                onChange={(e) => { const raw = e.target.value.replace(/[^0-9]/g, ''); updateThreshold(platform, null, 'high_threshold', raw === '' ? 0 : raw); }}
+                                className="h-6 text-xs text-center px-1" />
+                            </td>
+                            <td className="px-0.5 py-1.5">
+                              <Input type="text" inputMode="numeric" value={Math.round((t.time_window_minutes ?? 0) / 60)}
+                                onChange={(e) => {
+                                  const raw = e.target.value.replace(/[^0-9]/g, '');
+                                  const hrs = raw === '' ? 0 : parseInt(raw);
+                                  updateThreshold(platform, null, 'time_window_minutes', hrs * 60);
+                                }}
+                                className="h-6 text-xs text-center px-1" />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </Card>
+          </div>
+
+          {/* ── Row 2: Events Monitoring + Grievance Monitoring ── */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Events Monitoring (per-platform interval, in hours) */}
+            <Card className="border shadow-sm">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b">
+                <div className="flex items-center gap-2">
+                  <Radio className="h-4 w-4 text-amber-500" />
+                  <h3 className="text-sm font-semibold">Events Monitoring</h3>
+                </div>
+                <Switch className="scale-90"
+                  checked={settings?.api_config?.events?.enabled !== false}
+                  onCheckedChange={(checked) => setSettings(prev => ({
+                    ...prev,
+                    api_config: { ...prev?.api_config, events: { ...prev?.api_config?.events, enabled: checked } }
+                  }))}
+                />
+              </div>
+              <div className="p-4 space-y-2">
+                {[
+                  { key: 'x', label: 'X', Icon: XLogo },
+                  { key: 'instagram', label: 'Instagram', Icon: Instagram },
+                  { key: 'facebook', label: 'Facebook', Icon: Facebook },
+                  { key: 'youtube', label: 'YouTube', Icon: Youtube }
+                ].map(({ key, label, Icon }) => (
+                  <div key={key} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="text-xs">{label}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="text" inputMode="numeric"
+                        value={Math.round((settings?.api_config?.events?.[key] ?? 0) / 60)}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                          const hrs = raw === '' ? 0 : parseInt(raw);
+                          setSettings(prev => ({
+                            ...prev,
+                            api_config: { ...prev?.api_config, events: { ...prev?.api_config?.events, [key]: hrs * 60 } }
+                          }));
+                        }}
+                        className="h-7 w-16 text-xs text-center"
+                        disabled={settings?.api_config?.events?.enabled === false}
+                      />
+                      <span className="text-[10px] text-muted-foreground">hrs</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            {/* Grievance Monitoring (per-platform interval, in hours) */}
+            <Card className="border shadow-sm">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b">
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-emerald-500" />
+                  <h3 className="text-sm font-semibold">Grievance Monitoring</h3>
+                </div>
+                <Switch className="scale-90"
+                  checked={settings?.api_config?.grievances?.enabled !== false}
+                  onCheckedChange={(checked) => setSettings(prev => ({
+                    ...prev,
+                    api_config: { ...prev?.api_config, grievances: { ...prev?.api_config?.grievances, enabled: checked } }
+                  }))}
+                />
+              </div>
+              <div className="p-4 space-y-2">
+                {[
+                  { key: 'x', label: 'X', Icon: XLogo },
+                  { key: 'facebook', label: 'Facebook', Icon: Facebook }
+                ].map(({ key, label, Icon }) => (
+                  <div key={key} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="text-xs">{label}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="text" inputMode="numeric"
+                        value={Math.round((settings?.api_config?.grievances?.[key] ?? 0) / 60)}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                          const hrs = raw === '' ? 0 : parseInt(raw);
+                          setSettings(prev => ({
+                            ...prev,
+                            api_config: { ...prev?.api_config, grievances: { ...prev?.api_config?.grievances, [key]: hrs * 60 } }
+                          }));
+                        }}
+                        className="h-7 w-16 text-xs text-center"
+                        disabled={settings?.api_config?.grievances?.enabled === false}
+                      />
+                      <span className="text-[10px] text-muted-foreground">hrs</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+
+          {/* Save all configuration (settings api_config + risk levels) and viral thresholds */}
+          <div className="flex justify-end">
+            <Button disabled={isSaving} className="px-6"
+              onClick={async () => {
+                setIsSaving(true);
+                try { await handleSaveSettings(); await handleSaveThresholds(); }
+                finally { setIsSaving(false); }
+              }}>
+              {isSaving ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
+              {isSaving ? 'Saving...' : 'Save All Changes'}
+            </Button>
+          </div>
         </TabsContent>
 
 
@@ -386,6 +582,7 @@ const Settings = () => {
                                 <SelectItem value="violence">Violence</SelectItem>
                                 <SelectItem value="threat">Threat</SelectItem>
                                 <SelectItem value="hate">Hate</SelectItem>
+                                <SelectItem value="other">Others</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
@@ -433,8 +630,9 @@ const Settings = () => {
                   <TabsTrigger value="violence" className="text-xs px-3">Violence</TabsTrigger>
                   <TabsTrigger value="threat" className="text-xs px-3">Threat</TabsTrigger>
                   <TabsTrigger value="hate" className="text-xs px-3">Hate</TabsTrigger>
+                  <TabsTrigger value="other" className="text-xs px-3">Others</TabsTrigger>
                 </TabsList>
-                {['violence', 'threat', 'hate'].map(category => {
+                {['violence', 'threat', 'hate', 'other'].map(category => {
                   const catKw = keywords.filter(k => k.category === category);
                   return (
                     <TabsContent key={category} value={category}>

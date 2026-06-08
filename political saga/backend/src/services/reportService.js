@@ -4,12 +4,13 @@ const Content = require('../models/Content');
 const Source = require('../models/Source');
 const Analysis = require('../models/Analysis');
 const cacheService = require('./cacheService');
+const { withTenant } = require('../utils/tenantFilter');
 
 /**
  * Generate a unique serial number for a report.
  * Format: PLATFORM-SN-MM-DD-YYYY
  */
-const generateSerialNumber = async (platform) => {
+const generateSerialNumber = async (platform, req) => {
     const now = new Date();
     const dd = String(now.getDate()).padStart(2, '0');
     const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -18,8 +19,9 @@ const generateSerialNumber = async (platform) => {
     const platformCode = platform.toUpperCase().substring(0, 1); // X, Y, F, I
     const dateStr = `${dd}${mm}${yyyy}`; // ddmmyyyy
 
-    // Count ALL reports created for this platform (no date filter)
+    // Count reports created for this platform in this tenant
     const count = await Report.countDocuments({
+        ...withTenant(req),
         platform: platform.toLowerCase()
     });
 
@@ -30,22 +32,23 @@ const generateSerialNumber = async (platform) => {
 /**
  * Create a new report based on an alert.
  */
-const createReportFromAlert = async (alertId) => {
-    const alert = await Alert.findOne({ id: alertId });
+const createReportFromAlert = async (alertId, req) => {
+    const alert = await Alert.findOne({ ...withTenant(req), id: alertId });
     if (!alert) throw new Error('Alert not found');
 
     const content = await Content.findOne({ id: alert.content_id });
     const analysis = await Analysis.findOne({ id: alert.analysis_id });
 
     // Check if report already exists
-    const existingReport = await Report.findOne({ alert_id: alertId });
+    const existingReport = await Report.findOne({ ...withTenant(req), alert_id: alertId });
     if (existingReport) {
         return existingReport;
     }
 
-    const serialNumber = await generateSerialNumber(alert.platform);
+    const serialNumber = await generateSerialNumber(alert.platform, req);
 
     const reportData = {
+        ...withTenant(req),
         serial_number: serialNumber,
         alert_id: alertId,
         platform: alert.platform,
@@ -69,9 +72,9 @@ const createReportFromAlert = async (alertId) => {
     // Update alert status to escalated
     alert.status = 'escalated';
     await alert.save();
-    await cacheService.invalidatePrefix('reports:stats:v1');
-    await cacheService.invalidatePrefix('dashboard:v2');
-    await cacheService.invalidatePrefix('alerts:stats:v2');
+    await cacheService.invalidatePrefix(`reports:stats:v1:tenant=${req.tenantId}`);
+    await cacheService.invalidatePrefix(`dashboard:v2:tenant=${req.tenantId}`);
+    await cacheService.invalidatePrefix(`alerts:stats:v2:tenant=${req.tenantId}`);
 
     // --- ML FEEDBACK LOOP ---
     // Recording report generation as confirmed escalation (HIGH risk)
@@ -97,9 +100,9 @@ const createReportFromAlert = async (alertId) => {
 /**
  * Get all reports with filtering and pagination.
  */
-const getAllReports = async (filters = {}) => {
+const getAllReports = async (filters = {}, req) => {
     const { platform, status, search, startDate, endDate, page = 1, limit = 50, keyword, alert_type, risk_level, category, viewMode } = filters;
-    const query = {};
+    const query = { ...withTenant(req) };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (status && status !== 'all') query.status = status;
@@ -127,7 +130,7 @@ const getAllReports = async (filters = {}) => {
     if (viewMode === 'profiles_only') {
         // Use a SINGLE cache key for all profiles (no query-specific caching)
         // This means all filters use the SAME cached profile list
-        const profileCacheKey = 'profiles:all:grouped:v1';
+        const profileCacheKey = `profiles:all:grouped:v1:tenant=${req.tenantId}`;
 
         try {
             const cached = await cacheService.get(profileCacheKey);
@@ -140,7 +143,7 @@ const getAllReports = async (filters = {}) => {
         }
 
         // Get all gated alert IDs
-        const gatedAlertsCacheKey = 'gated:alert:ids:v1';
+        const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
         let gatedAlertIdSet = null;
         try {
             const cached = await cacheService.get(gatedAlertsCacheKey);
@@ -150,7 +153,7 @@ const getAllReports = async (filters = {}) => {
         }
 
         if (!gatedAlertIdSet) {
-            const gatedAlertIds = await Alert.find({ matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean().exec();
+            const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean().exec();
             gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
             try {
                 await cacheService.set(gatedAlertsCacheKey, Array.from(gatedAlertIdSet), 300);
@@ -163,6 +166,7 @@ const getAllReports = async (filters = {}) => {
 
         // Get ALL reports with gated alert IDs (no additional filters for profiles view)
         const allReports = await Report.find({
+            ...withTenant(req),
             alert_id: { $in: Array.from(gatedAlertIdSet) }
         }).lean().exec();
 
@@ -208,7 +212,7 @@ const getAllReports = async (filters = {}) => {
     let pipeline = [];
 
     // PRE-FETCH: Get alert IDs with matched_keywords for gate filter (with caching to avoid repeated queries)
-    const gatedAlertsCacheKey = 'gated:alert:ids:v1';
+    const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
     let gatedAlertIdSet = null;
     try {
         const cached = await cacheService.get(gatedAlertsCacheKey);
@@ -220,7 +224,7 @@ const getAllReports = async (filters = {}) => {
     }
 
     if (!gatedAlertIdSet) {
-        const gatedAlertIds = await Alert.find({ matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
+        const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
         gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
         // Cache for 5 minutes
         try {
@@ -410,27 +414,27 @@ const getAllReports = async (filters = {}) => {
         return await Report.aggregate(pipeline).exec();
     }
 };
-const updateReport = async (alertId, updateData) => {
+const updateReport = async (alertId, updateData, req) => {
     const report = await Report.findOneAndUpdate(
-        { alert_id: alertId },
+        { ...withTenant(req), alert_id: alertId },
         {
             $set: updateData
         },
         { new: true }
     );
     if (!report) throw new Error('Report not found');
-    await cacheService.invalidatePrefix('reports:stats:v1');
-    await cacheService.invalidatePrefix('dashboard:v2');
+    await cacheService.invalidatePrefix(`reports:stats:v1:tenant=${req.tenantId}`);
+    await cacheService.invalidatePrefix(`dashboard:v2:tenant=${req.tenantId}`);
     return report;
 };
 
-const getReportStats = async () => {
-    const cacheKey = 'reports:stats:v1:all';
+const getReportStats = async (req) => {
+    const cacheKey = `reports:stats:v1:tenant=${req.tenantId}:all`;
     const cached = await cacheService.get(cacheKey);
     if (cached) return cached;
 
     // Pre-fetch gated alert IDs for fast filtering (with caching to avoid repeated queries)
-    const gatedAlertsCacheKey = 'gated:alert:ids:v1';
+    const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
     let gatedAlertIdSet = null;
     try {
         const cached = await cacheService.get(gatedAlertsCacheKey);
@@ -442,7 +446,7 @@ const getReportStats = async () => {
     }
 
     if (!gatedAlertIdSet) {
-        const gatedAlertIds = await Alert.find({ matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
+        const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
         gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
         // Cache for 5 minutes
         try {
@@ -456,6 +460,7 @@ const getReportStats = async () => {
         // Gate filter using pre-fetched alert IDs (fast $match with $in)
         {
             $match: {
+                ...withTenant(req),
                 alert_id: { $in: Array.from(gatedAlertIdSet) }
             }
         },

@@ -4,6 +4,7 @@ const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Settings = require('../models/Settings');
 const templateService = require('../services/templateService');
+const { withTenant } = require('../utils/tenantFilter');
 const { format } = require('date-fns');
 
 /**
@@ -44,7 +45,7 @@ const uploadTemplate = async (req, res) => {
         // If setting as default, unset other defaults for this platform
         if (is_default) {
             await Template.updateMany(
-                { platform },
+                withTenant(req, { platform }),
                 { is_default: false }
             );
         }
@@ -54,7 +55,8 @@ const uploadTemplate = async (req, res) => {
             platform,
             html_content: html,
             is_default: is_default === 'true' || is_default === true,
-            created_by: req.user?.id
+            created_by: req.user?.id,
+            tenant_id: req.tenantId
         });
 
         res.status(201).json(template);
@@ -69,7 +71,7 @@ const uploadTemplate = async (req, res) => {
  */
 const getTemplates = async (req, res) => {
     try {
-        const templates = await Template.find().sort({ created_at: -1 });
+        const templates = await Template.find(withTenant(req, {})).sort({ created_at: -1 });
         res.json(templates);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -82,7 +84,7 @@ const getTemplates = async (req, res) => {
  */
 const getTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne({ id: req.params.id });
+        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -105,7 +107,7 @@ const updateTemplateContent = async (req, res) => {
         }
 
         const template = await Template.findOneAndUpdate(
-            { id: req.params.id },
+            withTenant(req, { id: req.params.id }),
             { html_content, updated_at: new Date() },
             { new: true }
         );
@@ -126,20 +128,20 @@ const updateTemplateContent = async (req, res) => {
  */
 const setDefaultTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne({ id: req.params.id });
+        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
 
         // Unset all other defaults for this platform
         await Template.updateMany(
-            { platform: template.platform },
+            withTenant(req, { platform: template.platform }),
             { is_default: false }
         );
 
         // Set this one as default
         const updated = await Template.findOneAndUpdate(
-            { id: req.params.id },
+            withTenant(req, { id: req.params.id }),
             { is_default: true, updated_at: new Date() },
             { new: true }
         );
@@ -156,7 +158,7 @@ const setDefaultTemplate = async (req, res) => {
  */
 const deleteTemplate = async (req, res) => {
     try {
-        const template = await Template.findOneAndDelete({ id: req.params.id });
+        const template = await Template.findOneAndDelete(withTenant(req, { id: req.params.id }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -172,7 +174,7 @@ const deleteTemplate = async (req, res) => {
  */
 const previewTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne({ id: req.params.id });
+        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -195,8 +197,8 @@ const previewTemplate = async (req, res) => {
 const generateTemplate = async (req, res) => {
     try {
         // Get template and alert
-        const template = await Template.findOne({ id: req.params.templateId });
-        const alert = await Alert.findOne({ id: req.params.alertId });
+        const template = await Template.findOne(withTenant(req, { id: req.params.templateId }));
+        const alert = await Alert.findOne(withTenant(req, { id: req.params.alertId }));
 
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
@@ -207,9 +209,9 @@ const generateTemplate = async (req, res) => {
         }
 
         // Get report, content, and settings
-        const report = await Report.findOne({ alert_id: alert.id });
-        const content = await Content.findOne({ id: alert.content_id });
-        const settings = await Settings.findOne({ id: 'global_settings' });
+        const report = await Report.findOne(withTenant(req, { alert_id: alert.id }));
+        const content = await Content.findOne(withTenant(req, { id: alert.content_id }));
+        const settings = await Settings.findOne({ tenant_id: req.tenantId });
 
         if (!report) {
             return res.status(404).json({ error: 'Report not found' });

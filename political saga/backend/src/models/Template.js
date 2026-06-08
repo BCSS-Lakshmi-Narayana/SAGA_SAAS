@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const templateSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const templateSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     name: {
         type: String,
         required: true
@@ -39,3 +44,4 @@ const templateSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('Template', templateSchema);
+

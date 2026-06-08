@@ -108,7 +108,7 @@ export const GrievanceTopNavbar = ({
         };
     }, [workflowStats]);
 
-    const selectedHandleData = sources.find(h => h.handle === selectedHandle || h.id === selectedHandle);
+    const selectedHandleData = sources.find(h => h.identifier === selectedHandle || h.id === selectedHandle);
     const isReportsMode = activeStatus === 'reports';
     const filterTheme = PLATFORM_FILTER_THEME[activePlatform] || PLATFORM_FILTER_THEME.all;
 
@@ -269,13 +269,13 @@ export const GrievanceTopNavbar = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                         {/* Account Cards */}
                         {platformSources.map(source => (
-                            <Card 
-                                key={source.id || source.handle}
-                                onClick={() => onHandleChange?.(selectedHandle === source.handle ? null : source.handle)}
+                            <Card
+                                key={source.id || source.identifier}
+                                onClick={() => onHandleChange?.(selectedHandle === source.identifier ? null : source.identifier)}
                                 className={cn(
                                     "relative p-4 flex flex-col justify-between cursor-pointer transition-all hover:shadow-md border bg-white dark:bg-slate-800 rounded-xl h-[120px]",
-                                    selectedHandle === source.handle 
-                                        ? "ring-2 ring-blue-500 border-blue-500 bg-blue-50/10 dark:bg-blue-950/20" 
+                                    selectedHandle === source.identifier
+                                        ? "ring-2 ring-blue-500 border-blue-500 bg-blue-50/10 dark:bg-blue-950/20"
                                         : "border-slate-200 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-500"
                                 )}
                             >
@@ -283,17 +283,17 @@ export const GrievanceTopNavbar = ({
                                     <Avatar className="h-10 w-10 border border-slate-100 dark:border-slate-700 rounded-full">
                                         <AvatarImage src={source.profile_image} />
                                         <AvatarFallback className="bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400">
-                                            {source.display_name?.charAt(0) || source.handle?.charAt(0) || <User className="h-4 w-4" />}
+                                            {source.display_name?.charAt(0) || source.identifier?.charAt(0) || <User className="h-4 w-4" />}
                                         </AvatarFallback>
                                     </Avatar>
                                     <div className="min-w-0 flex-1">
                                         <div className="flex items-center justify-between">
                                             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate pr-1" title={source.display_name}>
-                                                {source.display_name || source.handle}
+                                                {source.display_name || source.identifier}
                                             </h4>
                                             <BadgeCheck className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
                                         </div>
-                                        <p className="text-xs text-slate-500 truncate">@{source.handle}</p>
+                                        <p className="text-xs text-slate-500 truncate">@{source.identifier}</p>
                                     </div>
                                 </div>
                                 

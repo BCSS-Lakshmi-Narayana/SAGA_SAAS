@@ -61,6 +61,7 @@ import api from '../lib/api';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { exportAsPNG } from '../lib/chartExportUtils';
+import { useTenant } from '../context/TenantContext';
 
 const EventsReportEmbed = lazy(() => import('./EventsReport'));
 const XBulkActionsEmbed = lazy(() => import('../components/reports/XBulkActions'));
@@ -2826,6 +2827,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
    MAIN PAGE COMPONENT
    ═══════════════════════════════════════════════════════════════════ */
 const IntelligenceDashboard = () => {
+  const { tenant } = useTenant();
   const [activeTab, setActiveTab] = useState('alerts');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -2863,7 +2865,7 @@ const IntelligenceDashboard = () => {
 
   useEffect(() => {
     fetchData(activeTab);
-  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeTab, tenant]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleApplyDateRange = () => {
     fetchData(activeTab, dateFrom, dateTo);

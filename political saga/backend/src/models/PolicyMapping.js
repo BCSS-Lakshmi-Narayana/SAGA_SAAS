@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const PolicyMappingSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     category_id: {
         type: String,
         required: true,
@@ -57,3 +62,4 @@ PolicyMappingSchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('PolicyMapping', PolicyMappingSchema);
+
