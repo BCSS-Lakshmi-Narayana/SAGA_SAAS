@@ -179,14 +179,16 @@ const queueAlertMediaArchival = (alerts = []) => {
     });
 };
 
-const getCacheKey = (prefix, params) => {
+// IMPORTANT: every cache key MUST include the tenant id, otherwise a cached
+// response built for one tenant would be served to another (cross-tenant leak).
+const getCacheKey = (prefix, params, tenantId) => {
   const ordered = Object.keys(params || {})
     .sort()
     .reduce((acc, key) => {
       acc[key] = params[key];
       return acc;
     }, {});
-  return `${prefix}:${JSON.stringify(ordered)}`;
+  return `${prefix}:tenant=${tenantId || 'none'}:${JSON.stringify(ordered)}`;
 };
 
 const readCache = async (key) => cacheService.get(key);
@@ -300,7 +302,7 @@ const getAlerts = async (req, res) => {
       ...req.query,
       includeStats,
       cursor: cursor || ''
-    });
+    }, req.tenantId);
     const cachedResponse = await readCache(cacheKey);
     if (cachedResponse) return res.status(200).json(cachedResponse);
 
@@ -343,11 +345,11 @@ const getAlerts = async (req, res) => {
 
       const possibleSourceIds = [sid];
       if (mongoose.Types.ObjectId.isValid(sid)) {
-        const sourceRecord = await Source.findById(sid).select('id').lean();
+        const sourceRecord = await Source.findOne(withTenant(req, { _id: sid })).select('id').lean();
         if (sourceRecord?.id) possibleSourceIds.push(sourceRecord.id);
       }
 
-      const sidContents = await Content.find({ source_id: { $in: possibleSourceIds } }).select('id').lean();
+      const sidContents = await Content.find(withTenant(req, { source_id: { $in: possibleSourceIds } })).select('id').lean();
       const sidContentIds = sidContents.map(c => c.id);
 
       if (sidContentIds.length > 0) {
@@ -851,7 +853,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
 
 const getAlertStats = async (req, res) => {
   try {
-    const statsCacheKey = getCacheKey('alerts:stats:v2', req.query || {});
+    const statsCacheKey = getCacheKey('alerts:stats:v2', req.query || {}, req.tenantId);
     const cachedStats = await readCache(statsCacheKey);
     if (cachedStats) return res.status(200).json(cachedStats);
 
@@ -1349,16 +1351,16 @@ const investigateLink = async (req, res) => {
 // @access  Private
 const getAlertSummary = async (req, res) => {
   try {
-    const summaryCacheKey = 'alert_summary:v2';
+    const summaryCacheKey = `alert_summary:v2:${req.tenantId}`;
     const cached = await readCache(summaryCacheKey);
     if (cached) return res.status(200).json(cached);
 
     const [statusCounts, unreadCount] = await Promise.all([
       Alert.aggregate([
-        { $match: {} },
+        { $match: withTenant(req) },
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
-      Alert.countDocuments({ is_read: false })
+      Alert.countDocuments(withTenant(req, { is_read: false }))
     ]);
 
     const summary = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, unread: unreadCount };
@@ -1586,7 +1588,7 @@ const updateAlertAnalysisOverride = async (req, res) => {
       return res.status(400).json({ message: `Invalid sentiment. Must be one of: ${ALLOWED_SENTIMENTS.join(', ')}` });
     }
 
-    const alert = await Alert.findOne({ id });
+    const alert = await Alert.findOne(withTenant(req, { id }));
     if (!alert) return res.status(404).json({ message: 'Alert not found' });
 
     const alertSet = {};
@@ -1602,7 +1604,7 @@ const updateAlertAnalysisOverride = async (req, res) => {
       if (alert.llm_analysis) alertSet['llm_analysis.sentiment'] = rawSentiment;
     }
 
-    const updatedAlert = await Alert.findOneAndUpdate({ id }, { $set: alertSet }, { new: true });
+    const updatedAlert = await Alert.findOneAndUpdate(withTenant(req, { id }), { $set: alertSet }, { new: true });
 
     // Mirror onto the linked Analysis record
     const analysisQuery = alert.analysis_id
@@ -1621,7 +1623,7 @@ const updateAlertAnalysisOverride = async (req, res) => {
       const nestedSet = { ...analysisSet };
       if (rawLevel) nestedSet['llm_analysis.score'] = RISK_LEVEL_SCORE_MAP[rawLevel];
       if (rawSentiment) nestedSet['llm_analysis.sentiment'] = rawSentiment;
-      updatedAnalysis = await Analysis.findOneAndUpdate(analysisQuery, { $set: nestedSet }, { new: true });
+      updatedAnalysis = await Analysis.findOneAndUpdate(withTenant(req, analysisQuery), { $set: nestedSet }, { new: true });
     }
 
     // Mirror onto Content so list views (which read content.risk_level / content.sentiment) reflect the change
@@ -1633,7 +1635,7 @@ const updateAlertAnalysisOverride = async (req, res) => {
       }
       if (rawSentiment) contentSet.sentiment = rawSentiment;
       if (Object.keys(contentSet).length > 0) {
-        await Content.updateOne({ id: alert.content_id }, { $set: contentSet });
+        await Content.updateOne(withTenant(req, { id: alert.content_id }), { $set: contentSet });
       }
     }
 

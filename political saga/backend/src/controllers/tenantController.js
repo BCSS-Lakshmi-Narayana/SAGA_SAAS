@@ -27,6 +27,7 @@ const getTenantConfig = async (req, res) => {
       political_config: tenant.political_config || {},
       police_config: tenant.police_config || {},
       location_config: tenant.location_config || {},
+      report_config: tenant.report_config || {},
       feature_flags: tenant.feature_flags || {}
     });
   } catch (error) {

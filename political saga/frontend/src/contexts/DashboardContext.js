@@ -59,10 +59,11 @@ export const DashboardProvider = ({ children }) => {
         api.get('/grievances/dashboard-stats'),
         api.get('/grievances/sentiment-analytics').catch(() => ({ data: null })),
         api.get('/grievances/category-analytics').catch(() => ({ data: null })),
-        // Single source of truth for the Karimnagar/BSK totals shown on
-        // both /dashboard and /telangana-map. Same endpoint, same query, so
-        // numbers cannot diverge between the two screens.
-        api.get('/grievances/location-summary', { params: { location_city: 'karimnagar' } }).catch(() => ({ data: null }))
+        // Single source of truth for the tenant's whole-constituency totals shown
+        // on both /dashboard and /telangana-map. Tenant-dynamic: no location_city
+        // param → the backend summarizes the whole tenant constituency, so numbers
+        // cannot diverge between the two screens for ANY tenant.
+        api.get('/grievances/location-summary').catch(() => ({ data: null }))
       ]);
 
       const { byPlatform, pendingByPlatform, viralByPlatform } = dashStatsRes.data;
@@ -91,7 +92,7 @@ export const DashboardProvider = ({ children }) => {
 
       // Karimnagar summary is the canonical BSK number shown across the
       // app. Synthesise the dashboard's "Sentiment Analysis" payload from
-      // it so the Sentiment card and the TelanganaMap card always agree.
+      // it so the Sentiment card and the Constituency Map card always agree.
       const karimnagar = karimnagarRes?.data || null;
       const sentimentAnalytics = karimnagar
         ? {

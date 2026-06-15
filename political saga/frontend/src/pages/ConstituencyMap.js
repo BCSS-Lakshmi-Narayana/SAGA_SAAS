@@ -85,29 +85,6 @@ const mergeTopicEntries = (entries = []) => {
   return Object.entries(topicMap).sort((a, b) => b[1] - a[1]);
 };
 
-// City / town → Telangana district (uppercase keys to match geojson DIST_NAME)
-const CITY_TO_DISTRICT = {
-  'hyderabad': 'HYDERABAD', 'secunderabad': 'HYDERABAD', 'cyberabad': 'RANGAREDDY',
-  'rangareddy': 'RANGAREDDY', 'medchal': 'MEDCHAL-MALKAJGIRI', 'malkajgiri': 'MEDCHAL-MALKAJGIRI',
-  'karimnagar': 'KARIMNAGAR', 'jagtial': 'JAGTIAL', 'peddapalli': 'PEDDAPALLI',
-  'sircilla': 'RAJANNA SIRCILLA', 'rajanna sircilla': 'RAJANNA SIRCILLA',
-  'warangal': 'WARANGAL URBAN', 'hanamkonda': 'WARANGAL URBAN',
-  'khammam': 'KHAMMAM', 'nizamabad': 'NIZAMABAD', 'kamareddy': 'KAMAREDDY',
-  'mahbubnagar': 'MAHBUBNAGAR', 'nalgonda': 'NALGONDA', 'suryapet': 'SURYAPET',
-  'medak': 'MEDAK', 'siddipet': 'SIDDIPET', 'sangareddy': 'SANGAREDDY',
-  'adilabad': 'ADILABAD', 'nirmal': 'NIRMAL', 'mancherial': 'MANCHERIAL',
-  'asifabad': 'KUMURAM BHEEM ASIFABAD', 'bhadradri': 'BHADRADRI KOTHAGUDEM',
-  'kothagudem': 'BHADRADRI KOTHAGUDEM', 'mahabubabad': 'MAHABUBABAD',
-  'jangaon': 'JANGAON', 'jayashankar': 'JAYASHANKAR BHUPALPALLY', 'bhupalpally': 'JAYASHANKAR BHUPALPALLY',
-  'wanaparthy': 'WANAPARTHY', 'nagarkurnool': 'NAGARKURNOOL', 'jogulamba': 'JOGULAMBA GADWAL',
-  'gadwal': 'JOGULAMBA GADWAL', 'vikarabad': 'VIKARABAD', 'narayanpet': 'NARAYANPET',
-  'mulugu': 'MULUGU', 'yadadri': 'YADADRI BHUVANAGIRI', 'bhuvanagiri': 'YADADRI BHUVANAGIRI',
-  // Karimnagar PC assembly-level towns → Karimnagar district (BSK's seat)
-  'choppadandi': 'KARIMNAGAR', 'vemulawada': 'RAJANNA SIRCILLA',
-  'manakondur': 'KARIMNAGAR', 'husnabad': 'SIDDIPET', 'huzurabad': 'KARIMNAGAR',
-  'telangana': null,
-};
-
 /* ─── Sentiment Pie (pure SVG donut) ─── */
 const SentimentPie = ({ positive = 0, negative = 0, neutral = 0, size = 180 }) => {
   const total = positive + negative + neutral;
@@ -154,18 +131,16 @@ const SentimentPie = ({ positive = 0, negative = 0, neutral = 0, size = 180 }) =
   );
 };
 
-const TelanganaMap = ({ embedded = false }) => {
+const ConstituencyMap = ({ embedded = false }) => {
   const navigate = useNavigate();
   const { tenant, constituency, politicianName, partyName } = useTenant() || {};
   const [geojson, setGeojson] = useState(null);
-  const [mapStats, setMapStats] = useState({});
   const [loading, setLoading] = useState(true);
   const [hoveredDistrict, setHoveredDistrict] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const [sentimentData, setSentimentData] = useState(null);
   const [categoryData, setCategoryData] = useState(null);
   const [grievanceStats, setGrievanceStats] = useState(null);
-  const [karimnagarSummary, setKarimnagarSummary] = useState(null);
   const [hoverTweets, setHoverTweets] = useState([]);
   const [hoverTweetsLoading, setHoverTweetsLoading] = useState(false);
   const svgRef = useRef(null);
@@ -311,39 +286,23 @@ const TelanganaMap = ({ embedded = false }) => {
       api.get('/grievances/sentiment-analytics').catch(() => ({ data: null })),
       api.get('/grievances/category-analytics').catch(() => ({ data: null })),
       api.get('/grievances/dashboard-stats').catch(() => ({ data: null })),
-      api.get('/grievances/location-summary', { params: { location_city: 'karimnagar' } }).catch(() => ({ data: null })),
-    ]).then(([sentRes, catRes, statsRes, summaryRes]) => {
+    ]).then(([sentRes, catRes, statsRes]) => {
       setSentimentData(sentRes.data);
       setCategoryData(catRes.data);
       setGrievanceStats(statsRes.data);
-      setKarimnagarSummary(summaryRes.data);
     });
   }, [embedded]);
 
-  const fetchMapStats = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.get('/grievances/map', { params: { days: 365, scope: embedded ? 'karimnagar' : 'all' } });
-      const locs = res.data?.locations;
-      if (locs && Object.keys(locs).length > 0) {
-        setMapStats(locs);
-        setLoading(false);
-        return;
-      }
-      setMapStats({});
-    } catch (err) { console.warn('[Map] /grievances/map failed:', err.message); setMapStats({}); }
-    finally { setLoading(false); }
-  }, [embedded]);
-
-  useEffect(() => { fetchMapStats(); }, [fetchMapStats]);
-
   // Per-CONSTITUENCY (AC) grievance counts from the dynamic tagging — keyed by
   // normalized AC name (matches normAC(AC_NAME) and the backend's own key).
+  // This is the single source the map colours from; `loading` tracks it.
   const [constituencyStats, setConstituencyStats] = useState(null);
   useEffect(() => {
+    setLoading(true);
     api.get('/grievances/constituency-stats', { params: { days: 365 } })
       .then((r) => setConstituencyStats(r.data?.constituencies || {}))
-      .catch(() => setConstituencyStats({}));
+      .catch(() => setConstituencyStats({}))
+      .finally(() => setLoading(false));
   }, []);
 
   const byConstituency = useMemo(() => {
@@ -402,46 +361,6 @@ const TelanganaMap = ({ embedded = false }) => {
     loadHoverTweets();
     return () => { cancelled = true; };
   }, [embedded, hoveredDistrict]);
-
-  const byDistrict = useMemo(() => {
-    const m = {};
-    const karimnagarAggregate = karimnagarSummary
-      ? {
-        total: karimnagarSummary.total || 0,
-        positive: karimnagarSummary.positive || 0,
-        negative: karimnagarSummary.negative || 0,
-        neutral: karimnagarSummary.neutral || 0,
-        categories: Array.isArray(karimnagarSummary.categories) ? karimnagarSummary.categories : []
-      }
-      : (mapStats?.karimnagar || null);
-
-    if (karimnagarAggregate) {
-      m['KARIMNAGAR'] = {
-        count: karimnagarAggregate.total ?? karimnagarAggregate.count ?? 0,
-        positive: karimnagarAggregate.positive || 0,
-        negative: karimnagarAggregate.negative || 0,
-        neutral: karimnagarAggregate.neutral || 0,
-        categories: Array.isArray(karimnagarAggregate.categories) ? [...karimnagarAggregate.categories] : []
-      };
-    }
-
-    Object.entries(mapStats).forEach(([keyword, stats]) => {
-      const dist = CITY_TO_DISTRICT[keyword];
-      if (!dist) return;
-      if (karimnagarAggregate && dist === 'KARIMNAGAR') return;
-      if (!m[dist]) m[dist] = { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] };
-      const totalCount = (stats.negative || 0) + (stats.positive || 0) + (stats.neutral || 0);
-      m[dist].count += totalCount;
-      m[dist].positive += stats.positive;
-      m[dist].negative += stats.negative;
-      m[dist].neutral += stats.neutral;
-      m[dist].categories = m[dist].categories.concat(stats.categories || []);
-    });
-    Object.values(m).forEach((d) => {
-      d.categories = mergeTopicEntries(d.categories);
-    });
-    return m;
-  }, [mapStats, karimnagarSummary]);
 
   const byAC = useMemo(() => {
     return {};
@@ -1120,4 +1039,4 @@ const TelanganaMap = ({ embedded = false }) => {
   );
 };
 
-export default TelanganaMap;
+export default ConstituencyMap;

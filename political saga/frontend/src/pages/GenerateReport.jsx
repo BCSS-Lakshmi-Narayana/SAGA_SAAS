@@ -5,6 +5,7 @@ import {
     ArrowLeft, Printer, AlertCircle, Loader2, Repeat2, Save, CheckCircle, AlertTriangle, FileText, ChevronDown
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
+import { useTenant } from '../context/TenantContext';
 import * as ReactToPrintModule from 'react-to-print';
 const useReactToPrint = ReactToPrintModule.useReactToPrint || (ReactToPrintModule.default && ReactToPrintModule.default.useReactToPrint);
 import { format } from 'date-fns';
@@ -14,6 +15,21 @@ const RichTextEditor = lazy(() => import('../components/RichTextEditor'));
 const GenerateReport = () => {
     const { id } = useParams();
     const location = useLocation();
+
+    // Tenant-driven letterhead. Every value falls back to the tenant's state /
+    // generic placeholders — never another tenant's jurisdiction. Configure exact
+    // values per tenant via Tenant.report_config (Super Admin).
+    const { state: tenantState, constituency, reportConfig } = useTenant() || {};
+    const rc = reportConfig || {};
+    const govtName = rc.govt_name || (tenantState ? `Government of ${tenantState}` : 'Government');
+    const officeName = rc.office_name || 'Cyber Cell';
+    const jurisdictionCity = rc.jurisdiction_city || constituency || 'the city';
+    const reportState = tenantState || 'the State';
+    const caseNoPrefix = rc.case_number_prefix || 'Cr.No __/____';
+    const officeAddress = rc.office_address
+        || `${officeName}${jurisdictionCity ? `, ${jurisdictionCity}` : ''}${tenantState ? `, ${tenantState}, India` : ''}`
+        + `${rc.contact_mobile ? `\nMobile No: ${rc.contact_mobile}` : ''}`
+        + `${rc.contact_email ? `\ne-mail ID: ${rc.contact_email}` : ''}`;
     const [alert, setAlert] = useState(null);
     const [content, setContent] = useState(null);
     const [report, setReport] = useState(null);
@@ -38,7 +54,7 @@ const GenerateReport = () => {
     // ... (rest of states remain same)
 
     // --- SECTION-LEVEL EDITABLE STATES ---
-    const [headerGovt, setHeaderGovt] = useState('Government of Telangana');
+    const [headerGovt, setHeaderGovt] = useState(govtName);
     const [headerDept, setHeaderDept] = useState('(POLICE DEPARTMENT)');
     const [dateLine, setDateLine] = useState('');
     const [subject, setSubject] = useState('');
@@ -125,17 +141,17 @@ const GenerateReport = () => {
                 const yyyy = format(new Date(), 'yyyy');
                 setSerialNumber(reportData?.serial_number || `${pCode.substring(0, 1)}0001 - ${dd}${mm}${yyyy} `);
 
-                setHeaderGovt(edits.headerGovt || 'Government of Telangana');
+                setHeaderGovt(edits.headerGovt || govtName);
                 setHeaderDept(edits.headerDept || '(POLICE DEPARTMENT)');
                 setDateLine(edits.dateLine || `Date: ${new Date().toLocaleDateString('en-GB').replace(/\//g, '.')} `);
 
                 const sectionsList = alertData.legal_sections?.length > 0
                     ? alertData.legal_sections.map(s => s.section).join(', ')
                     : '505, 353, 153A, 196';
-                setSubject(edits.subject || `NOTICE: U/Sec: 69(A) & 79(3) Information Technology Amendment Act 2008 and 94 BNSS of India. (Cr.No 11/2026, U/Sec ${sectionsList} of BNS of IT Cell, Hyderabad City)`);
+                setSubject(edits.subject || `NOTICE: U/Sec: 69(A) & 79(3) Information Technology Amendment Act 2008 and 94 BNSS of India. (${caseNoPrefix}, U/Sec ${sectionsList} of BNS of ${officeName}${jurisdictionCity ? `, ${jurisdictionCity}` : ''})`);
 
                 setGreeting(edits.greeting || 'Sir/Madam,');
-                setIntroText(edits.introText || `I am the Inspector of Police, presently working at IT Cell, Hyderabad City, Telangana, India. I am investigating the above-referenced crime, which pertains to the circulation of objectionable and communally sensitive content on the social media platform ${platform} (formerly Twitter) operated by ${operator}.`);
+                setIntroText(edits.introText || `I am the Inspector of Police, presently working at ${officeName}${jurisdictionCity ? `, ${jurisdictionCity}` : ''}${tenantState ? `, ${tenantState}, India` : ''}. I am investigating the above-referenced crime, which pertains to the circulation of objectionable and communally sensitive content on the social media platform ${platform} (formerly Twitter) operated by ${operator}.`);
 
                 let postDateStr = 'recent date';
                 try {
@@ -146,7 +162,7 @@ const GenerateReport = () => {
                 }
 
                 const intent = alertData.threat_details?.intent || 'circulation of sensitive content';
-                setBodyText(edits.bodyText || `It is brought to notice that on ${postDateStr}, posts/videos were uploaded through the below-mentioned ${platform} account, containing content relating to the ${intent}. The said content is highly sensitive in nature, and its continued circulation is likely to incite communal disharmony, thereby posing a serious threat to public order and law & order in Hyderabad City and across the State of Telangana, India.`);
+                setBodyText(edits.bodyText || `It is brought to notice that on ${postDateStr}, posts/videos were uploaded through the below-mentioned ${platform} account, containing content relating to the ${intent}. The said content is highly sensitive in nature, and its continued circulation is likely to incite communal disharmony, thereby posing a serious threat to public order and law & order in ${jurisdictionCity} and across the State of ${reportState}, India.`);
 
                 setAccountHeader(edits.accountHeader || `Alleged ${platform} Account URL`);
 
@@ -201,13 +217,7 @@ const GenerateReport = () => {
                     `I further declare that the information requested shall be used only for the purpose of the investigation of this case and shall not be disclosed directly or indirectly to any other agency or person without the consent of the competent authority of ${operator}`
                 ));
 
-                setAddressBlock(edits.addressBlock || (
-                    `IT Cell, 4th Floor, Commissioner of Police office, Hyderabad City,\n` +
-                    `Telangana Integrated Command and Control Center (TGICCC) Road No. 12,\n` +
-                    `adj. Sri Puri Jagannath Temple, Bhavani Nagar, Banjara Hills, Hyderabad,\n` +
-                    `Telangana. India, Mobile No: 8712660777\n` +
-                    `e-mail ID: smu-hyderabad@tspolice.gov.in`
-                ));
+                setAddressBlock(edits.addressBlock || officeAddress);
 
                 setRecipientBlock(edits.recipientBlock || (
                     `To\n` +
@@ -219,8 +229,8 @@ const GenerateReport = () => {
 
                 setSignatureBlock(edits.signatureBlock || (
                     `Inspector of Police,\n` +
-                    `IT Cell, Hyderabad\n` +
-                    `TELANGANA.`
+                    `${officeName}${jurisdictionCity ? `, ${jurisdictionCity}` : ''}\n` +
+                    `${(tenantState || '').toUpperCase()}.`
                 ));
 
                 // --- SIMILAR ALERTS CHECK (Run Once) ---

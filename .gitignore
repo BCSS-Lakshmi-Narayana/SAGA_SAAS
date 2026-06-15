@@ -58,9 +58,21 @@ exports/
 *.onnx
 deepfake_detection_py/
 
-# ML Model files (too large for GitHub)
-*.pth
-*.pt
-*.pkl
-*.h5
-*.onnx
+# Python (location_service, Blura-Engine, any python venvs/caches)
+**/.venv/
+**/venv/
+**/env/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+
+# Secrets — never commit env files
+**/.env
+**/.env.*
+
+# Large SHRUG geo key datasets (host externally / Git LFS, not in repo)
+political saga/shrug-con-keys-csv/
+political saga/shrug-shrid-keys-csv/
+political saga/shrug-pc-keys-csv/

@@ -18,7 +18,7 @@ import { useTenant } from '../context/TenantContext';
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
 
-import TelanganaMap from './TelanganaMap';
+import ConstituencyMap from './ConstituencyMap';
 
 // Platform configurations
 const PLATFORMS = [
@@ -621,7 +621,7 @@ const Dashboard = () => {
           </div>
           <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
             <div className="w-full h-[480px]">
-              <TelanganaMap embedded />
+              <ConstituencyMap embedded />
             </div>
           </div>
         </Card>

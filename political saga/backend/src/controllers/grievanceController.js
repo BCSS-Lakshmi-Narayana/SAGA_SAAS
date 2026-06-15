@@ -888,7 +888,7 @@ const acknowledgeGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, notes } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -933,7 +933,7 @@ const markAsComplaint = async (req, res) => {
         const { id } = req.params;
         const { priority, category, notes } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1054,7 +1054,7 @@ const updateWorkflowStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid workflow_status' });
         }
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1094,7 +1094,7 @@ const convertToFir = async (req, res) => {
         const { note, fir_number: firNumberInput } = req.body;
         const firNumber = firNumberInput ? String(firNumberInput).trim() : undefined;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1145,7 +1145,7 @@ const escalateGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, note } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1277,7 +1277,7 @@ const generateReport = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1308,7 +1308,7 @@ const recordShare = async (req, res) => {
         const { id } = req.params;
         const { contact_number, method } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1540,7 +1540,7 @@ const revertGrievance = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1585,7 +1585,7 @@ const revertGrievance = async (req, res) => {
 const analyzeGrievance = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1595,7 +1595,7 @@ const analyzeGrievance = async (req, res) => {
         }
         // Run analysis synchronously so caller gets results
         await grievanceService.analyzeGrievanceContent(grievance.id, text, grievance.platform || 'x');
-        const updated = await Grievance.findOne({ id });
+        const updated = await Grievance.findOne(withTenant(req, { id }));
         const payload = updated.toObject();
         payload.workflow_status = inferWorkflowStatusFromLegacy(payload);
         res.status(200).json({ message: 'Analysis complete', analysis: payload.analysis });
@@ -1792,10 +1792,10 @@ const getSentimentLeaders = async (req, res) => {
 
 const getDistinctTopics = async (req, res) => {
     try {
-        const topics = await Grievance.distinct('analysis.grievance_type', {
+        const topics = await Grievance.distinct('analysis.grievance_type', withTenant(req, {
             is_active: true,
             'analysis.grievance_type': { $exists: true, $ne: null, $ne: '', $nin: ['Normal', 'Not a Grievance'] }
-        });
+        }));
         topics.sort();
         res.status(200).json({ topics });
     } catch (error) {
@@ -1805,10 +1805,10 @@ const getDistinctTopics = async (req, res) => {
 
 const getDistinctCategories = async (req, res) => {
     try {
-        const categories = await Grievance.distinct('analysis.category', {
+        const categories = await Grievance.distinct('analysis.category', withTenant(req, {
             is_active: true,
             'analysis.category': { $exists: true, $ne: null, $ne: '' }
-        });
+        }));
         categories.sort();
         res.status(200).json({ categories });
     } catch (error) {
@@ -1882,288 +1882,103 @@ const getCategoryAnalytics = async (req, res) => {
  */
 const getMapGrievances = async (req, res) => {
     try {
-        const { days = 365, scope = 'all' } = req.query;
+        const { days = 365 } = req.query;
         const since = new Date();
-        since.setDate(since.getDate() - parseInt(days));
-        const karimnagarScope = ['sangrur', 'karimnagar'].includes(String(scope || '').toLowerCase());
+        since.setDate(since.getDate() - parseInt(days, 10));
 
-        // Karimnagar Lok Sabha PC assembly segments
-        const karimnagarAcKeywords = ['karimnagar', 'choppadandi', 'vemulawada', 'sircilla', 'manakondur', 'husnabad', 'huzurabad'];
-        const acAliasMap = {
-            'karimnagar': 'karimnagar',
-            'karimnagar city': 'karimnagar',
-            'karimnagar urban': 'karimnagar',
-            'karimnagar rural': 'karimnagar',
-            'choppadandi': 'choppadandi',
-            'choppadandi (sc)': 'choppadandi',
-            'vemulawada': 'vemulawada',
-            'sircilla': 'sircilla',
-            'rajanna sircilla': 'sircilla',
-            'manakondur': 'manakondur',
-            'manakondur (sc)': 'manakondur',
-            'thimmapur': 'manakondur',
-            'husnabad': 'husnabad',
-            'huzurabad': 'huzurabad',
-            'jammikunta': 'huzurabad'
-        };
-
-        // All Telangana location keywords (mirror of frontend CITY_TO_AC + CITY_TO_DISTRICT keys)
-        const allLocationKeywords = [
-            'karimnagar', 'choppadandi', 'vemulawada', 'sircilla', 'rajanna sircilla',
-            'manakondur', 'husnabad', 'huzurabad', 'jammikunta', 'thimmapur',
-            'hyderabad', 'secunderabad', 'rangareddy', 'medchal', 'malkajgiri',
-            'warangal', 'hanamkonda', 'khammam', 'kothagudem', 'bhadrachalam',
-            'nizamabad', 'kamareddy', 'mahbubnagar', 'nalgonda', 'suryapet',
-            'siddipet', 'sangareddy', 'medak', 'adilabad', 'nirmal',
-            'mancherial', 'asifabad', 'mahabubabad', 'jangaon', 'bhupalpally',
-            'wanaparthy', 'nagarkurnool', 'gadwal', 'vikarabad', 'narayanpet',
-            'mulugu', 'yadadri', 'bhuvanagiri', 'jagtial', 'peddapalli'
-        ];
-        const locationKeywords = karimnagarScope ? karimnagarAcKeywords : allLocationKeywords;
-
-        // Use only detected/tagged location fields (no text/keyword fallback).
-        const results = {};
-        const tenantFilter = withTenant(req);
-
-        const baseMatch = karimnagarScope
-            ? {
-                ...tenantFilter,
-                is_active: true,
-                post_date: { $gte: since },
-                $or: [
-                    { 'detected_location.city': /karimnagar|choppadandi|vemulawada|sircilla|manakondur|husnabad|huzurabad/i },
-                    { 'detected_location.district': /karimnagar|rajanna sircilla|siddipet|jagtial|peddapalli/i },
-                    { 'detected_location.constituency': /karimnagar|choppadandi|vemulawada|sircilla|manakondur|husnabad|huzurabad/i }
-                ]
-            }
-            : {
-                ...tenantFilter,
-                is_active: true,
-                post_date: { $gte: since }
-            };
-
-        // Strict Karimnagar-only tagged aggregation (no keyword scanning).
-        if (karimnagarScope) {
-            const rows = await Grievance.aggregate([
-                { $match: baseMatch },
-                {
-                    $addFields: {
-                        _constituency: {
-                            $let: {
-                                vars: {
-                                    const: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.constituency', ''] } } } },
-                                    city: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.city', ''] } } } },
-                                    dist: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.district', ''] } } } }
+        // TENANT-DYNAMIC: group THIS tenant's tagged grievances by their detected
+        // constituency (AC). No hardcoded region/keywords — the dynamic tagging
+        // (grievanceService.extractAndSaveLocation) writes the tenant's own ACs
+        // (from location_config.assembly_segments) into detected_location, so we
+        // simply aggregate over them. Falls back to city/district when an older
+        // record has no constituency. Strictly tenant-scoped via withTenant(req).
+        const rows = await Grievance.aggregate([
+            {
+                $match: {
+                    ...withTenant(req),
+                    is_active: true,
+                    post_date: { $gte: since }
+                }
+            },
+            {
+                $addFields: {
+                    _loc: {
+                        $let: {
+                            vars: {
+                                cons: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.constituency', ''] } } } },
+                                city: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.city', ''] } } } },
+                                dist: { $toLower: { $trim: { input: { $ifNull: ['$detected_location.district', ''] } } } }
+                            },
+                            in: {
+                                $cond: [
+                                    { $gt: [{ $strLenCP: '$$cons' }, 0] }, '$$cons',
+                                    { $cond: [{ $gt: [{ $strLenCP: '$$city' }, 0] }, '$$city', '$$dist'] }
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+            { $match: { _loc: { $nin: [null, ''] } } },
+            {
+                $group: {
+                    _id: '$_loc',
+                    count: { $sum: 1 },
+                    positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+                    negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+                    neutral: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'neutral'] }, 1, 0] } },
+                    categories: {
+                        $push: {
+                            $cond: [
+                                { $eq: ['$analysis.sentiment', 'negative'] },
+                                {
+                                    $let: {
+                                        vars: {
+                                            gt: { $trim: { input: { $ifNull: ['$analysis.grievance_type', ''] } } },
+                                            cat: { $trim: { input: { $ifNull: ['$analysis.category', ''] } } }
+                                        },
+                                        in: { $cond: [{ $gt: [{ $strLenCP: '$$gt' }, 0] }, '$$gt', { $cond: [{ $gt: [{ $strLenCP: '$$cat' }, 0] }, '$$cat', 'Normal'] }] }
+                                    }
                                 },
-                                in: {
-                                    $cond: [
-                                        { $gt: [{ $strLenCP: '$$const' }, 0] },
-                                        '$$const',
-                                        {
-                                            $cond: [
-                                                { $gt: [{ $strLenCP: '$$city' }, 0] },
-                                                '$$city',
-                                                '$$dist'
-                                            ]
-                                        }
-                                    ]
-                                }
-                            }
-                        }
-                    }
-                },
-                {
-                    $group: {
-                        _id: '$_constituency',
-                        count: { $sum: 1 },
-                        positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
-                        negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
-                        neutral: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'neutral'] }, 1, 0] } },
-                        categories: {
-                            $push: {
-                                $cond: [
-                                    { $eq: ['$analysis.sentiment', 'negative'] },
-                                    {
-                                        $let: {
-                                            vars: {
-                                                gt: { $trim: { input: { $ifNull: ['$analysis.grievance_type', ''] } } },
-                                                cat: { $trim: { input: { $ifNull: ['$analysis.category', ''] } } }
-                                            },
-                                            in: {
-                                                $cond: [
-                                                    { $gt: [{ $strLenCP: '$$gt' }, 0] },
-                                                    '$$gt',
-                                                    {
-                                                        $cond: [
-                                                            { $gt: [{ $strLenCP: '$$cat' }, 0] },
-                                                            '$$cat',
-                                                            'Normal'
-                                                        ]
-                                                    }
-                                                ]
-                                            }
-                                        }
-                                    },
-                                    null
-                                ]
-                            }
+                                null
+                            ]
                         }
                     }
                 }
-            ]);
-
-            const results = {};
-            const karimnagarTotal = { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] };
-
-            for (const row of rows) {
-                const catMap = {};
-                (row.categories || []).forEach((c) => { if (c) catMap[c] = (catMap[c] || 0) + 1; });
-                const rowCategories = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
-
-                karimnagarTotal.count += row.count || 0;
-                karimnagarTotal.positive += row.positive || 0;
-                karimnagarTotal.negative += row.negative || 0;
-                karimnagarTotal.neutral += row.neutral || 0;
-                karimnagarTotal.categories = karimnagarTotal.categories.concat(rowCategories);
-
-                const canonical = acAliasMap[row._id] || null;
-                if (!canonical) continue;
-                if (!results[canonical]) {
-                    results[canonical] = { count: 0, total: 0, positive: 0, negative: 0, neutral: 0, categories: [] };
-                }
-                results[canonical].total += row.count || 0;
-                results[canonical].count += row.count || 0;
-                results[canonical].positive += row.positive || 0;
-                results[canonical].negative += row.negative || 0;
-                results[canonical].neutral += row.neutral || 0;
-                results[canonical].categories = results[canonical].categories.concat(rowCategories);
             }
+        ]);
 
-            Object.values(results).forEach((entry) => {
-                const catMap = {};
-                (entry.categories || []).forEach(([cat, cnt]) => { catMap[cat] = (catMap[cat] || 0) + cnt; });
-                entry.categories = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
-            });
-
-            const totalCatMap = {};
-            (karimnagarTotal.categories || []).forEach(([cat, cnt]) => { totalCatMap[cat] = (totalCatMap[cat] || 0) + cnt; });
-            const karimnagarAggregate = {
-                count: karimnagarTotal.count,
-                total: karimnagarTotal.count,
-                positive: karimnagarTotal.positive,
-                negative: karimnagarTotal.negative,
-                neutral: karimnagarTotal.neutral,
-                categories: Object.entries(totalCatMap).sort((a, b) => b[1] - a[1])
-            };
-            results.karimnagar = karimnagarAggregate;
-
-            return res.status(200).json({ locations: results });
+        const locations = {};
+        for (const r of rows) {
+            const key = String(r._id || '').replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+            if (!key) continue;
+            const catMap = {};
+            (r.categories || []).forEach((c) => { if (c) catMap[c] = (catMap[c] || 0) + 1; });
+            if (!locations[key]) locations[key] = { count: 0, total: 0, positive: 0, negative: 0, neutral: 0, categories: [] };
+            const entry = locations[key];
+            entry.count += r.count || 0;
+            entry.total += r.count || 0;
+            entry.positive += r.positive || 0;
+            entry.negative += r.negative || 0;
+            entry.neutral += r.neutral || 0;
+            entry.categories = entry.categories.concat(Object.entries(catMap));
         }
+        Object.values(locations).forEach((entry) => {
+            const catMap = {};
+            (entry.categories || []).forEach(([cat, cnt]) => { catMap[cat] = (catMap[cat] || 0) + cnt; });
+            entry.categories = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
+        });
 
-        await Promise.all(locationKeywords.map(async (keyword) => {
-            const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const boundaryPattern = `(^|[^a-z0-9])${escapedKw}([^a-z0-9]|$)`;
-
-            const agg = await Grievance.aggregate([
-                {
-                    $match: {
-                        ...baseMatch
-                    }
-                },
-                {
-                    $addFields: {
-                        _mapDetectedMatch: {
-                            $or: [
-                                { $regexMatch: { input: { $ifNull: ['$detected_location.city', ''] }, regex: boundaryPattern, options: 'i' } },
-                                { $regexMatch: { input: { $ifNull: ['$detected_location.district', ''] }, regex: boundaryPattern, options: 'i' } },
-                                { $regexMatch: { input: { $ifNull: ['$detected_location.constituency', ''] }, regex: boundaryPattern, options: 'i' } }
-                            ]
-                        },
-                        _mapHasDetectedLocation: {
-                            $or: [
-                                { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ['$detected_location.city', ''] } } } }, 0] },
-                                { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ['$detected_location.district', ''] } } } }, 0] },
-                                { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ['$detected_location.constituency', ''] } } } }, 0] }
-                            ]
-                        }
-                    }
-                },
-                {
-                    $match: {
-                        $expr: {
-                            $and: ['$_mapHasDetectedLocation', '$_mapDetectedMatch']
-                        }
-                    }
-                },
-                {
-                    $group: {
-                        _id: null,
-                        count: { $sum: 1 },
-                        positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
-                        negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
-                        neutral: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'neutral'] }, 1, 0] } },
-                        categories: {
-                            $push: {
-                                $cond: [
-                                    { $eq: ['$analysis.sentiment', 'negative'] },
-                                    {
-                                        $let: {
-                                            vars: {
-                                                gt: { $trim: { input: { $ifNull: ['$analysis.grievance_type', ''] } } },
-                                                cat: { $trim: { input: { $ifNull: ['$analysis.category', ''] } } }
-                                            },
-                                            in: {
-                                                $cond: [
-                                                    { $gt: [{ $strLenCP: '$$gt' }, 0] },
-                                                    '$$gt',
-                                                    {
-                                                        $cond: [
-                                                            { $gt: [{ $strLenCP: '$$cat' }, 0] },
-                                                            '$$cat',
-                                                            'Normal'
-                                                        ]
-                                                    }
-                                                ]
-                                            }
-                                        }
-                                    },
-                                    null
-                                ]
-                            }
-                        }
-                    }
-                }
-            ]);
-
-            if (agg.length > 0 && agg[0].negative > 0) {
-                const row = agg[0];
-                const catMap = {};
-                (row.categories || []).forEach(c => { if (c) catMap[c] = (catMap[c] || 0) + 1; });
-                const topCats = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
-
-                results[keyword] = {
-                    count: row.negative,
-                    total: row.count,
-                    positive: row.positive,
-                    negative: row.negative,
-                    neutral: row.neutral,
-                    categories: topCats
-                };
-            }
-        }));
-
-        res.status(200).json({ locations: results });
+        res.status(200).json({ locations });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
 };
-// Telangana location database — imported from dedicated module
-const { isTelanganaLocation } = require('../config/telanganaLocations');
-
 /**
  * Get unique detected locations with grievance counts.
  * Used by the frontend location filter dropdown.
- * Returns ONLY Telangana-related cities, districts and constituencies.
+ * Tenant-dynamic: returns the tenant's own detected cities/districts/constituencies
+ * (the dynamic tagging only writes locations inside the tenant's configured region).
  */
 const getLocationStats = async (req, res) => {
     try {
@@ -2233,15 +2048,14 @@ const getLocationStats = async (req, res) => {
             ])
         ]);
 
-        // Filter to Telangana-only locations
-        const telanganaCities = cityAgg.filter(c => isTelanganaLocation(c.city) || isTelanganaLocation(c.district));
-        const telanganaDistricts = districtAgg.filter(d => isTelanganaLocation(d.district));
-        const telanganaConstituencies = constituencyAgg.filter(c => isTelanganaLocation(c.constituency) || isTelanganaLocation(c.district));
-
+        // TENANT-DYNAMIC: no region hardcoding. The data is already tenant-scoped
+        // (withTenant) and the dynamic tagging only writes locations inside THIS
+        // tenant's configured constituency, so every detected value already belongs
+        // to the tenant's region — return them all.
         const payload = {
-            cities: telanganaCities.map(c => ({ city: c.city, count: c.count, district: c.district, constituency: c.constituency })),
-            districts: telanganaDistricts.map(d => ({ district: d.district, count: d.count })),
-            constituencies: telanganaConstituencies.map(c => ({ constituency: c.constituency, count: c.count, district: c.district }))
+            cities: cityAgg.map(c => ({ city: c.city, count: c.count, district: c.district, constituency: c.constituency })),
+            districts: districtAgg.map(d => ({ district: d.district, count: d.count })),
+            constituencies: constituencyAgg.map(c => ({ constituency: c.constituency, count: c.count, district: c.district }))
         };
         await cacheService.set(cacheKey, payload, 120);
         res.set('Cache-Control', 'private, max-age=30');
@@ -2259,11 +2073,12 @@ const getLocationStats = async (req, res) => {
  */
 const getLocationSummary = async (req, res) => {
     try {
-        const locationValue = String(req.query.location_city || req.query.location || 'karimnagar').trim();
-        const params = {
-            ...req.query,
-            location_city: locationValue
-        };
+        // Tenant-dynamic: no hardcoded constituency. When no location is supplied,
+        // summarize the WHOLE tenant constituency (don't filter by a fixed city).
+        const locationValue = String(req.query.location_city || req.query.location || '').trim();
+        const params = { ...req.query };
+        if (locationValue) params.location_city = locationValue;
+        else delete params.location_city;
         const baseQuery = buildListQuery(params, { includeTab: true });
         const query = { ...withTenant(req), ...baseQuery };
 
@@ -2396,7 +2211,7 @@ const updateGrievanceRiskLevel = async (req, res) => {
             });
         }
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -2426,7 +2241,7 @@ const updateGrievanceRiskLevel = async (req, res) => {
         }
 
         const updated = await Grievance.findOneAndUpdate(
-            { id },
+            withTenant(req, { id }),
             { $set: updateDoc },
             { new: true }
         );
@@ -2485,7 +2300,9 @@ const importTweetByUrl = async (req, res) => {
 
         const canonicalId = `x:manual:${tweet.id}`;
         const Grievance = require('../models/Grievance');
-        const existing = await Grievance.findOne({ tweet_id: canonicalId }).select({ _id: 1 });
+        // Dedup scoped to THIS tenant — another tenant having the same tweet must not
+        // block this tenant from importing it.
+        const existing = await Grievance.findOne(withTenant(req, { tweet_id: canonicalId })).select({ _id: 1 });
         if (existing) {
             return res.status(200).json({ imported: false, message: 'Tweet already in feed.', tweet_id: canonicalId });
         }
@@ -2513,7 +2330,9 @@ const importTweetByUrl = async (req, res) => {
         };
 
         const { createGrievanceFromPost } = require('../services/grievanceService');
-        const created = await createGrievanceFromPost(post, 'x', 'manual_import');
+        // Stamp the importing tenant; trusted=true (deliberate manual import bypasses
+        // the keyword gate). Without tenant_id the grievance would be orphaned/global.
+        const created = await createGrievanceFromPost(post, 'x', 'manual_import', null, req.tenantId, true);
         if (!created) {
             return res.status(500).json({ message: 'Failed to create grievance.' });
         }

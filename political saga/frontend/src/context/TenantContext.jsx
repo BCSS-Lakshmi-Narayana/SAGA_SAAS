@@ -170,6 +170,9 @@ export const TenantProvider = ({ children }) => {
     get locationConfig() {
       return tenant?.location_config || {};
     },
+    get reportConfig() {
+      return tenant?.report_config || {};
+    },
     get featureFlags() {
       return tenant?.feature_flags || {};
     }

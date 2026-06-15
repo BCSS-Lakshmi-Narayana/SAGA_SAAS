@@ -714,7 +714,7 @@ const superAdminController = {
     try {
       const { tenantId } = req.params;
       const allowed = ['name', 'plan', 'client_name', 'client_email', 'client_phone',
-        'branding', 'political_config', 'police_config', 'location_config', 'ai_config', 'feature_flags'];
+        'branding', 'political_config', 'police_config', 'location_config', 'report_config', 'ai_config', 'feature_flags'];
       const update = {};
       for (const key of allowed) {
         if (req.body[key] !== undefined) update[key] = req.body[key];
@@ -732,6 +732,15 @@ const superAdminController = {
       // so the LLM prompts and tagging pick up the new values immediately.
       if (update.political_config || update.ai_config || update.location_config) {
         try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+      }
+      // If the constituency/ACs changed, re-tag existing grievances in the background
+      // so the map reflects the new region (old AC tags would otherwise be orphaned).
+      if (update.location_config) {
+        try {
+          require('../services/grievanceService')
+            .retagTenantGrievances(tenantId)
+            .catch((e) => console.warn('[updateTenant] re-tag failed:', e.message));
+        } catch (e) { /* non-fatal */ }
       }
 
       res.json({ ok: true, message: 'Tenant updated', tenant });
@@ -803,6 +812,15 @@ const superAdminController = {
 
       // refresh tagging config for this tenant
       try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+
+      // Re-tag this tenant's existing grievances against the NEW constituency so the
+      // map stays in sync (old ACs would otherwise be orphaned). Runs in background
+      // — local cascade only, never blocks the response.
+      try {
+        require('../services/grievanceService')
+          .retagTenantGrievances(tenantId)
+          .catch((e) => console.warn('[updateTenantLocation] re-tag failed:', e.message));
+      } catch (e) { /* non-fatal */ }
 
       res.json({ ok: true, message: 'Constituency map updated', tenant });
     } catch (error) {

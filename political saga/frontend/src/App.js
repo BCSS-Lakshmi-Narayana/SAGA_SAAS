@@ -43,7 +43,7 @@ const POIDetail = lazy(() => import('./pages/POI/POIDetail'));
 const AccessManagement = lazy(() => import('./pages/AccessManagement'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
-const TelanganaMap = lazy(() => import('./pages/TelanganaMap'));
+const ConstituencyMap = lazy(() => import('./pages/ConstituencyMap'));
 const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
 const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
@@ -90,7 +90,7 @@ function App() {
                       </ProtectedRoute>
                     }
                   >
-                    <Route index element={<Navigate to="/telangana-map" replace />} />
+                    <Route index element={<Navigate to="/constituency-map" replace />} />
                     <Route path="dashboard" element={<Dashboard />} />
                     <Route path="sources" element={<Sources />} />
                     <Route path="content" element={<ContentFeed />} />
@@ -123,7 +123,9 @@ function App() {
                     <Route path="person-of-interest/:id" element={<POIDetail />} />
                     <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />
                     <Route path="telegram" element={<Telegram />} />
-                    <Route path="telangana-map" element={<TelanganaMap />} />
+                    <Route path="constituency-map" element={<ConstituencyMap />} />
+                    {/* Back-compat: old bookmarks/links to /telangana-map still work */}
+                    <Route path="telangana-map" element={<Navigate to="/constituency-map" replace />} />
                     <Route path="unrest-predictor" element={<UnrestPredictor />} />
                     <Route path="events-report" element={<EventsReport />} />
                     <Route path="search-analytics" element={<SearchAnalytics />} />
