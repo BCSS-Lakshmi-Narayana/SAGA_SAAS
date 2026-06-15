@@ -17,8 +17,9 @@ const getDateKey = (date) => {
     return date.toISOString().split('T')[0];
 };
 
-const collectDial100Data = async (start, end) => {
+const collectDial100Data = async (tenantId, start, end) => {
     const incidents = await Dial100Incident.find({
+        tenant_id: tenantId,
         createdAt: { $gte: start, $lt: end }
     });
 
@@ -58,8 +59,9 @@ const collectDial100Data = async (start, end) => {
     };
 };
 
-const collectGrievanceData = async (start, end) => {
+const collectGrievanceData = async (tenantId, start, end) => {
     const grievances = await Grievance.find({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     });
 
@@ -112,8 +114,9 @@ const collectGrievanceData = async (start, end) => {
     };
 };
 
-const collectEventsData = async (start, end) => {
+const collectEventsData = async (tenantId, start, end) => {
     const events = await Event.find({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     });
 
@@ -172,8 +175,9 @@ const collectEventsData = async (start, end) => {
     };
 };
 
-const collectAlertsData = async (start, end) => {
+const collectAlertsData = async (tenantId, start, end) => {
     const alerts = await Alert.find({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     }).sort({ created_at: -1 });
 
@@ -235,8 +239,9 @@ const collectAlertsData = async (start, end) => {
     };
 };
 
-const collectTopConcepts = async (start, end) => {
+const collectTopConcepts = async (tenantId, start, end) => {
     const contents = await Content.find({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     }).limit(10000);
 
@@ -284,11 +289,12 @@ const collectTopConcepts = async (start, end) => {
         });
 };
 
-const collectProfilesData = async (start, end) => {
-    const allProfiles = await POI.find({ status: 'active' });
+const collectProfilesData = async (tenantId, start, end) => {
+    const allProfiles = await POI.find({ tenant_id: tenantId, status: 'active' });
     const totalMonitoring = allProfiles.length;
-    
+
     const deletedProfiles = await POI.find({
+        tenant_id: tenantId,
         status: 'archived',
         updatedAt: { $gte: start, $lt: end }
     });
@@ -352,8 +358,9 @@ const collectProfilesData = async (start, end) => {
     };
 };
 
-const collectTopKeywords = async (start, end) => {
+const collectTopKeywords = async (tenantId, start, end) => {
     const contents = await Content.find({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     }).limit(10000);
 
@@ -386,18 +393,20 @@ const collectTopKeywords = async (start, end) => {
         }));
 };
 
-const collectSummaryStatistics = async (start, end) => {
+const collectSummaryStatistics = async (tenantId, start, end) => {
     const totalContent = await Content.countDocuments({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end }
     });
 
     const highRiskContent = await Content.countDocuments({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end },
         risk_level: 'high'
     });
 
     const sentimentCounts = await Content.aggregate([
-        { $match: { created_at: { $gte: start, $lt: end } } },
+        { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end } } },
         { $group: { _id: '$sentiment', count: { $sum: 1 } } }
     ]);
 
@@ -415,6 +424,7 @@ const collectSummaryStatistics = async (start, end) => {
     });
 
     const viralPosts = await Content.countDocuments({
+        tenant_id: tenantId,
         created_at: { $gte: start, $lt: end },
         'velocity_data.threshold_triggered': true
     });
@@ -512,11 +522,12 @@ Recommendations:
     };
 };
 
-const generateDailyIntelligenceReport = async (targetDate = null) => {
+const generateDailyIntelligenceReport = async (targetDate = null, tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required to generate a daily intelligence report');
     const reportDate = targetDate ? new Date(targetDate) : new Date();
     const dateKey = getDateKey(reportDate);
-    
-    const existing = await DailyIntelligenceReport.findOne({ date_key: dateKey });
+
+    const existing = await DailyIntelligenceReport.findOne({ tenant_id: tenantId, date_key: dateKey });
     if (existing && existing.status === 'completed') {
         return existing;
     }
@@ -534,17 +545,18 @@ const generateDailyIntelligenceReport = async (targetDate = null) => {
             topKeywords,
             summaryStats
         ] = await Promise.all([
-            collectDial100Data(start, end),
-            collectGrievanceData(start, end),
-            collectEventsData(start, end),
-            collectAlertsData(start, end),
-            collectTopConcepts(start, end),
-            collectProfilesData(start, end),
-            collectTopKeywords(start, end),
-            collectSummaryStatistics(start, end)
+            collectDial100Data(tenantId, start, end),
+            collectGrievanceData(tenantId, start, end),
+            collectEventsData(tenantId, start, end),
+            collectAlertsData(tenantId, start, end),
+            collectTopConcepts(tenantId, start, end),
+            collectProfilesData(tenantId, start, end),
+            collectTopKeywords(tenantId, start, end),
+            collectSummaryStatistics(tenantId, start, end)
         ]);
 
         const reportData = {
+            tenant_id: tenantId,
             report_date: reportDate,
             date_key: dateKey,
             dial100_calls: dial100Data,
@@ -582,12 +594,12 @@ const generateDailyIntelligenceReport = async (targetDate = null) => {
     }
 };
 
-const getReportByDate = async (dateKey) => {
-    return await DailyIntelligenceReport.findOne({ date_key: dateKey });
+const getReportByDate = async (dateKey, tenantId) => {
+    return await DailyIntelligenceReport.findOne({ tenant_id: tenantId, date_key: dateKey });
 };
 
-const getAllReports = async (limit = 30) => {
-    return await DailyIntelligenceReport.find({ status: 'completed' })
+const getAllReports = async (limit = 30, tenantId) => {
+    return await DailyIntelligenceReport.find({ tenant_id: tenantId, status: 'completed' })
         .sort({ report_date: -1 })
         .limit(limit);
 };

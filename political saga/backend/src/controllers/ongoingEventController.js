@@ -1,5 +1,6 @@
 const OngoingEvent = require('../models/OngoingEvent');
 const cacheService = require('../services/cacheService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const EVENTS_CACHE_PREFIX = 'ongoing-events:v1';
 const invalidateEventsCache = () => cacheService.invalidatePrefix(EVENTS_CACHE_PREFIX);
@@ -10,15 +11,15 @@ const invalidateEventsCache = () => cacheService.invalidatePrefix(EVENTS_CACHE_P
 const getEvents = async (req, res) => {
     try {
         const { bucket, date } = req.query;
-        const cacheKey = `${EVENTS_CACHE_PREFIX}:${bucket || ''}:${date || ''}`;
+        const cacheKey = `${EVENTS_CACHE_PREFIX}:tenant=${req.tenantId}:${bucket || ''}:${date || ''}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=15');
             return res.status(200).json(cached);
         }
 
-        const query = {};
-        
+        const query = { ...withTenant(req) };
+
         if (bucket) {
             if (bucket === 'ONGOING') {
                 query.$or = [{ bucket: 'ONGOING' }, { bucket: { $exists: false } }];
@@ -30,10 +31,10 @@ const getEvents = async (req, res) => {
         if (date) {
             const startOfDay = new Date(date);
             startOfDay.setHours(0, 0, 0, 0);
-            
+
             const endOfDay = new Date(date);
             endOfDay.setHours(23, 59, 59, 999);
-            
+
             query.createdAt = {
                 $gte: startOfDay,
                 $lte: endOfDay
@@ -63,7 +64,8 @@ const createEvent = async (req, res) => {
         const event = await OngoingEvent.create({
             title,
             type: type || 'OTHER',
-            bucket: bucket || 'ONGOING'
+            bucket: bucket || 'ONGOING',
+            ...withTenant(req)
         });
 
         await invalidateEventsCache();

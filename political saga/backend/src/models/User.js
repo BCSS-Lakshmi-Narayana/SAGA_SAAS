@@ -24,8 +24,13 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['superadmin', 'super_admin', 'level-1', 'level-2', 'analyst', 'viewer', 'dial100'],
+    enum: ['superadmin', 'super_admin', 'admin', 'level-1', 'level-2', 'analyst', 'viewer', 'dial100'],
     default: 'level-1'
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   is_active: {
     type: Boolean,

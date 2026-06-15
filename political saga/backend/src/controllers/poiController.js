@@ -1,11 +1,13 @@
 const POI = require('../models/POI');
+const Source = require('../models/Source');
+const { withTenant } = require('../utils/tenantFilter');
 
 // GET /api/poi — List all POIs
 const getAllPOIs = async (req, res) => {
     try {
         const { status, search, page = 1, limit = 50 } = req.query;
 
-        const filter = {};
+        const filter = { ...withTenant(req) };
         if (search) {
             const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const searchRegex = { $regex: escapedSearch, $options: 'i' };
@@ -66,7 +68,7 @@ const getAllPOIs = async (req, res) => {
 // GET /api/poi/:id — Get single POI
 const getPOIById = async (req, res) => {
     try {
-        const poi = await POI.findById(req.params.id).lean();
+        const poi = await POI.findOne({ ...withTenant(req), _id: req.params.id }).lean();
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
         }
@@ -93,6 +95,7 @@ const createPOI = async (req, res) => {
         }
 
         const poi = await POI.create({
+            ...withTenant(req),
             name: name.trim(),
             realName: realName || '',
             aliasNames: aliasNames || [],
@@ -126,8 +129,8 @@ const createPOI = async (req, res) => {
 // PUT /api/poi/:id — Update POI
 const updatePOI = async (req, res) => {
     try {
-        const poi = await POI.findByIdAndUpdate(
-            req.params.id,
+        const poi = await POI.findOneAndUpdate(
+            { ...withTenant(req), _id: req.params.id },
             { $set: req.body },
             { new: true, runValidators: true }
         );
@@ -175,7 +178,7 @@ const updatePOI = async (req, res) => {
 // GET /api/poi/:id/report/latest — Redirect to latest S3 report
 const getLatestReport = async (req, res) => {
     try {
-        const poi = await POI.findById(req.params.id);
+        const poi = await POI.findOne({ ...withTenant(req), _id: req.params.id });
         if (!poi || !poi.s3ReportUrl) {
             console.log(`[POI] No report found for ID: ${req.params.id}`);
             return res.status(404).send('<h1>No report found</h1><p>The report for this profile has not been uploaded yet.</p>');
@@ -191,7 +194,7 @@ const getLatestReport = async (req, res) => {
 // DELETE /api/poi/:id — Delete POI
 const deletePOI = async (req, res) => {
     try {
-        const poi = await POI.findByIdAndDelete(req.params.id);
+        const poi = await POI.findOneAndDelete({ ...withTenant(req), _id: req.params.id });
 
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
@@ -204,25 +207,67 @@ const deletePOI = async (req, res) => {
     }
 };
 
-// GET /api/poi/by-source/:sourceId — Find POI linked to a source
+// GET /api/poi/by-source/:sourceId — Find or auto-create POI linked to a source
 const getPoiBySourceId = async (req, res) => {
     try {
         const { sourceId } = req.params;
         // Try matching by sourceId first
-        let poi = await POI.findOne({ 'socialMedia.sourceId': sourceId }).lean();
+        let poi = await POI.findOne({ ...withTenant(req), 'socialMedia.sourceId': sourceId }).lean();
         if (!poi) {
             // Fallback: try matching by handle + platform from query params
             const { handle, platform } = req.query;
-            if (handle && platform) {
-                const normalizedPlatform = platform === 'twitter' ? 'x' : platform;
+            const normalizedPlatform = platform === 'twitter' ? 'x' : (platform || 'x');
+            if (handle) {
                 poi = await POI.findOne({
-                    'socialMedia.handle': { $regex: `^${handle.replace(/^@/, '')}$`, $options: 'i' },
+                    ...withTenant(req),
+                    'socialMedia.handle': { $regex: `^@?${handle.replace(/^@/, '')}$`, $options: 'i' },
                     'socialMedia.platform': normalizedPlatform
                 }).lean();
             }
-        }
-        if (!poi) {
-            return res.status(404).json({ message: 'No POI found for this source' });
+
+            // Auto-create a POI from the source if none found
+            if (!poi) {
+                const source = await Source.findOne({ ...withTenant(req), id: sourceId }).lean();
+                const cleanHandle = (handle || source?.identifier || '').replace(/^@/, '');
+                const poiName = source?.display_name || cleanHandle || 'Unknown';
+
+                poi = await POI.create({
+                    ...withTenant(req),
+                    name: poiName,
+                    realName: '',
+                    aliasNames: [],
+                    mobileNumbers: [],
+                    emailIds: [],
+                    whatsappNumbers: [],
+                    lastUsedIp: '',
+                    currentAddress: '',
+                    psLimits: '',
+                    districtCommisionerate: '',
+                    softwareHardwareIdentifiers: '',
+                    firNo: '',
+                    firDetails: [],
+                    linkedIncidents: '',
+                    previouslyDeletedProfiles: {},
+                    socialMedia: cleanHandle ? [{
+                        platform: normalizedPlatform,
+                        handle: `@${cleanHandle}`,
+                        displayName: source?.display_name || cleanHandle,
+                        profileImage: source?.profile_image_url || '',
+                        sourceId: sourceId,
+                        followerCount: String(source?.follower_count || ''),
+                        category: 'others',
+                        priority: 'medium',
+                        is_active: true
+                    }] : [],
+                    briefSummary: '',
+                    profileImage: source?.profile_image_url || '',
+                    customFields: [],
+                    status: 'active',
+                    createdBy: req.user?.id || 'system'
+                });
+                poi = poi.toObject ? poi.toObject() : poi;
+                console.log(`[POI] Auto-created POI "${poiName}" for source ${sourceId} (tenant: ${req.tenantId})`);
+            }
         }
         res.json(poi);
     } catch (error) {

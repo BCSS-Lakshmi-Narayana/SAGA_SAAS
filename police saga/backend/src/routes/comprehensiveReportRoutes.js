@@ -15,7 +15,7 @@ router.use(protect, loadUserPermissions, requireAccess);
 router.post('/generate', async (req, res) => {
   try {
     const { targetDate } = req.body;
-    const report = await service.generateComprehensiveReport(targetDate);
+    const report = await service.generateComprehensiveReport(targetDate, req.tenantId);
     res.status(201).json({ success: true, message: 'Comprehensive report generated', report });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -24,7 +24,7 @@ router.post('/generate', async (req, res) => {
 
 router.get('/latest', async (req, res) => {
   try {
-    const reports = await service.getAllReports(1);
+    const reports = await service.getAllReports(1, req.tenantId);
     if (!reports.length) return res.status(404).json({ success: false, message: 'No reports found' });
     res.json({ success: true, report: reports[0] });
   } catch (error) {
@@ -35,7 +35,7 @@ router.get('/latest', async (req, res) => {
 router.get('/list', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit) || 30;
-    const reports = await service.getAllReports(limit);
+    const reports = await service.getAllReports(limit, req.tenantId);
     res.json({ success: true, count: reports.length, reports });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -44,7 +44,7 @@ router.get('/list', async (req, res) => {
 
 router.get('/by-date/:dateKey', async (req, res) => {
   try {
-    const report = await service.getReportByDate(req.params.dateKey);
+    const report = await service.getReportByDate(req.params.dateKey, req.tenantId);
     if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
     res.json({ success: true, report });
   } catch (error) {
@@ -54,8 +54,8 @@ router.get('/by-date/:dateKey', async (req, res) => {
 
 router.get('/download/:dateKey', async (req, res) => {
   try {
-    let report = await service.getReportByDate(req.params.dateKey);
-    if (!report) report = await service.generateComprehensiveReport(req.params.dateKey);
+    let report = await service.getReportByDate(req.params.dateKey, req.tenantId);
+    if (!report) report = await service.generateComprehensiveReport(req.params.dateKey, req.tenantId);
     if (report.status !== 'completed') return res.status(400).json({ success: false, message: 'Report not ready' });
     const pdf = await generateComprehensiveReportPdf(report);
     res.setHeader('Content-Type', 'application/pdf');
@@ -69,8 +69,8 @@ router.get('/download/:dateKey', async (req, res) => {
 
 router.get('/preview/:dateKey', async (req, res) => {
   try {
-    let report = await service.getReportByDate(req.params.dateKey);
-    if (!report) report = await service.generateComprehensiveReport(req.params.dateKey);
+    let report = await service.getReportByDate(req.params.dateKey, req.tenantId);
+    if (!report) report = await service.generateComprehensiveReport(req.params.dateKey, req.tenantId);
     if (report.status !== 'completed') return res.status(400).json({ success: false, message: 'Report not ready' });
     const pdf = await generateComprehensiveReportPdf(report);
     res.setHeader('Content-Type', 'application/pdf');
@@ -86,7 +86,7 @@ router.get('/preview/:dateKey', async (req, res) => {
 router.get('/soceye-live', async (req, res) => {
   try {
     const hours = Math.max(1, Math.min(168, parseInt(req.query.hours, 10) || 24));
-    const report = await service.generateLiveSoceyeReport(hours);
+    const report = await service.generateLiveSoceyeReport(hours, req.tenantId);
     res.json({ success: true, report });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -97,7 +97,7 @@ router.get('/soceye-live', async (req, res) => {
 router.get('/soceye-history', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit, 10) || 60;
-    const snapshots = await service.listSoceyeSnapshots(limit);
+    const snapshots = await service.listSoceyeSnapshots(limit, req.tenantId);
     res.json({ success: true, snapshots });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -107,7 +107,7 @@ router.get('/soceye-history', async (req, res) => {
 // Fetch a specific past snapshot by id.
 router.get('/soceye-history/:id', async (req, res) => {
   try {
-    const snap = await service.getSoceyeSnapshotById(req.params.id);
+    const snap = await service.getSoceyeSnapshotById(req.params.id, req.tenantId);
     if (!snap) return res.status(404).json({ success: false, message: 'Snapshot not found' });
     res.json({ success: true, snapshot: snap, report: snap.data });
   } catch (error) {
@@ -117,7 +117,7 @@ router.get('/soceye-history/:id', async (req, res) => {
 
 router.get('/stats', async (req, res) => {
   try {
-    const reports = await service.getAllReports(7);
+    const reports = await service.getAllReports(7, req.tenantId);
     const stats = { total_reports: reports.length, latest_report_date: reports[0]?.date_key || null,
       avg_dial100: 0, avg_grievances: 0, avg_alerts: 0, avg_threat_rate: 0 };
     if (reports.length) {
@@ -135,7 +135,7 @@ router.get('/stats', async (req, res) => {
 router.delete('/:dateKey', async (req, res) => {
   try {
     const ComprehensiveReport = require('../models/ComprehensiveReport');
-    const result = await ComprehensiveReport.deleteOne({ date_key: req.params.dateKey });
+    const result = await ComprehensiveReport.deleteOne({ tenant_id: req.tenantId, date_key: req.params.dateKey });
     if (!result.deletedCount) return res.status(404).json({ success: false, message: 'Not found' });
     res.json({ success: true, message: 'Deleted' });
   } catch (error) {

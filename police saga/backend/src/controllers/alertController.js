@@ -2,6 +2,7 @@ const axios = require('axios');
 const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
 const { fetchInstagramPostDetail } = require('../services/rapidApiInstagramService');
@@ -177,7 +178,8 @@ const getAlerts = async (req, res) => {
       limit = 20
     } = req.query;
 
-    const query = {};
+    const query = withTenant(req);
+    console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
     // Status Filter
     if (status && status !== 'all') {
@@ -244,6 +246,7 @@ const getAlerts = async (req, res) => {
     const Source = require('../models/Source');
 
     const cacheKey = getCacheKey('alerts:list:v2', {
+      tenant: req.tenantId,
       ...req.query,
       includeStats,
       cursor: cursor || ''
@@ -254,7 +257,7 @@ const getAlerts = async (req, res) => {
     // ---------- Pre-resolve category → content IDs ----------
     if (hasCategory) {
       // 1. Find sources matching the category
-      const catSources = await Source.find({ category }).select('id').lean();
+      const catSources = await Source.find(withTenant(req, { category })).select('id').lean();
       const catSourceIds = catSources.map(s => s.id);
 
       if (catSourceIds.length === 0) {
@@ -263,12 +266,12 @@ const getAlerts = async (req, res) => {
           alerts: [],
           pagination: { total: 0, page: pageNum, totalPages: 0, hasMore: false, nextCursor: null }
         };
-        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' });
+        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' }, { req });
         return res.status(200).json(emptyPayload);
       }
 
       // 2. Find content IDs belonging to those sources
-      const catContentIds = await Content.distinct('id', { source_id: { $in: catSourceIds } });
+      const catContentIds = await Content.distinct('id', withTenant(req, { source_id: { $in: catSourceIds } }));
 
       // Also match alerts that have source_category directly
       // Combine: content_id in catContentIds OR source_category === category
@@ -289,11 +292,11 @@ const getAlerts = async (req, res) => {
 
       const possibleSourceIds = [sid];
       if (mongoose.Types.ObjectId.isValid(sid)) {
-        const sourceRecord = await Source.findById(sid).select('id').lean();
+        const sourceRecord = await Source.findOne(withTenant(req, { _id: sid })).select('id').lean();
         if (sourceRecord?.id) possibleSourceIds.push(sourceRecord.id);
       }
 
-      const sidContentIds = await Content.distinct('id', { source_id: { $in: possibleSourceIds } });
+      const sidContentIds = await Content.distinct('id', withTenant(req, { source_id: { $in: possibleSourceIds } }));
 
       if (sidContentIds.length > 0) {
         query.content_id = { ...(query.content_id || {}), $in: sidContentIds };
@@ -303,7 +306,7 @@ const getAlerts = async (req, res) => {
           alerts: [],
           pagination: { total: 0, page: pageNum, totalPages: 0, hasMore: false, nextCursor: null }
         };
-        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' });
+        if (includeStats) emptyPayload.stats = await buildAlertStats({ ...req.query, search: hasSearch ? search : '' }, { req });
         return res.status(200).json(emptyPayload);
       }
     }
@@ -311,9 +314,9 @@ const getAlerts = async (req, res) => {
     // ---------- Pre-resolve keyword filter ----------
     if (hasKeyword) {
       const kw = String(keyword).trim().toLowerCase();
-      const kwContentIds = await Content.distinct('id', {
+      const kwContentIds = await Content.distinct('id', withTenant(req, {
         'risk_factors.keyword': { $regex: `^${escapeRegex(kw)}`, $options: 'i' }
-      });
+      }));
 
       // Match alerts with keyword in normalized array OR content with keyword risk_factor
       const kwOr = [{ matched_keywords_normalized: kw }];
@@ -354,7 +357,7 @@ const getAlerts = async (req, res) => {
 
     // Join content + source for only visible rows
     const contentIds = Array.from(new Set(alerts.map((a) => a.content_id || a.content_ref_id).filter(Boolean)));
-    const contents = await Content.find({ id: { $in: contentIds } })
+    const contents = await Content.find(withTenant(req, { id: { $in: contentIds } }))
       .select('id content_id platform content_type content_url text author_handle published_at engagement media is_deleted deleted_at is_expired expired_at availability_status is_repost original_author original_author_name original_author_avatar quoted_content url_cards thumbnails risk_factors risk_level source_id translated_text scraped_content location media_location')
       .lean();
 
@@ -363,7 +366,7 @@ const getAlerts = async (req, res) => {
       .filter(c => c.platform === 'facebook' && (!c.media || c.media.length === 0))
       .map(c => c.id);
     if (fbEmptyMediaIds.length > 0) {
-      const rawDocs = await Content.find({ id: { $in: fbEmptyMediaIds } })
+      const rawDocs = await Content.find(withTenant(req, { id: { $in: fbEmptyMediaIds } }))
         .select('id raw_data')
         .lean();
       const rawMap = new Map(rawDocs.map(d => [d.id, d.raw_data]));
@@ -396,7 +399,7 @@ const getAlerts = async (req, res) => {
     const contentMap = new Map(contents.map((c) => [c.id, c]));
 
     const sourceIds = Array.from(new Set(contents.map((c) => c.source_id).filter(Boolean)));
-    const sources = await Source.find({ id: { $in: sourceIds } })
+    const sources = await Source.find(withTenant(req, { id: { $in: sourceIds } }))
       .select('id profile_image_url is_verified display_name identifier category')
       .lean();
     const sourceMap = new Map(sources.map((s) => [s.id, s]));
@@ -468,7 +471,7 @@ const getAlerts = async (req, res) => {
       responsePayload.stats = await buildAlertStats({
         ...req.query,
         search: hasSearch ? search : ''
-      });
+      }, { req });
     }
 
     await writeCache(cacheKey, responsePayload, 20);
@@ -486,7 +489,7 @@ const getAlerts = async (req, res) => {
 const updateAlert = async (req, res) => {
   try {
     const { status, notes, source_id, risk_level } = req.body;
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
 
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
@@ -510,7 +513,7 @@ const updateAlert = async (req, res) => {
     if (source_id !== undefined) updateDoc.source_id = source_id; // Allow linking to source
 
     const updatedAlert = await Alert.findOneAndUpdate(
-      { id: req.params.id },
+      withTenant(req, { id: req.params.id }),
       updateDoc,
       { new: true }
     );
@@ -524,9 +527,9 @@ const updateAlert = async (req, res) => {
         const Content = require('../models/Content');
 
         // Fetch full content text
-        const content = await Content.findOne({
+        const content = await Content.findOne(withTenant(req, {
           $or: [{ id: alert.content_id }, { content_id: alert.content_id }]
-        });
+        }));
 
         if (content && content.text) {
           // Pass the alert's actual risk level so feedbackService can
@@ -552,9 +555,9 @@ const updateAlert = async (req, res) => {
         const feedbackService = require('../services/feedbackService');
         const Content = require('../models/Content');
 
-        const content = await Content.findOne({
+        const content = await Content.findOne(withTenant(req, {
           $or: [{ id: alert.content_id }, { content_id: alert.content_id }]
-        });
+        }));
 
         if (content && content.text) {
           // Determine review_status based on direction of change
@@ -591,9 +594,10 @@ const updateAlert = async (req, res) => {
 // @desc    Get alert stats
 // @route   GET /api/alerts/stats
 // @access  Private
-const buildAlertStats = async (params = {}) => {
+const buildAlertStats = async (params = {}, options = {}) => {
+  const { req } = options;
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category } = params;
-  const query = {};
+  const query = req ? withTenant(req) : {};
 
   if (risk_level && risk_level !== 'all') query.risk_level = risk_level;
   if (platform && platform !== 'all') query.platform = platform;
@@ -614,12 +618,12 @@ const buildAlertStats = async (params = {}) => {
 
   // Pre-resolve category → content IDs (avoids $lookup in pipeline)
   if (hasCategory) {
-    const catSources = await Source.find({ category }).select('id').lean();
+    const catSources = await Source.find(withTenant(req, { category })).select('id').lean();
     const catSourceIds = catSources.map(s => s.id);
     if (catSourceIds.length === 0) {
       return { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, escalated_pending_report: 0 };
     }
-    const catContentIds = await Content.distinct('id', { source_id: { $in: catSourceIds } });
+    const catContentIds = await Content.distinct('id', withTenant(req, { source_id: { $in: catSourceIds } }));
     if (catContentIds.length > 0) {
       query.$or = [{ content_id: { $in: catContentIds } }, { source_category: category }];
     } else {
@@ -630,9 +634,9 @@ const buildAlertStats = async (params = {}) => {
   // Pre-resolve keyword → content IDs
   if (hasKeyword) {
     const kw = String(keyword).trim().toLowerCase();
-    const kwContentIds = await Content.distinct('id', {
+    const kwContentIds = await Content.distinct('id', withTenant(req, {
       'risk_factors.keyword': { $regex: `^${escapeRegex(kw)}`, $options: 'i' }
-    });
+    }));
     const kwOr = [{ matched_keywords_normalized: kw }];
     if (kwContentIds.length > 0) kwOr.push({ content_id: { $in: kwContentIds } });
     if (query.$or) {
@@ -685,11 +689,11 @@ const buildAlertStats = async (params = {}) => {
 
 const getAlertStats = async (req, res) => {
   try {
-    const statsCacheKey = getCacheKey('alerts:stats:v2', req.query || {});
+    const statsCacheKey = getCacheKey('alerts:stats:v2', { tenant: req.tenantId, ...(req.query || {}) });
     const cachedStats = await readCache(statsCacheKey);
     if (cachedStats) return res.status(200).json(cachedStats);
 
-    const stats = await buildAlertStats(req.query || {});
+    const stats = await buildAlertStats(req.query || {}, { req });
     await writeCache(statsCacheKey, stats, 20);
     res.status(200).json(stats);
 
@@ -703,13 +707,13 @@ const getAlertStats = async (req, res) => {
 // @access  Private
 const getUnreadCount = async (req, res) => {
   try {
-    const unreadCacheKey = 'unread_count:v2';
+    const unreadCacheKey = `unread_count:v2:${req.tenantId}`;
     const cachedUnread = await readCache(unreadCacheKey);
     if (cachedUnread) return res.status(200).json(cachedUnread);
 
     const [count, latestAlert] = await Promise.all([
-      Alert.countDocuments({ is_read: false }),
-      Alert.findOne({ is_read: false })
+      Alert.countDocuments(withTenant(req, { is_read: false })),
+      Alert.findOne(withTenant(req, { is_read: false }))
         .sort({ created_at: -1 })
         .select('title risk_level description id')
         .lean()
@@ -729,7 +733,7 @@ const getUnreadCount = async (req, res) => {
 const markAllAsRead = async (req, res) => {
   try {
     await Alert.updateMany(
-      { is_read: false },
+      withTenant(req, { is_read: false }),
       { $set: { is_read: true } }
     );
     await clearAlertCache();
@@ -745,7 +749,7 @@ const markAllAsRead = async (req, res) => {
 // @access  Private
 const getAlertById = async (req, res) => {
   try {
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
 
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
@@ -754,7 +758,7 @@ const getAlertById = async (req, res) => {
     // Manual lookup for content details if needed by frontend
     // Alternatively, use an aggregate pipeline like in getAlerts
     const result = await Alert.aggregate([
-      { $match: { id: req.params.id } },
+      { $match: withTenant(req, { id: req.params.id }) },
       {
         $lookup: {
           from: 'contents',
@@ -1463,6 +1467,7 @@ const investigateLink = async (req, res) => {
     try {
       analysis = await enqueueInvestigation(async () => {
         return analyzeInvestigationText(metadata.text || metadata.description || metadata.title, {
+          tenant_id: req.tenantId,
           platform,
           content_id: contentId,
           content: {
@@ -1492,11 +1497,12 @@ const investigateLink = async (req, res) => {
     let contentRecord;
     try {
       // Check if content already exists
-      contentRecord = await Content.findOne({ platform, content_id: contentId });
+      contentRecord = await Content.findOne(withTenant(req, { platform, content_id: contentId }));
 
       if (!contentRecord) {
         // Create new content record
         contentRecord = await Content.create({
+          tenant_id: req.tenantId,
           platform,
           content_id: contentId,
           content_url: resolvedUrl,
@@ -1521,7 +1527,7 @@ const investigateLink = async (req, res) => {
         const nextText = metadata.text || metadata.description || metadata.title || contentRecord.text;
 
         contentRecord = await Content.findOneAndUpdate(
-          { id: contentRecord.id },
+          withTenant(req, { id: contentRecord.id }),
           {
             $set: {
               content_url: resolvedUrl || contentRecord.content_url,
@@ -1561,10 +1567,10 @@ const investigateLink = async (req, res) => {
       const identifiersToCheck = Array.from(handleVariants);
       console.log(`[Investigation] Checking monitoring status for platform: ${platformKeys.join(',')}, identifier: ${normalizedHandle}`);
 
-      existingSource = await Source.findOne({
+      existingSource = await Source.findOne(withTenant(req, {
         platform: { $in: platformKeys },
         identifier: { $in: identifiersToCheck }
-      });
+      }));
 
       if (existingSource) {
         is_monitored = true;
@@ -1580,6 +1586,7 @@ const investigateLink = async (req, res) => {
     let alertRecord;
     try {
       alertRecord = await Alert.create({
+        tenant_id: req.tenantId,
         content_id: contentRecord?.id || contentId,
         content_published_at: contentRecord?.published_at || metadata?.published_at || new Date(),
         content_ref_id: contentRecord?.id || null,
@@ -1667,15 +1674,17 @@ const investigateLink = async (req, res) => {
 // @access  Private
 const getAlertSummary = async (req, res) => {
   try {
-    const summaryCacheKey = 'alert_summary:v2';
+    const summaryCacheKey = `alert_summary:v2:${req.tenantId}`;
     const cached = await readCache(summaryCacheKey);
     if (cached) return res.status(200).json(cached);
 
+    const tenantFilter = withTenant(req);
     const [statusCounts, unreadCount] = await Promise.all([
       Alert.aggregate([
+        { $match: tenantFilter },
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
-      Alert.countDocuments({ is_read: false })
+      Alert.countDocuments(withTenant(req, { is_read: false }))
     ]);
 
     const summary = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, unread: unreadCount };
@@ -1718,7 +1727,7 @@ const translateAlertContent = async (req, res) => {
 // @access  Private
 const getDashboardStats = async (req, res) => {
   try {
-    const dashCacheKey = 'dashboard:v2:alerts';
+    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}`;
     const cached = await readCache(dashCacheKey);
     if (cached) return res.status(200).json(cached);
 
@@ -1726,14 +1735,16 @@ const getDashboardStats = async (req, res) => {
     const statuses = ['active', 'acknowledged', 'escalated', 'false_positive'];
 
     // Single aggregation: group by platform + status
+    const tenantFilter = withTenant(req);
     const [statusByPlatform, pendingReports, velocityByPlatform, severityByPlatformRaw] = await Promise.all([
       Alert.aggregate([
+        { $match: tenantFilter },
         { $group: { _id: { platform: '$platform', status: '$status' }, count: { $sum: 1 } } }
       ]).allowDiskUse(true),
 
       // Escalated alerts without reports
       Alert.aggregate([
-        { $match: { status: 'escalated' } },
+        { $match: { ...tenantFilter, status: 'escalated' } },
         {
           $lookup: {
             from: 'reports',
@@ -1752,13 +1763,13 @@ const getDashboardStats = async (req, res) => {
 
       // Velocity/viral alerts by platform
       Alert.aggregate([
-        { $match: { alert_type: 'velocity', status: 'active' } },
+        { $match: { ...tenantFilter, alert_type: 'velocity', status: 'active' } },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
 
       // Severity (risk_level) breakdown by platform
       Alert.aggregate([
-        { $match: { status: 'active' } },
+        { $match: { ...tenantFilter, status: 'active' } },
         { $group: { _id: { platform: '$platform', risk_level: { $toLower: { $ifNull: ['$risk_level', 'medium'] } } }, count: { $sum: 1 } } }
       ])
     ]);
@@ -1839,13 +1850,13 @@ const getSimilarEscalatedAlerts = async (req, res) => {
       if (is_similar && matched_text) {
         // Find the Alert in DB that corresponds to this matched text (Optional Best Effort)
         const Content = require('../models/Content');
-        const matchingContent = await Content.findOne({ text: matched_text }).select('content_id');
+        const matchingContent = await Content.findOne(withTenant(req, { text: matched_text })).select('content_id');
 
         if (matchingContent) {
-          const foundAlert = await Alert.findOne({
+          const foundAlert = await Alert.findOne(withTenant(req, {
             content_id: matchingContent.content_id,
             status: 'escalated'
-          }).select('id created_at status title');
+          })).select('id created_at status title');
 
           if (foundAlert) {
             responseAlerts.push({
@@ -1898,7 +1909,7 @@ const changeAlertCategory = async (req, res) => {
       return res.status(400).json({ message: `Invalid category. Must be one of: ${VALID_CATEGORIES.join(', ')}` });
     }
 
-    const alert = await Alert.findOne({ id: req.params.id });
+    const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found' });
     }
@@ -1906,17 +1917,17 @@ const changeAlertCategory = async (req, res) => {
     // Find source - by source_id first, then fallback to platform + author_handle
     let source = null;
     if (alert.source_id) {
-      source = await Source.findOne({ id: alert.source_id });
+      source = await Source.findOne(withTenant(req, { id: alert.source_id }));
     }
     if (!source && alert.author_handle) {
       const handleNorm = String(alert.author_handle).replace(/^@/, '').toLowerCase();
       const platform = String(alert.platform || '').toLowerCase();
       const platformAliases = platform === 'x' || platform === 'twitter' ? ['x', 'twitter'] : [platform];
-      source = await Source.findOne({
+      source = await Source.findOne(withTenant(req, {
         identifier: { $regex: new RegExp('^@?' + handleNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
         platform: { $in: platformAliases },
         is_active: true
-      });
+      }));
       if (source) {
         alert.source_id = source.id;
       }
@@ -1929,8 +1940,8 @@ const changeAlertCategory = async (req, res) => {
 
     // Update source + this alert immediately (fast path)
     await Promise.all([
-      Source.updateOne({ _id: source._id }, { $set: { category } }),
-      Alert.updateOne({ _id: alert._id }, { $set: { source_category: category, source_id: source.id } })
+      Source.updateOne(withTenant(req, { _id: source._id }), { $set: { category } }),
+      Alert.updateOne(withTenant(req, { _id: alert._id }), { $set: { source_category: category, source_id: source.id } })
     ]);
 
     // Respond immediately — heavy work happens in background
@@ -1941,7 +1952,7 @@ const changeAlertCategory = async (req, res) => {
       try {
         // Bulk update all other alerts from same source
         await Alert.updateMany(
-          { source_id: source.id, _id: { $ne: alert._id } },
+          withTenant(req, { source_id: source.id, _id: { $ne: alert._id } }),
           { $set: { source_category: category } }
         );
 
@@ -1950,7 +1961,7 @@ const changeAlertCategory = async (req, res) => {
           const handleNorm = String(alert.author_handle).replace(/^@/, '').toLowerCase();
           const handleRegex = new RegExp('^@?' + handleNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
           await Alert.updateMany(
-            { author_handle: handleRegex, source_id: { $in: [null, undefined] }, _id: { $ne: alert._id } },
+            withTenant(req, { author_handle: handleRegex, source_id: { $in: [null, undefined] }, _id: { $ne: alert._id } }),
             { $set: { source_category: category, source_id: source.id } }
           );
         }
@@ -1962,6 +1973,7 @@ const changeAlertCategory = async (req, res) => {
           const handleNorm = String(source.identifier || '').replace(/^@/, '').toLowerCase();
 
           const linkedPois = await POI.find({
+            ...withTenant(req),
             $or: [
               { 'socialMedia.sourceId': source.id },
               ...(handleNorm ? [{ socialMedia: { $elemMatch: { platform: { $in: platformAliases }, handle: { $in: [handleNorm, `@${handleNorm}`] } } } }] : [])
@@ -2011,7 +2023,7 @@ const getAlertsByIds = async (req, res) => {
     const safeIds = ids.slice(0, 100); // cap at 100
 
     const results = await Alert.aggregate([
-      { $match: { id: { $in: safeIds } } },
+      { $match: withTenant(req, { id: { $in: safeIds } }) },
       { $lookup: { from: 'contents', localField: 'content_id', foreignField: 'id', as: 'content_data' } },
       { $unwind: { path: '$content_data', preserveNullAndEmptyArrays: true } },
       { $lookup: { from: 'sources', localField: 'content_data.source_id', foreignField: 'id', as: 'source_data' } },

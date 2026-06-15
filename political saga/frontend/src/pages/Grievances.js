@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import api, { extractLocationsBatch } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
+import { useTenant } from '../context/TenantContext';
 import {
     Search, Shield, FileText, CheckCircle2, Calendar, Clock, ArrowLeft,
     AlertCircle, X, RefreshCw, Plus, Trash2, Loader2, Download,
@@ -177,6 +178,7 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 /* ═══════════════════════════════════════════════════════════════ */
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
+    const { politicianName, constituency } = useTenant();
     const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
     // Get logged-in user from AuthContext (full_name is the canonical field)
@@ -1870,12 +1872,12 @@ const Grievances = () => {
                 <DialogContent className="max-w-2xl">
                     <DialogHeader>
                         <DialogTitle className="flex items-center gap-2">
-                            <Tag className="h-4 w-4 text-orange-600" /> BSK Tracking Keywords
+                            <Tag className="h-4 w-4 text-orange-600" /> {(politicianName || 'Leader')} Tracking Keywords
                         </DialogTitle>
                     </DialogHeader>
                     <div className="space-y-3 pt-1">
                         <p className="text-xs text-muted-foreground">
-                            These keywords are what the auto-fetcher searches every 10–30 minutes. Add anything related to Bandi Sanjay Kumar — names, hashtags, opposition keywords, constituency landmarks. Telugu, Hindi and English all work.
+                            These keywords are what the auto-fetcher searches every 10–30 minutes. Add anything related to {politicianName || 'the leader'} — names, hashtags, opposition keywords, {(constituency || 'constituency')} landmarks. Telugu, Hindi and English all work.
                         </p>
                         <div className="flex gap-2">
                             <input
@@ -1883,7 +1885,7 @@ const Grievances = () => {
                                 value={newKeywordInput}
                                 onChange={(e) => setNewKeywordInput(e.target.value)}
                                 onKeyDown={(e) => { if (e.key === 'Enter') handleAddKeyword(); }}
-                                placeholder="e.g. #BandiSanjay  ·  Karimnagar paddy procurement  ·  బండి సంజయ్"
+                                placeholder={`e.g. #${politicianName?.split(' ')[0] || 'Leader'}  ·  ${(constituency || 'Constituency')} paddy procurement  ·  Keywords`}
                                 disabled={keywordSaving}
                                 className="flex-1 bg-white border border-slate-200 rounded-md px-2.5 py-2 text-sm hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-400 placeholder:text-slate-400"
                             />

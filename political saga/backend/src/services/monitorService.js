@@ -15,6 +15,9 @@ const { checkAndCreateVelocityAlerts, createNewPostAlert, updateEngagementHistor
 const { queueUrlEnrichment } = require('./urlEnrichmentService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const { archiveContentMedia, archiveTwitterMedia } = require('./contentS3Service');
+const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
+const tenantContextService = require('./pipeline/tenantContextService');
+const { createPipelineLogger } = require('../utils/tenantLogger');
 
 let lastMediaBackfillAt = 0;
 const MEDIA_BACKFILL_INTERVAL_MS = 15 * 60 * 1000;
@@ -366,6 +369,7 @@ const monitorYoutubeSource = async (source, apiKey) => {
 
       const content = new Content({
         source_id: source.id,
+        tenant_id: source.tenant_id,
         platform: 'youtube',
         content_id: videoId,
         content_url: `https://www.youtube.com/watch?v=${videoId}`,
@@ -401,12 +405,14 @@ const monitorYoutubeSource = async (source, apiKey) => {
 };
 
 // Match content against configured keywords and return matched keyword objects
-const matchConfiguredKeywords = async (contentText = '') => {
+const matchConfiguredKeywords = async (contentText = '', tenantKeywords = null) => {
   try {
     if (!contentText || typeof contentText !== 'string') return [];
 
-    // Fetch all active keywords from the database
-    const keywords = await Keyword.find({ is_active: true }).lean();
+    // Use pre-fetched tenant keywords when available to avoid cross-tenant contamination
+    const keywords = tenantKeywords
+      ? (Array.isArray(tenantKeywords) ? tenantKeywords : await Keyword.find({ is_active: true }).lean())
+      : await Keyword.find({ is_active: true }).lean();
     if (!keywords || keywords.length === 0) return [];
 
     const matched = [];
@@ -649,6 +655,7 @@ const monitorXSource = async (source, options = {}) => {
 
       const content = new Content({
         source_id: source.id,
+        tenant_id: source.tenant_id,
         platform: 'x',
         content_id: tweet.id,
         content_url: tweet.url,
@@ -1194,6 +1201,7 @@ const monitorInstagramSource = async (source, accessToken) => {
           // ── CREATE new content ────────────────────────────────────────────
           content = new Content({
             source_id: source.id,
+            tenant_id: source.tenant_id,
             platform: 'instagram',
             content_id: contentId,
             content_url: contentUrl || `https://www.instagram.com/p/${shortcode || contentId}/`,
@@ -1306,6 +1314,7 @@ const monitorInstagramSource = async (source, accessToken) => {
 
           const storyContent = new Content({
             source_id: source.id,
+            tenant_id: source.tenant_id,
             platform: 'instagram',
             content_type: 'story',
             content_id: storyId,
@@ -1442,6 +1451,7 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
 
         content = new Content({
           source_id: source.id,
+          tenant_id: source.tenant_id,
           platform: 'facebook',
           content_id: post.id,
           content_url: post.url,
@@ -1503,7 +1513,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
 const scanSourceOnce = async (source, options = {}) => {
   if (!source) throw new Error('Source is required');
 
-  const settings = await Settings.findOne({ id: 'global_settings' });
+  // Per-tenant context (preferred). Falls back to legacy global settings only if a
+  // caller hasn't supplied a tenant context (kept for backward-compatibility / one-offs).
+  const ctx = options.context || null;
+  const settings = ctx?.settings || await Settings.findOne({ id: 'global_settings' });
   if (!settings) throw new Error('Settings not found');
 
   const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
@@ -1522,7 +1535,8 @@ const scanSourceOnce = async (source, options = {}) => {
   if (rapidApiInstagramKeys) process.env.RAPIDAPI_INSTAGRAM_KEYS = rapidApiInstagramKeys;
   if (rapidApiInstagramHost) process.env.RAPIDAPI_INSTAGRAM_HOST = rapidApiInstagramHost;
 
-  const keywords = await Keyword.find({ is_active: true });
+  // Tenant keywords when context is present; else legacy global keywords.
+  const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ is_active: true });
 
   let newContent = [];
   if (source.platform === 'youtube' && youtubeApiKey) {
@@ -1542,7 +1556,7 @@ const scanSourceOnce = async (source, options = {}) => {
 
   for (const content of newContent) {
     // 1. Unified Analysis (Returns Data, updates Content)
-    const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true });
+    const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: ctx?.aiContext || null });
 
     // 2. Velocity Check (Returns Data if viral)
     const velocity = await checkVelocity(content, settings);
@@ -1593,6 +1607,7 @@ const scanSourceOnce = async (source, options = {}) => {
     // Create Final Alert Object
     const alertData = {
       content_id: content.id,
+      tenant_id: content.tenant_id || source?.tenant_id,
       analysis_id: analysis?.analysis_id, // Link to Analysis Doc
       alert_type: alertType,
       risk_level: finalRiskLevel,
@@ -1628,7 +1643,7 @@ const scanSourceOnce = async (source, options = {}) => {
       author_handle: content.author_handle,
       content_ref_id: content.id,
       source_category: source?.category || null,
-      matched_keywords: await matchConfiguredKeywords(description || content.text),
+      matched_keywords: await matchConfiguredKeywords(description || content.text, keywords),
       matched_keywords_normalized: [] // deprecated, use matched_keywords instead
     };
 
@@ -1732,7 +1747,8 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       content_id: content.content_id,
       media_urls: content.media ? content.media.map(m => m.url) : [],
       content: content,
-      analysisId: analysisId
+      analysisId: analysisId,
+      tenantContext: options.tenantContext || null
     });
 
     // --- Layer 3: Hybrid Merging ---
@@ -1791,6 +1807,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     const analysis = new Analysis({
       id: analysisId,
       content_id: content.id,
+      tenant_id: content.tenant_id,
       risk_score: Math.round(analysisData.risk_score || 0),
       risk_level: toContentRiskLevel(analysisData.risk_level),
       intent: analysisData.intent || 'unknown',
@@ -1895,12 +1912,12 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     const hasPolicyViolation = (analysisData.violated_policies || []).length > 0;
     const hasLegalViolation = (analysisData.legal_sections || []).length > 0;
     const hasTriggeredKeywords = (analysisData.triggered_keywords || []).length > 0;
+    // AI rated medium/high/critical even without populating specific evidence arrays
+    const hasElevatedRiskLevel = alertRiskLevel === 'medium' || alertRiskLevel === 'high';
 
-    // FILTER: Only create alert if content matches a configured keyword
-    // OR the LLM detected meaningful risk (policy/legal/AI triggers).
-    // Low-risk posts that DO match a keyword are still alerted.
-    // Irrelevant posts (no keyword, no risk) are skipped.
-    if (!hasKeywordMatch && !hasAiMatch && !hasPolicyViolation && !hasLegalViolation && !hasTriggeredKeywords) {
+    // FILTER: Skip only truly irrelevant content — no keyword match AND no risk signal of any kind.
+    // A non-low AI risk_level is itself a risk signal.
+    if (!hasKeywordMatch && !hasAiMatch && !hasPolicyViolation && !hasLegalViolation && !hasTriggeredKeywords && !hasElevatedRiskLevel) {
       console.log(`[Monitor] Skipping alert for ${content.content_id}: no keyword match and no risk signals`);
       return false;
     }
@@ -2048,26 +2065,32 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
 };
 
 
-const rescanContent = async () => {
+const rescanContent = async (tenantId) => {
   try {
     //console.log("Starting retroactive content scan...");
+    if (!tenantId) throw new Error("tenantId is required for rescanContent");
 
-    const settings = await Settings.findOne({ id: 'global_settings' });
+    // Per-tenant settings/keywords/content — keeps the rescan fully tenant-isolated.
+    const settings = await Settings.findOne({ tenant_id: tenantId });
     if (!settings) throw new Error("Settings not found");
 
-    const keywords = await Keyword.find({ is_active: true });
+    const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
+
+    // Tenant AI context so re-analysis frames the LLM around THIS tenant's politician.
+    const tctx = await tenantContextService.getContext(tenantId);
+    const aiContext = tctx?.aiContext || null;
 
     const yesterday = new Date(new Date().getTime() - (24 * 60 * 60 * 1000));
-    const recentContent = await Content.find({ created_at: { $gte: yesterday } });
+    const recentContent = await Content.find({ tenant_id: tenantId, created_at: { $gte: yesterday } });
 
     //console.log(`Found ${recentContent.length} items to rescan.`);
 
     let alertCount = 0;
     for (const content of recentContent) {
       // Look up source for category
-      const contentSource = content.source_id ? await Source.findOne({ id: content.source_id }).select('category').lean() : null;
+      const contentSource = content.source_id ? await Source.findOne({ tenant_id: tenantId, id: content.source_id }).select('category').lean() : null;
       // Unified Analysis
-      const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true });
+      const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: aiContext });
       const velocity = await checkVelocity(content, settings);
 
       let alertType = 'ai_risk';
@@ -2117,12 +2140,13 @@ const rescanContent = async () => {
         platform: content.platform,
         author: content.author,
         content_ref_id: content.id,
+        tenant_id: tenantId,
         source_category: contentSource?.category || null,
-        matched_keywords: await matchConfiguredKeywords(content.text || content.scraped_content),
+        matched_keywords: await matchConfiguredKeywords(content.text || content.scraped_content, keywords),
         matched_keywords_normalized: [] // deprecated, use matched_keywords instead
       };
 
-      let existingAlert = await Alert.findOne({ content_id: content.id });
+      let existingAlert = await Alert.findOne({ tenant_id: tenantId, content_id: content.id });
       if (!existingAlert && (finalRiskLevel !== 'low' || velocity)) {
         await new Alert(alertData).save();
         alertCount++;
@@ -2137,167 +2161,171 @@ const rescanContent = async () => {
   }
 };
 
-const startMonitoring = async () => {
-  //console.log("Starting monitoring loop...");
+/**
+ * Monitor ONE tenant: scan only that tenant's active sources, with that tenant's
+ * settings + keywords + AI context. Each source error is isolated. Returns a summary.
+ */
+// Per-tenant, per-platform, per-category last-scan timers (in-memory; reset on
+// restart so every category is due immediately after a restart). Keyed:
+// tenantId -> platform -> category -> epochMs.
+const tenantCategoryTimers = new Map();
 
-  const runLoop = async () => {
-    const loopStartedAt = Date.now();
-    // DEBUG: Print current RAPIDAPI_KEY to see if it's polluted
-    console.log(`[Monitor Loop Start] RAPIDAPI_KEY: ${process.env.RAPIDAPI_KEY?.substring(0, 15)}...`);
+const MONITOR_PLATFORMS = ['x', 'youtube', 'instagram', 'facebook'];
+const MONITOR_CATEGORIES = ['political', 'communal', 'trouble_makers', 'defamation', 'narcotics', 'history_sheeters', 'others'];
 
-    // Default fallback interval (minutes) if anything goes wrong.
-    let nextIntervalMinutes = 5;
+/**
+ * Monitor ONE tenant: scan only that tenant's active sources using that tenant's
+ * own settings + keywords + AI context (via tenantContextService), HONORING the
+ * per-platform/per-category monitoring frequency matrix and the monitoring/events
+ * on-off switches from settings.api_config — so every fetch follows the tenant's
+ * configured frequencies (matching the police saga). A source is only scanned
+ * when its (platform, category) bucket is due per
+ * settings.api_config.monitoring.frequencies[platform][category] (minutes).
+ * Content/alerts are tenant-tagged by source.tenant_id inside scanSourceOnce.
+ */
+const monitorTenant = async (tenant) => {
+  const log = createPipelineLogger('monitor', tenant);
+  const ctx = await tenantContextService.getContext(tenant.id);
+  if (!ctx) { log.warn('no context (tenant missing?)'); return; }
 
-    try {
-      const settings = await Settings.findOne({ id: 'global_settings' });
-      if (!settings) {
-        //console.log("Settings not found, waiting...");
-        nextIntervalMinutes = 1;
-        return;
-      }
+  const settings = ctx.settings || {};
+  const now = Date.now();
+  let ingested = 0;
+  let errors = 0;
+  const scannedCats = [];
 
-      // Prioritize process.env keys if set, otherwise use DB settings
-      // This prevents stale DB settings from overriding working .env keys
-      const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
-      const xBearerToken = process.env.X_BEARER_TOKEN || settings.x_bearer_token;
-      const fbAccessToken = settings.facebook_access_token || process.env.FACEBOOK_ACCESS_TOKEN;
-      const rapidApiKey = process.env.RAPIDAPI_KEY || settings.rapidapi_key;
-      // DEBUG: Check what value is being picked up
-      console.log(`[Monitor Setup] rapidApiKey resolved to: ${rapidApiKey?.substring(0, 15)}...`);
+  // ── Source monitoring (respects per-tenant monitoring on/off + frequencies) ──
+  if (settings.api_config?.monitoring?.enabled !== false) {
+    if (!tenantCategoryTimers.has(tenant.id)) tenantCategoryTimers.set(tenant.id, {});
+    const timers = tenantCategoryTimers.get(tenant.id);
+    const priorityOrder = { high: 3, medium: 2, low: 1 };
+    const CONCURRENCY = Math.max(1, Number(process.env.MONITOR_SOURCE_CONCURRENCY) || 5);
+    const allSources = ctx.sources || [];
 
-      const rapidApiInstagramKey = settings.rapidapi_instagram_key || process.env.RAPIDAPI_INSTAGRAM_KEY;
-      const rapidApiInstagramKeys = settings.rapidapi_instagram_keys || process.env.RAPIDAPI_INSTAGRAM_KEYS;
-      const rapidApiInstagramHost = settings.rapidapi_instagram_host || process.env.RAPIDAPI_INSTAGRAM_HOST;
+    for (const platform of MONITOR_PLATFORMS) {
+      const frequencies = settings.api_config?.monitoring?.frequencies?.[platform] || {};
+      if (!timers[platform]) timers[platform] = {};
 
-      // Sync back to process.env for other services that read from it
-      if (youtubeApiKey) process.env.YOUTUBE_API_KEY = youtubeApiKey;
-      if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
-      // if (rapidApiKey) process.env.RAPIDAPI_KEY = rapidApiKey; // PROTECT ENV FROM DB OVERRIDE
-      // if (rapidApiInstagramKey) process.env.RAPIDAPI_INSTAGRAM_KEY = rapidApiInstagramKey;
-      // if (rapidApiInstagramKeys) process.env.RAPIDAPI_INSTAGRAM_KEYS = rapidApiInstagramKeys;
-      // if (rapidApiInstagramHost) process.env.RAPIDAPI_INSTAGRAM_HOST = rapidApiInstagramHost;
-
-      if (!youtubeApiKey && !fbAccessToken && !rapidApiKey && !xBearerToken) {
-        //console.warn("No API keys configured (DB or ENV). Monitoring may fail (YouTube/X/Facebook). ");
-      }
-
-      const sources = await Source.find({ is_active: true });
-      let keywords = await Keyword.find({ is_active: true });
-
-      // Quick visibility into platform mix for this cycle.
-      const platformCounts = sources.reduce((acc, s) => {
-        acc[s.platform] = (acc[s.platform] || 0) + 1;
-        return acc;
-      }, {});
-      console.log(`[Monitor] Active sources by platform: ${Object.entries(platformCounts).map(([k, v]) => `${k}:${v}`).join(', ')}`);
-
-      // Log Instagram key availability once per loop (helps debug missing keys silently skipping).
-      const igKeysForLoop = rapidApiInstagramService.getInstagramRapidApiKeys();
-      console.log(`[Instagram Monitor] Keys available this cycle: ${igKeysForLoop.length}`);
-
-      // Merge Settings Keywords (Legacy/Watchlist)
-      if (settings.threat_keywords && Array.isArray(settings.threat_keywords)) {
-        const existingKeys = new Set(keywords.map(k => k.keyword.toLowerCase()));
-        settings.threat_keywords.forEach(tk => {
-          if (tk.keyword && !existingKeys.has(tk.keyword.toLowerCase())) {
-            keywords.push({
-              keyword: tk.keyword,
-              category: tk.category || 'threat',
-              weight: tk.weight || 80, // High default for watchlist
-              is_active: true
-            });
-          }
-        });
-      }
-
-      // Sort sources by priority: high > medium > low
-      const priorityOrder = { 'high': 3, 'medium': 2, 'low': 1 };
-      sources.sort((a, b) => {
-        const pA = priorityOrder[a.priority] || 2;
-        const pB = priorityOrder[b.priority] || 2;
-        return pB - pA; // Descending order
+      // A category is "due" when more than its configured interval (minutes) has
+      // elapsed since it was last scanned for this platform.
+      const dueCategories = MONITOR_CATEGORIES.filter((cat) => {
+        const intervalMs = (frequencies[cat] || 60) * 60 * 1000;
+        return now - (timers[platform][cat] || 0) >= intervalMs;
       });
+      if (dueCategories.length === 0) continue;
 
-      if (sources.length === 0) {
-        //console.log("No active sources to monitor");
-        nextIntervalMinutes = 1;
-        return;
+      const platSources = allSources.filter((s) => s.platform === platform);
+
+      for (const cat of dueCategories) {
+        const catSources = platSources.filter((s) => {
+          const c = (s.category || 'unknown').toLowerCase().trim();
+          const eff = MONITOR_CATEGORIES.includes(c) ? c : 'others';
+          return eff === cat;
+        });
+        timers[platform][cat] = Date.now(); // advance timer even if 0 sources
+        if (catSources.length === 0) continue;
+
+        catSources.sort((a, b) => (priorityOrder[b.priority] || 2) - (priorityOrder[a.priority] || 2));
+
+        for (let i = 0; i < catSources.length; i += CONCURRENCY) {
+          const batch = catSources.slice(i, i + CONCURRENCY);
+          await Promise.allSettled(batch.map(async (source) => {
+            // Honor "Pause" instantly: re-check is_active (tenant-scoped) against DB.
+            const currentSource = await Source.findOne({ tenant_id: tenant.id, id: source.id }).lean();
+            if (!currentSource || !currentSource.is_active) return;
+            try {
+              const res = await scanSourceOnce(source, { context: ctx });
+              ingested += res?.ingested || 0;
+            } catch (err) {
+              errors += 1;
+              log.error(`source ${source.identifier || source.display_name} scan failed`, err);
+            }
+          }));
+        }
+        scannedCats.push(`${platform}:${cat}`);
       }
+    }
+  }
 
-      //console.log(`Monitoring ${sources.length} sources...`);
-
-      // Parallel execution with concurrency limit to prevent one platform from blocking others
-      const CONCURRENCY_LIMIT = 5;
-
-      for (let i = 0; i < sources.length; i += CONCURRENCY_LIMIT) {
-        const batch = sources.slice(i, i + CONCURRENCY_LIMIT);
-        // console.log(`[Monitor] Processing batch ${Math.floor(i / CONCURRENCY_LIMIT) + 1}/${Math.ceil(sources.length / CONCURRENCY_LIMIT)} (${batch.length} sources)`);
-
-        await Promise.all(batch.map(async (source) => {
-          // Double check in-memory source against DB to honor "Pause" instantly
-          const currentSource = await Source.findOne({ id: source.id });
-          if (!currentSource || !currentSource.is_active) {
-            return;
-          }
-
-          if (source.platform === 'instagram') {
-            const igHandle = source.identifier || source.display_name || 'unknown';
-            // const igKeys = rapidApiInstagramService.getInstagramRapidApiKeys();
-            // console.log(`[Instagram Monitor] Queueing scan for @${igHandle} (keys: ${igKeys.length})`);
-          }
-
-          try {
-            await scanSourceOnce(source);
-          } catch (err) {
-            // console.error(`[Monitor] Error scanning source ${source.display_name}: ${err.message}`);
-          }
-        }));
-      }
-      await autoArchiveEndedEvents();
-      const activeEvents = await getActiveEvents();
-
+  // ── Per-tenant active events (respects events on/off + per-platform intervals) ──
+  try {
+    if (settings.api_config?.events?.enabled !== false) {
+      const activeEvents = await getActiveEvents(tenant.id);
       for (const event of activeEvents) {
-        const pollMinutes = event.polling_interval_minutes || Math.max(3, Math.floor((settings.monitoring_interval_minutes || 5) / 2));
+        // Explicit per-event interval wins; otherwise use the smallest configured
+        // events interval across the event's platforms (settings.api_config.events).
+        let pollMinutes = event.polling_interval_minutes;
+        if (!pollMinutes) {
+          const evtPlatforms = event.platforms && event.platforms.length > 0
+            ? event.platforms
+            : ['x', 'instagram', 'facebook', 'youtube'];
+          const intervals = evtPlatforms.map((p) => settings?.api_config?.events?.[p] || 60);
+          pollMinutes = Math.min(...intervals);
+        }
         if (!shouldPollEvent(event, pollMinutes)) continue;
-        await scanEventOnce({ event, settings });
+        await scanEventOnce({ event, settings, context: ctx });
       }
+    }
+  } catch (err) {
+    log.error('event scan failed', err);
+  }
 
+  if (scannedCats.length > 0 || ingested > 0) {
+    log.summary({ categories: scannedCats.length, ingested, errors });
+  }
+  return { ingested, errors, categories: scannedCats.length };
+};
+
+/**
+ * Auxiliary global maintenance (media backfill + ended-event archive). These are
+ * cross-tenant maintenance tasks, not the per-tenant content path, so they run on a
+ * light separate interval.
+ */
+const startAuxMonitorTasks = () => {
+  const AUX_INTERVAL_MS = 5 * 60 * 1000;
+  const runAux = async () => {
+    try {
+      await autoArchiveEndedEvents();
+      const rapidApiKey = process.env.RAPIDAPI_KEY;
       if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
         lastMediaBackfillAt = Date.now();
         await backfillRecentXMedia();
         await backfillRecentInstagramMedia();
       }
-
-      // Increase polling frequency while any active event exists.
-      const baseInterval = settings.monitoring_interval_minutes || 5;
-      const isAccelerated = activeEvents && activeEvents.length > 0;
-      nextIntervalMinutes = isAccelerated ? Math.max(5, Math.floor(baseInterval / 3)) : baseInterval;
-
-      if (isAccelerated) {
-        //console.log(`[Monitor] 🚀 Acceleration Active: ${activeEvents.length} active events detected. Polling frequency increased (1/3rd of normal).`);
-      }
-      //console.log(`Waiting ${nextIntervalMinutes} minutes until next check... (Configured Base: ${baseInterval}m)`);
-
-    } catch (error) {
-      //console.error(`Error in monitoring loop: ${error.message}`);
-      // If something blows up, fall back to a 1 minute retry to avoid long stalls.
-      nextIntervalMinutes = 1;
-    } finally {
-      // Keep the cadence close to the configured interval by subtracting work time.
-      const elapsedMs = Date.now() - loopStartedAt;
-      const targetMs = (nextIntervalMinutes || 1) * 60 * 1000;
-      const delayMs = Math.max(targetMs - elapsedMs, 30000); // minimum 30s between loops
-      const nextInMinutes = (delayMs / 60000).toFixed(2);
-      // console.log(`[Monitor] Cycle took ${(elapsedMs / 1000).toFixed(1)}s. Next run in ${nextInMinutes} minutes.`);
-      setTimeout(runLoop, delayMs);
+    } catch (err) {
+      console.error('[Monitor Aux] tick failed:', err.message);
     }
   };
+  setTimeout(runAux, 60 * 1000);
+  setInterval(runAux, AUX_INTERVAL_MS);
+};
 
-  runLoop();
+/**
+ * Start tenant-aware monitoring: one job per active tenant per tick, run in parallel
+ * (bounded by TENANT_CONCURRENCY) and fully isolated. Replaces the old single global loop.
+ */
+const startMonitoring = async () => {
+  const intervalMs = Math.max(30000, (Number(process.env.MONITOR_INTERVAL_MIN) || 2) * 60 * 1000);
+  // No hard timeout on monitor jobs — the per-tenant lock in tenantWorkerPool
+  // already skips the next tick if this tenant is still running. A premature
+  // timeout would release the lock while LLM calls are still active, causing
+  // double-processing. Use a generous dead-hang guard (30 min) only to recover
+  // from true network freezes. Override via TENANT_JOB_TIMEOUT_MS env.
+  const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
+  scheduleTenantPipeline({
+    name: 'monitor',
+    intervalMs,
+    startDelayMs: 15000,
+    jobFn: monitorTenant,
+    timeoutMs: jobTimeoutMs,
+  });
+  startAuxMonitorTasks();
+  console.log(`[Monitor] Tenant-aware monitoring started (interval=${intervalMs / 60000}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 
 module.exports = {
   startMonitoring,
+  monitorTenant,
   performFullAnalysis,
   rescanContent,
   scanSourceOnce,

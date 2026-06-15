@@ -36,6 +36,7 @@ const {
     getMapGrievances,
     getLocationStats,
     getLocationSummary,
+    getConstituencyStats,
     importTweetByUrl,
     intakeFromAlerts
 } = require('../controllers/grievanceController');
@@ -75,6 +76,7 @@ router.get('/category-analytics', getCategoryAnalytics);
 router.get('/map', getMapGrievances);
 router.get('/location-stats', getLocationStats);
 router.get('/location-summary', getLocationSummary);
+router.get('/constituency-stats', getConstituencyStats);
 
 // Settings routes
 router.route('/settings')

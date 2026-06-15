@@ -1,6 +1,7 @@
 const Source = require('../models/Source');
 const POI = require('../models/POI');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity, refreshPlatformIdentity } = require('../services/platformIdentityService');
 
@@ -103,7 +104,7 @@ const rapidApiXService = require('../services/rapidApiXService');
 const getSources = async (req, res) => {
   try {
     const { platform, is_active, search, suggest, category } = req.query;
-    const baseQuery = {};
+    const baseQuery = withTenant(req);
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
@@ -154,7 +155,7 @@ const getSources = async (req, res) => {
       try {
         const searchRegex = { $regex: escapedSearch, $options: 'i' };
         const normalizedRegex = { $regex: normalizedSearch, $options: 'i' };
-        const poiMatches = await POI.find({
+        const poiMatches = await POI.find(withTenant(req, {
           $or: [
             { name: searchRegex },
             { realName: searchRegex },
@@ -183,7 +184,7 @@ const getSources = async (req, res) => {
             { 'previouslyDeletedProfiles.whatsapp': searchRegex },
             { 'customFields.value': searchRegex }
           ]
-        }).select('socialMedia.sourceId').lean();
+        })).select('socialMedia.sourceId').lean();
 
         // Collect unique sourceIds from matching POIs
         const poiSourceIds = new Set();
@@ -375,12 +376,13 @@ const createSource = async (req, res) => {
       display_name = resolvedDisplayName || identifier;
     }
 
-    const existing = await Source.findOne({ platform, identifier });
+    const existing = await Source.findOne(withTenant(req, { platform, identifier }));
     if (existing) {
       return res.status(400).json({ message: 'profile already exist in sources' });
     }
 
     const source = await Source.create({
+      tenant_id: req.tenantId,
       platform,
       identifier,
       platform_user_id: platformUserId,
@@ -405,7 +407,7 @@ const createSource = async (req, res) => {
             const profile = await rapidApiXService.fetchUserProfile(identifier);
             if (profile) {
               await Source.updateOne(
-                { id: source.id },
+                withTenant(req, { id: source.id }),
                 {
                   $set: {
                     is_verified: profile.isVerified,
@@ -433,10 +435,10 @@ const createSource = async (req, res) => {
         // Search for an existing POI that already has this source handle and platform in socialMedia
         // or a POI whose realName exactly matches the display name (simple heuristics).
         // Since alias/names can overlap, we rely primarily on socialMedia handle matching.
-        let poi = await POI.findOne({
+        let poi = await POI.findOne(withTenant(req, {
           'socialMedia.handle': src.identifier,
           'socialMedia.platform': src.platform
-        });
+        }));
 
         if (poi) {
           // If POI exists, ensure it has the sourceId linked
@@ -486,9 +488,10 @@ const createSource = async (req, res) => {
                   const linkedIdentity = await resolvePlatformIdentity(sm.platform, normId);
                   const linkedNormId = normalizeIdentifier(sm.platform, linkedIdentity?.normalizedIdentifier || normId);
 
-                  let exSource = await Source.findOne({ platform: sm.platform, identifier: linkedNormId });
+                  let exSource = await Source.findOne(withTenant(req, { platform: sm.platform, identifier: linkedNormId }));
                   if (!exSource) {
                     exSource = await Source.create({
+                      tenant_id: req.tenantId,
                       platform: sm.platform,
                       identifier: linkedNormId,
                       platform_user_id: linkedIdentity?.platformUserId || '',
@@ -509,7 +512,7 @@ const createSource = async (req, res) => {
                             const profile = await rapidApiXService.fetchUserProfile(normId);
                             if (profile) {
                               await Source.updateOne(
-                                { id: exSource.id },
+                                withTenant(req, { id: exSource.id }),
                                 { $set: { is_verified: profile.isVerified, profile_image_url: profile.profileImageUrl } }
                               );
                             }
@@ -559,6 +562,7 @@ const createSource = async (req, res) => {
 
           // Create new POI
           const newPoi = new POI({
+            tenant_id: req.tenantId,
             name: pData.realName || src.display_name,
             realName: pData.realName || src.display_name,
             aliasNames: pData.aliasNames || [],
@@ -588,8 +592,13 @@ const createSource = async (req, res) => {
       }
     };
 
-    // Do not await this to keep response fast
-    linkOrCreatePOIFromSource(source, poiData);
+    // Await so the linked/created POI is consistent by the time we respond
+    // (the UI/superadmin reads /profiles/:id/poi right after creation).
+    try {
+      await linkOrCreatePOIFromSource(source, poiData);
+    } catch (poiErr) {
+      console.error('[POI Link] create-time link failed (non-fatal):', poiErr.message);
+    }
 
     await createAuditLog(req.user, 'create', 'source', source.id, { display_name });
 
@@ -604,10 +613,10 @@ const createSource = async (req, res) => {
 // @access  Private
 const updateSource = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
 
     if (!source) {
@@ -636,7 +645,7 @@ const updateSource = async (req, res) => {
     }
 
     const updatedSource = await Source.findOneAndUpdate(
-      query,
+      withTenant(req, query),
       {
         $set: updateData,
         ...(Object.keys(addToSet).length ? { $addToSet: addToSet } : {})
@@ -658,6 +667,7 @@ const updateSource = async (req, res) => {
         const sourceHandleNorm = String(updatedSource.identifier || '').replace(/^@/, '').toLowerCase();
 
         const linkedPois = await POI.find({
+          ...withTenant(req),
           $or: [
             { "socialMedia.sourceId": { $in: sourceIdCandidates } },
             ...(sourceUserId
@@ -776,10 +786,10 @@ const updateSource = async (req, res) => {
 // @access  Private
 const deleteSource = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
 
     if (!source) {
@@ -791,7 +801,7 @@ const deleteSource = async (req, res) => {
     // Cleanup: Remove this source from all linked POIs
     try {
       await POI.updateMany(
-        { 'socialMedia.sourceId': { $in: [source.id, source._id.toString()] } },
+        withTenant(req, { 'socialMedia.sourceId': { $in: [source.id, source._id.toString()] } }),
         { $pull: { socialMedia: { sourceId: { $in: [source.id, source._id.toString()] } } } }
       );
     } catch (cleanupError) {
@@ -811,10 +821,10 @@ const deleteSource = async (req, res) => {
 // @access  Private
 const manualCheck = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
 
     if (!source) {
@@ -841,10 +851,10 @@ const manualCheck = async (req, res) => {
 // @access  Private
 const toggleSourceStatus = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
 
     if (!source) {
@@ -853,7 +863,7 @@ const toggleSourceStatus = async (req, res) => {
 
     const query = source.id ? { id: source.id } : { _id: source._id };
     const updatedSource = await Source.findOneAndUpdate(
-      query,
+      withTenant(req, query),
       { $set: { is_active: !source.is_active } },
       { new: true }
     );
@@ -863,6 +873,19 @@ const toggleSourceStatus = async (req, res) => {
     }
 
     const action = updatedSource.is_active ? 'resumed' : 'paused';
+
+    // Keep the linked POI's socialMedia entry in sync with the source's active state
+    // (so pause/resume reflects on the POI too, matching updateSource behaviour).
+    try {
+      await POI.updateMany(
+        withTenant(req, { 'socialMedia.sourceId': { $in: [updatedSource.id, String(updatedSource._id)] } }),
+        { $set: { 'socialMedia.$[elem].is_active': updatedSource.is_active } },
+        { arrayFilters: [{ 'elem.sourceId': { $in: [updatedSource.id, String(updatedSource._id)] } }] }
+      );
+    } catch (poiSyncErr) {
+      console.error('[Source Toggle] Failed to sync is_active to POI:', poiSyncErr.message);
+    }
+
     await createAuditLog(req.user, action, 'source', updatedSource.id || updatedSource._id, {
       display_name: updatedSource.display_name,
       is_active: updatedSource.is_active
@@ -929,13 +952,14 @@ const createSourcesBulk = async (req, res) => {
           display_name = identity?.resolvedDisplayName || identifier;
         }
 
-        const existing = await Source.findOne({ platform, identifier });
+        const existing = await Source.findOne(withTenant(req, { platform, identifier }));
         if (existing) {
           skipped.push({ identifier, reason: 'profile already exist in sources', id: existing.id });
           continue;
         }
 
         const source = await Source.create({
+          tenant_id: req.tenantId,
           platform,
           identifier,
           platform_user_id: identity?.platformUserId || '',
@@ -950,10 +974,10 @@ const createSourcesBulk = async (req, res) => {
         // Auto-create or link POI profile
         const linkOrCreatePOIFromSource = async (src) => {
           try {
-            let poi = await POI.findOne({
+            let poi = await POI.findOne(withTenant(req, {
               'socialMedia.handle': src.identifier,
               'socialMedia.platform': src.platform
-            });
+            }));
 
             if (poi) {
               const socialMediaIndex = poi.socialMedia.findIndex(
@@ -969,6 +993,7 @@ const createSourcesBulk = async (req, res) => {
               }
             } else {
               const newPoi = new POI({
+                tenant_id: req.tenantId,
                 name: src.display_name,
                 realName: src.display_name,
                 profileImage: src.profile_image_url || '',
@@ -1028,9 +1053,9 @@ const getRetryAfterSeconds = (error) => {
 const scanNow = async (req, res) => {
   try {
     const { scanSourceOnce } = require('../services/monitorService');
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
     if (!source) {
       return res.status(404).json({ message: 'Source not found' });
@@ -1081,7 +1106,7 @@ const scanAllSources = async (req, res) => {
   try {
     const { scanSourceOnce } = require('../services/monitorService');
     const { platform } = req.body;
-    const query = { is_active: true };
+    const query = withTenant(req, { is_active: true });
     if (platform) query.platform = platform;
 
     if (platform === 'instagram') {
@@ -1138,7 +1163,7 @@ const scanAllSources = async (req, res) => {
 // @access  Private
 const getInstagramProfile = async (req, res) => {
   try {
-    const source = await Source.findOne({ id: req.params.id });
+    const source = await Source.findOne(withTenant(req, { id: req.params.id }));
     if (!source) return res.status(404).json({ message: 'Source not found' });
     if (source.platform !== 'instagram') return res.status(400).json({ message: 'Source is not an Instagram account' });
 
@@ -1204,7 +1229,7 @@ const getInstagramProfile = async (req, res) => {
       view_count: source.statistics?.view_count || 0
     };
     if (Object.keys(updates).length > 0) {
-      await Source.findOneAndUpdate({ id: source.id }, { $set: updates });
+      await Source.findOneAndUpdate(withTenant(req, { id: source.id }), { $set: updates });
     }
 
     return res.json(profileData);
@@ -1212,7 +1237,7 @@ const getInstagramProfile = async (req, res) => {
     //console.error('[getInstagramProfile] Error:', error.message);
     // Fallback to cached source data
     try {
-      const source = await Source.findOne({ id: req.params.id });
+      const source = await Source.findOne(withTenant(req, { id: req.params.id }));
       if (source) {
         return res.json({
           username: source.identifier,
@@ -1239,9 +1264,9 @@ const getInstagramProfile = async (req, res) => {
 // @access  Private
 const refreshSourceIdentity = async (req, res) => {
   try {
-    let source = await Source.findOne({ id: req.params.id });
+    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
-      source = await Source.findById(req.params.id);
+      source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
     if (!source) return res.status(404).json({ message: 'Source not found' });
 
@@ -1296,7 +1321,7 @@ const refreshSourceIdentity = async (req, res) => {
     }
 
     const updatedSource = await Source.findOneAndUpdate(
-      source.id ? { id: source.id } : { _id: source._id },
+      withTenant(req, source.id ? { id: source.id } : { _id: source._id }),
       {
         $set: setData,
         ...(Object.keys(addToSet).length ? { $addToSet: addToSet } : {})
@@ -1322,6 +1347,7 @@ const refreshSourceIdentity = async (req, res) => {
     ].filter(Boolean);
 
     const linkedPois = await POI.find({
+      ...withTenant(req),
       $or: [
         { 'socialMedia.sourceId': { $in: sourceIdCandidates } },
         ...(sourceUserIdCandidates.length

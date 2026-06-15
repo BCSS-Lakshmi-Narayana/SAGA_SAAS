@@ -1,5 +1,7 @@
 const axios = require("axios");
 const mappingService = require("./mappingService");
+const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
 
 /**
  * Ollama LLM-Centric Analysis (V6.0)
@@ -14,139 +16,43 @@ const mappingService = require("./mappingService");
 // --- Constants ---
 const MAX_TEXT_LENGTH = Math.max(800, Number(process.env.OLLAMA_MAX_TEXT_LENGTH || 2500)); // Lower default for faster inference
 const MIN_TEXT_LENGTH = 3;   // Skip trivially short text
-const DEFAULT_MAX_QUEUE_SIZE = 200;
-const DEFAULT_QUEUE_WAIT_MS = Math.max(0, Number(process.env.OLLAMA_QUEUE_WAIT_MS || 0)); // 0 => no queue timeout (no-loss mode)
-const DEFAULT_LLM_CONCURRENCY = Math.max(1, Number(process.env.OLLAMA_CONCURRENCY || 3));
-const DEFAULT_FAST_FAIL_THRESHOLD = Math.max(3, Number(process.env.OLLAMA_FAST_FAIL_QUEUE_THRESHOLD || 8));
 const DEFAULT_TIMEOUT_CAP_MS = Math.max(5000, Number(process.env.OLLAMA_TIMEOUT_CAP_MS || 45000));
-const DEFAULT_ALLOW_FAST_FAIL = String(process.env.OLLAMA_ALLOW_FAST_FAIL || 'false').toLowerCase() === 'true';
 
-// --- LLM Request Queue (serialize to avoid Ollama overload) ---
-const llmQueue = [];
-let llmActiveWorkers = 0;
-let llmStats = { queued: 0, completed: 0, failed: 0, dropped: 0 };
+// Ollama concurrency is governed by a single shared FIFO semaphore
+// (./pipeline/ollamaSemaphore) shared across ALL tenants and ALL Ollama call sites
+// (monitoring analysis + on-demand investigation). It keeps Ollama saturated but never
+// overloaded, and interleaves work from different tenants fairly so no tenant starves
+// another. Tune via OLLAMA_MAX_CONCURRENCY (or legacy OLLAMA_CONCURRENCY).
 
-let promptCache = {
-  key: null,
-  promptPrefix: null,
-  categoryCount: 0
-};
-
-const getTargetConcurrency = () => Math.max(1, Number(process.env.OLLAMA_CONCURRENCY || DEFAULT_LLM_CONCURRENCY));
-const getMaxQueueSize = () => {
-  const parsed = Number(process.env.OLLAMA_MAX_QUEUE_SIZE ?? DEFAULT_MAX_QUEUE_SIZE);
-  if (!Number.isFinite(parsed) || parsed <= 0) return Infinity;
-  return Math.max(1, Math.floor(parsed));
-};
-
-function enqueueLLMRequest(fn, options = {}) {
-  return new Promise((resolve, reject) => {
-    const allowFastFail = options.allowFastFail === true;
-    if (allowFastFail) {
-      const fastFailThreshold = Math.max(1, Number(options.fastFailQueueThreshold || process.env.OLLAMA_FAST_FAIL_QUEUE_THRESHOLD || DEFAULT_FAST_FAIL_THRESHOLD));
-      const totalInFlight = llmQueue.length + llmActiveWorkers;
-      if (totalInFlight >= fastFailThreshold) {
-        llmStats.failed++;
-        reject(new Error(`LLM fast-fail: in-flight ${totalInFlight} >= threshold ${fastFailThreshold}`));
-        return;
-      }
-    }
-
-    const maxQueueSize = getMaxQueueSize();
-    if (Number.isFinite(maxQueueSize) && llmQueue.length >= maxQueueSize) {
-      llmStats.dropped++;
-      console.warn(`[LLM Queue] FULL (${maxQueueSize}). Dropping request. Total dropped: ${llmStats.dropped}`);
-      reject(new Error('LLM queue full — request dropped'));
-      return;
-    }
-    const queueWaitMs = Math.max(0, Number(options.queueWaitMs ?? DEFAULT_QUEUE_WAIT_MS));
-    llmQueue.push({ fn, resolve, reject, enqueuedAt: Date.now(), queueWaitMs });
-    llmStats.queued++;
-    if (llmQueue.length > 1) {
-      console.log(`[LLM Queue] ${llmQueue.length} requests queued (${llmStats.completed} completed, ${llmStats.failed} failed)`);
-    }
-    pumpLLMWorkers();
-  });
-}
-
-function takeNextQueueItem() {
-  while (llmQueue.length > 0) {
-    const item = llmQueue.shift();
-    const waitedMs = Date.now() - item.enqueuedAt;
-    if (item.queueWaitMs > 0 && waitedMs > item.queueWaitMs) {
-      llmStats.failed++;
-      item.reject(new Error(`LLM queue wait timeout (${waitedMs}ms > ${item.queueWaitMs}ms)`));
-      continue;
-    }
-    return item;
-  }
-  return null;
-}
-
-async function runLLMWorker() {
-  const item = takeNextQueueItem();
-  if (!item) return;
-
-  llmActiveWorkers++;
-  try {
-    const result = await item.fn();
-    llmStats.completed++;
-    item.resolve(result);
-  } catch (err) {
-    llmStats.failed++;
-    item.reject(err);
-  } finally {
-    llmActiveWorkers--;
-    setTimeout(() => pumpLLMWorkers(), 20);
-  }
-}
-
-function pumpLLMWorkers() {
-  const targetConcurrency = getTargetConcurrency();
-  while (llmActiveWorkers < targetConcurrency && llmQueue.length > 0) {
-    runLLMWorker();
-  }
-}
-
-function buildPromptPrefix() {
-  const categories = mappingService.mappingData.category_mappings || [];
-  const categoryIds = categories.map(c => String(c.category_id || '').trim()).filter(Boolean);
-  const cacheKey = categoryIds.join('|');
-
-  if (promptCache.key === cacheKey && promptCache.promptPrefix) {
-    return {
-      promptPrefix: promptCache.promptPrefix,
-      categoryCount: promptCache.categoryCount
-    };
-  }
-
+/**
+ * Build the FULL classification prompt for a tenant, scoped to that tenant's categories.
+ * Uses the tenant's custom prompt (Tenant.ai_config.classification_prompt) when provided,
+ * otherwise the built-in default — both rendered through the SAME placeholder engine
+ * ({{CATEGORIES}}, {{CATEGORY_DEFINITIONS}}, {{CONTENT}}). This is the single source of
+ * truth for both the monitoring path (categorizeText) and on-demand investigation.
+ *
+ * @param {string} text                 post text to analyse (fills {{CONTENT}})
+ * @param {object} opts
+ * @param {string} [opts.tenantId]              tenant whose categories to list
+ * @param {string} [opts.classificationPrompt]  per-tenant override template (falsy = default)
+ * @returns {{ prompt: string, categoryCount: number }}
+ */
+function buildClassificationPrompt(text, { tenantId = null, classificationPrompt = null } = {}) {
+  const categories = mappingService.getTenantCategories(tenantId) || [];
   const categoryListStr = categories.map(c => `- ${c.category_id}`).join('\n');
-  const promptPrefix = `
-You are a multilingual Indian social-media risk classifier.
-Return only strict JSON with keys: category, intent, sentiment, risk_score, reasoning.
+  const definitionsStr = categories.map(c => `- ${c.category_id}\n  ${c.definition || 'No definition provided.'}`).join('\n');
 
-Allowed categories:
-${categoryListStr}
+  const template = (classificationPrompt && classificationPrompt.trim())
+    ? classificationPrompt
+    : DEFAULT_CLASSIFICATION_TEMPLATE;
 
-Rules:
-- Pick exactly one category from allowed list (use Normal for harmless/neutral content).
-- sentiment must be one of: positive, neutral, negative.
-- risk_score must be integer 0-100.
-- intent must be short (2-8 words).
-- reasoning must be concise (1-2 lines) explaining risk/target/context.
-- Handle transliterated Indian language correctly.
-`;
+  const prompt = renderPrompt(template, {
+    CATEGORIES: categoryListStr,
+    CATEGORY_DEFINITIONS: definitionsStr,
+    CONTENT: text,
+  });
 
-  promptCache = {
-    key: cacheKey,
-    promptPrefix,
-    categoryCount: categories.length
-  };
-
-  return {
-    promptPrefix,
-    categoryCount: categories.length
-  };
+  return { prompt, categoryCount: categories.length };
 }
 
 /**
@@ -203,30 +109,25 @@ async function categorizeText(text, options = {}) {
       Math.max(5000, Number(options.timeoutMs || process.env.OLLAMA_TIMEOUT_MS || 20000)),
       Math.max(3000, Number(options.timeoutCapMs || process.env.OLLAMA_TIMEOUT_CAP_MS || DEFAULT_TIMEOUT_CAP_MS))
     ),
-    maxAttempts: Math.max(1, Number(options.maxAttempts || process.env.OLLAMA_MAX_ATTEMPTS || 3)),
-    queueWaitMs: Math.max(0, Number(options.queueWaitMs ?? process.env.OLLAMA_QUEUE_WAIT_MS ?? DEFAULT_QUEUE_WAIT_MS)),
-    allowFastFail: options.allowFastFail === true || DEFAULT_ALLOW_FAST_FAIL,
-    fastFailQueueThreshold: Math.max(1, Number(options.fastFailQueueThreshold || process.env.OLLAMA_FAST_FAIL_QUEUE_THRESHOLD || DEFAULT_FAST_FAIL_THRESHOLD))
+    maxAttempts: Math.max(1, Number(options.maxAttempts || process.env.OLLAMA_MAX_ATTEMPTS || 3))
   };
 
-  // Dynamic Prompt Construction
-  const { promptPrefix, categoryCount } = buildPromptPrefix();
-  console.log(`[LLM] Constructing prompt with ${categoryCount} allowed categories.`);
-  const prompt = `${promptPrefix}
-
-────────────────────────
-TEXT TO ANALYZE:
-<<<
-${analysisText}
->>>
-`;
+  // Dynamic Prompt Construction — use this tenant's custom prompt (configured in
+  // Super Admin → AI Prompts) when set, else the built-in default. Both rendered via
+  // the shared placeholder engine with this tenant's categories + the post text.
+  const { prompt, categoryCount } = buildClassificationPrompt(analysisText, {
+    tenantId: options.tenant_id,
+    classificationPrompt: options.tenantContext?.classification_prompt,
+  });
+  console.log(`[LLM] Constructing prompt with ${categoryCount} allowed categories${options.tenantContext?.classification_prompt ? ' (custom tenant prompt)' : ''}.`);
 
   try {
     let result;
     let lastError;
 
-    // All LLM calls go through the queue (1 at a time for Ollama)
-    result = await enqueueLLMRequest(async () => {
+    // The actual Ollama network call is bounded by the shared concurrency semaphore so
+    // many tenants' analysis requests saturate Ollama without overloading it (FIFO-fair).
+    result = await ollamaSemaphore.run(async () => {
       for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
         try {
           const response = await axios.post(`${config.baseURL}/api/generate`, {
@@ -234,6 +135,10 @@ ${analysisText}
             prompt,
             stream: false,
             format: "json",
+            // Keep the model pinned in VRAM between calls so we don't pay the 15-25s
+            // model-load tax on every request. -1 = never unload. Numeric strings (e.g.
+            // "-1") are sent as numbers; duration strings (e.g. "30m") pass through.
+            keep_alive: Number(process.env.OLLAMA_KEEP_ALIVE) || process.env.OLLAMA_KEEP_ALIVE || -1,
             options: {
               temperature: 0,
               num_predict: Math.max(120, Number(process.env.OLLAMA_MAX_OUTPUT_TOKENS || 240))
@@ -265,10 +170,6 @@ ${analysisText}
         }
       }
       throw lastError || new Error(`All ${config.maxAttempts} LLM attempts failed`);
-    }, {
-      queueWaitMs: config.queueWaitMs,
-      allowFastFail: config.allowFastFail,
-      fastFailQueueThreshold: config.fastFailQueueThreshold
     });
 
     if (!result) {
@@ -276,7 +177,7 @@ ${analysisText}
     }
 
     // --- CATEGORY VALIDATION ---
-    const availableCategories = (mappingService.mappingData.category_mappings || []).map(c => c.category_id);
+    const availableCategories = (mappingService.getTenantCategories(options.tenant_id) || []).map(c => c.category_id);
     let finalCategory = result.category;
 
     console.log(`[LLM] Raw Category: "${finalCategory}"`);
@@ -290,7 +191,6 @@ ${analysisText}
       if (exactMatch) {
         finalCategory = exactMatch;
       } else {
-        console.warn(`[LLM] INVALID CATEGORY: "${finalCategory}". Fallback to 'Normal'.`);
         finalCategory = 'Normal';
       }
     }
@@ -323,8 +223,9 @@ ${analysisText}
 
 module.exports = {
   categorizeText,
-  buildPromptPrefix,
+  buildClassificationPrompt,
   extractJSON,
-  getLLMQueueStats: () => ({ ...llmStats, pending: llmQueue.length, busyWorkers: llmActiveWorkers, targetConcurrency: getTargetConcurrency(), maxQueueSize: getMaxQueueSize() }),
-  MAX_QUEUE_SIZE: getMaxQueueSize()
+  // Concurrency is governed by the shared Ollama semaphore; expose its live stats
+  // ({ max, active, waiting }) for health/diagnostics.
+  getLLMQueueStats: () => ollamaSemaphore.stats()
 };

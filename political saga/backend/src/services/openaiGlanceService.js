@@ -73,7 +73,8 @@ const createSocialGlanceMarkdown = async ({
   timeRange,
   platforms,
   posts = [],
-  topLinks = []
+  topLinks = [],
+  region // tenant's region (state/constituency) — supplied by the caller per tenant
 }) => {
 
   const delay = getRateLimitMs();

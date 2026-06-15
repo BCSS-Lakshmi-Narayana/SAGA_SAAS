@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const poiSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     name: {
         type: String,
         required: [true, 'Name is required'],
@@ -90,7 +95,7 @@ const poiSchema = new mongoose.Schema({
         },
         sourceId: {
             type: String,
-            default: null   // optional — null for manually added entries
+            default: null   // optional â€” null for manually added entries
         },
         platformUserId: {
             type: String,
@@ -169,5 +174,10 @@ poiSchema.pre('save', function (next) {
 poiSchema.index({ name: 'text', firNo: 'text', briefSummary: 'text' });
 poiSchema.index({ status: 1 });
 poiSchema.index({ createdAt: -1 });
+// Tenant-leading indexes for fast tenant-scoped lookups (link-by-handle + listing)
+poiSchema.index({ tenant_id: 1, 'socialMedia.handle': 1, 'socialMedia.platform': 1 });
+poiSchema.index({ tenant_id: 1, 'socialMedia.sourceId': 1 });
+poiSchema.index({ tenant_id: 1, createdAt: -1 });
 
 module.exports = mongoose.model('POI', poiSchema);
+

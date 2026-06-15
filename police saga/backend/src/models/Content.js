@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const contentSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const contentSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   source_id: {
     type: String,
@@ -65,7 +70,7 @@ const contentSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
-  // ── Content Availability Tracking ─────────────────────────────
+  // â”€â”€ Content Availability Tracking â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Whether the original post/reel/story has been deleted by the author
   is_deleted: {
     type: Boolean,
@@ -167,7 +172,7 @@ const contentSchema = new mongoose.Schema({
       lat: { type: Number, default: null },
       lng: { type: Number, default: null },
       place_id: { type: String, default: null },
-      // Origin of the location data — tells the UI whether to label it
+      // Origin of the location data â€” tells the UI whether to label it
       // "Posted from" (precise geotag) or "Author location" (profile string).
       // Values: 'tweet_place' | 'tweet_coordinates' | 'author_profile' |
       //         'instagram_post' | 'facebook_place' | 'media_exif'
@@ -182,11 +187,11 @@ const contentSchema = new mongoose.Schema({
   // also reverse-geocode to fill in name/city/country and copy the result
   // into the primary `location` field with source='media_exif'.
   // Status values:
-  //   'pending'         — not yet processed
-  //   'extracted'       — at least one media item had GPS
-  //   'checked_no_gps'  — extraction ran but no GPS found
-  //   'no_media'        — content has no images/videos to scan
-  //   'failed'          — extraction errored (network, decode, etc.)
+  //   'pending'         â€” not yet processed
+  //   'extracted'       â€” at least one media item had GPS
+  //   'checked_no_gps'  â€” extraction ran but no GPS found
+  //   'no_media'        â€” content has no images/videos to scan
+  //   'failed'          â€” extraction errored (network, decode, etc.)
   media_location: {
     type: {
       status: { type: String, default: 'pending' },
@@ -265,7 +270,9 @@ const contentSchema = new mongoose.Schema({
 });
 
 // NOTE: index will be migrated at runtime in backend/src/index.js (fixIndexes)
-contentSchema.index({ platform: 1, content_id: 1 }, { unique: true });
+// Tenant-scoped uniqueness: the same public post (platform+content_id) can exist
+// once PER TENANT, so each tenant monitoring an overlapping source keeps its own copy.
+contentSchema.index({ tenant_id: 1, platform: 1, content_id: 1 }, { unique: true });
 contentSchema.index({ content_id: 1 }); // Standalone for $expr lookups
 contentSchema.index({ platform: 1, source_id: 1, published_at: -1 });
 contentSchema.index({ platform: 1, source_id: 1, content_id: 1 });
@@ -280,3 +287,4 @@ contentSchema.index({ is_deleted: 1 });
 contentSchema.index({ published_at: -1 }); // General sort index for unfiltered listings
 
 module.exports = mongoose.model('Content', contentSchema);
+

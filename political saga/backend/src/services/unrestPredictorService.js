@@ -14,6 +14,7 @@
  */
 
 const Grievance = require('../models/Grievance');
+const { withTenant } = require('../utils/tenantFilter');
 
 const RISK_WEIGHTS = { critical: 4, high: 3, medium: 2, low: 1 };
 
@@ -53,18 +54,20 @@ function computeScore({ totalCurrent, baselineWeekly, critical, high, medium, lo
   return Math.round(Math.min(100, Math.max(0, final)));
 }
 
-async function computeAllScores(windowDays = 7) {
+async function computeAllScores(windowDays = 7, req) {
   const now = new Date();
   const windowStart = new Date(now - windowDays * 86_400_000);
   const baselineStart = new Date(now - windowDays * 4 * 86_400_000);
   const ago24 = new Date(now - 86_400_000);
   const ago48 = new Date(now - 172_800_000);
+  const tenantFilter = withTenant(req);
 
   // ── Current window aggregation ────────────────────────────────────────────
   const [currentData, baselineData] = await Promise.all([
     Grievance.aggregate([
       {
         $match: {
+          ...tenantFilter,
           is_active: true,
           'detected_location.constituency': { $exists: true, $ne: null, $ne: '' },
           post_date: { $gte: windowStart }
@@ -98,6 +101,7 @@ async function computeAllScores(windowDays = 7) {
     Grievance.aggregate([
       {
         $match: {
+          ...tenantFilter,
           is_active: true,
           'detected_location.constituency': { $exists: true, $ne: null, $ne: '' },
           post_date: { $gte: baselineStart, $lt: windowStart }
@@ -214,12 +218,13 @@ async function computeAllScores(windowDays = 7) {
   };
 }
 
-async function getConstituencyDetail(name, windowDays = 7) {
+async function getConstituencyDetail(name, windowDays = 7, req) {
   const now = new Date();
   const windowStart = new Date(now - windowDays * 86_400_000);
   const ago24 = new Date(now - 86_400_000);
   const ago48 = new Date(now - 172_800_000);
   const baselineStart = new Date(now - windowDays * 4 * 86_400_000);
+  const tenantFilter = withTenant(req);
 
   const nameLower = name.toLowerCase().trim();
 
@@ -227,6 +232,7 @@ async function getConstituencyDetail(name, windowDays = 7) {
     Grievance.aggregate([
       {
         $match: {
+          ...tenantFilter,
           is_active: true,
           'detected_location.constituency': { $regex: new RegExp(`^${nameLower}$`, 'i') },
           post_date: { $gte: windowStart }
@@ -261,6 +267,7 @@ async function getConstituencyDetail(name, windowDays = 7) {
     Grievance.aggregate([
       {
         $match: {
+          ...tenantFilter,
           is_active: true,
           'detected_location.constituency': { $regex: new RegExp(`^${nameLower}$`, 'i') },
           post_date: { $gte: baselineStart, $lt: windowStart }
@@ -270,6 +277,7 @@ async function getConstituencyDetail(name, windowDays = 7) {
     ]),
 
     Grievance.find({
+      ...tenantFilter,
       is_active: true,
       'detected_location.constituency': { $regex: new RegExp(`^${nameLower}$`, 'i') },
       post_date: { $gte: windowStart }
@@ -344,13 +352,15 @@ async function getConstituencyDetail(name, windowDays = 7) {
   };
 }
 
-async function getDailyTrend(name, days = 30) {
+async function getDailyTrend(name, days = 30, req) {
   const now = new Date();
   const since = new Date(now - days * 86_400_000);
+  const tenantFilter = withTenant(req);
 
   const raw = await Grievance.aggregate([
     {
       $match: {
+        ...tenantFilter,
         is_active: true,
         'detected_location.constituency': { $regex: new RegExp(`^${name.trim()}$`, 'i') },
         post_date: { $gte: since }

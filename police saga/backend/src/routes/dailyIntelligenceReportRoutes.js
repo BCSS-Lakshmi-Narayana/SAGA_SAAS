@@ -23,7 +23,7 @@ router.use(protect, loadUserPermissions, requireReportsAccess);
 router.post('/generate', async (req, res) => {
     try {
         const { targetDate } = req.body;
-        const report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(targetDate);
+        const report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(targetDate, req.tenantId);
         res.status(201).json({
             success: true,
             message: 'Daily Intelligence Report generated successfully',
@@ -40,7 +40,7 @@ router.post('/generate', async (req, res) => {
 
 router.get('/latest', async (req, res) => {
     try {
-        const reports = await dailyIntelligenceReportService.getAllReports(1);
+        const reports = await dailyIntelligenceReportService.getAllReports(1, req.tenantId);
         if (reports.length === 0) {
             return res.status(404).json({
                 success: false,
@@ -63,7 +63,7 @@ router.get('/latest', async (req, res) => {
 router.get('/list', async (req, res) => {
     try {
         const limit = parseInt(req.query.limit) || 30;
-        const reports = await dailyIntelligenceReportService.getAllReports(limit);
+        const reports = await dailyIntelligenceReportService.getAllReports(limit, req.tenantId);
         res.json({
             success: true,
             count: reports.length,
@@ -81,8 +81,8 @@ router.get('/list', async (req, res) => {
 router.get('/by-date/:dateKey', async (req, res) => {
     try {
         const { dateKey } = req.params;
-        const report = await dailyIntelligenceReportService.getReportByDate(dateKey);
-        
+        const report = await dailyIntelligenceReportService.getReportByDate(dateKey, req.tenantId);
+
         if (!report) {
             return res.status(404).json({
                 success: false,
@@ -106,10 +106,10 @@ router.get('/by-date/:dateKey', async (req, res) => {
 router.get('/download/:dateKey', async (req, res) => {
     try {
         const { dateKey } = req.params;
-        let report = await dailyIntelligenceReportService.getReportByDate(dateKey);
-        
+        let report = await dailyIntelligenceReportService.getReportByDate(dateKey, req.tenantId);
+
         if (!report) {
-            report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(dateKey);
+            report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(dateKey, req.tenantId);
         }
         
         if (report.status !== 'completed') {
@@ -139,10 +139,10 @@ router.get('/download/:dateKey', async (req, res) => {
 router.get('/preview/:dateKey', async (req, res) => {
     try {
         const { dateKey } = req.params;
-        let report = await dailyIntelligenceReportService.getReportByDate(dateKey);
-        
+        let report = await dailyIntelligenceReportService.getReportByDate(dateKey, req.tenantId);
+
         if (!report) {
-            report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(dateKey);
+            report = await dailyIntelligenceReportService.generateDailyIntelligenceReport(dateKey, req.tenantId);
         }
         
         if (report.status !== 'completed') {
@@ -170,7 +170,7 @@ router.get('/preview/:dateKey', async (req, res) => {
 
 router.get('/stats', async (req, res) => {
     try {
-        const reports = await dailyIntelligenceReportService.getAllReports(7);
+        const reports = await dailyIntelligenceReportService.getAllReports(7, req.tenantId);
         
         const stats = {
             total_reports: reports.length,
@@ -214,7 +214,7 @@ router.delete('/:dateKey', async (req, res) => {
         const { dateKey } = req.params;
         const DailyIntelligenceReport = require('../models/DailyIntelligenceReport');
         
-        const result = await DailyIntelligenceReport.deleteOne({ date_key: dateKey });
+        const result = await DailyIntelligenceReport.deleteOne({ tenant_id: req.tenantId, date_key: dateKey });
         
         if (result.deletedCount === 0) {
             return res.status(404).json({

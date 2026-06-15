@@ -1624,7 +1624,6 @@ export const VideoPlayer = ({ url, preview, type, autoPlay = false, onError, fal
                 autoPlay={false}
                 loop={Boolean(autoPlay) && hasLoadedMedia}
                 muted
-                defaultMuted
                 preload="none"
                 playsInline
                 referrerPolicy="no-referrer"

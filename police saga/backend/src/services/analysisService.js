@@ -54,7 +54,10 @@ const setCachedAnalysis = (text, value) => {
 
 const triggerForensicAnalysis = async (content, analysisId) => {
   const log = (msg) => console.log(`[ForensicQueue] ${msg}`);
-  const mlServiceUrl = process.env.DEEPFAKE_ML_URL || 'http://localhost:8001';
+  // Fallback must point at the deepfake ML service (8007), NEVER the app's own
+  // port (8001) — otherwise forensics calls loop back into this backend, hit
+  // jwtMiddleware, and fail with "No token provided".
+  const mlServiceUrl = process.env.DEEPFAKE_ML_URL || 'http://localhost:8007';
 
   // Queue background alert-batch forensics at normal priority.
   return enqueueForensicTask(async () => {
@@ -125,7 +128,7 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- PASS A: LLM FULL ANALYSIS (Category + Intent + Sentiment + Risk) ---
     log("Running Pass A (LLM Full Analysis)...");
-    let llmResult = await categorizeText(text);
+    let llmResult = await categorizeText(text, { tenantContext: options.tenantContext || null, tenant_id: options.tenant_id });
 
     if (!llmResult) {
       if (options.requireLLM) {
@@ -161,7 +164,8 @@ const analyzeContent = async (text, options = {}) => {
         llmResult.category,
         text,
         p,
-        options.country || 'IN'
+        options.country || 'IN',
+        options.tenant_id
       );
       if (result.platform_policies && result.platform_policies.length > 0) {
         allViolatedPolicies.push(...result.platform_policies);

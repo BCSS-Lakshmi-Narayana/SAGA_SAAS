@@ -14,6 +14,7 @@ const {
     canConvertToFir
 } = require('../services/grievanceWorkflowService');
 const { createAuditLog } = require('../services/auditService');
+const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const crypto = require('crypto');
 
@@ -301,7 +302,7 @@ const sendTwilioAck = (res, statusCode = 200) => {
 const getSources = async (req, res) => {
     try {
         const platform = normalizePlatform(req.query.platform, 'all');
-        const query = {};
+        const query = withTenant(req);
         if (platform && platform !== 'all') {
             query.platform = platform;
         }
@@ -330,7 +331,7 @@ const addSource = async (req, res) => {
             return res.status(400).json({ message: 'Platform must be x or facebook' });
         }
 
-        const currentCount = await GrievanceSource.countDocuments({ platform });
+        const currentCount = await GrievanceSource.countDocuments(withTenant(req, { platform }));
         if (currentCount >= MAX_SOURCES_PER_PLATFORM) {
             return res.status(400).json({
                 message: `Maximum limit of ${MAX_SOURCES_PER_PLATFORM} ${platform} accounts reached. Remove an existing account to add a new one.`
@@ -344,12 +345,12 @@ const addSource = async (req, res) => {
         }
 
         // Check if already exists (same handle AND same platform)
-        const existing = await GrievanceSource.findOne({
+        const existing = await GrievanceSource.findOne(withTenant(req, {
             handle: platform === 'x'
                 ? { $regex: new RegExp(`^@?${escapeRegex(cleanHandle)}$`, 'i') }
                 : { $regex: new RegExp(`^${escapeRegex(cleanHandle)}$`, 'i') },
             platform
-        });
+        }));
 
         if (existing) {
             return res.status(400).json({ message: 'This account is already added' });
@@ -377,15 +378,16 @@ const addSource = async (req, res) => {
             }
         }
 
-        const existingByFinalHandle = await GrievanceSource.findOne({
+        const existingByFinalHandle = await GrievanceSource.findOne(withTenant(req, {
             platform,
             handle: { $regex: new RegExp(`^${escapeRegex(finalHandle)}$`, 'i') }
-        });
+        }));
         if (existingByFinalHandle) {
             return res.status(400).json({ message: 'This account is already added' });
         }
 
         const source = new GrievanceSource({
+            tenant_id: req.tenantId,
             handle: finalHandle,
             display_name: display_name || profile?.name || cleanHandle,
             profile_image_url: profile?.profileImageUrl || profile?.image,
@@ -418,7 +420,7 @@ const updateSource = async (req, res) => {
         const { id } = req.params;
         const { display_name, department, designation, contact_number, is_active } = req.body;
 
-        const source = await GrievanceSource.findOne({ id });
+        const source = await GrievanceSource.findOne(withTenant(req, { id }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
@@ -448,12 +450,12 @@ const deleteSource = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const source = await GrievanceSource.findOne({ id });
+        const source = await GrievanceSource.findOne(withTenant(req, { id }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
 
-        await GrievanceSource.deleteOne({ id });
+        await GrievanceSource.deleteOne(withTenant(req, { id }));
 
         await logAudit(req, 'DELETE', 'GRIEVANCE_SOURCE', id, `Deleted grievance source: ${source.handle}`);
 
@@ -473,7 +475,7 @@ const fetchSourceGrievances = async (req, res) => {
         const { id } = req.params;
         const { start_date, end_date } = req.body;
 
-        const result = await grievanceService.fetchGrievancesForSource(id, start_date, end_date);
+        const result = await grievanceService.fetchGrievancesForSource(id, start_date, end_date, req.tenantId);
         await invalidateGrievanceCaches();
 
         await logAudit(
@@ -534,7 +536,7 @@ const getGrievances = async (req, res) => {
         const limitNum = parseInt(limit, 10);
         const pageNum = parseInt(page, 10);
         const skip = (pageNum - 1) * limitNum;
-        const findQuery = { ...query };
+        const findQuery = { ...withTenant(req), ...query };
 
         // Cursor format: "<post_date_iso>|<id>"
         if (cursor) {
@@ -561,7 +563,7 @@ const getGrievances = async (req, res) => {
             : null;
 
         const grievances = pageRows.map(normalizeGrievanceForList);
-        const total = cursor ? undefined : await Grievance.countDocuments(query);
+        const total = cursor ? undefined : await Grievance.countDocuments(withTenant(req, query));
 
         res.status(200).json({
             grievances,
@@ -587,7 +589,7 @@ const getGrievances = async (req, res) => {
 const getGrievance = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
 
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
@@ -613,7 +615,7 @@ const acknowledgeGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, notes } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -658,7 +660,7 @@ const markAsComplaint = async (req, res) => {
         const { id } = req.params;
         const { priority, category, notes } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -714,7 +716,7 @@ const updateComplaintStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid status' });
         }
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -779,7 +781,7 @@ const updateWorkflowStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid workflow_status' });
         }
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -819,7 +821,7 @@ const convertToFir = async (req, res) => {
         const { note, fir_number: firNumberInput } = req.body;
         const firNumber = firNumberInput ? String(firNumberInput).trim() : undefined;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -870,7 +872,7 @@ const escalateGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, note } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -916,6 +918,10 @@ const ingestWhatsAppWebhook = async (req, res) => {
             return res.status(400).json({ message: 'MessageSid is required' });
         }
 
+        // Idempotency check is intentionally NOT tenant-scoped: this is an inbound
+        // Twilio webhook (no authenticated tenant context), and MessageSid is a
+        // globally-unique Twilio identifier, so a global dedup is correct here.
+        // The grievance itself is tenant-tagged below via the resolved grievance source.
         const existing = await Grievance.findOne({ whatsapp_message_sid: messageSid });
         if (existing) {
             return sendTwilioAck(res, 200);
@@ -1000,7 +1006,7 @@ const generateReport = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1009,7 +1015,7 @@ const generateReport = async (req, res) => {
             return res.status(400).json({ message: 'Reports can only be generated for complaints' });
         }
 
-        const { buffer, filename, reportNumber } = await grievanceService.generatePDFReport(id);
+        const { buffer, filename, reportNumber } = await grievanceService.generatePDFReport(id, req.tenantId);
 
         await logAudit(req, 'GENERATE_REPORT', 'GRIEVANCE', id, `Generated PDF report: ${reportNumber}`);
 
@@ -1031,7 +1037,7 @@ const recordShare = async (req, res) => {
         const { id } = req.params;
         const { contact_number, method } = req.body;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1065,7 +1071,7 @@ const recordShare = async (req, res) => {
  */
 const getStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:stats:v2:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1073,7 +1079,7 @@ const getStats = async (req, res) => {
 
         const [facetRows, activeSources] = await Promise.all([
             Grievance.aggregate([
-                { $match: baseQuery },
+                { $match: withTenant(req, baseQuery) },
                 {
                     $facet: {
                         total: [{ $count: 'count' }],
@@ -1103,10 +1109,10 @@ const getStats = async (req, res) => {
                     }
                 }
             ]),
-            GrievanceSource.countDocuments({
+            GrievanceSource.countDocuments(withTenant(req, {
                 is_active: true,
                 ...(req.query.platform && req.query.platform !== 'all' ? { platform: normalizePlatform(req.query.platform) } : {})
-            })
+            }))
         ]);
 
         const facet = facetRows[0] || {};
@@ -1157,12 +1163,12 @@ const getStats = async (req, res) => {
 
 const getDashboardStats = async (req, res) => {
     try {
-        const cacheKey = 'grievances:dashboard:v1';
+        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const rows = await Grievance.aggregate([
-            { $match: { is_active: true } },
+            { $match: { ...withTenant(req), is_active: true } },
             {
                 $group: {
                     _id: '$platform',
@@ -1215,9 +1221,9 @@ const getDashboardStats = async (req, res) => {
  */
 const getSettings = async (req, res) => {
     try {
-        let settings = await GrievanceSettings.findOne({ id: 'grievance_settings' });
+        let settings = await GrievanceSettings.findOne(withTenant(req));
         if (!settings) {
-            settings = await GrievanceSettings.create({ id: 'grievance_settings' });
+            settings = await GrievanceSettings.create({ tenant_id: req.tenantId });
         }
         res.status(200).json(settings);
     } catch (error) {
@@ -1235,8 +1241,14 @@ const updateSettings = async (req, res) => {
         const updates = req.body;
         updates.updated_by = req.user?.id;
 
+        // Never let the request body reassign tenant/identity ownership.
+        delete updates.tenant_id;
+        delete updates._id;
+        delete updates.id;
+
+        // The filter's tenant_id is auto-applied to the document on upsert/insert.
         let settings = await GrievanceSettings.findOneAndUpdate(
-            { id: 'grievance_settings' },
+            withTenant(req),
             updates,
             { new: true, upsert: true }
         );
@@ -1258,7 +1270,7 @@ const revertGrievance = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1309,7 +1321,7 @@ const revertGrievance = async (req, res) => {
 const enrichGrievanceContext = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne({ id });
+        const grievance = await Grievance.findOne(withTenant(req, { id }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }

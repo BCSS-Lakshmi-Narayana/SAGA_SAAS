@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const sourceSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const sourceSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   platform: {
     type: String,
@@ -114,6 +119,10 @@ sourceSchema.index({ display_name: 1 }); // Text search on raw name
 sourceSchema.index({ is_active: 1, created_at: -1 }); // Active sources sorted
 sourceSchema.index({ platform: 1, category: 1 }); // Common filter combo
 sourceSchema.index({ platform: 1, is_active: 1 }); // Platform + active filter
+// Tenant-leading indexes for fast tenant-scoped listing & pagination (admin + app)
+sourceSchema.index({ tenant_id: 1, created_at: -1 }); // tenant list sorted (paginated)
+sourceSchema.index({ tenant_id: 1, platform: 1, created_at: -1 }); // tenant + platform list (paginated)
+sourceSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
 
 // Auto-normalize display_name before save
 sourceSchema.pre('save', function (next) {
@@ -127,3 +136,4 @@ sourceSchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('Source', sourceSchema);
+

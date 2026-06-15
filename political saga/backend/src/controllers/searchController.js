@@ -13,6 +13,7 @@ const Source = require('../models/Source');
 const Content = require('../models/Content');
 const SearchHistory = require('../models/SearchHistory');
 const openaiGlanceService = require('../services/openaiGlanceService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const getRetryAfterSeconds = (error) => {
     const header = error?.response?.headers?.['retry-after'];
@@ -244,21 +245,23 @@ const saveSearchHistory = async (req, res) => {
         const safeResults = Array.isArray(results) ? results : [];
         const resultsSearchText = buildResultsSearchText(safeResults).toLowerCase();
 
-        const doc = await SearchHistory.create({
-            user_id: userId,
-            user_email: req.user?.email || '',
-            query: normalizedQuery,
-            query_normalized: normalizedQuery.toLowerCase(),
-            results_search_text: resultsSearchText,
-            search_type: normalizedSearchType,
-            platform: normalizedPlatform,
-            total_results: safeResults.length,
-            platform_counts: platformCounts && typeof platformCounts === 'object' ? platformCounts : {},
-            platform_errors: platformErrors && typeof platformErrors === 'object' ? platformErrors : {},
-            duration_ms: Number.isFinite(Number(durationMs)) ? Number(durationMs) : 0,
-            results: safeResults,
-            searched_at: searchedAt ? new Date(searchedAt) : new Date()
-        });
+        const doc = await SearchHistory.create(
+            withTenant(req, {
+                user_id: userId,
+                user_email: req.user?.email || '',
+                query: normalizedQuery,
+                query_normalized: normalizedQuery.toLowerCase(),
+                results_search_text: resultsSearchText,
+                search_type: normalizedSearchType,
+                platform: normalizedPlatform,
+                total_results: safeResults.length,
+                platform_counts: platformCounts && typeof platformCounts === 'object' ? platformCounts : {},
+                platform_errors: platformErrors && typeof platformErrors === 'object' ? platformErrors : {},
+                duration_ms: Number.isFinite(Number(durationMs)) ? Number(durationMs) : 0,
+                results: safeResults,
+                searched_at: searchedAt ? new Date(searchedAt) : new Date()
+            })
+        );
 
         return res.status(201).json({ success: true, id: doc.id });
     } catch (error) {
@@ -288,7 +291,7 @@ const getSearchHistory = async (req, res) => {
         const parsedLimit = 20;
         const skip = (parsedPage - 1) * parsedLimit;
 
-        const filter = { user_id: userId };
+        const filter = withTenant(req, { user_id: userId });
 
         if (searchType && ['profiles', 'content'].includes(String(searchType).toLowerCase())) {
             filter.search_type = String(searchType).toLowerCase();
@@ -421,7 +424,9 @@ const getSearchHistoryById = async (req, res) => {
         }
 
         const { id } = req.params;
-        const item = await SearchHistory.findOne({ id, user_id: userId }).lean();
+        const item = await SearchHistory.findOne(
+            withTenant(req, { id, user_id: userId })
+        ).lean();
         if (!item) {
             return res.status(404).json({ error: 'Search history not found' });
         }
@@ -747,8 +752,8 @@ const glanceSearch = async (req, res) => {
         }
 
         const filter = textOrFilter.length > 0
-            ? { ...baseFilter, $or: textOrFilter }
-            : baseFilter;
+            ? withTenant(req, { ...baseFilter, $or: textOrFilter })
+            : withTenant(req, baseFilter);
 
         const docsRaw = await Content.find(filter)
             .sort({ published_at: -1 })
@@ -1021,10 +1026,12 @@ async function fetchPostByUrl(req, res) {
                     };
 
                     // Check if channel is being monitored
-                    sourceData = await Source.findOne({
-                        platform: 'youtube',
-                        identifier: video.channelId
-                    });
+                    sourceData = await Source.findOne(
+                        withTenant(req, {
+                            platform: 'youtube',
+                            identifier: video.channelId
+                        })
+                    );
                 }
             } catch (error) {
                 console.error('[URL Search] YouTube fetch error:', error.message);
@@ -1085,10 +1092,12 @@ async function fetchPostByUrl(req, res) {
                 };
                 // Check if account is being monitored (by handle)
                 if (postData.author_handle) {
-                    sourceData = await Source.findOne({
-                        platform: 'x',
-                        identifier: { $regex: new RegExp(`^@?${postData.author_handle}$`, 'i') }
-                    });
+                    sourceData = await Source.findOne(
+                        withTenant(req, {
+                            platform: 'x',
+                            identifier: { $regex: new RegExp(`^@?${postData.author_handle}$`, 'i') }
+                        })
+                    );
                 }
             } else if (errorMessages.length > 0) {
                 console.error('[URL Search] X/Twitter fetch errors:', errorMessages.join(' | '));
@@ -1153,13 +1162,15 @@ async function fetchPostByUrl(req, res) {
                             };
                         }
 
-                        sourceData = await Source.findOne({
-                            platform: 'facebook',
-                            $or: [
-                                { identifier: { $regex: authorHandle, $options: 'i' } },
-                                { identifier: { $regex: pageDetails.id, $options: 'i' } }
-                            ]
-                        });
+                        sourceData = await Source.findOne(
+                            withTenant(req, {
+                                platform: 'facebook',
+                                $or: [
+                                    { identifier: { $regex: authorHandle, $options: 'i' } },
+                                    { identifier: { $regex: pageDetails.id, $options: 'i' } }
+                                ]
+                            })
+                        );
                     }
                 }
             } catch (error) {
@@ -1183,10 +1194,12 @@ async function fetchPostByUrl(req, res) {
                     };
 
                     if (post.author_handle) {
-                        sourceData = await Source.findOne({
-                            platform: 'reddit',
-                            identifier: { $regex: new RegExp(`^@?${post.author_handle}$`, 'i') }
-                        });
+                        sourceData = await Source.findOne(
+                            withTenant(req, {
+                                platform: 'reddit',
+                                identifier: { $regex: new RegExp(`^@?${post.author_handle}$`, 'i') }
+                            })
+                        );
                     }
                 }
             } catch (error) {

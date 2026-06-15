@@ -1,10 +1,15 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const comprehensiveReportSchema = new mongoose.Schema({
   id: { type: String, default: uuidv4, unique: true },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   report_date: { type: Date, required: true, index: true },
-  date_key: { type: String, required: true, unique: true },
+  date_key: { type: String, required: true }, // uniqueness is tenant-scoped via the compound index below
   date_range: {
     start: { type: Date, required: true },
     end: { type: Date, required: true }
@@ -138,7 +143,8 @@ const comprehensiveReportSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 comprehensiveReportSchema.index({ report_date: -1 });
-comprehensiveReportSchema.index({ date_key: 1 });
+comprehensiveReportSchema.index({ tenant_id: 1, date_key: 1 }, { unique: true });
 comprehensiveReportSchema.index({ status: 1, report_date: -1 });
 
 module.exports = mongoose.model('ComprehensiveReport', comprehensiveReportSchema);
+

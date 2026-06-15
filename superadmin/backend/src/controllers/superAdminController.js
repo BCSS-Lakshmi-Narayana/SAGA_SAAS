@@ -1,0 +1,1450 @@
+const SuperAdmin = require('../models/SuperAdmin');
+const TenantMirror = require('../models/Tenant');
+const axios = require('axios');
+const bcrypt = require('bcryptjs');
+const { v4: uuidv4 } = require('uuid');
+const jwt = require('jsonwebtoken');
+
+const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000';
+const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
+
+// Shared secret used for service-to-service calls from the Super Admin orchestrator
+// to each Saga backend. The Saga backends verify this on their /api/super-admin/* routes.
+const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
+
+const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : POLICE_SAGA_API);
+const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
+const permKeyFor = (type) => (type === 'political' ? 'manage_political_tenants' : 'manage_police_tenants');
+
+// ── Tenant mirror helpers ───────────────────────────────────────────────────
+// Keep a synced copy of each tenant in the Super Admin DB. The Saga DB stays the
+// source of truth the tenant app reads from; these never throw into the request
+// path (a mirror hiccup must not fail the real create/update/delete).
+const upsertTenantMirror = async (id, type, fields = {}) => {
+  if (!id) return;
+  try {
+    const set = { type, updated_at: new Date(), synced_at: new Date() };
+    for (const k of ['slug', 'name', 'status', 'plan', 'client_name', 'client_email', 'client_phone',
+      'branding', 'political_config', 'police_config', 'location_config', 'ai_config']) {
+      if (fields[k] !== undefined) set[k] = fields[k];
+    }
+    await TenantMirror.findOneAndUpdate(
+      { id },
+      { $set: set, $setOnInsert: { id, created_at: new Date() } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (err) {
+    console.error('[tenantMirror:upsert]', err.message);
+  }
+};
+
+const deleteTenantMirror = async (id) => {
+  if (!id) return;
+  try { await TenantMirror.deleteOne({ id }); }
+  catch (err) { console.error('[tenantMirror:delete]', err.message); }
+};
+
+const superAdminController = {
+  // Authentication
+  loginSuperAdmin: async (req, res) => {
+    try {
+      const { email, password } = req.body;
+
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password required' });
+      }
+
+      const superAdmin = await SuperAdmin.findOne({ email });
+
+      if (!superAdmin || !superAdmin.is_active) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+
+      const isMatch = await bcrypt.compare(password, superAdmin.password);
+      if (!isMatch) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+
+      await SuperAdmin.findByIdAndUpdate(superAdmin._id, { last_login: new Date() });
+
+      const token = jwt.sign(
+        {
+          id: superAdmin.id,
+          email: superAdmin.email,
+          full_name: superAdmin.full_name,
+          permissions: superAdmin.permissions
+        },
+        process.env.JWT_SECRET || 'your-secret-key',
+        { expiresIn: '7d' }
+      );
+
+      res.json({
+        ok: true,
+        token,
+        super_admin: {
+          id: superAdmin.id,
+          email: superAdmin.email,
+          full_name: superAdmin.full_name,
+          permissions: superAdmin.permissions
+        }
+      });
+    } catch (error) {
+      console.error('[loginSuperAdmin]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Get all tenants from both systems
+  getAllTenants: async (req, res) => {
+    try {
+      const tenants = {
+        political: [],
+        police: [],
+        total: 0
+      };
+
+      // Fetch political tenants
+      if (req.superAdmin.permissions?.manage_political_tenants) {
+        try {
+          const response = await axios.get(`${POLITICAL_SAGA_API}/api/super-admin/tenants`, {
+            headers: svcHeaders(),
+            timeout: 8000
+          });
+          if (response.data.ok) {
+            tenants.political = response.data.tenants || [];
+          }
+        } catch (err) {
+          console.error('Failed to fetch political tenants:', err.response?.status, err.response?.data?.message || err.message);
+        }
+      }
+
+      // Fetch police tenants
+      if (req.superAdmin.permissions?.manage_police_tenants) {
+        try {
+          const response = await axios.get(`${POLICE_SAGA_API}/api/super-admin/tenants`, {
+            headers: svcHeaders(),
+            timeout: 8000
+          });
+          if (response.data.ok) {
+            tenants.police = response.data.tenants || [];
+          }
+        } catch (err) {
+          console.error('Failed to fetch police tenants:', err.response?.status, err.response?.data?.message || err.message);
+        }
+      }
+
+      tenants.total = tenants.political.length + tenants.police.length;
+
+      res.json({
+        ok: true,
+        tenants,
+        summary: {
+          total_tenants: tenants.total,
+          political_tenants: tenants.political.length,
+          police_tenants: tenants.police.length,
+          active_tenants: [...tenants.political, ...tenants.police].filter(t => t.status === 'active').length,
+          trial_tenants: [...tenants.political, ...tenants.police].filter(t => t.status === 'trial').length
+        }
+      });
+    } catch (error) {
+      console.error('[getAllTenants]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Create tenant in specified system (political or police)
+  createTenant: async (req, res) => {
+    try {
+      const { type, ...tenantData } = req.body;
+
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type. Must be political or police.' });
+      }
+
+      // Check permission
+      const permissionKey = type === 'political' ? 'manage_political_tenants' : 'manage_police_tenants';
+      if (!req.superAdmin.permissions?.[permissionKey]) {
+        return res.status(403).json({ message: `No permission to create ${type} tenants` });
+      }
+
+      // Route to appropriate backend
+      const endpoint = `${apiFor(type)}/api/super-admin/onboarding/complete`;
+
+      const response = await axios.post(
+        endpoint,
+        { ...tenantData, type },
+        { headers: svcHeaders(), timeout: 15000 }
+      );
+
+      // Log creation in super admin
+      console.log(`[Super Admin] Created ${type} tenant: ${tenantData.subdomain}`);
+
+      // Mirror into the Super Admin DB (config the admin entered + the ids the Saga
+      // assigned). The Saga DB remains the source of truth the tenant app reads.
+      const created = response.data.tenant || {};
+      await upsertTenantMirror(created.id, type, {
+        slug: created.slug,
+        name: created.name || tenantData.app_name || tenantData.name,
+        status: created.status || 'active',
+        plan: tenantData.plan,
+        client_name: tenantData.client_name,
+        client_email: tenantData.client_email,
+        client_phone: tenantData.client_phone,
+        branding: tenantData.branding,
+        // prefer the configs the saga actually built (location_config is resolved
+        // server-side from the map picker selection) so the mirror matches the saga DB
+        political_config: created.political_config || tenantData.political_config,
+        police_config: tenantData.police_config,
+        location_config: created.location_config || tenantData.location_config
+      });
+
+      res.json({
+        ok: true,
+        message: `${type.charAt(0).toUpperCase() + type.slice(1)} tenant created successfully`,
+        tenant: response.data.tenant,
+        admin_credentials: response.data.admin_credentials,
+        subdomain_url: response.data.subdomain_url,
+        system: type
+      });
+    } catch (error) {
+      console.error('[createTenant]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Update tenant status in specified system
+  updateTenantStatus: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      const { status } = req.body;
+
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/status`;
+
+      const response = await axios.put(
+        endpoint,
+        { status },
+        { headers: svcHeaders(), timeout: 8000 }
+      );
+
+      await upsertTenantMirror(tenantId, type, { status });
+
+      res.json({
+        ok: true,
+        message: `Tenant status updated to ${status}`,
+        tenant: response.data.tenant,
+        system: type
+      });
+    } catch (error) {
+      console.error('[updateTenantStatus]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Update a tenant's primary account (app name + admin email/password reset).
+  // PUT /api/tenants/:tenantId/:type/account
+  updateTenantPrimaryAccount: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/account`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+
+      // Keep the Super Admin mirror in sync with the new app name / email.
+      const mirror = {};
+      if (req.body.app_name) mirror.name = String(req.body.app_name).trim();
+      if (req.body.email) mirror.client_email = String(req.body.email).trim().toLowerCase();
+      if (Object.keys(mirror).length) await upsertTenantMirror(tenantId, type, mirror);
+
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[updateTenantPrimaryAccount]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/branding-upload  (base64 image → saga storage)
+  uploadTenantBranding: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/branding-upload`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[uploadTenantBranding]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/branding  (targeted branding update)
+  updateTenantBranding: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/branding`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+
+      // Sync the Super Admin mirror's branding with the updated fields.
+      try {
+        const TenantMirror = require('../models/Tenant');
+        const doc = await TenantMirror.findOne({ id: tenantId });
+        const merged = { ...(doc?.branding || {}) };
+        ['logo_url', 'politician_photo_url', 'favicon_url', 'primary_color', 'secondary_color', 'accent_color', 'app_name', 'tagline']
+          .forEach((k) => { if (req.body[k] !== undefined) merged[k] = req.body[k]; });
+        await upsertTenantMirror(tenantId, type, { branding: merged });
+      } catch (e) { console.error('[tenantMirror:branding]', e.message); }
+
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[updateTenantBranding]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // Get tenant details from appropriate system
+  getTenantDetail: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}`;
+
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 8000 });
+
+      res.json({
+        ok: true,
+        tenant: response.data.tenant,
+        system: type
+      });
+    } catch (error) {
+      console.error('[getTenantDetail]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Update tenant configuration (branding / political_config / police_config / location / ai / features)
+  updateTenant: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 8000 });
+
+      // Keep the Super Admin mirror in sync with config edits.
+      await upsertTenantMirror(tenantId, type, {
+        name: req.body.name,
+        plan: req.body.plan,
+        client_name: req.body.client_name,
+        client_email: req.body.client_email,
+        client_phone: req.body.client_phone,
+        branding: req.body.branding,
+        political_config: req.body.political_config,
+        police_config: req.body.police_config,
+        location_config: req.body.location_config,
+        ai_config: req.body.ai_config
+      });
+
+      res.json({ ok: true, tenant: response.data.tenant, system: type });
+    } catch (error) {
+      console.error('[updateTenant]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Delete (terminate + purge) a tenant
+  deleteTenant: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+
+      const purge = String(req.query.purge || 'false') === 'true';
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}?purge=${purge}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
+
+      // Remove the Super Admin mirror so it never points at a deleted tenant.
+      await deleteTenantMirror(tenantId);
+
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[deleteTenant]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Per-tenant usage stats (users, grievances/incidents, alerts, content, etc.)
+  getTenantStats: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/stats`;
+      // Comprehensive module-wise stats run many aggregations (incl. an
+      // Alert→Content join) against Atlas; give large tenants enough headroom.
+      // Forward filter/`only` query params so the Alerts filter bar works.
+      const response = await axios.get(endpoint, {
+        headers: svcHeaders(),
+        params: { platform: req.query.platform, category: req.query.category, handle: req.query.handle, event: req.query.event, only: req.query.only },
+        timeout: 30000
+      });
+
+      res.json({ ok: true, stats: response.data.stats, system: type });
+    } catch (error) {
+      console.error('[getTenantStats]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // Recent activity for a tenant
+  getTenantActivity: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/activity`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 8000 });
+      res.json({ ok: true, activity: response.data.activity || [], system: type });
+    } catch (error) {
+      console.error('[getTenantActivity]', error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Profile Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/profiles endpoints (service-key auth).
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/profiles
+  getTenantProfiles: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles`;
+      const response = await axios.get(endpoint, {
+        headers: svcHeaders(),
+        params: req.query,
+        timeout: 10000
+      });
+      // Pass the paginated payload through ({ data, total, page, totalPages, platformCounts }).
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantProfiles]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/profiles
+  createTenantProfile: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 20000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantProfile]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/profiles/:profileId
+  updateTenantProfile: async (req, res) => {
+    try {
+      const { tenantId, type, profileId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles/${profileId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 20000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantProfile]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/profiles/:profileId
+  deleteTenantProfile: async (req, res) => {
+    try {
+      const { tenantId, type, profileId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles/${profileId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantProfile]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/profiles/:profileId/toggle
+  toggleTenantProfile: async (req, res) => {
+    try {
+      const { tenantId, type, profileId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles/${profileId}/toggle`;
+      const response = await axios.put(endpoint, req.body || {}, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[toggleTenantProfile]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/profiles/:profileId/poi
+  getTenantProfilePOI: async (req, res) => {
+    try {
+      const { tenantId, type, profileId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles/${profileId}/poi`;
+      const response = await axios.get(endpoint, {
+        headers: svcHeaders(),
+        params: req.query,
+        timeout: 10000
+      });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[getTenantProfilePOI]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/profiles/:profileId/scan
+  scanTenantProfile: async (req, res) => {
+    try {
+      const { tenantId, type, profileId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/profiles/${profileId}/scan`;
+      const response = await axios.post(endpoint, req.body || {}, { headers: svcHeaders(), timeout: 30000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[scanTenantProfile]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({
+        message: error.response?.data?.message || error.message
+      });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Keyword Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/keywords endpoints (service-key auth).
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/keywords
+  getTenantKeywords: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/keywords`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 10000 });
+      res.json({ ok: true, keywords: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantKeywords]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/keywords
+  createTenantKeyword: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/keywords`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantKeyword]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/keywords/:keywordId
+  deleteTenantKeyword: async (req, res) => {
+    try {
+      const { tenantId, type, keywordId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/keywords/${keywordId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantKeyword]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/keywords/scan
+  scanTenantKeywords: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/keywords/scan`;
+      const response = await axios.post(endpoint, req.body || {}, { headers: svcHeaders(), timeout: 60000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[scanTenantKeywords]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Report-Template Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/templates endpoints (service-key auth).
+  // These are the legal-notice report templates selected during escalation report
+  // generation; they are tenant-scoped (tenant_id) on the Saga backend.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/templates
+  getTenantTemplates: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 15000 });
+      res.json({ ok: true, templates: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantTemplates]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/templates/:templateId
+  getTenantTemplate: async (req, res) => {
+    try {
+      const { tenantId, type, templateId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 15000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[getTenantTemplate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/templates  (body: { name, platform?, is_default?, file_base64 })
+  createTenantTemplate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates`;
+      const response = await axios.post(endpoint, req.body, {
+        headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity
+      });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantTemplate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/templates/:templateId/content
+  updateTenantTemplateContent: async (req, res) => {
+    try {
+      const { tenantId, type, templateId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}/content`;
+      const response = await axios.put(endpoint, req.body, {
+        headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity
+      });
+      res.status(response.status || 200).json(response.data);
+    } catch (error) {
+      console.error('[updateTenantTemplateContent]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/templates/:templateId/default
+  setTenantTemplateDefault: async (req, res) => {
+    try {
+      const { tenantId, type, templateId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}/default`;
+      const response = await axios.put(endpoint, req.body || {}, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 200).json(response.data);
+    } catch (error) {
+      console.error('[setTenantTemplateDefault]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/templates/:templateId
+  deleteTenantTemplate: async (req, res) => {
+    try {
+      const { tenantId, type, templateId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantTemplate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Policy-Mapping Management (Policy Manager) — proxy to the appropriate
+  // Saga backend's /api/super-admin/tenants/:tenantId/policies endpoints
+  // (service-key auth). Category → legal-section + platform-policy mappings;
+  // tenant-scoped on the Saga backend and tenant-aware in the analysis engine.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/policies
+  getTenantPolicies: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 15000 });
+      res.json({ ok: true, policies: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantPolicies]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/policies
+  createTenantPolicy: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantPolicy]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/policies/:policyId
+  updateTenantPolicy: async (req, res) => {
+    try {
+      const { tenantId, type, policyId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies/${policyId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 200).json(response.data);
+    } catch (error) {
+      console.error('[updateTenantPolicy]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/policies/:policyId
+  deleteTenantPolicy: async (req, res) => {
+    try {
+      const { tenantId, type, policyId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies/${policyId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantPolicy]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Event Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/events endpoints (service-key auth).
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/events  (?status=)
+  getTenantEvents: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/events`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 10000 });
+      res.json({ ok: true, events: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantEvents]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/events
+  createTenantEvent: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/events`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantEvent]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/events/:eventId
+  updateTenantEvent: async (req, res) => {
+    try {
+      const { tenantId, type, eventId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/events/${eventId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantEvent]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/events/:eventId
+  deleteTenantEvent: async (req, res) => {
+    try {
+      const { tenantId, type, eventId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/events/${eventId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantEvent]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/events/:eventId/:action  (pause|resume|archive|scan)
+  eventActionTenantEvent: async (req, res) => {
+    try {
+      const { tenantId, type, eventId, action } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!['pause', 'resume', 'archive', 'scan'].includes(action)) {
+        return res.status(400).json({ message: 'Invalid event action' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/events/${eventId}/${action}`;
+      // Scan can take a while (fetch + analyse); give it a generous timeout.
+      const timeout = action === 'scan' ? 60000 : 10000;
+      const response = await axios.post(endpoint, req.body || {}, { headers: svcHeaders(), timeout });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[eventActionTenantEvent]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Grievance Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/grievance-* endpoints (service-key auth).
+  //
+  // Config = the monitored "mention handles" (GrievanceSource) CRUD. Analytics is
+  // read-only and DIFFERS by tenant type: political adds sentiment + category +
+  // topic analytics; police is workflow-status driven (total/pending/escalated).
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/grievance-sources  (?platform=)
+  getTenantGrievanceSources: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/grievance-sources`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 10000 });
+      res.json({ ok: true, sources: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantGrievanceSources]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/grievance-sources
+  createTenantGrievanceSource: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/grievance-sources`;
+      // Adding a source triggers a live X/Facebook profile lookup → allow time.
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 20000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantGrievanceSource]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/grievance-sources/:sourceId
+  updateTenantGrievanceSource: async (req, res) => {
+    try {
+      const { tenantId, type, sourceId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/grievance-sources/${sourceId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantGrievanceSource]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/grievance-sources/:sourceId
+  deleteTenantGrievanceSource: async (req, res) => {
+    try {
+      const { tenantId, type, sourceId } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/grievance-sources/${sourceId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantGrievanceSource]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/grievance-analytics
+  // Bundles the read-only grievance visuals for the config page. Always returns
+  // stats + platform-wise dashboard; for political tenants it additionally returns
+  // sentiment (positive/moderate/negative) and category/topic analytics.
+  getTenantGrievanceAnalytics: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+
+      const base = `${apiFor(type)}/api/super-admin/tenants/${tenantId}`;
+      const cfg = { headers: svcHeaders(), params: req.query, timeout: 12000 };
+      const safeGet = async (url) => {
+        try {
+          const r = await axios.get(url, cfg);
+          return r.data;
+        } catch (err) {
+          console.error('[getTenantGrievanceAnalytics] sub-request failed:', url, err.response?.status, err.message);
+          return null;
+        }
+      };
+
+      const requests = [safeGet(`${base}/grievance-stats`), safeGet(`${base}/grievance-dashboard`)];
+      if (type === 'political') {
+        requests.push(safeGet(`${base}/grievance-sentiment`), safeGet(`${base}/grievance-categories`));
+      }
+      const [stats, dashboard, sentiment, categories] = await Promise.all(requests);
+
+      res.json({
+        ok: true,
+        system: type,
+        stats: stats || null,
+        dashboard: dashboard || null,
+        ...(type === 'political' ? { sentiment: sentiment || null, categories: categories || null } : {})
+      });
+    } catch (error) {
+      console.error('[getTenantGrievanceAnalytics]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Threshold / Configuration Management — proxy to the appropriate Saga
+  // backend's /api/super-admin/tenants/:tenantId/settings + /alert-thresholds
+  // endpoints (service-key auth). Controls the monitoring frequency matrix, event
+  // & grievance intervals, risk levels (Settings.api_config) and viral velocity
+  // thresholds (AlertThreshold) — all tenant-scoped.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/settings
+  getTenantSettings: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/settings`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, settings: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantSettings]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/settings
+  updateTenantSettings: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/settings`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantSettings]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/alert-thresholds
+  getTenantAlertThresholds: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/alert-thresholds`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, thresholds: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantAlertThresholds]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/alert-thresholds/bulk
+  updateTenantAlertThresholds: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/alert-thresholds/bulk`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantAlertThresholds]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tenant Access Management — proxy to the appropriate Saga backend's
+  // /api/super-admin/tenants/:tenantId/(users|access-pages) endpoints. Lets the
+  // super admin create application users for a tenant and assign page/feature
+  // permissions. All tenant-scoped on the saga side.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // GET /api/tenants/:tenantId/:type/access-pages
+  getTenantAccessPages: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/access-pages`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, pages: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantAccessPages]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/users
+  getTenantUsers: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, users: response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantUsers]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // POST /api/tenants/:tenantId/:type/users
+  createTenantUser: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users`;
+      const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 201).json(response.data);
+    } catch (error) {
+      console.error('[createTenantUser]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/users/:userId
+  updateTenantUser: async (req, res) => {
+    try {
+      const { tenantId, type, userId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantUser]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // DELETE /api/tenants/:tenantId/:type/users/:userId
+  deleteTenantUser: async (req, res) => {
+    try {
+      const { tenantId, type, userId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.status(response.status || 200).json(response.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantUser]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/users/:userId/permissions
+  getTenantUserPermissions: async (req, res) => {
+    try {
+      const { tenantId, type, userId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}/permissions`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[getTenantUserPermissions]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/users/:userId/permissions
+  updateTenantUserPermissions: async (req, res) => {
+    try {
+      const { tenantId, type, userId } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}/permissions`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json(response.data);
+    } catch (error) {
+      console.error('[updateTenantUserPermissions]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // PUT /api/tenants/:tenantId/:type/location  (assign/change the constituency map)
+  updateTenantLocation: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (type !== 'political') return res.status(400).json({ message: 'Constituency maps apply to political tenants only' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/location`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+
+      // keep the mirror's location_config in sync
+      if (response.data?.tenant?.location_config) {
+        await upsertTenantMirror(tenantId, type, { location_config: response.data.tenant.location_config });
+      }
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[updateTenantLocation]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/default-prompts  (default AI prompts for the editor)
+  getTenantDefaultPrompts: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      const r = await axios.get(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/default-prompts`, { headers: svcHeaders(), timeout: 10000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getTenantDefaultPrompts]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ───────────────────────────────────────────────────────────────
+  //  MAP REFERENCE (proxied to the Political Saga's public map library)
+  //  Used by the onboarding / config map picker. India geographic data
+  //  is hosted only by the political saga (police has no constituency maps).
+  // ───────────────────────────────────────────────────────────────
+  getMapStates: async (req, res) => {
+    try {
+      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states`, { timeout: 10000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getMapStates]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  getMapState: async (req, res) => {
+    try {
+      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(req.params.slug)}`, { timeout: 10000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getMapState]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  getMapStateGeojson: async (req, res) => {
+    try {
+      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(req.params.slug)}/geojson`, { timeout: 20000, maxContentLength: Infinity });
+      res.set('Cache-Control', 'public, max-age=86400');
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getMapStateGeojson]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  resolveMapConstituency: async (req, res) => {
+    try {
+      const { slug } = req.params;
+      const { level = 'pc', value } = req.query;
+      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(slug)}/resolve`, {
+        params: { level, value }, timeout: 10000,
+      });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[resolveMapConstituency]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // Get system health (check both Political and Police Saga backends)
+  getSystemHealth: async (req, res) => {
+    try {
+      const health = {
+        ok: true,
+        systems: {
+          political: { status: 'checking' },
+          police: { status: 'checking' },
+          super_admin: { status: 'up', message: 'Super Admin API responding' }
+        }
+      };
+
+      // Check Political Saga
+      try {
+        const response = await axios.get(`${POLITICAL_SAGA_API}/api/health`, {
+          timeout: 5000
+        });
+        health.systems.political = {
+          status: 'up',
+          message: 'Political Saga API responding'
+        };
+      } catch (err) {
+        health.systems.political = {
+          status: 'down',
+          message: `Political Saga API unavailable: ${err.message}`
+        };
+        health.ok = false;
+      }
+
+      // Check Police Saga
+      try {
+        const response = await axios.get(`${POLICE_SAGA_API}/api/health`, {
+          timeout: 5000
+        });
+        health.systems.police = {
+          status: 'up',
+          message: 'Police Saga API responding'
+        };
+      } catch (err) {
+        health.systems.police = {
+          status: 'down',
+          message: `Police Saga API unavailable: ${err.message}`
+        };
+        health.ok = false;
+      }
+
+      res.status(200).json(health);
+    } catch (error) {
+      console.error('[getSystemHealth]', error);
+      res.status(500).json({
+        ok: false,
+        message: error.message
+      });
+    }
+  }
+};
+
+module.exports = superAdminController;

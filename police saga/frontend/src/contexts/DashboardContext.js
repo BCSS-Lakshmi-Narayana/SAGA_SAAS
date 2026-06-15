@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import api from '../lib/api';
 import { toast } from 'sonner';
+import { useTenant } from '../context/TenantContext';
 
 const DashboardContext = createContext(null);
 
@@ -8,15 +9,22 @@ const CACHE_DURATION = 30 * 1000; // 30 seconds
 const CACHE_KEY = 'dashboardCache_v2';
 
 export const DashboardProvider = ({ children }) => {
+  const { tenant } = useTenant();
   const [dashboardData, setDashboardData] = useState(null);
   const [lastFetchTime, setLastFetchTime] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  // Restore from localStorage on mount
+  const tenantCacheKey = tenant?.id ? `${CACHE_KEY}_${tenant.id}` : CACHE_KEY;
+
+  // Restore from localStorage on mount and when tenant changes
   useEffect(() => {
     try {
-      const cached = localStorage.getItem(CACHE_KEY);
-      if (!cached) return;
+      const cached = localStorage.getItem(tenantCacheKey);
+      if (!cached) {
+        setDashboardData(null);
+        setLastFetchTime(null);
+        return;
+      }
       const parsed = JSON.parse(cached);
       if (parsed?.data && parsed?.ts) {
         setDashboardData(parsed.data);
@@ -24,8 +32,10 @@ export const DashboardProvider = ({ children }) => {
       }
     } catch (error) {
       console.error('Failed to read dashboard cache:', error);
+      setDashboardData(null);
+      setLastFetchTime(null);
     }
-  }, []);
+  }, [tenantCacheKey]);
 
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     // Return cached data if available and not expired
@@ -156,7 +166,7 @@ export const DashboardProvider = ({ children }) => {
       setDashboardData(newData);
       setLastFetchTime(Date.now());
       try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ data: newData, ts: Date.now() }));
+        localStorage.setItem(tenantCacheKey, JSON.stringify({ data: newData, ts: Date.now() }));
       } catch (error) {
         console.error('Failed to write dashboard cache:', error);
       }
@@ -168,7 +178,7 @@ export const DashboardProvider = ({ children }) => {
     } finally {
       if (isColdStart) setLoading(false);
     }
-  }, [dashboardData, lastFetchTime, loading]);
+  }, [dashboardData, lastFetchTime, loading, tenantCacheKey]);
 
   const refreshDashboard = useCallback(() => {
     return fetchDashboardData(true);

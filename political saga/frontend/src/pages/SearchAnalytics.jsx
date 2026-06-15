@@ -8,13 +8,10 @@ import InterestOverTimeChart from '../components/searchAnalytics/InterestOverTim
 import TopRegionsCard from '../components/searchAnalytics/TopRegionsCard';
 import RelatedSearchesCard from '../components/searchAnalytics/RelatedSearchesCard';
 import TrendingScoreCard from '../components/searchAnalytics/TrendingScoreCard';
+import { useTenant } from '../context/TenantContext';
 
-const RECENT_STORAGE_KEY = 'bsk:searchAnalytics:recent';
-const PREFS_STORAGE_KEY = 'bsk:searchAnalytics:prefs';
-const AUTO_REFRESH_MS = 15 * 60 * 1000;
-const FILTER_DEBOUNCE_MS = 800;
+const AUTO_REFRESH_MS = 5 * 60 * 1000;
 const MAX_RECENT = 10;
-const DEFAULT_QUERY = 'Bandi Sanjay';
 
 const loadJson = (key, fallback) => {
   try {
@@ -28,7 +25,13 @@ const loadJson = (key, fallback) => {
 };
 
 const SearchAnalytics = () => {
-  const initialPrefs = useMemo(() => loadJson(PREFS_STORAGE_KEY, {}), []);
+  const { politicianName, slug } = useTenant();
+  const tenantSlug = slug || 'default';
+  const RECENT_STORAGE_KEY = `${tenantSlug}:searchAnalytics:recent`;
+  const PREFS_STORAGE_KEY = `${tenantSlug}:searchAnalytics:prefs`;
+  const DEFAULT_QUERY = politicianName || 'Search Trends';
+
+  const initialPrefs = useMemo(() => loadJson(PREFS_STORAGE_KEY, {}), [PREFS_STORAGE_KEY]);
 
   const [query, setQuery] = useState(initialPrefs.query || DEFAULT_QUERY);
   const [country, setCountry] = useState(initialPrefs.country || 'IN');
@@ -55,7 +58,7 @@ const SearchAnalytics = () => {
     } catch {
       /* ignore quota errors */
     }
-  }, [query, country, range, autoRefresh]);
+  }, [query, country, range, property, category, autoRefresh, PREFS_STORAGE_KEY]);
 
   const pushRecent = useCallback((kw) => {
     setRecent((prev) => {
@@ -322,8 +325,8 @@ const SearchAnalytics = () => {
           <TrendingUp className="h-10 w-10 text-orange-500/60" />
           <p className="text-base font-semibold">Search any keyword to begin</p>
           <p className="text-sm text-muted-foreground max-w-md">
-            Type a keyword like <span className="font-medium">Bandi Sanjay</span> or{' '}
-            <span className="font-medium">train accident</span> above and hit Analyze.
+            Type a keyword like <span className="font-medium">{politicianName || 'your politician'}</span> or{' '}
+            <span className="font-medium">incident keyword</span> above and hit Analyze.
           </p>
         </Card>
       )}

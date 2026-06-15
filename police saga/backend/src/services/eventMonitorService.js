@@ -35,9 +35,11 @@ const uniqueById = (items = []) => {
 
 const nowUtc = () => new Date();
 
-const getActiveEvents = async () => {
+const getActiveEvents = async (tenantId = null) => {
   // Only return events the user has explicitly set to 'active' (via Resume)
-  const events = await Event.find({ status: 'active' }).sort({ start_date: 1 });
+  const query = { status: 'active' };
+  if (tenantId) query.tenant_id = tenantId; // scope to one tenant when provided
+  const events = await Event.find(query).sort({ start_date: 1 });
   return events;
 };
 
@@ -127,12 +129,13 @@ const fetchUniqueByQueries = async (queries, fetcher) => {
 
 
 
-const upsertEventContent = async ({ eventId, platform, contentId, payload }) => {
-  const existing = await Content.findOne({ platform, content_id: contentId });
+const upsertEventContent = async ({ eventId, tenantId, platform, contentId, payload }) => {
+  const existing = await Content.findOne({ tenant_id: tenantId, platform, content_id: contentId });
 
   if (!existing) {
     const created = await Content.create({
       ...payload,
+      tenant_id: tenantId,
       platform,
       content_id: contentId,
       event_ids: [eventId]
@@ -255,6 +258,7 @@ const scanEventOnce = async ({ event, settings }) => {
 
         const { content, isNew } = await upsertEventContent({
           eventId: event.id,
+          tenantId: event.tenant_id,
           platform: 'x',
           contentId: t.id,
           payload: {
@@ -317,6 +321,7 @@ const scanEventOnce = async ({ event, settings }) => {
         const text = `${v.title || ''}\n${v.description || ''}`.trim();
         const { content, isNew } = await upsertEventContent({
           eventId: event.id,
+          tenantId: event.tenant_id,
           platform: 'youtube',
           contentId: v.id,
           payload: {
@@ -372,6 +377,7 @@ const scanEventOnce = async ({ event, settings }) => {
 
         const { content, isNew } = await upsertEventContent({
           eventId: event.id,
+          tenantId: event.tenant_id,
           platform: 'facebook',
           contentId: p.id,
           payload: {
@@ -429,6 +435,7 @@ const scanEventOnce = async ({ event, settings }) => {
       for (const p of relevantPosts) {
         const { content, isNew } = await upsertEventContent({
           eventId: event.id,
+          tenantId: event.tenant_id,
           platform: 'instagram',
           contentId: p.id,
           payload: {

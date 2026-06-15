@@ -1,10 +1,18 @@
 const mongoose = require('mongoose');
+const { v4: uuidv4 } = require('uuid');
 
 const settingsSchema = new mongoose.Schema({
   id: {
     type: String,
-    default: 'global_settings',
-    unique: true
+    default: uuidv4,
+    unique: true,
+    index: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    unique: true,
+    index: true
   },
   // UI compatibility fields (kept in sync in controller)
   risk_threshold_high: {

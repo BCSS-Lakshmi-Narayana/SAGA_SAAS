@@ -9,8 +9,10 @@
  *   Risk level derived from Settings thresholds (same as performFullAnalysis)
  */
 const axios = require('axios');
-const { buildPromptPrefix, extractJSON } = require('./llmService');
+const { buildClassificationPrompt, extractJSON } = require('./llmService');
+const ollamaSemaphore = require('./pipeline/ollamaSemaphore');
 const mappingService = require('./mappingService');
+const tenantContextService = require('./pipeline/tenantContextService');
 const Keyword = require('../models/Keyword');
 const Settings = require('../models/Settings');
 
@@ -18,10 +20,11 @@ const MIN_TEXT_LENGTH = 3;
 const MAX_TEXT_LENGTH = Math.max(800, Number(process.env.OLLAMA_MAX_TEXT_LENGTH || 2500));
 
 /**
- * Direct Ollama call — same model, prompt, and validation as categorizeText()
- * but does NOT enter the shared LLM queue. Processed immediately via investigation queue.
+ * Direct Ollama call — same model, prompt, and validation as categorizeText().
+ * Shares the SAME global Ollama concurrency semaphore as the monitoring path, so
+ * investigations and multi-tenant monitoring never exceed one global concurrency cap.
  */
-const classifyDirect = async (text) => {
+const classifyDirect = async (text, tenantId = null) => {
   const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
   const model = process.env.OLLAMA_MODEL || 'llama3.1:latest';
   const timeoutMs = Math.max(5000, Number(process.env.OLLAMA_TIMEOUT_MS || 20000));
@@ -29,10 +32,21 @@ const classifyDirect = async (text) => {
   const outputTokens = Math.max(120, Number(process.env.OLLAMA_MAX_OUTPUT_TOKENS || 240));
 
   await mappingService.waitForLoad();
-  const { promptPrefix } = buildPromptPrefix();
 
-  const prompt = `${promptPrefix}\n\n────────────────────────\nTEXT TO ANALYZE:\n<<<\n${text}\n>>>`;
+  // Use this tenant's custom classification prompt (Super Admin → AI Prompts) when set,
+  // else the built-in default — SAME builder as the monitoring path (categorizeText),
+  // so investigation and monitoring stay in sync.
+  let classificationPrompt = null;
+  try {
+    const ctx = tenantId ? await tenantContextService.getContext(tenantId) : null;
+    classificationPrompt = ctx?.aiContext?.classification_prompt || null;
+  } catch (_) { /* fall back to default template */ }
 
+  const { prompt } = buildClassificationPrompt(text, { tenantId, classificationPrompt });
+
+  // Acquire a slot on the SAME shared Ollama semaphore the monitoring path uses, so
+  // investigation and multi-tenant monitoring share ONE global concurrency ceiling.
+  return ollamaSemaphore.run(async () => {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -41,6 +55,8 @@ const classifyDirect = async (text) => {
         prompt,
         stream: false,
         format: 'json',
+        // Pin model in VRAM (same as the monitoring path) to avoid per-call reload tax.
+        keep_alive: Number(process.env.OLLAMA_KEEP_ALIVE) || process.env.OLLAMA_KEEP_ALIVE || -1,
         options: {
           temperature: 0,
           num_predict: outputTokens
@@ -58,7 +74,7 @@ const classifyDirect = async (text) => {
       if (!parsed) throw new Error('Invalid JSON from Ollama');
 
       // ── Validate (same logic as categorizeText) ──
-      const availableCategories = (mappingService.mappingData.category_mappings || []).map(c => c.category_id);
+      const availableCategories = (mappingService.getTenantCategories(tenantId) || []).map(c => c.category_id);
       let category = String(parsed.category || 'Normal').trim();
       if (!availableCategories.includes(category)) {
         const match = availableCategories.find(c => String(c).toLowerCase() === category.toLowerCase());
@@ -91,6 +107,7 @@ const classifyDirect = async (text) => {
   }
   console.error(`[Investigation-LLM] All ${maxAttempts} attempts failed`);
   return null;
+  });
 };
 
 const analyzeInvestigationText = async (text, options = {}) => {
@@ -112,10 +129,14 @@ const analyzeInvestigationText = async (text, options = {}) => {
   }
 
   // ── Layer 1: Keyword Matching (same as performFullAnalysis) ──
+  // Scope to the investigating tenant's keywords ONLY — never match against other
+  // tenants' keywords. Fail closed: if no tenant context, skip the keyword layer.
   const matchedKeywords = [];
   let keywordRiskScore = 0;
   try {
-    const keywords = await Keyword.find({ is_active: true }).lean();
+    const keywords = options.tenant_id
+      ? await Keyword.find({ tenant_id: options.tenant_id, is_active: true }).lean()
+      : [];
     const normalize = (str) => String(str || '').toLowerCase().trim();
     const normalizedText = normalize(input);
 
@@ -147,7 +168,7 @@ const analyzeInvestigationText = async (text, options = {}) => {
     : input;
 
   console.log(`[Investigation] Layer 2: Direct Ollama call (bypasses shared queue)...`);
-  const llmResult = await classifyDirect(analysisText);
+  const llmResult = await classifyDirect(analysisText, options.tenant_id);
 
   if (!llmResult) {
     console.warn(`[Investigation] LLM failed — using keyword-only fallback`);
@@ -177,7 +198,7 @@ const analyzeInvestigationText = async (text, options = {}) => {
   const country = options.country || 'IN';
 
   supportedPlatforms.forEach(p => {
-    const result = mappingService.resolveMapping(llmResult.category, analysisText, p, country);
+    const result = mappingService.resolveMapping(llmResult.category, analysisText, p, country, options.tenant_id);
     if (result.platform_policies && result.platform_policies.length > 0) {
       allViolatedPolicies.push(...result.platform_policies);
     }

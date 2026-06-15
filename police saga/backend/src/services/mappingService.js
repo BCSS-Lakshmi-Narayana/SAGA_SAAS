@@ -9,8 +9,12 @@ const PolicyMapping = require('../models/PolicyMapping');
  */
 class MappingService {
     constructor() {
-        this.mappingData = { category_mappings: [] }; // Initial empty state
+        // Tenant-scoped cache: tenant_id -> [category_mappings]. Each police tenant
+        // owns its own set of policy/section mappings; nothing is shared across tenants.
+        this.byTenant = new Map();
         this.isLoaded = false;
+        this.loadFailed = false;          // true only when the DB was never reachable
+        this.fallbackCategories = [];     // global file fallback, used ONLY if DB load fails entirely
 
         // Initial load
         this.loadMappings();
@@ -23,25 +27,34 @@ class MappingService {
         try {
             const mappings = await PolicyMapping.find({ is_active: true });
 
-            // Transform DB format back to service internal format
-            this.mappingData.category_mappings = mappings.map(m => ({
-                category_id: m.category_id,
-                definition: m.definition,
-                severity_level: m.severity_level || 'Medium',
-                keywords: m.keywords || [],
-                country: 'IN', // Default
-                legal_sections: m.legal_sections,
-                platform_policies: m.platform_policies instanceof Map ?
-                    Object.fromEntries(m.platform_policies) : m.platform_policies // Handle Mongoose Map
-            }));
+            // Group by tenant_id into a per-tenant cache (no cross-tenant mixing).
+            const map = new Map();
+            for (const m of mappings) {
+                const tid = m.tenant_id;
+                if (!tid) continue; // skip un-tenanted rows — they'd leak across tenants
+                if (!map.has(tid)) map.set(tid, []);
+                map.get(tid).push({
+                    category_id: m.category_id,
+                    definition: m.definition,
+                    severity_level: m.severity_level || 'Medium',
+                    keywords: m.keywords || [],
+                    country: 'IN', // Default
+                    legal_sections: m.legal_sections,
+                    platform_policies: m.platform_policies instanceof Map ?
+                        Object.fromEntries(m.platform_policies) : (m.platform_policies || {}) // Handle Mongoose Map
+                });
+            }
 
+            this.byTenant = map;
             this.isLoaded = true;
-            console.log(`[MappingService] Successfully loaded ${mappings.length} category mappings from MongoDB.`);
+            this.loadFailed = false;
+            console.log(`[MappingService] Loaded ${mappings.length} category mappings across ${map.size} tenant(s).`);
         } catch (error) {
             console.error('[MappingService] Error loading mapping data from DB:', error.message);
-            // Fallback to file if DB fails on startup? 
-            // Better to keep previous cache if update fails
+            // Fallback to file only if the DB was never reachable (startup resilience).
+            // Keep the previous per-tenant cache if a periodic refresh fails.
             if (!this.isLoaded) {
+                this.loadFailed = true;
                 this.loadFallbackFile();
             }
         }
@@ -63,31 +76,48 @@ class MappingService {
         try {
             const dataPath = path.join(__dirname, '../config/mapping_data.json');
             const rawData = fs.readFileSync(dataPath, 'utf8');
-            this.mappingData = JSON.parse(rawData);
-            console.log(`[MappingService] Loaded fallback file data.`);
+            const parsed = JSON.parse(rawData);
+            this.fallbackCategories = parsed.category_mappings || [];
+            console.log(`[MappingService] Loaded ${this.fallbackCategories.length} fallback categories from file (DB unavailable).`);
             this.isLoaded = true;
-        } catch (e) { console.error("Fallback load failed", e); }
+        } catch (e) { console.error("Fallback load failed", e.message); }
     }
 
-    // Method to force refresh (e.g., after Admin API update)
+    /**
+     * Return the category mappings for ONE tenant. The global file fallback is only
+     * used when the DB was never reachable (startup), never to borrow another tenant's
+     * config.
+     * @param {string} tenantId
+     * @returns {Array} category_mappings for that tenant ([] if none)
+     */
+    getTenantCategories(tenantId) {
+        if (tenantId && this.byTenant.has(tenantId)) return this.byTenant.get(tenantId);
+        if (this.loadFailed) return this.fallbackCategories; // DB-down startup resilience only
+        if (!tenantId) console.warn('[MappingService] getTenantCategories called without tenantId — returning empty (no cross-tenant fallback).');
+        return [];
+    }
+
+    // Method to force refresh (e.g., after Admin API update). Reloads every tenant.
     async forceRefresh() {
         console.log("[MappingService] Force refreshing mappings...");
         await this.loadMappings();
     }
 
     /**
-     * Resolve legal and policy violations for a given category.
+     * Resolve legal and policy violations for a given category, scoped to a tenant.
      * @param {string} category - The detected category (e.g., "Hate_Speech")
      * @param {string} text - The input text to extract keywords from.
      * @param {string} platform - The source platform (e.g., "x", "youtube")
      * @param {string} country - The target country (default: "IN")
+     * @param {string} tenantId - The tenant whose mappings to use (REQUIRED for isolation)
      * @returns {object} { legal_sections: [], platform_policies: [], triggered_keywords: [] }
      */
-    resolveMapping(category, text, platform = 'x', country = 'IN') {
+    resolveMapping(category, text, platform = 'x', country = 'IN', tenantId = null) {
         const platformKey = platform.toLowerCase();
 
-        // Find mapping for category and country
-        const mapping = this.mappingData.category_mappings.find(
+        // Find mapping for category and country WITHIN this tenant's mappings only.
+        const categories = this.getTenantCategories(tenantId);
+        const mapping = categories.find(
             m => m.category_id === category && m.country === country
         );
 
@@ -114,7 +144,7 @@ class MappingService {
                 platform: platformKey
             }));
         } else {
-            console.warn(`[MappingService] No mapping found for category: ${category} (Country: ${country})`);
+            console.warn(`[MappingService] No mapping found for category: ${category} (tenant: ${tenantId || 'none'}, country: ${country})`);
         }
 
         // Always extract keywords for explainability, regardless of mapping

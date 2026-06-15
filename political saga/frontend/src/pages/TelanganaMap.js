@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { geoMercator, geoPath, geoCentroid } from 'd3-geo';
+import { geoMercator, geoPath, geoCentroid, geoArea } from 'd3-geo';
 import { useNavigate } from 'react-router-dom';
 import api from '../lib/api';
 import { Badge } from '../components/ui/badge';
@@ -7,11 +7,11 @@ import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Loader2, TrendingUp, TrendingDown, Minus, BarChart3, Tag } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { BSK_HERO, LOCAL_FALLBACK } from '../config/bskMedia';
-
-// BSK is MP from Karimnagar Lok Sabha Constituency in Telangana.
-const KARIMNAGAR_PC = 'KARIMNAGAR';
-const BSK_PC_DISPLAY = 'Karimnagar';
+import { useTenant } from '../context/TenantContext';
+// Neutral placeholder portrait used when a tenant has not uploaded a politician photo.
+const LOCAL_FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="100%" height="100%" fill="#1f2937"/><text x="50%" y="50%" fill="#9ca3af" font-family="sans-serif" font-size="20" text-anchor="middle" dominant-baseline="middle">No Photo</text></svg>`
+);
 
 const TOPIC_STYLES = {
   'Political Criticism': 'bg-purple-50 text-purple-700 ring-purple-200',
@@ -51,9 +51,6 @@ const canonicalizeTopic = (value) => {
 
 const getTopicStyle = (topic) => TOPIC_STYLES[canonicalizeTopic(topic)] || 'bg-teal-50 text-teal-700 ring-teal-200';
 
-// Assembly segments inside Karimnagar Lok Sabha PC (BSK's MP seat)
-const AC_NAMES = ['Karimnagar', 'Choppadandi (SC)', 'Vemulawada', 'Sircilla', 'Manakondur (SC)', 'Husnabad', 'Huzurabad'];
-
 const SENTIMENT_TIERS = {
   high:    { fill: '#15803d', hover: '#166534', stroke: '#14532d' },
   medium:  { fill: '#22c55e', hover: '#16a34a', stroke: '#15803d' },
@@ -86,13 +83,6 @@ const mergeTopicEntries = (entries = []) => {
     topicMap[topic] = (topicMap[topic] || 0) + count;
   });
   return Object.entries(topicMap).sort((a, b) => b[1] - a[1]);
-};
-// City / town → Assembly segment inside Karimnagar Lok Sabha PC
-const CITY_TO_AC = {
-  'karimnagar': 'Karimnagar', 'choppadandi': 'Choppadandi (SC)',
-  'vemulawada': 'Vemulawada', 'sircilla': 'Sircilla', 'rajanna sircilla': 'Sircilla',
-  'manakondur': 'Manakondur (SC)', 'husnabad': 'Husnabad', 'huzurabad': 'Huzurabad',
-  'thimmapur': 'Manakondur (SC)', 'jagtial': 'Karimnagar', 'peddapalli': 'Manakondur (SC)',
 };
 
 // City / town → Telangana district (uppercase keys to match geojson DIST_NAME)
@@ -166,6 +156,7 @@ const SentimentPie = ({ positive = 0, negative = 0, neutral = 0, size = 180 }) =
 
 const TelanganaMap = ({ embedded = false }) => {
   const navigate = useNavigate();
+  const { tenant, constituency, politicianName, partyName } = useTenant() || {};
   const [geojson, setGeojson] = useState(null);
   const [mapStats, setMapStats] = useState({});
   const [loading, setLoading] = useState(true);
@@ -181,6 +172,25 @@ const TelanganaMap = ({ embedded = false }) => {
   const containerRef = useRef(null);
   const hoverHideTimerRef = useRef(null);
 
+  // ── Dynamic constituency membership ───────────────────────────────
+  // A feature belongs to this tenant's constituency when its AC matches one of
+  // the configured assembly_segments (MP = many ACs, MLA = one). Falls back to
+  // the legacy "district name == constituency" rule for tenants with no segments
+  // configured (e.g. the original BSK/Karimnagar setup).
+  const normAC = useCallback((s) => String(s || '')
+    .toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim(), []);
+  const acKeySet = useMemo(() => {
+    const segs = tenant?.location_config?.assembly_segments || [];
+    return new Set(segs.map((s) => normAC(s.name)).filter(Boolean));
+  }, [tenant?.location_config, normAC]);
+  const useACMode = acKeySet.size > 0;
+  const isInConstituency = useCallback((f) => {
+    if (!f) return false;
+    if (useACMode) return acKeySet.has(normAC(f.properties?.AC_NAME));
+    const cu = (constituency || '').toUpperCase();
+    return (f.properties?.DIST_NAME || '').toUpperCase() === cu;
+  }, [useACMode, acKeySet, normAC, constituency]);
+
   const clearHoverHideTimer = useCallback(() => {
     if (hoverHideTimerRef.current) {
       clearTimeout(hoverHideTimerRef.current);
@@ -195,17 +205,12 @@ const TelanganaMap = ({ embedded = false }) => {
     }, 220);
   }, [clearHoverHideTimer]);
 
-  const handleDistrictClick = useCallback((distName) => {
-    if (!distName) return;
-    if (embedded) {
-      const DistrictName = distName.replace(/\s*\(SC\)\s*$/, '').trim();
-      navigate(`/grievances?location=${encodeURIComponent(DistrictName)}&sentiment=negative`);
-    } else {
-      // Title-case the all-caps DIST_NAME from GeoJSON (e.g. "KARIMNAGAR" → "Karimnagar")
-      const titleCased = distName.replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
-      navigate(`/grievances?location=${encodeURIComponent(titleCased)}&sentiment=negative`);
-    }
-  }, [navigate, embedded]);
+  const handleDistrictClick = useCallback((acName) => {
+    if (!acName) return;
+    // acName is the AC (constituency) name — filter grievances by constituency.
+    const clean = acName.replace(/\s*\((SC|ST)\)\s*$/i, '').trim();
+    navigate(`/grievances?location_constituency=${encodeURIComponent(clean)}`);
+  }, [navigate]);
 
   const handleTopicClick = useCallback((topic) => {
     if (!topic) return;
@@ -213,9 +218,73 @@ const TelanganaMap = ({ embedded = false }) => {
   }, [navigate]);
 
   useEffect(() => {
-    // Load assembly-constituency boundaries. Prefer Telangana geojson files.
+    // Load the tenant's assigned state AC map.
+    // 1) Preferred: the bundled map library, by the tenant's location_config.state_slug
+    //    (served at /api/map-reference/states/<slug>/geojson — authoritative AC polygons).
+    // 2) Fallbacks: a configured geojson_url, then the legacy bundled Telangana files
+    //    so the original BSK tenant keeps working unchanged.
+    const tenantGeojson = tenant?.location_config?.geojson_url;
+    const stateSlug = tenant?.location_config?.state_slug;
+    const tenantStateName = String(tenant?.location_config?.state_name || '').toUpperCase().trim();
+
+    const normaliseProps = (props = {}) => {
+      const dist = props.DIST_NAME || props.district || props.dtname || props.NAME_2 || props.DISTRICT || '';
+      const state = props.ST_NAME || props.st_nm || props.st_name || props.STATE || '';
+      return {
+        ...props,
+        DIST_NAME: String(dist || '').toUpperCase().trim(),
+        ST_NAME:   String(state || '').toUpperCase().trim(),
+        AC_NAME:   props.AC_NAME || props.ac_name || '',
+        PC_NAME:   props.PC_NAME || props.pc_name || ''
+      };
+    };
+
+    // d3-geo uses spherical orientation: a polygon whose spherical area exceeds
+    // half the globe is wound "inside-out" and will fill the whole map. Reverse
+    // its rings so it renders as the intended (small) shape. Makes rendering
+    // robust to any geojson source regardless of its winding order.
+    const HALF_SPHERE = 2 * Math.PI;
+    const rewindPolygon = (rings) => (geoArea({ type: 'Polygon', coordinates: rings }) > HALF_SPHERE
+      ? rings.map((r) => r.slice().reverse()) : rings);
+    const rewindFeature = (f) => {
+      const g = f.geometry;
+      if (!g) return f;
+      if (g.type === 'Polygon') g.coordinates = rewindPolygon(g.coordinates);
+      else if (g.type === 'MultiPolygon') g.coordinates = g.coordinates.map(rewindPolygon);
+      return f;
+    };
+
+    const finalise = (data, { filterState }) => {
+      const allNorm = data.features.map((f) => rewindFeature({ ...f, properties: normaliseProps(f.properties) }));
+      // For the map-library state file every feature is already the one state, so
+      // we keep all features. For mixed bundled files, filter to the tenant's state.
+      let features = allNorm;
+      if (filterState) {
+        const stateFilter = tenantStateName || 'TELANGANA';
+        const matched = allNorm.filter((f) => f.properties.ST_NAME === stateFilter);
+        if (matched.length) features = matched;
+      }
+      const seen = new Set();
+      features = features.filter((f) => {
+        const k = `${f.properties?.AC_NAME || ''}|${f.properties?.PC_NAME || ''}|${f.properties?.DIST_NAME || ''}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      setGeojson({ ...data, features });
+    };
+
     const tryLoad = async () => {
+      // 1) Map library by state slug (authoritative)
+      if (stateSlug) {
+        try {
+          const res = await api.get(`/map-reference/states/${stateSlug}/geojson`);
+          if (res.data?.features?.length) { finalise(res.data, { filterState: false }); return; }
+        } catch (_) { /* fall through */ }
+      }
+      // 2) Configured URL / 3) legacy bundled files
       const sources = [
+        ...(tenantGeojson ? [tenantGeojson] : []),
         '/telangana_districts.geojson',
         '/telangana_ac.geojson',
       ];
@@ -224,45 +293,17 @@ const TelanganaMap = ({ embedded = false }) => {
           const r = await fetch(url);
           if (!r.ok) continue;
           const txt = await r.text();
-          if (!txt || txt.trim().length === 0) continue;
+          if (!txt || !txt.trim()) continue;
           let data;
           try { data = JSON.parse(txt); } catch (_) { continue; }
           if (!data?.features?.length) continue;
-
-          const normaliseProps = (props = {}) => {
-            const dist = props.DIST_NAME || props.district || props.dtname || props.NAME_2 || props.DISTRICT || '';
-            const state = props.ST_NAME || props.st_nm || props.st_name || props.STATE || '';
-            return {
-              ...props,
-              DIST_NAME: String(dist || '').toUpperCase().trim(),
-              ST_NAME:   String(state || '').toUpperCase().trim(),
-              AC_NAME:   props.AC_NAME || props.ac_name || '',
-              PC_NAME:   props.PC_NAME || props.pc_name || ''
-            };
-          };
-
-          const allNorm = data.features.map((f) => ({ ...f, properties: normaliseProps(f.properties) }));
-
-          const telangana = allNorm.filter(f => f.properties.ST_NAME === 'TELANGANA');
-          let features = telangana.length > 0
-            ? telangana
-            : allNorm;
-
-          const seenKeys = new Set();
-          features = features.filter((f) => {
-            const k = `${f.properties?.AC_NAME || ''}|${f.properties?.PC_NAME || ''}|${f.properties?.DIST_NAME || ''}`;
-            if (seenKeys.has(k)) return false;
-            seenKeys.add(k);
-            return true;
-          });
-
-          setGeojson({ ...data, features });
+          finalise(data, { filterState: true });
           return;
         } catch (_) { /* try next */ }
       }
     };
     tryLoad();
-  }, []);
+  }, [tenant?.location_config?.state_slug, tenant?.location_config?.geojson_url, tenant?.location_config?.state_name]);
 
   useEffect(() => {
     if (embedded) return;
@@ -295,6 +336,37 @@ const TelanganaMap = ({ embedded = false }) => {
   }, [embedded]);
 
   useEffect(() => { fetchMapStats(); }, [fetchMapStats]);
+
+  // Per-CONSTITUENCY (AC) grievance counts from the dynamic tagging — keyed by
+  // normalized AC name (matches normAC(AC_NAME) and the backend's own key).
+  const [constituencyStats, setConstituencyStats] = useState(null);
+  useEffect(() => {
+    api.get('/grievances/constituency-stats', { params: { days: 365 } })
+      .then((r) => setConstituencyStats(r.data?.constituencies || {}))
+      .catch(() => setConstituencyStats({}));
+  }, []);
+
+  const byConstituency = useMemo(() => {
+    const m = {};
+    if (constituencyStats) {
+      for (const [k, v] of Object.entries(constituencyStats)) {
+        m[k] = {
+          count: v.count || 0,
+          positive: v.positive || 0,
+          negative: v.negative || 0,
+          neutral: v.neutral || 0,
+          categories: Array.isArray(v.categories) ? v.categories : []
+        };
+      }
+    }
+    return m;
+  }, [constituencyStats]);
+
+  // Stats for a given feature, by its AC (normalized) — the unit the map now uses.
+  const statsForFeature = useCallback((f) => {
+    if (!f) return null;
+    return byConstituency[normAC(f.properties?.AC_NAME)] || null;
+  }, [byConstituency, normAC]);
 
   useEffect(() => () => {
     if (hoverHideTimerRef.current) clearTimeout(hoverHideTimerRef.current);
@@ -372,33 +444,21 @@ const TelanganaMap = ({ embedded = false }) => {
   }, [mapStats, karimnagarSummary]);
 
   const byAC = useMemo(() => {
-    if (!embedded) return {};
-    const m = {};
-    Object.entries(mapStats).forEach(([keyword, stats]) => {
-      const ac = CITY_TO_AC[keyword];
-      if (!ac) return;
-      if (!m[ac]) m[ac] = { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] };
-      const totalCount = (stats.negative || 0) + (stats.positive || 0) + (stats.neutral || 0);
-      m[ac].count += totalCount;
-      m[ac].positive += stats.positive;
-      m[ac].negative += stats.negative;
-      m[ac].neutral += stats.neutral;
-      m[ac].categories = m[ac].categories.concat(stats.categories || []);
-    });
-    Object.values(m).forEach((d) => {
-      d.categories = mergeTopicEntries(d.categories);
-    });
-    return m;
-  }, [mapStats, embedded]);
+    return {};
+  }, []);
+
+  // The tenant's constituency = the set of features in its assembly_segments
+  // (AC mode) or, for legacy tenants, the district named like the constituency.
+  const constituencyFC = useMemo(() => {
+    if (!geojson) return null;
+    const feats = geojson.features.filter(isInConstituency);
+    return feats.length ? { ...geojson, features: feats } : null;
+  }, [geojson, isInConstituency]);
 
   const karimnagarFeatures = useMemo(() => {
     if (!geojson || !embedded) return null;
-    const feats = geojson.features.filter(f =>
-      (f.properties.PC_NAME || '').toUpperCase() === KARIMNAGAR_PC ||
-      (f.properties.DIST_NAME || '').toUpperCase() === 'KARIMNAGAR'
-    );
-    return { ...geojson, features: feats };
-  }, [geojson, embedded]);
+    return constituencyFC || { ...geojson, features: [] };
+  }, [geojson, embedded, constituencyFC]);
 
   // ── Reference-style layout boxes ────────────────────────────────────
   // SVG is laid out as two sub-regions inside one viewBox:
@@ -435,18 +495,20 @@ const TelanganaMap = ({ embedded = false }) => {
     return { projection: proj, pathGenerator: geoPath().projection(proj) };
   }, [geojson, layout]);
 
-  // Karimnagar-only blown-up projection on the right side of the canvas.
-  const karimFeature = useMemo(() => {
-    if (!geojson) return null;
-    return geojson.features.find((f) => (f.properties.DIST_NAME || '').toUpperCase() === 'KARIMNAGAR');
-  }, [geojson]);
-
+  // Constituency-specific blown-up projection on the right side of the canvas.
+  // Fits ALL of the constituency's ACs (MP = several, MLA = one) into the box.
   const { karimProjection, karimPath } = useMemo(() => {
-    if (!karimFeature) return { karimProjection: null, karimPath: null };
+    if (!constituencyFC) return { karimProjection: null, karimPath: null };
     const b = layout.karimBox;
-    const proj = geoMercator().fitExtent([[b.x + 10, b.y + 10], [b.x + b.w - 10, b.y + b.h - 10]], karimFeature);
+    const proj = geoMercator().fitExtent([[b.x + 10, b.y + 10], [b.x + b.w - 10, b.y + b.h - 10]], constituencyFC);
     return { karimProjection: proj, karimPath: geoPath().projection(proj) };
-  }, [karimFeature, layout]);
+  }, [constituencyFC, layout]);
+
+  // Centroid of the whole constituency (on the state map) for the leader line.
+  const constituencyCentroid = useMemo(() => {
+    if (!constituencyFC || !projection) return null;
+    try { return projection(geoCentroid(constituencyFC)); } catch (_) { return null; }
+  }, [constituencyFC, projection]);
 
   const districtCentroids = useMemo(() => {
     if (!geojson || !projection) return {};
@@ -481,13 +543,14 @@ const TelanganaMap = ({ embedded = false }) => {
   const districtFeatures = useMemo(() => {
     if (!geojson) return {};
     const m = {};
+    const constituencyUpper = (constituency || '').toUpperCase();
     geojson.features.forEach(f => {
       const d = f.properties.DIST_NAME;
       if (!m[d]) m[d] = { name: d, hasKarimnagar: false };
-      if ((f.properties.PC_NAME || '').toUpperCase() === KARIMNAGAR_PC || (d || '').toUpperCase() === 'KARIMNAGAR') m[d].hasKarimnagar = true;
+      if ((d || '').toUpperCase() === constituencyUpper) m[d].hasKarimnagar = true;
     });
     return m;
-  }, [geojson]);
+  }, [geojson, constituency]);
 
   const handleMouseMove = (e, distName) => {
     clearHoverHideTimer();
@@ -506,46 +569,41 @@ const TelanganaMap = ({ embedded = false }) => {
     return Math.min(Math.max(rawTop, 6), maxTop);
   }, [tooltipPos.y, dims.h]);
 
-  const totalSentiment = useMemo(() => {
-    if (karimnagarSummary) {
-      return {
-        positive: karimnagarSummary.positive || 0,
-        negative: karimnagarSummary.negative || 0,
-        neutral: karimnagarSummary.neutral || 0
-      };
+  // Constituency-wide totals = sum across the tenant's ACs (byConstituency).
+  const constituencyAggregate = useMemo(() => {
+    const acc = { positive: 0, negative: 0, neutral: 0, total: 0, categories: [] };
+    for (const st of Object.values(byConstituency)) {
+      acc.positive += st.positive || 0;
+      acc.negative += st.negative || 0;
+      acc.neutral += st.neutral || 0;
+      acc.total += st.count || 0;
+      if (Array.isArray(st.categories)) acc.categories = acc.categories.concat(st.categories);
     }
-    const karimnagar = mapStats?.karimnagar || byDistrict['KARIMNAGAR'];
-    if (karimnagar) return { positive: karimnagar.positive || 0, negative: karimnagar.negative || 0, neutral: karimnagar.neutral || 0 };
-    return { positive: 0, negative: 0, neutral: 0 };
-  }, [karimnagarSummary, mapStats, byDistrict]);
+    return acc;
+  }, [byConstituency]);
 
-  const totalGrievances = useMemo(() => {
-    if (karimnagarSummary) return karimnagarSummary.total || 0;
-    const karimnagar = mapStats?.karimnagar || byDistrict['KARIMNAGAR'];
-    if (!karimnagar) return 0;
-    return karimnagar.total ?? karimnagar.count ?? 0;
-  }, [karimnagarSummary, mapStats, byDistrict]);
+  const totalSentiment = useMemo(() => ({
+    positive: constituencyAggregate.positive,
+    negative: constituencyAggregate.negative,
+    neutral: constituencyAggregate.neutral
+  }), [constituencyAggregate]);
 
-  const topCategories = useMemo(() => {
-    if (karimnagarSummary && Array.isArray(karimnagarSummary.categories)) {
-      return mergeTopicEntries(karimnagarSummary.categories).slice(0, 6);
-    }
-    const karimnagar = mapStats?.karimnagar || byDistrict['KARIMNAGAR'];
-    if (!karimnagar || !Array.isArray(karimnagar.categories)) return [];
-    return mergeTopicEntries(karimnagar.categories).slice(0, 6);
-  }, [karimnagarSummary, mapStats, byDistrict]);
+  const totalGrievances = useMemo(() => constituencyAggregate.total, [constituencyAggregate]);
+
+  const topCategories = useMemo(
+    () => mergeTopicEntries(constituencyAggregate.categories).slice(0, 6),
+    [constituencyAggregate]
+  );
 
   if (!geojson) return <div className={cn('flex items-center justify-center', embedded ? 'h-full' : 'h-screen')}><Loader2 className="h-8 w-8 animate-spin text-green-600" /></div>;
 
   /* ── Embedded: Telangana state map with Karimnagar callout ── */
   if (embedded) {
-    // Hover surfaces district-level stats; for non-Karimnagar districts
-    // byDistrict will return null and we fall back to a "no data" tooltip.
+    // Hover surfaces per-AC (constituency) stats from the dynamic tagging.
     const hovAcName = hoveredDistrict;
-    const hovStats = hovAcName ? (byDistrict[hovAcName] || byAC[hovAcName] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
+    const hovStats = hovAcName ? (byConstituency[normAC(hovAcName)] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
     const hovTopCats = hovStats?.categories || [];
     const hovTotal = (hovStats?.negative || 0) + (hovStats?.positive || 0) + (hovStats?.neutral || 0);
-    const totalKarimnagarGrievances = (byDistrict['KARIMNAGAR']?.count) || Object.values(byAC).reduce((s, st) => s + (st.count || 0), 0);
 
     return (
       <div className="relative w-full h-full" ref={containerRef}>
@@ -565,34 +623,38 @@ const TelanganaMap = ({ embedded = false }) => {
               </filter>
             </defs>
 
-            {/* LEFT — Full Telangana with Karimnagar highlighted */}
+            {/* LEFT — Full state with the tenant's constituency highlighted */}
             <g filter="url(#tg-extrude-emb)">
               {geojson.features.map((f, i) => {
-                const dn = (f.properties.DIST_NAME || '').toUpperCase();
-                const isKarim = dn === 'KARIMNAGAR';
-                const isHov = hoveredDistrict === dn;
+                const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
+                const isSel = isInConstituency(f);
+                const isHov = hoveredDistrict === acName;
+                const st = isSel ? statsForFeature(f) : null;
+                const fill = isSel
+                  ? (st && st.negative > 0 ? '#b91c1c' : (isHov ? '#b91c1c' : '#dc2626'))
+                  : (isHov ? '#fef3c7' : '#ffffff');
                 return (
                   <path
                     key={i}
                     d={pathGenerator(f.geometry)}
-                    fill={isKarim ? (isHov ? '#b91c1c' : '#dc2626') : (isHov ? '#fef3c7' : '#ffffff')}
+                    fill={fill}
                     stroke="#1f2937"
-                    strokeWidth={isKarim ? 1.4 : 0.7}
+                    strokeWidth={isSel ? 1.4 : 0.7}
                     strokeLinejoin="round"
                     className="cursor-pointer transition-all duration-150"
-                    onMouseEnter={(e) => handleMouseMove(e, dn)}
-                    onMouseMove={(e) => handleMouseMove(e, dn)}
+                    onMouseEnter={(e) => handleMouseMove(e, acName)}
+                    onMouseMove={(e) => handleMouseMove(e, acName)}
                     onMouseLeave={scheduleHoverHide}
-                    onClick={() => handleDistrictClick(dn)}
+                    onClick={() => handleDistrictClick(acName)}
                   />
                 );
               })}
             </g>
 
-            {/* Leader line from Karimnagar centroid → blown-up rect on the right */}
+            {/* Leader line from the constituency centroid → blown-up rect on the right */}
             {(() => {
-              const k = districtCentroids['KARIMNAGAR'];
-              if (!k || !karimFeature || !karimPath) return null;
+              const k = constituencyCentroid;
+              if (!k || !karimPath) return null;
               const x1 = k[0], y1 = k[1];
               const x2 = layout.karimBox.x + 8;
               const y2 = layout.karimBox.y + layout.karimBox.h / 2;
@@ -605,27 +667,28 @@ const TelanganaMap = ({ embedded = false }) => {
               );
             })()}
 
-            {/* RIGHT — Blown-up Karimnagar */}
-            {karimFeature && karimPath && (
+            {/* RIGHT — Blown-up constituency (all its ACs) */}
+            {constituencyFC && karimPath && (
               <g pointerEvents="none">
-                <path d={karimPath(karimFeature.geometry)} transform="translate(2,4)" fill="#1a1a1a" opacity={0.85} />
-                <path d={karimPath(karimFeature.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={1.6} strokeLinejoin="round" />
+                {constituencyFC.features.map((f, i) => (
+                  <path key={`emb-blow-${i}`} d={karimPath(f.geometry)} transform="translate(2,4)" fill="#1a1a1a" opacity={0.85} />
+                ))}
+                {constituencyFC.features.map((f, i) => (
+                  <path key={`emb-blow-f-${i}`} d={karimPath(f.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={1.6} strokeLinejoin="round" />
+                ))}
               </g>
             )}
 
             {/* Label for the blown-up region */}
             <text x={layout.labelX} y={layout.labelY}
               style={{ fontSize: '20px', fontWeight: 900, fill: '#0f172a', letterSpacing: '0.04em' }}>
-              KARIMNAGAR
+              {(constituency || 'Constituency').toUpperCase()}
             </text>
             <text x={layout.labelX} y={layout.labelY + 18}
               style={{ fontSize: '10px', fontWeight: 600, fill: '#475569', letterSpacing: '0.22em' }}>
               CONSTITUENCY
             </text>
           </svg>
-          <div className="absolute top-2 left-2 bg-white/90 backdrop-blur-sm border border-red-200 rounded-lg px-2.5 py-1.5 text-[10px] text-gray-600 shadow-sm">
-            <span className="font-bold text-red-700">Karimnagar PC · BSK</span>
-          </div>
           {hovAcName && (
             <div
               className="absolute z-30"
@@ -639,7 +702,7 @@ const TelanganaMap = ({ embedded = false }) => {
                 <div className="bg-green-600 text-white px-3 py-1.5 flex items-center justify-between">
                   <span className="font-bold text-[12px]">{hovAcName}</span>
                   <span className="text-[9px] bg-white/20 px-1.5 py-0.5 rounded">
-                    {hovAcName === 'KARIMNAGAR' ? 'BSK · Karimnagar PC' : 'District · Telangana'}
+                    {`District · ${tenant?.location_config?.state_name || constituency || ''}`}
                   </span>
                 </div>
                 <div className="p-2.5">
@@ -706,7 +769,7 @@ const TelanganaMap = ({ embedded = false }) => {
   // ═══════════════════════════════════════════════
   //  STANDALONE: Constituency Overview Dashboard
   // ═══════════════════════════════════════════════
-  const hovStats = hoveredDistrict ? (byDistrict[hoveredDistrict] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
+  const hovStats = hoveredDistrict ? (byConstituency[normAC(hoveredDistrict)] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
   const topCats = hovStats?.categories || [];
   const hovTotal = (hovStats?.negative || 0) + (hovStats?.positive || 0) + (hovStats?.neutral || 0);
 
@@ -715,8 +778,8 @@ const TelanganaMap = ({ embedded = false }) => {
       {/* Header */}
       <div className="mb-5 flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Karimnagar Constituency Overview Dashboard</h1>
-          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">Bandi Sanjay Kumar · Member of Parliament</p>
+          <h1 className="text-2xl font-bold text-gray-900">{constituency || 'Constituency'} Overview Dashboard</h1>
+          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">{politicianName} · {partyName}</p>
         </div>
         <div className="flex items-center gap-3">
           {loading && <Loader2 className="h-5 w-5 animate-spin text-gray-400" />}
@@ -732,12 +795,12 @@ const TelanganaMap = ({ embedded = false }) => {
         {/* LEFT PANEL */}
         <div className="w-[340px] flex-shrink-0 space-y-4">
           
-          {/* Leader Photo — Bandi Sanjay Kumar */}
+          {/* Leader Photo */}
           <Card className="overflow-hidden border-0 shadow-lg">
             <div className="relative">
               <img
-                src={BSK_HERO.src}
-                alt={BSK_HERO.alt}
+                src={tenant?.branding?.politician_photo_url || LOCAL_FALLBACK}
+                alt={politicianName}
                 referrerPolicy="no-referrer"
                 className="w-full object-cover object-top"
                 style={{ height: '320px' }}
@@ -750,9 +813,9 @@ const TelanganaMap = ({ embedded = false }) => {
               {/* saffron gradient overlay at bottom */}
               <div className="absolute inset-0 bg-gradient-to-t from-orange-900/90 via-orange-900/20 to-transparent" />
               <div className="absolute bottom-0 left-0 right-0 p-4">
-                <h3 className="text-xl font-extrabold text-white leading-tight drop-shadow">Bandi Sanjay Kumar</h3>
-                <p className="text-amber-200 text-sm font-medium mt-0.5">Member of Parliament · BJP Telangana</p>
-                <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">MP · Karimnagar Lok Sabha</span>
+                <h3 className="text-xl font-extrabold text-white leading-tight drop-shadow">{politicianName}</h3>
+                <p className="text-amber-200 text-sm font-medium mt-0.5">{partyName}</p>
+                <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">{constituency}</span>
               </div>
             </div>
           </Card>
@@ -761,7 +824,7 @@ const TelanganaMap = ({ embedded = false }) => {
           <Card className="p-4 border-0 shadow-md">
             <div className="flex items-center justify-between mb-3">
               <h4 className="text-sm font-semibold text-slate-700">Sentiment Analysis</h4>
-              <span className="text-[10px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full border border-orange-200">Karimnagar</span>
+              <span className="text-[10px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full border border-orange-200">{constituency || 'Constituency'}</span>
             </div>
             <div className="flex justify-center">
               <SentimentPie
@@ -864,36 +927,36 @@ const TelanganaMap = ({ embedded = false }) => {
                 </filter>
               </defs>
 
-              {/* LEFT — Full Telangana with Karimnagar highlighted */}
+              {/* LEFT — Full state with the tenant's constituency highlighted */}
               <g filter="url(#telangana-shadow)">
                 {geojson.features.map((f, i) => {
-                  const dn = (f.properties.DIST_NAME || '').toUpperCase();
-                  const isKarim = dn === 'KARIMNAGAR';
-                  const isHov = hoveredDistrict === dn;
+                  const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
+                  const isSel = isInConstituency(f);
+                  const isHov = hoveredDistrict === acName;
                   return (
                     <path
                       key={i}
                       d={pathGenerator(f.geometry)}
-                      fill={isKarim
+                      fill={isSel
                         ? (isHov ? '#b91c1c' : '#dc2626')
                         : (isHov ? '#fef3c7' : '#ffffff')}
                       stroke="#1f2937"
-                      strokeWidth={isKarim ? 1.6 : 0.9}
+                      strokeWidth={isSel ? 1.6 : 0.9}
                       strokeLinejoin="round"
                       className="cursor-pointer transition-all duration-200"
-                      onMouseEnter={(e) => handleMouseMove(e, dn)}
-                      onMouseMove={(e) => handleMouseMove(e, dn)}
+                      onMouseEnter={(e) => handleMouseMove(e, acName)}
+                      onMouseMove={(e) => handleMouseMove(e, acName)}
                       onMouseLeave={scheduleHoverHide}
-                      onClick={() => handleDistrictClick(dn)}
+                      onClick={() => handleDistrictClick(acName)}
                     />
                   );
                 })}
               </g>
 
-              {/* Leader line: Karimnagar centroid (on the state map) → marker on the blown-up rect */}
+              {/* Leader line: constituency centroid (on the state map) → marker on the blown-up rect */}
               {(() => {
-                const k = districtCentroids['KARIMNAGAR'];
-                if (!k || !karimFeature || !karimPath) return null;
+                const k = constituencyCentroid;
+                if (!k || !karimPath) return null;
                 const x1 = k[0], y1 = k[1];
                 const x2 = layout.karimBox.x + 12;
                 const y2 = layout.karimBox.y + layout.karimBox.h / 2;
@@ -906,22 +969,22 @@ const TelanganaMap = ({ embedded = false }) => {
                 );
               })()}
 
-              {/* RIGHT — Blown-up Karimnagar district */}
-              {karimFeature && karimPath && (
+              {/* RIGHT — Blown-up constituency (all its ACs) */}
+              {constituencyFC && karimPath && (
                 <g pointerEvents="none">
-                  <path d={karimPath(karimFeature.geometry)} transform="translate(3,5)" fill="#1a1a1a" opacity={0.85} />
-                  <path d={karimPath(karimFeature.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={2} strokeLinejoin="round" />
+                  {constituencyFC.features.map((f, i) => (
+                    <path key={`blow-${i}`} d={karimPath(f.geometry)} transform="translate(3,5)" fill="#1a1a1a" opacity={0.85} />
+                  ))}
+                  {constituencyFC.features.map((f, i) => (
+                    <path key={`blow-f-${i}`} d={karimPath(f.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={2} strokeLinejoin="round" />
+                  ))}
                 </g>
               )}
 
               {/* Label for the blown-up region — placed above the blown-up rect */}
               <text x={layout.labelX} y={layout.labelY}
                 style={{ fontSize: '32px', fontWeight: 900, fill: '#0f172a', letterSpacing: '0.04em' }}>
-                KARIMNAGAR
-              </text>
-              <text x={layout.labelX} y={layout.labelY + 24}
-                style={{ fontSize: '14px', fontWeight: 600, fill: '#475569', letterSpacing: '0.28em' }}>
-                CONSTITUENCY
+                {(constituency || 'CONSTITUENCY').toUpperCase()}
               </text>
 
               {/* Optional grievance badge on top of the blown-up Karimnagar */}
@@ -947,7 +1010,7 @@ const TelanganaMap = ({ embedded = false }) => {
 
             {/* Summary strip */}
             <div className="absolute top-3 left-3 bg-white/90 backdrop-blur-sm border border-orange-200 rounded-lg px-3 py-2 text-[11px] text-gray-600 shadow-sm">
-              <span className="font-bold text-orange-700">Karimnagar Constituency</span>
+              <span className="font-bold text-orange-700">{constituency || 'Constituency'}</span>
               <div className="flex items-center gap-1 mt-0.5">
                 <span className="inline-block w-2 h-2 rounded-sm bg-orange-500" />
                 <span className="text-[10px] text-slate-500">Hover over any district to see mention details</span>
@@ -980,7 +1043,7 @@ const TelanganaMap = ({ embedded = false }) => {
                     )}
                   </div>
                   {districtFeatures[hoveredDistrict]?.hasKarimnagar && (
-                    <Badge className="bg-white/20 text-white text-[10px] border-0">BSK's Constituency</Badge>
+                    <Badge className="bg-white/20 text-white text-[10px] border-0">{politicianName}'s {constituency || 'Constituency'}</Badge>
                   )}
                 </div>
 

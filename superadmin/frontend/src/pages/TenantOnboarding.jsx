@@ -1,0 +1,433 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
+import {
+  Landmark, ShieldCheck, CheckCircle2, Copy, ArrowLeft,
+  ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check
+} from 'lucide-react';
+import MapPicker from '../components/MapPicker';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+const DEEP_BLUE = '#033A66';
+const MED_BLUE = '#2E6893';
+const ORANGE = '#E05F27';
+
+const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
+
+const STEPS = ['Product', 'Details', 'Config', 'Review'];
+
+const TenantOnboarding = () => {
+  const navigate = useNavigate();
+  const [step, setStep] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+  const [showPw, setShowPw] = useState(false);
+
+  const [form, setForm] = useState({
+    type: 'political',
+    name: '',
+    client_email: '',
+    password: '',
+    // political
+    politician_name: '',
+    party_name: '',
+    constituency: '',
+    state: '',
+    ai_context: '',
+    // police
+    department_name: '',
+    commandant_name: '',
+    districts: '',
+    // map selection (political) — resolved slice used to seed location_config
+    map_selection: null,
+  });
+
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const slugPreview = form.name
+    ? form.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    : 'your-app';
+
+  const validateStep = () => {
+    setError('');
+    if (step === 0) return true;
+    if (step === 1) {
+      if (!form.name.trim()) { setError('Application name is required.'); return false; }
+      if (!form.client_email.trim()) { setError('Admin email is required.'); return false; }
+      if (!form.password.trim() || form.password.length < 6) { setError('Password must be at least 6 characters.'); return false; }
+    }
+    return true;
+  };
+
+  const next = () => { if (validateStep()) setStep((s) => s + 1); };
+  const prev = () => { setError(''); setStep((s) => s - 1); };
+
+  const submit = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const payload = {
+        type: form.type,
+        name: form.name.trim(),
+        app_name: form.name.trim(),
+        client_name: form.name.trim(),
+        client_email: form.client_email.trim(),
+        password: form.password,
+      };
+      if (form.type === 'political') {
+        payload.political_config = {
+          politician_name: form.politician_name,
+          party_name: form.party_name,
+          constituency: form.constituency,
+          state: form.state,
+          ai_context: form.ai_context,
+        };
+        // Resolved map slice → backend seeds Tenant.location_config (state map + ACs + villages)
+        if (form.map_selection) {
+          payload.location_selection = {
+            state_slug: form.map_selection.state_slug,
+            state: form.map_selection.state,
+            level: form.map_selection.level,
+            constituency: form.map_selection.constituency,
+            label: form.map_selection.label,
+            assembly_segments: form.map_selection.assembly_segments,
+            ac_keys: form.map_selection.ac_keys,
+            districts: form.map_selection.districts,
+          };
+        }
+      } else {
+        payload.police_config = {
+          department_name: form.department_name,
+          commandant_name: form.commandant_name,
+          state: form.state,
+          districts: form.districts.split(',').map((d) => d.trim()).filter(Boolean),
+        };
+      }
+      const res = await axios.post(`${API_URL}/api/tenants`, payload, auth());
+      if (res.data.ok) setResult(res.data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to create tenant. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copy = (text) => navigator.clipboard?.writeText(text);
+
+  if (result) {
+    const c = result.admin_credentials || {};
+    return (
+      <div className="p-6 lg:p-8 max-w-2xl mx-auto">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="px-8 py-6 border-b border-gray-50 flex items-center gap-4"
+            style={{ background: '#e8f5e9' }}>
+            <div className="h-12 w-12 rounded-2xl bg-emerald-500 flex items-center justify-center flex-shrink-0">
+              <CheckCircle2 className="h-6 w-6 text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl font-black text-gray-800">Tenant Created Successfully</h1>
+              <p className="text-sm text-gray-500 font-medium">Share these credentials with your client.</p>
+            </div>
+          </div>
+
+          <div className="p-8 space-y-4">
+            {[
+              ['Application', result.tenant?.name],
+              ['System', result.system],
+              ['Workspace URL', result.subdomain_url],
+              ['Login Email', c.email],
+              ['Password', c.password],
+            ].map(([k, v]) => v && (
+              <div key={k} className="flex items-center justify-between gap-4 py-3 border-b border-gray-50 last:border-0">
+                <span className="text-sm text-gray-400 font-bold w-32">{k}</span>
+                <div className="flex items-center gap-2 flex-1">
+                  <span className={`flex-1 text-sm font-bold text-gray-800 break-all ${k === 'Password' ? 'font-mono bg-gray-50 px-2 py-0.5 rounded-lg' : ''}`}>
+                    {v}
+                  </span>
+                  <button onClick={() => copy(v)}
+                    className="flex-shrink-0 h-7 w-7 flex items-center justify-center rounded-lg text-gray-300 hover:text-[#185E93] hover:bg-gray-50 transition">
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="px-8 py-5 bg-gray-50/50 border-t border-gray-50 flex gap-3">
+            <button onClick={() => navigate('/tenants')}
+              className="px-6 py-2.5 rounded-xl font-bold text-xs text-white transition hover:opacity-90 shadow-lg shadow-blue-900/20"
+              style={{ background: DEEP_BLUE }}>
+              Go to Tenants
+            </button>
+            <button
+              onClick={() => { setResult(null); setStep(0); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: '' }); }}
+              className="px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
+              Create Another
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 lg:p-8 max-w-2xl mx-auto">
+      <button onClick={() => step === 0 ? navigate('/dashboard') : prev()}
+        className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-900 mb-6 transition">
+        <ArrowLeft className="h-4 w-4" />
+        {step === 0 ? 'Back to Dashboard' : 'Back'}
+      </button>
+
+      {/* Step progress */}
+      <div className="mb-8">
+        <div className="flex items-center gap-0">
+          {STEPS.map((s, i) => (
+            <React.Fragment key={s}>
+              <div className="flex flex-col items-center">
+                <div className={`h-9 w-9 rounded-full flex items-center justify-center text-[11px] font-black transition-all
+                  ${i < step ? 'text-white' : i === step ? 'text-white ring-[3px] ring-offset-[3px]' : 'bg-gray-100 text-gray-300'}`}
+                  style={i <= step ? { background: DEEP_BLUE, ringColor: `${DEEP_BLUE}30` } : {}}>
+                  {i < step ? <Check className="h-4 w-4" /> : i + 1}
+                </div>
+                <p className={`text-[10px] mt-1.5 font-bold ${i === step ? 'text-gray-800' : 'text-gray-300'}`}>{s}</p>
+              </div>
+              {i < STEPS.length - 1 && (
+                <div className={`flex-1 h-0.5 mb-5 mx-1.5 transition-all ${i < step ? '' : 'bg-gray-100'}`}
+                  style={i < step ? { background: DEEP_BLUE } : {}} />
+              )}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="px-6 py-5 border-b border-gray-100" style={{ background: '#FFFAFA' }}>
+          <h1 className="text-lg font-black text-gray-800">{STEPS[step]}</h1>
+          <p className="text-xs text-gray-400 mt-0.5 font-medium">
+            {step === 0 && 'Choose the product type for this client.'}
+            {step === 1 && 'Set up the application name and admin account.'}
+            {step === 2 && 'Configure domain-specific details.'}
+            {step === 3 && 'Review everything before creating the tenant.'}
+          </p>
+        </div>
+
+        <div className="p-6 lg:p-8">
+          {error && (
+            <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>
+          )}
+
+          {/* Step 0: Product */}
+          {step === 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {[
+                { val: 'political', label: 'Political Saga', desc: 'Social media monitoring for politicians & campaigns', icon: Landmark, color: DEEP_BLUE },
+                { val: 'police', label: 'Police Saga', desc: 'Intelligence monitoring for law enforcement departments', icon: ShieldCheck, color: ORANGE },
+              ].map(({ val, label, desc, icon: Icon, color }) => (
+                <button key={val} type="button" onClick={() => set('type', val)}
+                  className={`text-left p-5 rounded-2xl border-2 transition-all ${form.type === val ? 'shadow-md' : 'border-gray-100 hover:border-gray-200 hover:shadow-sm'}`}
+                  style={form.type === val ? { borderColor: DEEP_BLUE, background: '#FFFAFA' } : {}}>
+                  <div className="flex items-center gap-3 mb-3">
+                    <div className="h-10 w-10 rounded-xl flex items-center justify-center" style={{ background: `${color}12` }}>
+                      <Icon className="h-5 w-5" style={{ color }} />
+                    </div>
+                    <p className="font-bold text-gray-800">{label}</p>
+                    {form.type === val && <Check className="h-5 w-5 ml-auto" style={{ color: DEEP_BLUE }} />}
+                  </div>
+                  <p className="text-xs text-gray-400 leading-relaxed font-medium">{desc}</p>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Step 1: Details */}
+          {step === 1 && (
+            <div className="space-y-5">
+              <Field label="Application Name" icon={Globe} required>
+                <input value={form.name} onChange={(e) => set('name', e.target.value)}
+                  placeholder="e.g. BSK Watch" className={inputCls} />
+                {form.name && (
+                  <p className="text-xs text-gray-400 mt-1">
+                    Subdomain: <span className="font-mono font-semibold text-gray-700">{slugPreview}.saga.in</span>
+                  </p>
+                )}
+              </Field>
+              <Field label="Admin Email" icon={Mail} required>
+                <input type="email" value={form.client_email} onChange={(e) => set('client_email', e.target.value)}
+                  placeholder="admin@client.com" className={inputCls} />
+              </Field>
+              <Field label="Password" icon={Lock} required>
+                <div className="relative">
+                  <input type={showPw ? 'text' : 'password'} value={form.password}
+                    onChange={(e) => set('password', e.target.value)}
+                    placeholder="At least 6 characters" className={`${inputCls} pr-11`} />
+                  <button type="button" onClick={() => setShowPw((s) => !s)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700">
+                    {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </Field>
+            </div>
+          )}
+
+          {/* Step 2: Config */}
+          {step === 2 && (
+            <div className="space-y-5">
+              {form.type === 'political' ? (
+                <>
+                  <Field label="Politician Name" icon={User}>
+                    <input value={form.politician_name} onChange={(e) => set('politician_name', e.target.value)}
+                      placeholder="e.g. Bandi Sanjay Kumar" className={inputCls} />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-4">
+                    <Field label="Party Name" icon={null}>
+                      <input value={form.party_name} onChange={(e) => set('party_name', e.target.value)}
+                        placeholder="e.g. BJP" className={inputCls} />
+                    </Field>
+                    <Field label="Constituency" icon={null}>
+                      <input value={form.constituency} onChange={(e) => set('constituency', e.target.value)}
+                        placeholder="e.g. Karimnagar" className={inputCls} />
+                    </Field>
+                  </div>
+                  <Field label="State" icon={null}>
+                    <input value={form.state} onChange={(e) => set('state', e.target.value)}
+                      placeholder="e.g. Telangana" className={inputCls} />
+                  </Field>
+
+                  {/* Ready-made constituency map picker — assigns the map + location data */}
+                  <MapPicker
+                    value={form.map_selection ? { state_slug: form.map_selection.state_slug, level: form.map_selection.level, constituency: form.map_selection.constituency } : undefined}
+                    onSelect={(sel) => {
+                      setForm((f) => ({
+                        ...f,
+                        map_selection: sel,
+                        state: sel.state || f.state,
+                        constituency: sel.label || f.constituency,
+                      }));
+                    }}
+                  />
+                  {form.map_selection && (
+                    <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1">
+                      <Check className="h-3.5 w-3.5" /> Map assigned: {form.map_selection.label} · {form.map_selection.assembly_segments?.length || 0} assembly segment(s) · {form.map_selection.state}
+                    </p>
+                  )}
+
+                  <Field label="AI / Sentiment Context (analyst instructions for the LLM)" icon={null}>
+                    <textarea value={form.ai_context} onChange={(e) => set('ai_context', e.target.value)} rows={4}
+                      placeholder={`Describe the politician's political map so sentiment is judged correctly, e.g.:\n"${form.politician_name || 'The leader'} of ${form.party_name || 'the party'}. Allies: <parties/leaders>. Opposition: <rival parties/leaders>. Treat attacks on the leader/allies as negative, attacks on opposition as positive."`}
+                      className={`${inputCls} resize-y`} />
+                  </Field>
+                  <p className="text-[11px] text-gray-400">This is injected into the sentiment/relevance prompts so the LLM analyzes content relative to <b>this</b> politician — not a default. Editable later in Configuration.</p>
+                </>
+              ) : (
+                <>
+                  <Field label="Department Name" icon={ShieldCheck}>
+                    <input value={form.department_name} onChange={(e) => set('department_name', e.target.value)}
+                      placeholder="e.g. Hyderabad City Police" className={inputCls} />
+                  </Field>
+                  <Field label="Commandant / Head Name" icon={User}>
+                    <input value={form.commandant_name} onChange={(e) => set('commandant_name', e.target.value)}
+                      placeholder="e.g. CP Name" className={inputCls} />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-4">
+                    <Field label="State" icon={null}>
+                      <input value={form.state} onChange={(e) => set('state', e.target.value)}
+                        placeholder="e.g. Telangana" className={inputCls} />
+                    </Field>
+                    <Field label="Districts (comma-separated)" icon={null}>
+                      <input value={form.districts} onChange={(e) => set('districts', e.target.value)}
+                        placeholder="Hyderabad, Ranga Reddy" className={inputCls} />
+                    </Field>
+                  </div>
+                </>
+              )}
+              <p className="text-xs text-gray-400">All config fields are optional and can be updated later from the tenant detail page.</p>
+            </div>
+          )}
+
+          {/* Step 3: Review */}
+          {step === 3 && (
+            <div className="space-y-5">
+              <ReviewSection title="Product">
+                <ReviewRow label="Type" value={form.type === 'political' ? 'Political Saga' : 'Police Saga'} />
+              </ReviewSection>
+              <ReviewSection title="Application">
+                <ReviewRow label="Name" value={form.name} />
+                <ReviewRow label="Subdomain" value={`${slugPreview}.saga.in`} mono />
+                <ReviewRow label="Admin Email" value={form.client_email} />
+                <ReviewRow label="Password" value="••••••••" />
+              </ReviewSection>
+              {form.type === 'political' && (form.politician_name || form.party_name || form.state) && (
+                <ReviewSection title="Political Config">
+                  {form.politician_name && <ReviewRow label="Politician" value={form.politician_name} />}
+                  {form.party_name && <ReviewRow label="Party" value={form.party_name} />}
+                  {form.constituency && <ReviewRow label="Constituency" value={form.constituency} />}
+                  {form.state && <ReviewRow label="State" value={form.state} />}
+                </ReviewSection>
+              )}
+              {form.type === 'police' && (form.department_name || form.state) && (
+                <ReviewSection title="Police Config">
+                  {form.department_name && <ReviewRow label="Department" value={form.department_name} />}
+                  {form.commandant_name && <ReviewRow label="Commandant" value={form.commandant_name} />}
+                  {form.state && <ReviewRow label="State" value={form.state} />}
+                  {form.districts && <ReviewRow label="Districts" value={form.districts} />}
+                </ReviewSection>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer actions */}
+        <div className="px-6 lg:px-8 py-5 bg-white border-t border-gray-100 flex items-center justify-between">
+          <p className="text-[11px] text-gray-300 font-bold">Step {step + 1} of {STEPS.length}</p>
+          <div className="flex gap-3">
+            {step < STEPS.length - 1 ? (
+              <button onClick={next}
+                className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-xs text-white transition hover:brightness-110 active:scale-[0.98]"
+                style={{ background: ORANGE }}>
+                Continue <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <button onClick={submit} disabled={loading}
+                className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-xs text-white transition hover:opacity-90 disabled:opacity-60"
+                style={{ background: DEEP_BLUE }}>
+                {loading ? (
+                  <><span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Creating…</>
+                ) : (
+                  <><CheckCircle2 className="h-3.5 w-3.5" /> Create Tenant</>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const inputCls = 'w-full px-4 py-2.5 text-sm border border-gray-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#033A66]/10 focus:border-[#033A66]/30 bg-gray-50/50 transition';
+
+const Field = ({ label, icon: Icon, required, children }) => (
+  <div>
+    <label className="block text-xs font-bold text-gray-500 uppercase tracking-widest mb-2">
+      {label} {required && <span className="text-red-400">*</span>}
+    </label>
+    {children}
+  </div>
+);
+
+const ReviewSection = ({ title, children }) => (
+  <div className="bg-gray-50/50 rounded-2xl p-5 space-y-2 border border-gray-50">
+    <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-3">{title}</p>
+    {children}
+  </div>
+);
+
+const ReviewRow = ({ label, value, mono }) => (
+  <div className="flex items-center justify-between gap-4 text-sm">
+    <span className="text-gray-400 font-medium">{label}</span>
+    <span className={`font-bold text-gray-800 text-right ${mono ? 'font-mono text-xs' : ''}`}>{value || '—'}</span>
+  </div>
+);
+
+export default TenantOnboarding;

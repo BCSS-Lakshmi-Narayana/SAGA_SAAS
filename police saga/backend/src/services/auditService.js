@@ -1,6 +1,6 @@
 const AuditLog = require('../models/AuditLog');
 
-const createAuditLog = async (user, action, resourceType, resourceId = null, details = null) => {
+const createAuditLog = async (user, action, resourceType, resourceId = null, details = null, tenantId = null) => {
   try {
     await AuditLog.create({
       user_id: user.id,
@@ -9,6 +9,7 @@ const createAuditLog = async (user, action, resourceType, resourceId = null, det
       action,
       resource_type: resourceType,
       resource_id: resourceId,
+      tenant_id: tenantId || user.tenant_id,
       details: details || {}
     });
   } catch (error) {

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/authMiddleware');
 const { computeAllScores, getConstituencyDetail, getDailyTrend } = require('../services/unrestPredictorService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const clampWindow = (val) => {
   const n = parseInt(val, 10);
@@ -13,7 +14,7 @@ const clampWindow = (val) => {
 router.get('/overview', protect, async (req, res) => {
   try {
     const window = clampWindow(req.query.window || 7);
-    const data = await computeAllScores(window);
+    const data = await computeAllScores(window, req);
     res.json(data);
   } catch (err) {
     console.error('[UnrestRoutes] overview error:', err.message);
@@ -27,7 +28,7 @@ router.get('/constituency/:name', protect, async (req, res) => {
     const name = decodeURIComponent(req.params.name || '').trim();
     if (!name) return res.status(400).json({ error: 'Constituency name required' });
     const window = clampWindow(req.query.window || 7);
-    const data = await getConstituencyDetail(name, window);
+    const data = await getConstituencyDetail(name, window, req);
     if (!data) return res.status(404).json({ error: 'No grievance data found for this constituency in the selected window' });
     res.json(data);
   } catch (err) {
@@ -42,7 +43,7 @@ router.get('/trend', protect, async (req, res) => {
     const name = (req.query.constituency || '').trim();
     if (!name) return res.status(400).json({ error: 'constituency query param required' });
     const days = Math.min(parseInt(req.query.days, 10) || 30, 90);
-    const data = await getDailyTrend(name, days);
+    const data = await getDailyTrend(name, days, req);
     res.json({ constituency: name, days, data });
   } catch (err) {
     console.error('[UnrestRoutes] trend error:', err.message);

@@ -41,6 +41,7 @@ const mockUser = (req, res, next) => {
 const logAction = async (user, action, resourceType, resourceId, details) => {
     try {
         await AuditLog.create({
+            tenant_id: user.tenant_id || user.tenantId,
             user_id: user.id,
             user_email: user.email,
             user_name: user.name,
@@ -205,7 +206,7 @@ router.get('/retweet-network', async (req, res) => {
             return res.status(400).json({ error: 'source_id or handle is required' });
         }
 
-        const source = await resolveSourceForRetweetNetwork({ sourceId, handle });
+        const source = await resolveSourceForRetweetNetwork({ sourceId, handle, tenantId: req.tenantId });
         if (!source) {
             return res.status(404).json({ error: 'Monitored X source not found' });
         }
@@ -248,7 +249,7 @@ router.get('/tweet-engagers', async (req, res) => {
             return res.status(400).json({ error: 'source_id or handle is required' });
         }
 
-        const source = await resolveSourceForRetweetNetwork({ sourceId, handle });
+        const source = await resolveSourceForRetweetNetwork({ sourceId, handle, tenantId: req.tenantId });
         if (!source) {
             return res.status(404).json({ error: 'Monitored X source not found' });
         }
@@ -274,7 +275,7 @@ router.post('/engager-analysis', async (req, res) => {
         const safePeriod = Math.max(1, Math.min(Number(periodDays) || 30, 90));
 
         // Synchronously prepare the record (checks conflicts, creates/updates DB record)
-        const prepResult = await prepareAnalysisRecord(handle, { periodDays: safePeriod, sourceId });
+        const prepResult = await prepareAnalysisRecord(handle, { periodDays: safePeriod, sourceId, tenantId: req.tenantId });
 
         if (prepResult.status === 'already_processing') {
             return res.json({ status: 'already_processing', handle: prepResult.handle });
@@ -303,7 +304,7 @@ router.get('/engager-analysis/latest', async (req, res) => {
         if (!handle) {
             return res.status(400).json({ error: 'handle query param is required' });
         }
-        const analysis = await getLatestAnalysis(handle);
+        const analysis = await getLatestAnalysis(handle, req.tenantId);
         if (!analysis) {
             return res.status(404).json({ error: 'No analysis found for this handle' });
         }
@@ -320,7 +321,7 @@ router.get('/engager-analysis/history', async (req, res) => {
         if (!handle) {
             return res.status(400).json({ error: 'handle query param is required' });
         }
-        const history = await getAnalysisHistory(handle, 20);
+        const history = await getAnalysisHistory(handle, req.tenantId, 20);
         return res.json({ handle, analyses: history });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analysis history', message: error.message });
@@ -330,7 +331,7 @@ router.get('/engager-analysis/history', async (req, res) => {
 // Get a specific analysis by ID
 router.get('/engager-analysis/:id', async (req, res) => {
     try {
-        const analysis = await getAnalysisById(req.params.id);
+        const analysis = await getAnalysisById(req.params.id, req.tenantId);
         if (!analysis) {
             return res.status(404).json({ error: 'Analysis not found' });
         }
@@ -343,7 +344,7 @@ router.get('/engager-analysis/:id', async (req, res) => {
 // Get all handles that have been analyzed (for history panel in alerts)
 router.get('/engager-analysis-handles', async (req, res) => {
     try {
-        const handles = await getAnalyzedHandles();
+        const handles = await getAnalyzedHandles(req.tenantId);
         return res.json({ handles });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analyzed handles', message: error.message });
@@ -353,7 +354,7 @@ router.get('/engager-analysis-handles', async (req, res) => {
 // Get count of currently processing analyses
 router.get('/engager-analysis-pending', async (req, res) => {
     try {
-        const count = await getPendingCount();
+        const count = await getPendingCount(req.tenantId);
         return res.json({ count });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch pending count', message: error.message });
@@ -363,7 +364,7 @@ router.get('/engager-analysis-pending', async (req, res) => {
 // Get ALL analysis records (one per handle) for the Frequent Engagers panel
 router.get('/engager-analysis-all', async (req, res) => {
     try {
-        const analyses = await getAllAnalyses();
+        const analyses = await getAllAnalyses(req.tenantId);
         return res.json({ analyses });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analyses', message: error.message });

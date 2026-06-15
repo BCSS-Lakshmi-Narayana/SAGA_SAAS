@@ -1,4 +1,5 @@
 const MasterCalendarEvent = require('../models/MasterCalendarEvent');
+const { withTenant } = require('../utils/tenantFilter');
 
 // ── Seed data: recurring HCP events ───────────────────────
 const RECURRING_SEED = [
@@ -86,7 +87,7 @@ const seedRecurringEvents = async () => {
 const listEvents = async (req, res) => {
   try {
     const { recurring } = req.query;
-    const query = {};
+    const query = { ...withTenant(req) };
     if (recurring === 'true') query.isRecurring = true;
     else if (recurring === 'false') query.isRecurring = false;
 
@@ -117,7 +118,8 @@ const createEvent = async (req, res) => {
       keywords: keywords || '',
       remarks: remarks || '',
       isRecurring: !!isRecurring,
-      createdBy: req.user?.email || 'unknown'
+      createdBy: req.user?.email || 'unknown',
+      ...withTenant(req)
     });
 
     res.status(201).json(event);

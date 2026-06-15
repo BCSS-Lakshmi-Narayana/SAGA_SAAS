@@ -13,12 +13,26 @@ const apiId = process.env.TELEGRAM_API_ID ? parseInt(process.env.TELEGRAM_API_ID
 const apiHash = process.env.TELEGRAM_API_HASH;
 console.log(`[Telegram Service] Module loaded. API_ID: ${apiId ? 'Defined' : 'UNDEFINED'}`);
 
-let client = null;
-let connectionPromise = null;
-let isSyncing = false; // Global Sync Lock
-let phoneCodeHash = '';
-let currentPhone = '';
-let resolutionMap = new Map(); // groupId -> Promise for resolvePeer
+// ── Per-tenant Telegram state ──────────────────────────────────────────────
+// Each tenant logs in with their OWN Telegram account and gets their OWN client
+// connection + session. State is keyed by tenantId so one tenant can never see
+// another tenant's session, groups, messages, or scrape activity.
+const tenantStates = new Map(); // tenantId -> { client, connectionPromise, isSyncing, resolutionMap }
+
+const requireTenant = (tenantId) => {
+    if (!tenantId) throw new Error('tenantId is required for Telegram operations');
+    return tenantId;
+};
+
+const getState = (tenantId) => {
+    requireTenant(tenantId);
+    let s = tenantStates.get(tenantId);
+    if (!s) {
+        s = { client: null, connectionPromise: null, isSyncing: false, resolutionMap: new Map() };
+        tenantStates.set(tenantId, s);
+    }
+    return s;
+};
 
 const TELEGRAM_CONNECT_TIMEOUT_MS = Math.max(10000, Number(process.env.TELEGRAM_CONNECT_TIMEOUT_MS || 20000));
 const TELEGRAM_AUTH_TIMEOUT_MS = Math.max(15000, Number(process.env.TELEGRAM_AUTH_TIMEOUT_MS || 30000));
@@ -44,33 +58,34 @@ const isAuthKeyDuplicatedError = (err) => {
     return msg.includes('AUTH_KEY_DUPLICATED') || err?.code === 406;
 };
 
-const clearSavedTelegramSession = async () => {
+const clearSavedTelegramSession = async (tenantId) => {
     await Settings.findOneAndUpdate(
-        { id: 'global_settings' },
+        { tenant_id: requireTenant(tenantId) },
         { $unset: { telegram_session: "" } },
         { upsert: true }
     );
 };
 
-const createFreshClientAndConnect = async () => {
+const createFreshClientAndConnect = async (tenantId) => {
+    const state = getState(tenantId);
     try {
-        if (client) {
+        if (state.client) {
             try {
-                await client.disconnect();
+                await state.client.disconnect();
             } catch (_) { }
         }
     } catch (_) { }
 
-    client = null;
-    connectionPromise = null;
+    state.client = null;
+    state.connectionPromise = null;
 
-    await initClient('');
-    if (!client) {
+    await initClient(tenantId, '');
+    if (!state.client) {
         throw new Error('Failed to initialize fresh Telegram client');
     }
 
-    await withTimeout(client.connect(), TELEGRAM_CONNECT_TIMEOUT_MS, 'fresh-connect');
-    return client;
+    await withTimeout(state.client.connect(), TELEGRAM_CONNECT_TIMEOUT_MS, 'fresh-connect');
+    return state.client;
 };
 
 const formatPhone = (phone) => {
@@ -86,16 +101,17 @@ const formatPhone = (phone) => {
 
 
 
-const initClient = async (sessionString = '') => {
-    if (client) return client;
+const initClient = async (tenantId, sessionString = '') => {
+    const state = getState(tenantId);
+    if (state.client) return state.client;
 
-    console.log('[Telegram Service] Initializing client. API_ID:', apiId ? 'Present' : 'MISSING');
+    console.log(`[Telegram Service] Initializing client for tenant ${tenantId}. API_ID:`, apiId ? 'Present' : 'MISSING');
     if (!apiId || !apiHash) {
         throw new Error('TELEGRAM_API_ID or TELEGRAM_API_HASH missing in .env');
     }
 
     const session = new StringSession(sessionString || '');
-    client = new TelegramClient(session, parseInt(apiId), apiHash, {
+    state.client = new TelegramClient(session, parseInt(apiId), apiHash, {
         connectionRetries: 5,
         maxReconnectRetries: -1, // Infinite reconnects
         autoReconnect: true,
@@ -106,22 +122,23 @@ const initClient = async (sessionString = '') => {
         timeout: 60000, // 60s timeout for large media
     });
 
-    return client;
+    return state.client;
 };
 
-const getClient = async () => {
-    if (!client) {
-        const settings = await Settings.findOne({ id: 'global_settings' });
-        await initClient(settings?.telegram_session || '');
+const getClient = async (tenantId) => {
+    const state = getState(tenantId);
+    if (!state.client) {
+        const settings = await Settings.findOne({ tenant_id: tenantId });
+        await initClient(tenantId, settings?.telegram_session || '');
     }
 
     // If client exists but is totally stuck or disconnected
-    if (!client.connected && !connectionPromise) {
-        console.log('[Telegram Service] Client disconnected. Attempting stable connection...');
-        connectionPromise = (async () => {
+    if (!state.client.connected && !state.connectionPromise) {
+        console.log(`[Telegram Service] Client disconnected for tenant ${tenantId}. Attempting stable connection...`);
+        state.connectionPromise = (async () => {
             try {
                 // Manually start connection
-                await withTimeout(client.connect(), TELEGRAM_CONNECT_TIMEOUT_MS, 'connect');
+                await withTimeout(state.client.connect(), TELEGRAM_CONNECT_TIMEOUT_MS, 'connect');
                 console.log('[Telegram Service] Connection established.');
             } catch (err) {
                 console.error('[Telegram Service] Connection fatal error:', err.message);
@@ -131,8 +148,8 @@ const getClient = async () => {
                 if (isAuthKeyDuplicatedError(err)) {
                     console.warn('[Telegram Service] AUTH_KEY_DUPLICATED detected. Clearing saved session and recovering fresh client...');
                     try {
-                        await clearSavedTelegramSession();
-                        await createFreshClientAndConnect();
+                        await clearSavedTelegramSession(tenantId);
+                        await createFreshClientAndConnect(tenantId);
                         console.log('[Telegram Service] Fresh Telegram client connected. OTP login can continue.');
                         return;
                     } catch (recoverErr) {
@@ -141,35 +158,36 @@ const getClient = async () => {
                 }
 
                 try {
-                    await client.disconnect();
+                    await state.client.disconnect();
                 } catch (_) { }
-                client = null;
+                state.client = null;
             } finally {
-                connectionPromise = null;
+                state.connectionPromise = null;
             }
         })();
     }
 
-    if (connectionPromise) {
-        await connectionPromise;
+    if (state.connectionPromise) {
+        await state.connectionPromise;
     }
 
-    return client;
+    return state.client;
 };
 
-const saveSession = async () => {
-    if (client) {
-        const sessionString = client.session.save();
+const saveSession = async (tenantId) => {
+    const state = getState(tenantId);
+    if (state.client) {
+        const sessionString = state.client.session.save();
         await Settings.findOneAndUpdate(
-            { id: 'global_settings' },
+            { tenant_id: tenantId },
             { $set: { telegram_session: sessionString } },
             { upsert: true }
         );
     }
 };
 
-const sendCode = async (phone) => {
-    const tlClient = await getClient();
+const sendCode = async (tenantId, phone) => {
+    const tlClient = await getClient(tenantId);
     if (!tlClient) {
         throw new Error('Telegram client unavailable. Please retry in a few seconds.');
     }
@@ -188,8 +206,8 @@ const sendCode = async (phone) => {
     };
 };
 
-const signIn = async (phone, code, phoneCodeHash, password = '') => {
-    const tlClient = await getClient();
+const signIn = async (tenantId, phone, code, phoneCodeHash, password = '') => {
+    const tlClient = await getClient(tenantId);
     if (!tlClient) {
         throw new Error('Telegram client unavailable. Please retry in a few seconds.');
     }
@@ -224,7 +242,7 @@ const signIn = async (phone, code, phoneCodeHash, password = '') => {
         }
 
         console.log('[Telegram Service] Sign in successful. Saving session...');
-        await saveSession();
+        await saveSession(tenantId);
         return { success: true, user: result.user };
     } catch (error) {
         console.error('[Telegram Service] Sign in failed:', error);
@@ -232,8 +250,8 @@ const signIn = async (phone, code, phoneCodeHash, password = '') => {
     }
 };
 
-const checkStatus = async () => {
-    const tlClient = await getClient();
+const checkStatus = async (tenantId) => {
+    const tlClient = await getClient(tenantId);
     try {
         const me = await tlClient.getMe();
         return { authenticated: !!me, user: me };
@@ -242,8 +260,8 @@ const checkStatus = async () => {
     }
 };
 
-const searchGroups = async (keyword) => {
-    const tlClient = await getClient();
+const searchGroups = async (tenantId, keyword) => {
+    const tlClient = await getClient(tenantId);
     // Search global for public channels/groups
     const result = await tlClient.invoke(
         new Api.contacts.Search({
@@ -284,15 +302,16 @@ const extractInviteHash = (input) => {
     return null;
 };
 
-const joinGroup = async (usernameOrLink) => {
-    const tlClient = await getClient();
+const joinGroup = async (tenantId, usernameOrLink) => {
+    const tlClient = await getClient(tenantId);
     let result;
 
     const identifier = usernameOrLink.trim();
     const hash = extractInviteHash(identifier);
 
-    // 1. Check if group already exists in our database
+    // 1. Check if group already exists in this tenant's database
     const existingGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { invite_link: identifier },
             { username: identifier.replace('@', '') }
@@ -364,7 +383,7 @@ const joinGroup = async (usernameOrLink) => {
             console.log('[Telegram Service] Join request already sent (from error).');
             // Save as pending in database so we can track it
             await TelegramGroup.findOneAndUpdate(
-                { invite_link: identifier },
+                { tenant_id: tenantId, invite_link: identifier },
                 {
                     $set: {
                         title: identifier.split('/').pop() || 'Pending Group',
@@ -399,7 +418,7 @@ const joinGroup = async (usernameOrLink) => {
 
     if (chat) {
         const group = await TelegramGroup.findOneAndUpdate(
-            { telegram_id: chat.id.toString() },
+            { tenant_id: tenantId, telegram_id: chat.id.toString() },
             {
                 $set: {
                     title: chat.title,
@@ -425,7 +444,7 @@ const joinGroup = async (usernameOrLink) => {
         console.log('[Telegram Service] Join request sent and pending approval.');
         // Save as pending in database
         await TelegramGroup.findOneAndUpdate(
-            { invite_link: identifier },
+            { tenant_id: tenantId, invite_link: identifier },
             {
                 $set: {
                     title: identifier.split('/').pop() || 'Pending Group',
@@ -451,15 +470,16 @@ const joinGroup = async (usernameOrLink) => {
  * Synchronize the database with the user's actual joined groups in Telegram.
  * Useful for catching groups joined directly in the Telegram app.
  */
-const syncJoinedGroups = async (force = false) => {
-    if (isSyncing && !force) {
+const syncJoinedGroups = async (tenantId, force = false) => {
+    const state = getState(tenantId);
+    if (state.isSyncing && !force) {
         console.log('[Telegram Service] Sync already in progress, skipping syncJoinedGroups...');
         return [];
     }
 
-    isSyncing = true;
+    state.isSyncing = true;
     try {
-        const tlClient = await getClient();
+        const tlClient = await getClient(tenantId);
         console.log('[Telegram Service] Syncing joined groups from dialogs (limit: 200)...');
         const dialogs = await tlClient.getDialogs({ limit: 200 });
         const syncResults = [];
@@ -494,6 +514,7 @@ const syncJoinedGroups = async (force = false) => {
 
                     const group = await TelegramGroup.findOneAndUpdate(
                         {
+                            tenant_id: tenantId,
                             $or: [
                                 { telegram_id: chatIdStr },
                                 { username: chat.username, username: { $ne: '' } }
@@ -514,12 +535,12 @@ const syncJoinedGroups = async (force = false) => {
         }
 
         // AUTO-CLEANUP: Mark groups as "left" if they are in our DB as joined but not in dialogs
-        const dbGroups = await TelegramGroup.find({ status: 'joined', is_active: true });
+        const dbGroups = await TelegramGroup.find({ tenant_id: tenantId, status: 'joined', is_active: true });
         for (const dbg of dbGroups) {
             const rawId = dbg.telegram_id.replace('-100', '');
             if (!seenInTelegram.has(rawId) && !seenInTelegram.has(`-${rawId}`) && !seenInTelegram.has(dbg.telegram_id)) {
                 console.log(`[Telegram Service] Auto-cleanup: Group ${dbg.title} (${dbg.telegram_id}) no longer in dialogs. Marking as left.`);
-                await TelegramGroup.updateOne({ id: dbg.id }, { $set: { status: 'left', is_active: false } });
+                await TelegramGroup.updateOne({ tenant_id: tenantId, id: dbg.id }, { $set: { status: 'left', is_active: false } });
             }
         }
 
@@ -529,7 +550,7 @@ const syncJoinedGroups = async (force = false) => {
         console.error('[Telegram Service] Sync failed:', error);
         throw error;
     } finally {
-        isSyncing = false;
+        state.isSyncing = false;
     }
 };
 
@@ -537,7 +558,8 @@ const syncJoinedGroups = async (force = false) => {
  * Robustly resolve a peer by checking username, ID+Hash, or falling back to dialogs.
  * Uses a map to deduplicate concurrent requests for the same group to avoid flood waits.
  */
-const resolvePeer = async (tlClient, dbGroup) => {
+const resolvePeer = async (tenantId, tlClient, dbGroup) => {
+    const resolutionMap = getState(tenantId).resolutionMap;
     const groupId = dbGroup.id;
     if (resolutionMap.has(groupId)) return await resolutionMap.get(groupId);
 
@@ -549,7 +571,7 @@ const resolvePeer = async (tlClient, dbGroup) => {
                     const newHash = ent.accessHash.toString();
                     if (dbGroup.access_hash !== newHash) {
                         console.log(`[Telegram Service] Persisting discovered access_hash for ${dbGroup.title}: ${newHash}`);
-                        await TelegramGroup.updateOne({ id: dbGroup.id }, { $set: { access_hash: newHash } });
+                        await TelegramGroup.updateOne({ tenant_id: tenantId, id: dbGroup.id }, { $set: { access_hash: newHash } });
                         dbGroup.access_hash = newHash;
                     }
                 }
@@ -609,10 +631,11 @@ const resolvePeer = async (tlClient, dbGroup) => {
     return await promise;
 };
 
-const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
-    const tlClient = await getClient();
-    // Search by both UUID 'id' and MongoDB '_id'
+const fetchMessages = async (tenantId, groupId, limit = 50, markAsRead = false) => {
+    const tlClient = await getClient(tenantId);
+    // Search by both UUID 'id' and MongoDB '_id' — always scoped to this tenant
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -622,10 +645,10 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
 
     let peer;
     try {
-        peer = await resolvePeer(tlClient, dbGroup);
+        peer = await resolvePeer(tenantId, tlClient, dbGroup);
     } catch (err) {
         if (err.message.includes('CHANNEL_INVALID') || err.message.includes('CHANNEL_PRIVATE') || err.message.includes('PEER_ID_INVALID')) {
-            await deactivateGroup(groupId, err.message);
+            await deactivateGroup(tenantId, groupId, err.message);
         }
         throw err;
     }
@@ -640,7 +663,7 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
         );
     } catch (err) {
         if (err.message.includes('CHANNEL_INVALID') || err.message.includes('CHANNEL_PRIVATE')) {
-            await deactivateGroup(groupId, err.message);
+            await deactivateGroup(tenantId, groupId, err.message);
         }
         throw err;
     }
@@ -668,7 +691,7 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
         if (currentChat && currentChat.accessHash && (!dbGroup.access_hash || dbGroup.access_hash !== currentChat.accessHash.toString())) {
             const newHash = currentChat.accessHash.toString();
             console.log(`[Telegram Service] Auto-repairing access_hash for group ${dbGroup.title}: ${newHash}`);
-            await TelegramGroup.updateOne({ id: dbGroup.id }, { $set: { access_hash: newHash } });
+            await TelegramGroup.updateOne({ tenant_id: tenantId, id: dbGroup.id }, { $set: { access_hash: newHash } });
         }
     }
 
@@ -751,6 +774,7 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
                 }
 
                 const existingMsg = await TelegramMessage.findOne({
+                    tenant_id: tenantId,
                     telegram_message_id: msg.id,
                     group_id: groupId
                 });
@@ -766,7 +790,7 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
                 }
 
                 const saved = await TelegramMessage.findOneAndUpdate(
-                    { telegram_message_id: msg.id, group_id: groupId },
+                    { tenant_id: tenantId, telegram_message_id: msg.id, group_id: groupId },
                     {
                         $set: {
                             text: msg.message || '',
@@ -809,18 +833,18 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
             console.log(`[Telegram Service] Phone sync: Marked history as read for ${dbGroup.title} up to message ID ${maxMsgId}`);
 
             // Immediately clear the unread count in DB too
-            await TelegramGroup.updateOne({ id: groupId }, { $set: { unread_count: 0 } });
+            await TelegramGroup.updateOne({ tenant_id: tenantId, id: groupId }, { $set: { unread_count: 0 } });
         } catch (readErr) {
             console.warn(`[Telegram Service] Failed to sync read receipt to phone for ${dbGroup.title}:`, readErr.message);
         }
     }
 
-    const actualCount = await TelegramMessage.countDocuments({ group_id: groupId });
+    const actualCount = await TelegramMessage.countDocuments({ tenant_id: tenantId, group_id: groupId });
     const maxScrapedId = (result.messages && result.messages.length > 0)
         ? Math.max(...result.messages.map(m => m.id))
         : (dbGroup.last_message_id || 0);
 
-    await TelegramGroup.updateOne({ id: groupId }, {
+    await TelegramGroup.updateOne({ tenant_id: tenantId, id: groupId }, {
         $set: {
             last_scraped_at: new Date(),
             message_count: actualCount,
@@ -836,8 +860,8 @@ const fetchMessages = async (groupId, limit = 50, markAsRead = false) => {
  * Search user's own dialogs (joined chats) for groups matching a keyword.
  * This catches private groups the user is already in but might have forgotten about.
  */
-const searchDialogsForKeyword = async (keyword) => {
-    const tlClient = await getClient();
+const searchDialogsForKeyword = async (tenantId, keyword) => {
+    const tlClient = await getClient(tenantId);
     const kw = keyword.toLowerCase();
     const found = [];
 
@@ -886,8 +910,8 @@ const searchDialogsForKeyword = async (keyword) => {
  * public group usernames (t.me/username) from the messages.
  * Also collects chat entities returned by SearchGlobal results.
  */
-const discoverInviteLinks = async (keyword, hubOffset = 0, deepScan = false, autoJoin = false) => {
-    const tlClient = await getClient();
+const discoverInviteLinks = async (tenantId, keyword, hubOffset = 0, deepScan = false, autoJoin = false) => {
+    const tlClient = await getClient(tenantId);
     console.log(`[Telegram Service] Advanced Discovery for: "${keyword}" (Offset: ${hubOffset}, Deep: ${deepScan}, AutoJoin: ${autoJoin})`);
 
     const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -1040,7 +1064,7 @@ const discoverInviteLinks = async (keyword, hubOffset = 0, deepScan = false, aut
             if (autoJoin && hubOffset === 0) {
                 console.log(`[Telegram Service] Auto-Joining: ${hash}`);
                 try {
-                    const joinRes = await joinGroup(match[0]);
+                    const joinRes = await joinGroup(tenantId, match[0]);
                     if (joinRes && joinRes.error === 'flood_wait') {
                         console.warn(`[Telegram Service] Auto-Join stopped due to FloodWait (${joinRes.seconds}s)`);
                         floodWaitData = { seconds: joinRes.seconds, message: joinRes.message };
@@ -1103,10 +1127,11 @@ const discoverInviteLinks = async (keyword, hubOffset = 0, deepScan = false, aut
     };
 };
 
-const downloadMedia = async (groupId, messageId) => {
-    const tlClient = await getClient();
-    // Search by both UUID 'id' and MongoDB '_id'
+const downloadMedia = async (tenantId, groupId, messageId) => {
+    const tlClient = await getClient(tenantId);
+    // Search by both UUID 'id' and MongoDB '_id' — scoped to this tenant
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1117,7 +1142,7 @@ const downloadMedia = async (groupId, messageId) => {
     console.log(`[Telegram Service] Media Request: Msg ${messageId} | Group: ${dbGroup.title} (${dbGroup.telegram_id})`);
 
     try {
-        let peer = await resolvePeer(tlClient, dbGroup);
+        let peer = await resolvePeer(tenantId, tlClient, dbGroup);
         console.log(`[Telegram Service] Resolved Peer: ${peer.className} with ID ${peer.id}`);
 
         const messages = await tlClient.getMessages(peer, {
@@ -1136,7 +1161,7 @@ const downloadMedia = async (groupId, messageId) => {
         }
 
         // --- NEW: Check S3 Cache First ---
-        const messageDoc = await TelegramMessage.findOne({ telegram_message_id: messageId, group_id: dbGroup.id });
+        const messageDoc = await TelegramMessage.findOne({ tenant_id: tenantId, telegram_message_id: messageId, group_id: dbGroup.id });
         if (messageDoc && messageDoc.media && messageDoc.media.length > 0) {
             const cachedMedia = messageDoc.media.find(m => m.s3_url);
             if (cachedMedia && cachedMedia.s3_url) {
@@ -1193,30 +1218,31 @@ const downloadMedia = async (groupId, messageId) => {
  * Check pending join requests by scanning dialogs for groups that were pending.
  * If a pending group is now in dialogs, update status to 'joined' and auto-scrape.
  */
-const checkPendingGroups = async (force = false) => {
-    if (isSyncing && !force) {
+const checkPendingGroups = async (tenantId, force = false) => {
+    const state = getState(tenantId);
+    if (state.isSyncing && !force) {
         console.log('[Telegram Service] Sync already in progress, skipping checkPendingGroups...');
         return { accepted: [], still_pending: [] };
     }
-    isSyncing = true;
+    state.isSyncing = true;
     try {
-        return await _checkPendingGroups();
+        return await _checkPendingGroups(tenantId);
     } finally {
-        isSyncing = false;
+        state.isSyncing = false;
     }
 };
 
-const _checkPendingGroups = async () => {
+const _checkPendingGroups = async (tenantId) => {
     try {
         console.log('[Telegram Service] Syncing real-time group status and messaging counts...');
-        const tlClient = await getClient();
+        const tlClient = await getClient(tenantId);
         const dialogs = await tlClient.getDialogs({ limit: 200 });
 
         // Helper to sleep and avoid hitting flood limits too quickly
         const sleep = ms => new Promise(res => setTimeout(res, ms));
 
-        // 1. Resolve Pending Groups
-        const pendingGroups = await TelegramGroup.find({ status: 'pending' });
+        // 1. Resolve Pending Groups (this tenant only)
+        const pendingGroups = await TelegramGroup.find({ tenant_id: tenantId, status: 'pending' });
         const accepted = [];
         const stillPending = [];
 
@@ -1268,7 +1294,7 @@ const _checkPendingGroups = async () => {
             if (found) {
                 try {
                     const group = await TelegramGroup.findOneAndUpdate(
-                        { id: pg.id },
+                        { tenant_id: tenantId, id: pg.id },
                         {
                             $set: {
                                 telegram_id: found.id.toString(),
@@ -1308,6 +1334,7 @@ const _checkPendingGroups = async () => {
 
             // Robust match: check for ID with and without -100 prefix
             const existing = await TelegramGroup.findOne({
+                tenant_id: tenantId,
                 $or: [
                     { telegram_id: chatIdStr },
                     { telegram_id: '-100' + chatIdStr },
@@ -1341,7 +1368,7 @@ const _checkPendingGroups = async () => {
                 // New group from mobile
                 try {
                     const group = await TelegramGroup.findOneAndUpdate(
-                        { telegram_id: chatIdStr },
+                        { tenant_id: tenantId, telegram_id: chatIdStr },
                         {
                             $set: {
                                 title: chat.title,
@@ -1379,21 +1406,22 @@ const _checkPendingGroups = async () => {
 /**
  * Batch scrape messages from all joined groups.
  */
-const scrapeAllGroups = async (limit = 30, force = false) => {
-    if (isSyncing && !force) {
+const scrapeAllGroups = async (tenantId, limit = 30, force = false) => {
+    const state = getState(tenantId);
+    if (state.isSyncing && !force) {
         console.log('[Telegram Service] Sync already in progress, skipping scrapeAllGroups...');
         return [];
     }
 
-    isSyncing = true;
+    state.isSyncing = true;
     try {
-        const groups = await TelegramGroup.find({ status: 'joined', is_active: true });
-        console.log(`[Telegram Service] Batch scraping ${groups.length} groups...`);
+        const groups = await TelegramGroup.find({ tenant_id: tenantId, status: 'joined', is_active: true });
+        console.log(`[Telegram Service] Batch scraping ${groups.length} groups for tenant ${tenantId}...`);
 
         const results = [];
         for (const group of groups) {
             try {
-                const messages = await fetchMessages(group.id, limit);
+                const messages = await fetchMessages(tenantId, group.id, limit);
                 results.push({ group_id: group.id, title: group.title, count: messages.length, success: true });
             } catch (err) {
                 console.warn(`[Telegram Service] Scrape failed for ${group.title}:`, err.message);
@@ -1404,17 +1432,18 @@ const scrapeAllGroups = async (limit = 30, force = false) => {
         }
         return results;
     } finally {
-        isSyncing = false;
+        state.isSyncing = false;
     }
 };
 
 /**
  * Leave a Telegram group/channel and update status in DB.
  */
-const leaveGroup = async (groupId) => {
-    const tlClient = await getClient();
-    // Search by both UUID 'id' and MongoDB '_id' for robustness
+const leaveGroup = async (tenantId, groupId) => {
+    const tlClient = await getClient(tenantId);
+    // Search by both UUID 'id' and MongoDB '_id' for robustness — scoped to tenant
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1426,12 +1455,12 @@ const leaveGroup = async (groupId) => {
 
     // For pending groups, just update DB status
     if (dbGroup.status === 'pending') {
-        await TelegramGroup.updateOne({ id: groupId }, { $set: { status: 'left', is_active: false } });
+        await TelegramGroup.updateOne({ tenant_id: tenantId, id: groupId }, { $set: { status: 'left', is_active: false } });
         return { success: true, message: `Removed pending group: ${dbGroup.title}` };
     }
 
     try {
-        const peer = await resolvePeer(tlClient, dbGroup);
+        const peer = await resolvePeer(tenantId, tlClient, dbGroup);
         await tlClient.invoke(
             new Api.channels.LeaveChannel({ channel: peer })
         );
@@ -1454,17 +1483,18 @@ const leaveGroup = async (groupId) => {
         }
     }
 
-    await TelegramGroup.updateOne({ id: groupId }, { $set: { status: 'left', is_active: false } });
+    await TelegramGroup.updateOne({ tenant_id: tenantId, id: groupId }, { $set: { status: 'left', is_active: false } });
     return { success: true, message: `Left group: ${dbGroup.title}` };
 };
 
 /**
  * Helper to mark a group as left/deactivated when it's no longer accessible via API.
  */
-const deactivateGroup = async (groupId, reason = 'unknown') => {
+const deactivateGroup = async (tenantId, groupId, reason = 'unknown') => {
     console.log(`[Telegram Service] Deactivating group ${groupId}. Reason: ${reason}`);
     await TelegramGroup.updateOne(
         {
+            tenant_id: tenantId,
             $or: [
                 { id: groupId },
                 { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1477,9 +1507,10 @@ const deactivateGroup = async (groupId, reason = 'unknown') => {
 /**
  * Mark a group as read in both Telegram API and our Database.
  */
-const markAsRead = async (groupId) => {
-    const tlClient = await getClient();
+const markAsRead = async (tenantId, groupId) => {
+    const tlClient = await getClient(tenantId);
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1488,7 +1519,7 @@ const markAsRead = async (groupId) => {
     if (!dbGroup) throw new Error('Group not found in database');
 
     try {
-        const peer = await resolvePeer(tlClient, dbGroup);
+        const peer = await resolvePeer(tenantId, tlClient, dbGroup);
         const topMsgs = await tlClient.invoke(new Api.messages.GetHistory({
             peer: peer,
             limit: 1
@@ -1516,9 +1547,10 @@ const markAsRead = async (groupId) => {
  * Delete a group from the database and optionally its messages.
  * Also leaves the group on Telegram if still joined.
  */
-const deleteGroup = async (groupId, deleteMessages = true) => {
-    // Search by both UUID 'id' and MongoDB '_id'
+const deleteGroup = async (tenantId, groupId, deleteMessages = true) => {
+    // Search by both UUID 'id' and MongoDB '_id' — scoped to tenant
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1531,7 +1563,7 @@ const deleteGroup = async (groupId, deleteMessages = true) => {
     // Leave if still joined
     if (dbGroup.status === 'joined') {
         try {
-            await leaveGroup(groupId);
+            await leaveGroup(tenantId, groupId);
         } catch (err) {
             console.warn(`[Telegram Service] Leave before delete failed: ${err.message}`);
         }
@@ -1540,7 +1572,7 @@ const deleteGroup = async (groupId, deleteMessages = true) => {
     // Delete messages if requested
     let deletedMessages = 0;
     if (deleteMessages) {
-        const result = await TelegramMessage.deleteMany({ group_id: groupId });
+        const result = await TelegramMessage.deleteMany({ tenant_id: tenantId, group_id: groupId });
         deletedMessages = result.deletedCount || 0;
         console.log(`[Telegram Service] Deleted ${deletedMessages} messages for group: ${dbGroup.title}`);
     }
@@ -1559,9 +1591,10 @@ const deleteGroup = async (groupId, deleteMessages = true) => {
 /**
  * Rejoin a previously left group using stored username or invite_link.
  */
-const rejoinGroup = async (groupId) => {
-    // Search by both UUID 'id' and MongoDB '_id'
+const rejoinGroup = async (tenantId, groupId) => {
+    // Search by both UUID 'id' and MongoDB '_id' — scoped to tenant
     const dbGroup = await TelegramGroup.findOne({
+        tenant_id: tenantId,
         $or: [
             { id: groupId },
             { _id: mongoose.Types.ObjectId.isValid(groupId) ? groupId : null }
@@ -1582,11 +1615,11 @@ const rejoinGroup = async (groupId) => {
         throw new Error('No username or invite link available to rejoin this group. Try joining manually with a fresh invite link.');
     }
 
-    const result = await joinGroup(identifier);
+    const result = await joinGroup(tenantId, identifier);
 
     // If join was successful (not pending), update the existing DB record
     if (result && !result.status) {
-        await TelegramGroup.updateOne({ _id: dbGroup._id }, {
+        await TelegramGroup.updateOne({ tenant_id: tenantId, _id: dbGroup._id }, {
             $set: { status: 'joined', is_active: true }
         });
     }
@@ -1594,24 +1627,25 @@ const rejoinGroup = async (groupId) => {
     return result;
 };
 
-const logout = async () => {
-    if (client) {
+const logout = async (tenantId) => {
+    const state = getState(tenantId);
+    if (state.client) {
         try {
-            await client.disconnect();
+            await state.client.disconnect();
         } catch (e) {
             console.warn('[Telegram Service] Error disconnecting during logout:', e.message);
         }
-        client = null;
-        connectionPromise = null;
+        state.client = null;
+        state.connectionPromise = null;
     }
 
-    // Clear session from DB
+    // Clear this tenant's session from their Settings
     await Settings.findOneAndUpdate(
-        { id: 'global_settings' },
+        { tenant_id: tenantId },
         { $unset: { telegram_session: "" } }
     );
 
-    console.log('[Telegram Service] Logged out successfully.');
+    console.log(`[Telegram Service] Tenant ${tenantId} logged out successfully.`);
 };
 
 /**
@@ -1632,18 +1666,7 @@ const startTelegramAutoSync = () => {
     setTimeout(() => runSyncCycle(), 60000);
 
     const scheduleNext = async () => {
-        let intervalMs = 5 * 60 * 1000; // default 5 min
-        try {
-            const Settings = require('../models/Settings');
-            const settings = await Settings.findOne({ id: 'global_settings' });
-            if (settings?.api_config?.telegram?.enabled === false) {
-                // disabled — check again in 2 min
-                setTimeout(scheduleNext, 2 * 60 * 1000);
-                return;
-            }
-            const mins = 120; // hardcoded 2-hour sync interval
-            intervalMs = mins * 60 * 1000;
-        } catch (_) { /* use default */ }
+        const intervalMs = 120 * 60 * 1000; // 2-hour sync interval
         setTimeout(async () => {
             await runSyncCycle();
             scheduleNext();
@@ -1652,27 +1675,55 @@ const startTelegramAutoSync = () => {
     scheduleNext();
 };
 
+// Per-tenant sync: enumerate every active tenant and sync ONLY that tenant's
+// Telegram account/groups using that tenant's own client + session. One tenant's
+// scrape never touches another tenant's data.
 const runSyncCycle = async (force = false) => {
-    if (isSyncing && !force) {
-        console.log('[Telegram Service] Sync already in progress, skipping runSyncCycle...');
+    try {
+        const Tenant = require('../models/Tenant');
+        const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } }).select('id').lean();
+        for (const t of tenants) {
+            const tenantId = t.id;
+            try {
+                await runSyncCycleForTenant(tenantId, force);
+            } catch (err) {
+                console.error(`[Telegram Service] Auto-Sync failed for tenant ${tenantId}:`, err.message);
+            }
+        }
+    } catch (error) {
+        console.error('[Telegram Service] Critical error enumerating tenants for Auto-Sync:', error.message);
+    }
+};
+
+const runSyncCycleForTenant = async (tenantId, force = false) => {
+    const state = getState(tenantId);
+    if (state.isSyncing && !force) {
+        console.log(`[Telegram Service] Sync already in progress for tenant ${tenantId}, skipping...`);
         return;
     }
 
-    isSyncing = true;
+    // Respect this tenant's own telegram-enabled flag.
     try {
-        const auth = await checkStatus();
+        const settings = await Settings.findOne({ tenant_id: tenantId });
+        if (settings?.api_config?.telegram?.enabled === false) return;
+        if (!settings?.telegram_session) return; // tenant hasn't logged in their account yet
+    } catch (_) { /* proceed */ }
+
+    state.isSyncing = true;
+    try {
+        const auth = await checkStatus(tenantId);
         if (!auth.authenticated) {
-            console.log('[Telegram Service] Auto-Sync skipped: Not authenticated');
+            console.log(`[Telegram Service] Auto-Sync skipped for tenant ${tenantId}: Not authenticated`);
             return;
         }
 
         // 1. Sync Dialogs (Pending groups + Unread counts)
-        await _checkPendingGroups();
+        await _checkPendingGroups(tenantId);
 
-        // 2. Identify groups that actually have new messages
-        const allJoined = await TelegramGroup.find({ status: 'joined', is_active: true });
+        // 2. Identify this tenant's groups that actually have new messages
+        const allJoined = await TelegramGroup.find({ tenant_id: tenantId, status: 'joined', is_active: true });
         if (allJoined.length > 0) {
-            console.log(`[Telegram Service] Sync Cycle: Tracking ${allJoined.length} active groups. [Activity: ${allJoined.map(g => `${g.title}: ${g.unread_count || 0} / New: ${(g.top_message_id || 0) > (g.last_message_id || 0)}`).join(', ')}]`);
+            console.log(`[Telegram Service] Sync Cycle (tenant ${tenantId}): Tracking ${allJoined.length} active groups.`);
         }
 
         const groupsToScrape = allJoined.filter(g =>
@@ -1684,7 +1735,7 @@ const runSyncCycle = async (force = false) => {
             for (const group of groupsToScrape) {
                 try {
                     // Fetch up to 50 messages to ensure we catch the unread ones
-                    await fetchMessages(group.id, 50);
+                    await fetchMessages(tenantId, group.id, 50);
                     // Small delay between groups to avoid flood
                     await new Promise(r => setTimeout(r, 2000));
                 } catch (err) {
@@ -1693,9 +1744,9 @@ const runSyncCycle = async (force = false) => {
             }
         }
     } catch (error) {
-        console.error('[Telegram Service] Critical error in Auto-Sync cycle:', error.message);
+        console.error(`[Telegram Service] Critical error in Auto-Sync cycle for tenant ${tenantId}:`, error.message);
     } finally {
-        isSyncing = false;
+        state.isSyncing = false;
     }
 };
 

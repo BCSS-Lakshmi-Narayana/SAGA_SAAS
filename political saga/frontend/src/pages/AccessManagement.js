@@ -189,7 +189,9 @@ const AccessManagement = () => {
         e.preventDefault();
         try {
             setCreatingUser(true);
-            await api.post('/auth/register', newUserForm);
+            // Tenant-scoped officer creation — the backend binds the new user to the
+            // authenticated admin's tenant (no tenant_id needed in the body).
+            await api.post('/rbac/users', newUserForm);
 
             toast.success(`User ${newUserForm.full_name} created successfully!`);
 
@@ -292,14 +294,14 @@ const AccessManagement = () => {
 
     const getRoleColor = (role) => {
         switch (role) {
-            case 'superadmin': return 'bg-purple-100 text-purple-700 border-purple-200';
+            case 'admin': return 'bg-purple-100 text-purple-700 border-purple-200';
             case 'level-2': return 'bg-blue-100 text-blue-700 border-blue-200';
             default: return 'bg-gray-100 text-gray-700 border-gray-200';
         }
     };
 
-    // Only superadmin can access this page
-    if (user?.role !== 'superadmin') {
+    // Only admin can access this page
+    if (user?.role !== 'admin') {
         return <Navigate to="/dashboard" replace />;
     }
 
@@ -654,9 +656,9 @@ const AccessManagement = () => {
                                         value={newUserForm.role}
                                         onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
                                     >
+                                        <option value="admin">Admin</option>
                                         <option value="level-1">Level 1</option>
                                         <option value="level-2">Level 2</option>
-                                        <option value="superadmin">Super Admin</option>
                                     </select>
                                 </div>
                                 <div className="flex gap-3 pt-4">
@@ -745,9 +747,9 @@ const AccessManagement = () => {
                                             value={editUserForm.role}
                                             onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
                                         >
+                                            <option value="admin">Admin</option>
                                             <option value="level-1">Level 1</option>
                                             <option value="level-2">Level 2</option>
-                                            <option value="superadmin">Super Admin</option>
                                         </select>
                                     </div>
                                     <div className="flex gap-3 pt-4">

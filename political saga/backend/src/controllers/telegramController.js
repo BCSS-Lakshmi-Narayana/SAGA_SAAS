@@ -1,6 +1,7 @@
 const telegramService = require('../services/telegramService');
 const TelegramGroup = require('../models/TelegramGroup');
 const TelegramMessage = require('../models/TelegramMessage');
+const { withTenant } = require('../utils/tenantFilter');
 
 exports.sendCode = async (req, res) => {
     try {
@@ -160,7 +161,7 @@ exports.sync = async (req, res) => {
 exports.getGroups = async (req, res) => {
     try {
         const { status } = req.query;
-        const filter = status ? { status } : { status: { $in: ['joined', 'pending', 'left'] } };
+        const filter = status ? withTenant(req, { status }) : withTenant(req, { status: { $in: ['joined', 'pending', 'left'] } });
         const groups = await TelegramGroup.find(filter).sort({ status: 1, created_at: -1 });
         res.json(groups);
     } catch (error) {
@@ -182,7 +183,7 @@ exports.scrape = async (req, res) => {
 exports.getMessages = async (req, res) => {
     try {
         const { groupId } = req.params;
-        const messages = await TelegramMessage.find({ group_id: groupId }).sort({ date: -1 }).limit(100);
+        const messages = await TelegramMessage.find(withTenant(req, { group_id: groupId })).sort({ date: -1 }).limit(100);
         res.json(messages);
     } catch (error) {
         res.status(500).json({ message: error.message });

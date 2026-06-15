@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const dailyIntelligenceReportSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const dailyIntelligenceReportSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     report_date: {
         type: Date,
         required: true,
@@ -14,8 +19,8 @@ const dailyIntelligenceReportSchema = new mongoose.Schema({
     },
     date_key: {
         type: String,
-        required: true,
-        unique: true
+        required: true
+        // uniqueness is tenant-scoped via the compound index below
     },
     generated_at: {
         type: Date,
@@ -172,8 +177,9 @@ const dailyIntelligenceReportSchema = new mongoose.Schema({
 });
 
 dailyIntelligenceReportSchema.index({ report_date: -1 });
-dailyIntelligenceReportSchema.index({ date_key: 1 });
+dailyIntelligenceReportSchema.index({ tenant_id: 1, date_key: 1 }, { unique: true });
 dailyIntelligenceReportSchema.index({ status: 1, report_date: -1 });
 dailyIntelligenceReportSchema.index({ generated_at: -1 });
 
 module.exports = mongoose.model('DailyIntelligenceReport', dailyIntelligenceReportSchema);
+

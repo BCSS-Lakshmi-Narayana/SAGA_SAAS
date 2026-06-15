@@ -77,7 +77,7 @@ export const RbacProvider = ({ children }) => {
     const hasAccess = useCallback((pagePath) => {
         if (loading) return true;
         if (!user) return false;
-        if (user.role === 'superadmin') return true;
+        if (user.role === 'admin') return true;
 
         const normalizedPath = normalizeRoutePath(pagePath);
         if (normalizedAllowedPages.includes(normalizedPath)) return true;
@@ -91,7 +91,7 @@ export const RbacProvider = ({ children }) => {
     const hasFeatureAccess = useCallback((pagePath, featureId) => {
         if (loading) return true;
         if (!user) return false;
-        if (user.role === 'superadmin') return true;
+        if (user.role === 'admin') return true;
 
         const normalizedPath = normalizeRoutePath(pagePath);
         const pagePerm = permissions?.[normalizedPath];

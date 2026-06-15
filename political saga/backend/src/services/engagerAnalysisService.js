@@ -2,6 +2,7 @@ const { v4: uuidv4 } = require('uuid');
 const EngagerAnalysis = require('../models/EngagerAnalysis');
 const Source = require('../models/Source');
 const rapidApiXService = require('./rapidApiXService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const normalizeHandle = (value) => String(value || '').replace(/^@/, '').trim().toLowerCase();
 const isValidXHandle = (handle) => /^[a-z0-9_]{1,15}$/i.test(String(handle || '').trim());
@@ -333,10 +334,10 @@ const executeAnalysisWork = async (analysisId, cleanHandle, periodDays, analysis
 /**
  * Get the latest completed analysis for a handle
  */
-const getLatestAnalysis = async (handle) => {
+const getLatestAnalysis = async (handle, req) => {
   const cleanHandle = normalizeHandle(handle);
   if (!cleanHandle) return null;
-  return EngagerAnalysis.findOne({ handle_lower: cleanHandle, status: 'completed' })
+  return EngagerAnalysis.findOne({ ...withTenant(req), handle_lower: cleanHandle, status: 'completed' })
     .sort({ analyzed_at: -1 })
     .lean();
 };
@@ -344,10 +345,10 @@ const getLatestAnalysis = async (handle) => {
 /**
  * Get analysis history for a handle (all past runs)
  */
-const getAnalysisHistory = async (handle, limit = 20) => {
+const getAnalysisHistory = async (handle, limit = 20, req) => {
   const cleanHandle = normalizeHandle(handle);
   if (!cleanHandle) return [];
-  return EngagerAnalysis.find({ handle_lower: cleanHandle })
+  return EngagerAnalysis.find({ ...withTenant(req), handle_lower: cleanHandle })
     .sort({ analyzed_at: -1 })
     .limit(limit)
     .select('id handle display_name avatar analyzed_at status period_days tweets_analyzed unique_retweeters total_retweet_events summary error')
@@ -357,16 +358,16 @@ const getAnalysisHistory = async (handle, limit = 20) => {
 /**
  * Get a specific analysis by ID
  */
-const getAnalysisById = async (analysisId) => {
-  return EngagerAnalysis.findOne({ id: analysisId }).lean();
+const getAnalysisById = async (analysisId, req) => {
+  return EngagerAnalysis.findOne({ ...withTenant(req), id: analysisId }).lean();
 };
 
 /**
  * Get all handles that have been analyzed (for the history panel)
  */
-const getAnalyzedHandles = async () => {
+const getAnalyzedHandles = async (req) => {
   const results = await EngagerAnalysis.aggregate([
-    { $match: { status: 'completed' } },
+    { $match: { ...withTenant(req), status: 'completed' } },
     { $sort: { analyzed_at: -1 } },
     {
       $group: {
@@ -391,19 +392,20 @@ const getAnalyzedHandles = async () => {
  * Get count of currently processing analyses.
  * Also resets any stuck processing records older than 10 minutes.
  */
-const getPendingCount = async () => {
+const getPendingCount = async (req) => {
   await cleanupEngagerAnalysisState();
-  return EngagerAnalysis.countDocuments({ status: 'processing' });
+  return EngagerAnalysis.countDocuments({ ...withTenant(req), status: 'processing' });
 };
 
 /**
  * Get all analysis records (one per handle) for the Frequent Engagers panel.
  * Returns only the latest record per handle via aggregation.
  */
-const getAllAnalyses = async () => {
+const getAllAnalyses = async (req) => {
   await cleanupEngagerAnalysisState();
 
   const rows = await EngagerAnalysis.aggregate([
+    { $match: withTenant(req) },
     { $sort: { analyzed_at: -1 } },
     {
       $group: {
@@ -437,7 +439,7 @@ const getAllAnalyses = async () => {
 /**
  * Get top engagers aggregated across ALL completed analyses, sorted by total engagement count.
  */
-const getTopEngagers = async (limit = 100) => {
+const getTopEngagers = async (limit = 100, req) => {
   await cleanupEngagerAnalysisState();
 
   const frequencyRank = {
@@ -457,7 +459,7 @@ const getTopEngagers = async (limit = 100) => {
   const engagerMap = new Map();
 
   const cursor = EngagerAnalysis.find(
-    {},
+    withTenant(req),
     {
       handle_lower: 1,
       analyzed_at: 1,
@@ -538,18 +540,18 @@ const getTopEngagers = async (limit = 100) => {
  * Starts ONE analysis per call (analyses are sequential, one at a time).
  * Skips handles already analyzed within the last 7 days.
  */
-const autoQueueNewHandles = async () => {
+const autoQueueNewHandles = async (req) => {
   try {
     await cleanupEngagerAnalysisState();
 
     // Skip if any analysis is currently running
-    const running = await EngagerAnalysis.findOne({ status: 'processing' });
+    const running = await EngagerAnalysis.findOne({ ...withTenant(req), status: 'processing' });
     if (running) return { status: 'blocked', blocked_by: running.handle };
 
     const recentCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
     const monitoredSources = await Source.find(
-      { platform: 'x', is_active: true },
+      { ...withTenant(req), platform: 'x', is_active: true },
       { identifier: 1, created_at: 1 }
     )
       .sort({ created_at: -1 })
@@ -561,6 +563,7 @@ const autoQueueNewHandles = async () => {
       if (isLikelyMachineHandle(cleanHandle)) continue;
 
       const recent = await EngagerAnalysis.findOne({
+        ...withTenant(req),
         handle_lower: cleanHandle,
         status: 'completed',
         analyzed_at: { $gte: recentCutoff }
@@ -568,6 +571,7 @@ const autoQueueNewHandles = async () => {
       if (recent) continue;
 
       const recentFailedUnresolvable = await EngagerAnalysis.findOne({
+        ...withTenant(req),
         handle_lower: cleanHandle,
         status: 'failed',
         analyzed_at: { $gte: recentCutoff }

@@ -1,4 +1,5 @@
 const AuditLog = require('../models/AuditLog');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get audit logs
 // @route   GET /api/audit
@@ -6,7 +7,7 @@ const AuditLog = require('../models/AuditLog');
 const getAuditLogs = async (req, res) => {
   try {
     const { limit = 100, resource_type, action, user_id, start_date, end_date } = req.query;
-    const query = {};
+    const query = withTenant(req);
 
     if (resource_type && resource_type !== 'all') query.resource_type = resource_type;
     if (action && action !== 'all') query.action = action;

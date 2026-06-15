@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const legalSectionSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     act: {
         type: String,
         required: true,
@@ -45,3 +50,4 @@ const legalSectionSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('LegalSection', legalSectionSchema);
+

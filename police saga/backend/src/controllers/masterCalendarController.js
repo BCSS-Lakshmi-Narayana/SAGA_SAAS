@@ -1,4 +1,5 @@
 const MasterCalendarEvent = require('../models/MasterCalendarEvent');
+const { withTenant } = require('../utils/tenantFilter');
 
 // ── Seed data: recurring HCP events ───────────────────────
 const RECURRING_SEED = [
@@ -86,7 +87,7 @@ const seedRecurringEvents = async () => {
 const listEvents = async (req, res) => {
   try {
     const { recurring } = req.query;
-    const query = {};
+    const query = { ...withTenant(req) };
     if (recurring === 'true') query.isRecurring = true;
     else if (recurring === 'false') query.isRecurring = false;
 
@@ -104,8 +105,8 @@ const createEvent = async (req, res) => {
       return res.status(400).json({ message: 'Occasion and date are required' });
     }
 
-    // Auto-assign slNo
-    const maxDoc = await MasterCalendarEvent.findOne({ isRecurring: !!isRecurring })
+    // Auto-assign slNo (tenant-scoped so each tenant has its own slNo sequence)
+    const maxDoc = await MasterCalendarEvent.findOne(withTenant(req, { isRecurring: !!isRecurring }))
       .sort({ slNo: -1 }).select('slNo').lean();
     const slNo = (maxDoc?.slNo || 0) + 1;
 
@@ -117,7 +118,8 @@ const createEvent = async (req, res) => {
       keywords: keywords || '',
       remarks: remarks || '',
       isRecurring: !!isRecurring,
-      createdBy: req.user?.email || 'unknown'
+      createdBy: req.user?.email || 'unknown',
+      ...withTenant(req)
     });
 
     res.status(201).json(event);
@@ -130,7 +132,7 @@ const updateEvent = async (req, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
-    const event = await MasterCalendarEvent.findOne({ id });
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     const allowedFields = ['occasion', 'date', 'monitoringRange', 'keywords', 'remarks'];
@@ -147,10 +149,10 @@ const updateEvent = async (req, res) => {
 const deleteEvent = async (req, res) => {
   try {
     const { id } = req.params;
-    const event = await MasterCalendarEvent.findOne({ id });
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
-    await MasterCalendarEvent.deleteOne({ id });
+    await MasterCalendarEvent.deleteOne(withTenant(req, { id }));
     res.json({ message: 'Event deleted' });
   } catch (error) {
     res.status(500).json({ message: error.message });

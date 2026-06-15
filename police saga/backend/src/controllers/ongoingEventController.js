@@ -1,4 +1,5 @@
 const OngoingEvent = require('../models/OngoingEvent');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get all ongoing events
 // @route   GET /api/ongoing-events
@@ -6,8 +7,8 @@ const OngoingEvent = require('../models/OngoingEvent');
 const getEvents = async (req, res) => {
     try {
         const { bucket, date } = req.query;
-        const query = {};
-        
+        const query = withTenant(req);
+
         if (bucket) {
             if (bucket === 'ONGOING') {
                 query.$or = [{ bucket: 'ONGOING' }, { bucket: { $exists: false } }];
@@ -48,6 +49,7 @@ const createEvent = async (req, res) => {
         }
 
         const event = await OngoingEvent.create({
+            tenant_id: req.tenantId,
             title,
             type: type || 'OTHER',
             bucket: bucket || 'ONGOING'
@@ -67,7 +69,7 @@ const updateEvent = async (req, res) => {
         const { id } = req.params;
         const { title, type, bucket } = req.body;
 
-        const event = await OngoingEvent.findOne({ id });
+        const event = await OngoingEvent.findOne(withTenant(req, { id }));
 
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
@@ -90,13 +92,13 @@ const updateEvent = async (req, res) => {
 const deleteEvent = async (req, res) => {
     try {
         const { id } = req.params;
-        const event = await OngoingEvent.findOne({ id });
+        const event = await OngoingEvent.findOne(withTenant(req, { id }));
 
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
 
-        await OngoingEvent.deleteOne({ id });
+        await OngoingEvent.deleteOne(withTenant(req, { id }));
 
         res.status(200).json({ message: 'Event deleted' });
     } catch (error) {

@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const createGrievanceMediaItemDefinition = () => ({
@@ -25,6 +25,11 @@ const grievanceSchema = new mongoose.Schema({
     default: uuidv4,
     unique: true
   },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   complaint_code: {
     type: String
   },
@@ -33,8 +38,7 @@ const grievanceSchema = new mongoose.Schema({
   // For Facebook: prefixed ids (e.g., facebook:post:<id>, facebook:comment:<id>).
   tweet_id: {
     type: String,
-    required: true,
-    unique: true
+    required: true
   },
   // The government account that was tagged
   tagged_account: {
@@ -322,18 +326,18 @@ const grievanceSchema = new mongoose.Schema({
     forensic_results: { type: mongoose.Schema.Types.Mixed },
     video_transcript: { type: String },
     analyzed_at: { type: Date },
-    // ── Target-aware political intelligence (BSK-relative) ────────
-    bsk_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
+    // Target-aware political intelligence (client-relative, tenant-driven)
+    client_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
     generic_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
     target_entity: { type: String },
     target_entity_canonical: { type: String },
-    bsk_relevance: { type: Number, default: 0 },
+    client_relevance: { type: Number, default: 0 },
     relevance_score: { type: Number, default: 0 },
     stance: {
       type: String,
-      enum: ['pro_bsk', 'anti_bsk', 'pro_bsk_indirect', 'anti_bsk_indirect', 'neutral', 'unrelated']
+      enum: ['pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect', 'neutral', 'unrelated']
     },
-    beneficiary: { type: String, enum: ['bsk', 'bjp', 'opposition', 'none'] },
+    beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
     attack_target: { type: String },
     narrative_direction: { type: String },
     political_alignment: { type: String },
@@ -386,6 +390,9 @@ grievanceSchema.pre('save', function (next) {
   next();
 });
 
+// Compound unique: one tweet_id per tenant (allows same tweet across tenants)
+grievanceSchema.index({ tweet_id: 1, tenant_id: 1 }, { unique: true });
+
 // Indexes for efficient queries
 grievanceSchema.index({ platform: 1 });
 grievanceSchema.index({ tagged_account: 1 });
@@ -417,7 +424,7 @@ grievanceSchema.index({ 'detected_location.city': 1 }, { sparse: true });
 grievanceSchema.index({ is_active: 1, 'detected_location.city': 1 }, { sparse: true });
 grievanceSchema.index({ is_active: 1, 'detected_location.district': 1 }, { sparse: true });
 grievanceSchema.index({ is_active: 1, 'detected_location.constituency': 1 }, { sparse: true });
-// Sentiment $group during list fetch — speeds up the pill counts aggregation
+// Sentiment $group during list fetch â€” speeds up the pill counts aggregation
 grievanceSchema.index({ is_active: 1, 'analysis.sentiment': 1 });
 
 // Virtual for generating report number
@@ -443,3 +450,4 @@ grievanceSchema.methods.generateReportNumber = async function () {
 };
 
 module.exports = mongoose.model('Grievance', grievanceSchema);
+

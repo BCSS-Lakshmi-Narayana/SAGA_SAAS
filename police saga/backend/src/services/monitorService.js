@@ -16,6 +16,9 @@ const { queueUrlEnrichment } = require('./urlEnrichmentService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const { archiveContentMedia, archiveTwitterMedia, archiveFacebookMedia } = require('./contentS3Service');
 const { enqueueMediaLocationExtraction } = require('./mediaLocationService');
+const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
+const tenantContextService = require('./pipeline/tenantContextService');
+const { createPipelineLogger } = require('../utils/tenantLogger');
 const isStrictAnalysisMode = () => String(process.env.ANALYSIS_STRICT_LLM_MODE || 'true').toLowerCase() === 'true';
 
 let lastMediaBackfillAt = 0;
@@ -408,8 +411,9 @@ const monitorYoutubeSource = async (source, apiKey) => {
     for (const item of items) {
       const videoId = item.id.videoId;
 
-      // Check if exists
-      const existing = await Content.findOne({ content_id: videoId });
+      // Check if exists (tenant-scoped: each tenant keeps its own copy even if
+      // another tenant monitors the same channel/video)
+      const existing = await Content.findOne({ tenant_id: source.tenant_id, content_id: videoId });
       if (existing) continue;
 
       // Get video details
@@ -429,6 +433,7 @@ const monitorYoutubeSource = async (source, apiKey) => {
 
       const content = new Content({
         source_id: source.id,
+        tenant_id: source.tenant_id,
         platform: 'youtube',
         content_id: videoId,
         content_url: `https://www.youtube.com/watch?v=${videoId}`,
@@ -566,9 +571,10 @@ const monitorXSource = async (source) => {
       console.log(`[Monitor:X] 📋 Tweet dates for ${source.display_name}: newest=${sorted[0]?.created_at?.toISOString?.() || 'N/A'}, oldest=${sorted[sorted.length-1]?.created_at?.toISOString?.() || 'N/A'}, IDs: ${sorted.slice(0, 5).map(t => t.id).join(', ')}${sorted.length > 5 ? `... +${sorted.length - 5} more` : ''}`);
     }
 
-    // Check if this source has any existing content (first scan detection)
+    // Check if this source has any existing content (first scan detection) —
+    // tenant-scoped so each tenant's first scan is detected independently
     const hasExistingContent = await Content.findOne(
-      { platform: 'x', author_handle: source.identifier },
+      { tenant_id: source.tenant_id, platform: 'x', author_handle: source.identifier },
       { _id: 1 }
     );
     const isFirstScan = !hasExistingContent;
@@ -604,8 +610,8 @@ const monitorXSource = async (source) => {
     const newContent = [];
 
     for (const tweet of tweets) {
-      // Check if exists
-      const existing = await Content.findOne({ content_id: tweet.id });
+      // Check if exists (tenant-scoped)
+      const existing = await Content.findOne({ tenant_id: source.tenant_id, content_id: tweet.id });
       if (existing) {
         const incomingMedia = Array.isArray(tweet.media) ? tweet.media : [];
         const incomingCards = Array.isArray(tweet.url_cards) ? tweet.url_cards : [];
@@ -719,6 +725,7 @@ const monitorXSource = async (source) => {
 
       const content = new Content({
         source_id: source.id,
+        tenant_id: source.tenant_id,
         platform: 'x',
         content_id: tweet.id,
         content_url: tweet.url,
@@ -1192,7 +1199,7 @@ const monitorInstagramSource = async (source, accessToken) => {
         const contentId = String(pickFirst(post.id, post.pk, post.media_id, shortcode));
         if (!contentId) continue;
 
-        let content = await Content.findOne({ platform: 'instagram', content_id: contentId });
+        let content = await Content.findOne({ tenant_id: source.tenant_id, platform: 'instagram', content_id: contentId });
 
         const caption =
           pickFirst(
@@ -1326,6 +1333,7 @@ const monitorInstagramSource = async (source, accessToken) => {
           // ── CREATE new content ────────────────────────────────────────────
           content = new Content({
             source_id: source.id,
+            tenant_id: source.tenant_id,
             platform: 'instagram',
             content_id: contentId,
             content_url: contentUrl || `https://www.instagram.com/p/${shortcode || contentId}/`,
@@ -1396,6 +1404,7 @@ const monitorInstagramSource = async (source, accessToken) => {
 
           // Check if story already exists and repair only when media was missing earlier.
           const existingStory = await Content.findOne({
+            tenant_id: source.tenant_id,
             platform: 'instagram',
             content_id: storyId,
             content_type: 'story'
@@ -1440,6 +1449,7 @@ const monitorInstagramSource = async (source, accessToken) => {
 
           const storyContent = new Content({
             source_id: source.id,
+            tenant_id: source.tenant_id,
             platform: 'instagram',
             content_type: 'story',
             content_id: storyId,
@@ -1876,7 +1886,7 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
     const newContent = [];
 
     for (const post of posts) {
-      let content = await Content.findOne({ content_id: post.id });
+      let content = await Content.findOne({ tenant_id: source.tenant_id, content_id: post.id });
       const incomingMedia = normalizeFacebookMediaItems(post.media);
 
       const toJsDate = (value) => {
@@ -1931,6 +1941,7 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
 
         content = new Content({
           source_id: source.id,
+          tenant_id: source.tenant_id,
           platform: 'facebook',
           content_id: post.id,
           content_url: post.url,
@@ -1965,9 +1976,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
       if (post.engagement.comments > 0) {
         const comments = await rapidApiFacebookService.fetchPostComments(post.id, 20, { throwOnCooldown: !!options.throwOnCooldown });
         for (const c of comments) {
-          const existingComment = await Comment.findOne({ comment_id: c.id });
+          const existingComment = await Comment.findOne({ tenant_id: content.tenant_id, comment_id: c.id });
           if (!existingComment) {
             const newComment = new Comment({
+              tenant_id: content.tenant_id,
               content_id: content.id,
               video_id: post.id, // Using post_id as video_id
               comment_id: c.id,
@@ -2003,7 +2015,9 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
 const scanSourceOnce = async (source, options = {}) => {
   if (!source) throw new Error('Source is required');
 
-  const settings = await Settings.findOne({ id: 'global_settings' });
+  // Per-tenant context (preferred). Legacy global settings only as a fallback.
+  const ctx = options.context || null;
+  const settings = ctx?.settings || await Settings.findOne({ id: 'global_settings' });
   if (!settings) throw new Error('Settings not found');
 
   const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
@@ -2022,7 +2036,9 @@ const scanSourceOnce = async (source, options = {}) => {
   if (rapidApiInstagramKeys) process.env.RAPIDAPI_INSTAGRAM_KEYS = rapidApiInstagramKeys;
   if (rapidApiInstagramHost) process.env.RAPIDAPI_INSTAGRAM_HOST = rapidApiInstagramHost;
 
-  const keywords = await Keyword.find({ is_active: true });
+  // Tenant-scoped: prefer the per-tenant context keywords; the fallback is scoped to
+  // this source's tenant so we never match against another tenant's keywords.
+  const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ tenant_id: source.tenant_id, is_active: true });
 
   let newContent = [];
   if (source.platform === 'youtube' && youtubeApiKey) {
@@ -2049,7 +2065,8 @@ const scanSourceOnce = async (source, options = {}) => {
           // 1. Unified Analysis (Returns Data, updates Content)
           const analysis = await performFullAnalysis(content, settings, keywords, {
             skipAlert: true,
-            requireLLM: isStrictAnalysisMode()
+            requireLLM: isStrictAnalysisMode(),
+            tenantContext: ctx?.aiContext || null
           });
 
           // 2. Velocity Check (Returns Data if viral)
@@ -2101,6 +2118,7 @@ const scanSourceOnce = async (source, options = {}) => {
     // Create Final Alert Object
     const alertData = {
       content_id: content.id,
+      tenant_id: content.tenant_id || source?.tenant_id,
       content_published_at: content.published_at || new Date(),
       analysis_id: analysis?.analysis_id, // Link to Analysis Doc
       alert_type: alertType,
@@ -2250,7 +2268,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       media_urls: content.media ? content.media.map(m => m.url) : [],
       content: content,
       analysisId: analysisId,
-      requireLLM: options.requireLLM ?? true
+      requireLLM: options.requireLLM ?? true,
+      tenantContext: options.tenantContext || null,
+      // Tenant scope so the mapping engine resolves THIS tenant's categories/sections.
+      tenant_id: content.tenant_id
     });
 
     // --- Layer 3: Hybrid Merging ---
@@ -2291,6 +2312,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     const analysis = new Analysis({
       id: analysisId,
       content_id: content.id,
+      tenant_id: content.tenant_id,
       risk_score: Math.round(analysisData.risk_score || 0),
       risk_level: toContentRiskLevel(analysisData.risk_level),
       intent: analysisData.intent || 'unknown',
@@ -2363,9 +2385,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     );
     if (!updateResult) {
       console.log(`[Monitor] WARNING: Content update returned null! Query:`, updateQuery);
-      // Try fallback to content_id
+      // Try fallback to content_id (tenant-scoped: content_id+platform is no longer
+      // globally unique now that content is tenant-partitioned)
       console.log(`[Monitor] Trying fallback update by content_id: ${content.content_id}`);
-      await Content.findOneAndUpdate({ content_id: content.content_id, platform: content.platform }, {
+      await Content.findOneAndUpdate({ tenant_id: content.tenant_id, content_id: content.content_id, platform: content.platform }, {
         risk_score: analysisData.risk_score ?? 0,
         risk_level: toContentRiskLevel(analysisData.risk_level),
         threat_intent: analysisData.intent || 'Neutral',
@@ -2413,14 +2436,17 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     */
 
     let existingAlert = await Alert.findOne({
+      tenant_id: content.tenant_id,
       content_id: content.id,
       alert_type: { $in: ['keyword_risk', 'ai_risk', null, undefined] }
     });
 
     // Second, if not found, check if alert exists for this *Tweet ID* (platform ID) via lookup
-    // OR via content_url (strong secondary signal for Tweets)
+    // OR via content_url (strong secondary signal for Tweets). Tenant-scoped so one
+    // tenant's alert never suppresses another tenant's alert for the same public post.
     if (!existingAlert) {
       const sameContents = await Content.find({
+        tenant_id: content.tenant_id,
         $or: [
           { content_id: content.content_id, platform: content.platform },
           { content_url: content.content_url } // Backup check
@@ -2435,6 +2461,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       ];
 
       existingAlert = await Alert.findOne({
+        tenant_id: content.tenant_id,
         $or: orConditions,
         alert_type: { $in: ['keyword_risk', 'ai_risk', null, undefined] }
       });
@@ -2499,6 +2526,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
 
     if (!options.skipAlert) {
       const alert = new Alert({
+        tenant_id: content.tenant_id,
         content_id: content.id,
         content_published_at: content.published_at || new Date(),
         analysis_id: analysis.id,
@@ -2555,24 +2583,27 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
 };
 
 
-const rescanContent = async () => {
+const rescanContent = async (tenantId) => {
   try {
     //console.log("Starting retroactive content scan...");
+    if (!tenantId) throw new Error("tenantId is required for rescanContent");
 
-    const settings = await Settings.findOne({ id: 'global_settings' });
+    // Per-tenant settings/keywords/content — keeps the rescan fully tenant-isolated.
+    const settings = await Settings.findOne({ tenant_id: tenantId });
     if (!settings) throw new Error("Settings not found");
 
-    const keywords = await Keyword.find({ is_active: true });
+    const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
 
     const yesterday = new Date(new Date().getTime() - (24 * 60 * 60 * 1000));
-    const recentContent = await Content.find({ created_at: { $gte: yesterday } });
+    // Only re-scan monitored-source content; event (keyword-search) content is fetch-only, never analyzed.
+    const recentContent = await Content.find({ tenant_id: tenantId, source_id: { $exists: true, $nin: [null, ''] }, created_at: { $gte: yesterday } });
 
     //console.log(`Found ${recentContent.length} items to rescan.`);
 
     let alertCount = 0;
     for (const content of recentContent) {
       // Look up source for category
-      const contentSource = content.source_id ? await Source.findOne({ id: content.source_id }).select('category').lean() : null;
+      const contentSource = content.source_id ? await Source.findOne({ tenant_id: tenantId, id: content.source_id }).select('category').lean() : null;
       // Unified Analysis
       const analysis = await performFullAnalysis(content, settings, keywords, {
         skipAlert: true,
@@ -2627,11 +2658,12 @@ const rescanContent = async () => {
         platform: content.platform,
         author: content.author,
         content_ref_id: content.id,
+        tenant_id: tenantId,
         source_category: contentSource?.category || null,
         matched_keywords_normalized: (analysis?.triggered_keywords || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean)
       };
 
-      let existingAlert = await Alert.findOne({ content_id: content.id });
+      let existingAlert = await Alert.findOne({ tenant_id: tenantId, content_id: content.id });
       if (!existingAlert && (finalRiskLevel !== 'low' || velocity)) {
         await new Alert(alertData).save();
         alertCount++;
@@ -2648,62 +2680,208 @@ const rescanContent = async () => {
 
 const retryPendingAnalyses = async () => {
   try {
-    const settings = await Settings.findOne({ id: 'global_settings' });
-    if (!settings) return 0;
+    // Tenant-isolated retry sweep: iterate each active tenant and re-analyze only
+    // that tenant's pending content using that tenant's own settings + keywords.
+    const Tenant = require('../models/Tenant');
+    const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } }).select('id').lean();
+    if (!tenants.length) return 0;
 
-    const keywords = await Keyword.find({ is_active: true });
     const retryLimit = Math.max(10, Number(process.env.ANALYSIS_RETRY_BATCH_SIZE || 100));
     const retryWindowHours = Math.max(1, Number(process.env.ANALYSIS_RETRY_WINDOW_HOURS || 48));
     const since = new Date(Date.now() - retryWindowHours * 60 * 60 * 1000);
 
-    // Pick recently created content and retry only those with no Analysis record.
-    const recent = await Content.find({
-      created_at: { $gte: since }
-    })
-      .sort({ created_at: -1 })
-      .limit(retryLimit * 3)
-      .select('id content_id platform author published_at created_at risk_level')
-      .lean();
+    let totalRetried = 0;
 
-    if (!recent.length) return 0;
+    for (const t of tenants) {
+      const tenantId = t.id;
+      const settings = await Settings.findOne({ tenant_id: tenantId });
+      if (!settings) continue; // tenant not configured yet
+      const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
 
-    const recentIds = recent.map((c) => c.id).filter(Boolean);
-    const analyzedIds = await Analysis.distinct('content_id', { content_id: { $in: recentIds } });
-    const analyzedSet = new Set(analyzedIds);
+      // Pick this tenant's recently created content and retry only those with no Analysis record.
+      // Event content (keyword-search hits) is fetch-only and must NOT be analyzed — it has no
+      // source_id, so we restrict analysis to monitored-source content only.
+      const recent = await Content.find({
+          tenant_id: tenantId,
+          source_id: { $exists: true, $nin: [null, ''] },
+          created_at: { $gte: since }
+        })
+        .sort({ created_at: -1 })
+        .limit(retryLimit * 3)
+        .select('id content_id platform author published_at created_at risk_level')
+        .lean();
 
-    const pendingIds = recent
-      .filter((c) => c?.id && !analyzedSet.has(c.id))
-      .slice(0, retryLimit)
-      .map((c) => c.id);
+      if (!recent.length) continue;
 
-    const pending = pendingIds.length > 0
-      ? await Content.find({ id: { $in: pendingIds } }).sort({ created_at: 1 })
-      : [];
+      // content ids are globally-unique UUIDs, so scoping the Analysis lookup by
+      // these ids is already tenant-correct.
+      const recentIds = recent.map((c) => c.id).filter(Boolean);
+      const analyzedIds = await Analysis.distinct('content_id', { content_id: { $in: recentIds } });
+      const analyzedSet = new Set(analyzedIds);
 
-    if (!pending.length) return 0;
+      const pendingIds = recent
+        .filter((c) => c?.id && !analyzedSet.has(c.id))
+        .slice(0, retryLimit)
+        .map((c) => c.id);
 
-    let retried = 0;
-    for (const content of pending) {
-      try {
-        await performFullAnalysis(content, settings, keywords, {
-          skipAlert: false,
-          requireLLM: isStrictAnalysisMode()
-        });
-        retried += 1;
-      } catch (err) {
-        console.warn(`[Monitor:retry] Analysis retry failed for ${content.content_id || content.id}: ${err.message}`);
+      const pending = pendingIds.length > 0
+        ? await Content.find({ tenant_id: tenantId, id: { $in: pendingIds } }).sort({ created_at: 1 })
+        : [];
+
+      if (!pending.length) continue;
+
+      for (const content of pending) {
+        try {
+          await performFullAnalysis(content, settings, keywords, {
+            skipAlert: false,
+            requireLLM: isStrictAnalysisMode()
+          });
+          totalRetried += 1;
+        } catch (err) {
+          console.warn(`[Monitor:retry] Analysis retry failed for ${content.content_id || content.id}: ${err.message}`);
+        }
       }
     }
 
-    if (retried > 0) {
-      console.log(`[Monitor:retry] Re-analyzed ${retried}/${pending.length} pending content item(s)`);
+    if (totalRetried > 0) {
+      console.log(`[Monitor:retry] Re-analyzed ${totalRetried} pending content item(s) across ${tenants.length} tenant(s)`);
     }
 
-    return retried;
+    return totalRetried;
   } catch (err) {
     console.error(`[Monitor:retry] Retry sweep failed: ${err.message}`);
     return 0;
   }
+};
+
+// Per-tenant, per-platform, per-category last-scan timers (in-memory; reset on
+// restart so every category is due immediately after a restart, matching the
+// legacy loop's behavior). Keyed: tenantId -> platform -> category -> epochMs.
+const tenantCategoryTimers = new Map();
+
+const MONITOR_PLATFORMS = ['x', 'youtube', 'instagram', 'facebook'];
+const MONITOR_CATEGORIES = ['political', 'communal', 'trouble_makers', 'defamation', 'narcotics', 'history_sheeters', 'others'];
+
+/**
+ * Monitor ONE tenant: scan only that tenant's active sources using that tenant's
+ * own settings + keywords + AI context (via tenantContextService), preserving the
+ * per-platform/per-category frequency throttling. Content/alerts are tenant-tagged
+ * by source.tenant_id inside scanSourceOnce. Runs under the tenant scheduler
+ * (bounded tenant concurrency) and the Ollama semaphore (inside the analysis path),
+ * so multiple tenants never overload the LLM. Each source error is isolated.
+ */
+const monitorTenant = async (tenant) => {
+  const log = createPipelineLogger('monitor', tenant);
+  const ctx = await tenantContextService.getContext(tenant.id);
+  if (!ctx) { log.warn('no context (tenant missing?)'); return; }
+
+  const settings = ctx.settings || {};
+  const now = Date.now();
+  let ingested = 0;
+  let errors = 0;
+  const scannedCats = [];
+
+  // ── Source monitoring (respects per-tenant monitoring on/off + frequencies) ──
+  if (settings.api_config?.monitoring?.enabled !== false) {
+    if (!tenantCategoryTimers.has(tenant.id)) tenantCategoryTimers.set(tenant.id, {});
+    const timers = tenantCategoryTimers.get(tenant.id);
+    const priorityOrder = { high: 3, medium: 2, low: 1 };
+    const CONCURRENCY = Math.max(1, Number(process.env.MONITOR_SOURCE_CONCURRENCY) || 5);
+    const allSources = ctx.sources || [];
+
+    for (const platform of MONITOR_PLATFORMS) {
+      const frequencies = settings.api_config?.monitoring?.frequencies?.[platform] || {};
+      if (!timers[platform]) timers[platform] = {};
+
+      const dueCategories = MONITOR_CATEGORIES.filter((cat) => {
+        const intervalMs = (frequencies[cat] || 60) * 60 * 1000;
+        return now - (timers[platform][cat] || 0) >= intervalMs;
+      });
+      if (dueCategories.length === 0) continue;
+
+      const platSources = allSources.filter((s) => s.platform === platform);
+
+      for (const cat of dueCategories) {
+        const catSources = platSources.filter((s) => {
+          const c = (s.category || 'unknown').toLowerCase().trim();
+          const eff = MONITOR_CATEGORIES.includes(c) ? c : 'others';
+          return eff === cat;
+        });
+        timers[platform][cat] = Date.now(); // mark scanned even if 0 sources, so the timer advances
+        if (catSources.length === 0) continue;
+
+        catSources.sort((a, b) => (priorityOrder[b.priority] || 2) - (priorityOrder[a.priority] || 2));
+
+        for (let i = 0; i < catSources.length; i += CONCURRENCY) {
+          const batch = catSources.slice(i, i + CONCURRENCY);
+          await Promise.allSettled(batch.map(async (source) => {
+            // Honor "Pause" instantly: re-check is_active (tenant-scoped) against DB.
+            const currentSource = await Source.findOne({ tenant_id: tenant.id, id: source.id }).lean();
+            if (!currentSource || !currentSource.is_active) return;
+            try {
+              const res = await scanSourceOnce(source, { context: ctx });
+              ingested += res?.ingested || 0;
+            } catch (err) {
+              errors += 1;
+              log.error(`source ${source.identifier || source.display_name} scan failed`, err);
+            }
+          }));
+        }
+        scannedCats.push(`${platform}:${cat}`);
+      }
+    }
+  }
+
+  // ── Per-tenant active events (uses this tenant's settings) ──
+  try {
+    if (settings.api_config?.events?.enabled !== false) {
+      const activeEvents = await getActiveEvents(tenant.id);
+      for (const event of activeEvents) {
+        let pollMinutes = event.polling_interval_minutes;
+        if (!pollMinutes) {
+          const evtPlatforms = event.platforms && event.platforms.length > 0
+            ? event.platforms
+            : ['x', 'instagram', 'facebook', 'youtube'];
+          const intervals = evtPlatforms.map((p) => settings?.api_config?.events?.[p] || 60);
+          pollMinutes = Math.min(...intervals);
+        }
+        if (!shouldPollEvent(event, pollMinutes)) continue;
+        await scanEventOnce({ event, settings });
+      }
+    }
+  } catch (err) {
+    log.error('event scan failed', err);
+  }
+
+  if (scannedCats.length > 0 || ingested > 0) {
+    log.summary({ categories: scannedCats.length, ingested, errors });
+  }
+  return { ingested, errors, categories: scannedCats.length };
+};
+
+/**
+ * Auxiliary cross-tenant maintenance (ended-event archive + media backfill +
+ * tenant-scoped pending-analysis retry). Runs on a light separate interval — not
+ * the per-tenant content path.
+ */
+const startAuxMonitorTasks = () => {
+  const AUX_INTERVAL_MS = 5 * 60 * 1000;
+  const runAux = async () => {
+    try {
+      await autoArchiveEndedEvents();
+      const rapidApiKey = process.env.RAPIDAPI_KEY;
+      if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
+        lastMediaBackfillAt = Date.now();
+        await backfillRecentXMedia();
+        await backfillRecentInstagramMedia();
+      }
+      await retryPendingAnalyses();
+    } catch (err) {
+      console.error('[Monitor Aux] tick failed:', err.message);
+    }
+  };
+  setTimeout(runAux, 60 * 1000);
+  setInterval(runAux, AUX_INTERVAL_MS);
 };
 
 const startMonitoring = async () => {
@@ -2856,7 +3034,12 @@ const startMonitoring = async () => {
                 completed++;
                 return;
               }
-              await scanSourceOnce(source);
+              // Load this source's tenant context so analysis uses the tenant's own
+              // keywords/settings/AI context (content is already tagged by source.tenant_id).
+              const tenantCtx = source.tenant_id
+                ? await require('./pipeline/tenantContextService').getContext(source.tenant_id)
+                : null;
+              await scanSourceOnce(source, { context: tenantCtx });
               completed++;
             } catch (err) {
               failed++;
@@ -2941,16 +3124,31 @@ const startMonitoring = async () => {
     }
   };
 
-  // ─── Launch all platform loops in TRUE parallel + housekeeping ─────────
-  console.log(`[Monitor] Starting per-platform parallel monitoring: ${PLATFORMS.join(', ')}`);
-  for (const platform of PLATFORMS) {
-    runPlatformLoop(platform);
-  }
-  runHousekeepingLoop();
+  // ─── Per-tenant monitoring via the tenant scheduler ─────────────────────
+  // The legacy global per-platform `runPlatformLoop`/`runHousekeepingLoop`
+  // helpers defined above depended on a single `global_settings` doc (which no
+  // longer exists in the multi-tenant model) and are intentionally NOT launched.
+  // Monitoring now runs once per active tenant per tick — each tenant scanning
+  // its OWN sources with its OWN settings/keywords — bounded by the tenant worker
+  // pool (TENANT_CONCURRENCY) and the Ollama semaphore inside the analysis path.
+  // The per-tenant job (monitorTenant) preserves per-platform/per-category
+  // frequency throttling.
+  const intervalMs = Math.max(30000, (Number(process.env.MONITOR_INTERVAL_MIN) || 1) * 60 * 1000);
+  const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
+  scheduleTenantPipeline({
+    name: 'monitor',
+    intervalMs,
+    startDelayMs: 15000,
+    jobFn: monitorTenant,
+    timeoutMs: jobTimeoutMs,
+  });
+  startAuxMonitorTasks();
+  console.log(`[Monitor] Tenant-aware monitoring started (tick=${(intervalMs / 60000).toFixed(1)}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 
 module.exports = {
   startMonitoring,
+  monitorTenant,
   performFullAnalysis,
   rescanContent,
   scanSourceOnce,

@@ -878,7 +878,7 @@ const RichTextEditor = ({
 
             {/* ═══════════════ EDITOR AREA (Workspace) ═══════════════ */}
             <div
-                className={`flex-1 min-h-0 scroll-smooth rte-workspace no-print-bg select-text ${variant === 'minimal' ? 'bg-transparent py-0 px-0 overflow-visible' : 'overflow-auto bg-slate-100/50 py-12 px-4 flex justify-center custom-scrollbar'}`}
+                className={`flex-1 min-h-0 scroll-smooth rte-workspace no-print-bg select-text ${variant === 'minimal' ? 'bg-transparent py-0 px-0 overflow-visible' : 'overflow-auto bg-slate-100/50 py-12 px-4 flex justify-center items-start custom-scrollbar'}`}
             >
                 {/* Centered A4 Sheet */}
                 <div
@@ -915,9 +915,13 @@ const RichTextEditor = ({
                             MozUserSelect: 'text',
                             msUserSelect: 'text',
                             userSelect: 'text',
-                            // Visual guide for page breaks (Simulates a physical gap between sheets)
-                            backgroundImage: `linear-gradient(to bottom, transparent 297mm, #f1f5f9 297mm, #f1f5f9 307mm, transparent 307mm)`,
-                            backgroundSize: '100% 307mm',
+                            // NOTE: no background page-break band here. A CSS background
+                            // gradient paints BEHIND the text, so the old grey "page gap"
+                            // band rendered straight across content (cutting through
+                            // paragraphs — the report "not rendering in pages" bug). The
+                            // editing surface is now a clean continuous A4-width sheet;
+                            // real page breaks are applied at PDF/print time via the
+                            // reportPdfService @page rules.
                         }}
                         data-placeholder={placeholder}
                         spellCheck="true"

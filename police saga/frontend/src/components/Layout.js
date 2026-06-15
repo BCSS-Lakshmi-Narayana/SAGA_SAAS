@@ -3,6 +3,7 @@ import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../context/NotificationContext';
 import { useRbac } from '../contexts/RbacContext';
+import { useTenant } from '../context/TenantContext';
 import AccessDenied from './AccessDenied';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
@@ -15,11 +16,27 @@ const Layout = () => {
   const { user, logout } = useAuth();
   const { hasAccess, normalizeRoutePath, loading: rbacLoading } = useRbac();
   const { unreadCount, markAllRead } = useNotification();
+  const { tenant, loading: tenantLoading, departmentName, state, appName, logoUrl, primaryColor } = useTenant();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [isMobile, setIsMobile] = useState(false);
+
+  // Generate thick gradient from primary color
+  const getGradientStyle = (color) => {
+    return {
+      background: `linear-gradient(to right, ${color}, ${color}, ${color})`,
+      transition: 'background 0.3s ease'
+    };
+  };
+
+  const getSidebarGradientStyle = (color) => {
+    return {
+      background: `linear-gradient(to bottom, ${color}, ${color}, ${color})`,
+      transition: 'background 0.3s ease'
+    };
+  };
 
   // Handle responsive breakpoints
   useEffect(() => {
@@ -121,8 +138,11 @@ const Layout = () => {
         />
       )}
 
-      {/* Top Bar - GOV themed with professional navy */}
-      <header className="fixed top-0 left-0 right-0 h-16 lg:h-20 bg-gradient-to-r from-blue-950 via-blue-900 to-blue-950 z-50 shadow-lg select-none">
+      {/* Top Bar - Dynamic themed with branding color */}
+      <header
+        className="fixed top-0 left-0 right-0 h-16 lg:h-20 z-50 shadow-lg select-none"
+        style={getGradientStyle(primaryColor)}
+      >
         <div className="flex items-center justify-between h-full px-4 lg:px-6 relative">
 
           {/* Left: Menu + Logo + Title */}
@@ -139,26 +159,29 @@ const Layout = () => {
             </Button>
 
             <div className="flex items-center gap-3 lg:gap-4">
-              <div className="relative">
-                <img
-                  src="/policelogo.jpg"
-                  alt="Logo"
-                  className="h-10 w-10 lg:h-14 lg:w-14 object-cover rounded shadow-lg"
-                />
+              <div className="relative h-10 w-10 lg:h-14 lg:w-14 rounded shadow-lg overflow-hidden bg-white/10 flex items-center justify-center">
+                {logoUrl ? (
+                  <img
+                    src={logoUrl}
+                    alt={appName || 'Logo'}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Shield className="h-6 w-6 lg:h-8 lg:w-8 text-white" />
+                )}
               </div>
 
               <div className="flex flex-col items-start justify-start text-left leading-tight">
                 <div className="flex items-center gap-2">
-                <h1 className="text-base lg:text-2xl font-heading font-bold text-white tracking-wider uppercase drop-shadow-md">SOCEYE</h1>
+                  <h1 className="text-base lg:text-2xl font-heading font-bold text-white tracking-wider uppercase drop-shadow-md">
+                    {appName}
+                  </h1>
                   <img
                     src="/EYE-01.png"
                     alt="EYE"
                     className="hidden lg:block h-35 w-20 object-contain"
                   />
                 </div>
-                <span className="hidden sm:block text-[9px] lg:text-[10px] text-blue-200 font-medium tracking-widest uppercase drop-shadow">SOCIAL MEDIA OBSERVATION AND CYBER INTELLIGENCE
-
-</span>
               </div>
             </div>
           </div>
@@ -225,8 +248,9 @@ const Layout = () => {
 
       {/* Sidebar - Narrow icon-based nav */}
       <aside
-        className={`fixed top-16 lg:top-20 left-0 bottom-0 w-[82px] bg-gradient-to-b from-blue-950 via-blue-900 to-blue-950 shadow-xl z-40 transform transition-transform duration-300 ease-in-out select-none ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`fixed top-16 lg:top-20 left-0 bottom-0 w-[82px] shadow-xl z-40 transform transition-transform duration-300 ease-in-out select-none ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
+        style={getSidebarGradientStyle(primaryColor)}
         data-testid="sidebar"
         role="navigation"
         aria-label="Main navigation"

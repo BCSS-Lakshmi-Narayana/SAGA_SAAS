@@ -1,5 +1,6 @@
 const InstagramStory = require('../models/InstagramStory');
 const { archiveStoryMedia, deleteStoryFromS3 } = require('../services/storyS3Service');
+const { withTenant } = require('../utils/tenantFilter');
 const axios = require('axios');
 
 /**
@@ -356,11 +357,12 @@ const cleanupStories = async (req, res) => {
 const getStoryStats = async (req, res) => {
   try {
     const now = new Date();
+    const tenantFilter = withTenant(req);
     const [total, active, archived, expired] = await Promise.all([
-      InstagramStory.countDocuments(),
-      InstagramStory.countDocuments({ expires_at: { $gt: now }, is_available: true }),
-      InstagramStory.countDocuments({ is_archived: true }),
-      InstagramStory.countDocuments({ expires_at: { $lt: now } })
+      InstagramStory.countDocuments(tenantFilter),
+      InstagramStory.countDocuments({ ...tenantFilter, expires_at: { $gt: now }, is_available: true }),
+      InstagramStory.countDocuments({ ...tenantFilter, is_archived: true }),
+      InstagramStory.countDocuments({ ...tenantFilter, expires_at: { $lt: now } })
     ]);
 
     res.json({ total, active, archived, expired });

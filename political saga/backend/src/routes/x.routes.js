@@ -5,6 +5,7 @@ const mediaAnalyzerService = require('../services/mediaAnalyzerService');
 const rapidApiXService = require('../services/rapidApiXService');
 const AuditLog = require('../models/AuditLog');
 const { protect } = require('../middleware/authMiddleware');
+const { withTenant } = require('../utils/tenantFilter');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 const {
     prepareAnalysisRecord,
@@ -206,7 +207,7 @@ router.get('/engager-analysis/latest', async (req, res) => {
     try {
         const { handle } = req.query;
         if (!handle) return res.status(400).json({ error: 'handle query param is required' });
-        const analysis = await getLatestAnalysis(handle);
+        const analysis = await getLatestAnalysis(handle, req);
         if (!analysis) return res.status(404).json({ error: 'No analysis found for this handle' });
         return res.json(analysis);
     } catch (error) {
@@ -218,7 +219,7 @@ router.get('/engager-analysis/history', async (req, res) => {
     try {
         const { handle } = req.query;
         if (!handle) return res.status(400).json({ error: 'handle query param is required' });
-        const history = await getAnalysisHistory(handle, 20);
+        const history = await getAnalysisHistory(handle, 20, req);
         return res.json({ handle, analyses: history });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analysis history', message: error.message });
@@ -227,7 +228,7 @@ router.get('/engager-analysis/history', async (req, res) => {
 
 router.get('/engager-analysis/:id', async (req, res) => {
     try {
-        const analysis = await getAnalysisById(req.params.id);
+        const analysis = await getAnalysisById(req.params.id, req);
         if (!analysis) return res.status(404).json({ error: 'Analysis not found' });
         return res.json(analysis);
     } catch (error) {
@@ -237,7 +238,7 @@ router.get('/engager-analysis/:id', async (req, res) => {
 
 router.get('/engager-analysis-handles', async (req, res) => {
     try {
-        const handles = await getAnalyzedHandles();
+        const handles = await getAnalyzedHandles(req);
         return res.json({ handles });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analyzed handles', message: error.message });
@@ -246,7 +247,7 @@ router.get('/engager-analysis-handles', async (req, res) => {
 
 router.get('/engager-analysis-pending', async (req, res) => {
     try {
-        const count = await getPendingCount();
+        const count = await getPendingCount(req);
         return res.json({ count });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch pending count', message: error.message });
@@ -255,7 +256,7 @@ router.get('/engager-analysis-pending', async (req, res) => {
 
 router.get('/engager-analysis-all', async (req, res) => {
     try {
-        const analyses = await getAllAnalyses();
+        const analyses = await getAllAnalyses(req);
         return res.json({ analyses });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch analyses', message: error.message });
@@ -264,7 +265,7 @@ router.get('/engager-analysis-all', async (req, res) => {
 
 router.post('/engager-analysis-auto-queue', async (req, res) => {
     try {
-        const result = await autoQueueNewHandles();
+        const result = await autoQueueNewHandles(req);
         return res.json(result || { status: 'idle' });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to trigger engager auto-queue', message: error.message });
@@ -274,7 +275,7 @@ router.post('/engager-analysis-auto-queue', async (req, res) => {
 router.get('/engager-top', async (req, res) => {
     try {
         const limit = Math.min(parseInt(req.query.limit) || 200, 500);
-        const engagers = await getTopEngagers(limit);
+        const engagers = await getTopEngagers(limit, req);
         return res.json({ engagers });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to fetch top engagers', message: error.message });
@@ -411,7 +412,7 @@ router.get('/actions/posts', async (req, res) => {
             sentiment, keyword, dateFrom, dateTo, riskLevel, handle, source,
             limit: parseInt(limit) || 50,
             page: parseInt(page) || 1
-        });
+        }, req);
         return res.json(result);
     } catch (err) {
         return res.status(500).json({ error: err.message });
@@ -447,7 +448,7 @@ router.post('/actions/bulk', upload.array('media', 4), async (req, res) => {
                 tweetUrls: urls,
                 tweetTexts: texts,
                 executedBy: req.user?.email || 'unknown'
-            });
+            }, req);
             return res.json(result);
         }
 
@@ -462,7 +463,7 @@ router.post('/actions/bulk', upload.array('media', 4), async (req, res) => {
             tweetUrls: urls,
             tweetTexts: texts,
             executedBy: req.user?.email || 'unknown'
-        });
+        }, req);
 
         return res.json(result);
     } catch (err) {
@@ -474,7 +475,7 @@ router.post('/actions/bulk', upload.array('media', 4), async (req, res) => {
 router.delete('/actions/posts/:contentId', async (req, res) => {
     if (req.user?.email !== 'sreenu@gmail.com') return res.status(403).json({ error: 'Forbidden' });
     try {
-        await xActionService.deletePost(req.params.contentId);
+        await xActionService.deletePost(req.params.contentId, req);
         return res.json({ success: true });
     } catch (err) {
         return res.status(err.message === 'Post not found' ? 404 : 500).json({ error: err.message });
@@ -485,7 +486,7 @@ router.delete('/actions/posts/:contentId', async (req, res) => {
 router.patch('/actions/posts/:contentId', async (req, res) => {
     if (req.user?.email !== 'sreenu@gmail.com') return res.status(403).json({ error: 'Forbidden' });
     try {
-        const doc = await xActionService.updatePost(req.params.contentId, req.body);
+        const doc = await xActionService.updatePost(req.params.contentId, req.body, req);
         return res.json({ success: true, post: doc });
     } catch (err) {
         return res.status(err.message === 'Post not found' ? 404 : 500).json({ error: err.message });
@@ -501,7 +502,7 @@ router.get('/actions/history', async (req, res) => {
             accountUsername,
             page: parseInt(page) || 1,
             limit: parseInt(limit) || 50
-        });
+        }, req);
         return res.json(result);
     } catch (err) {
         return res.status(500).json({ error: err.message });

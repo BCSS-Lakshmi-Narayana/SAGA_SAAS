@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const dailyProgrammeSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const dailyProgrammeSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     // Date for the programme (indexed for filtering)
     date: {
         type: Date,
@@ -95,3 +100,4 @@ dailyProgrammeSchema.index({ date: 1, category: 1 });
 dailyProgrammeSchema.index({ date: 1, category: 1, slNo: 1 });
 
 module.exports = mongoose.model('DailyProgramme', dailyProgrammeSchema);
+

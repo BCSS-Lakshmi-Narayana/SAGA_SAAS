@@ -13,6 +13,7 @@ import { Card } from '../components/ui/card';
 import { Avatar, AvatarImage, AvatarFallback } from '../components/ui/avatar';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/tooltip';
 import { useDashboard } from '../contexts/DashboardContext';
+import { useTenant } from '../context/TenantContext';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
@@ -421,6 +422,7 @@ const DroneViewStrip = () => {
 
 const Dashboard = () => {
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
+  const { constituency, politicianName, locationKeywords } = useTenant();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [alertType, setAlertType] = useState('active');
   const [alertPlatform, setAlertPlatform] = useState('all');
@@ -613,9 +615,9 @@ const Dashboard = () => {
               <div className="p-1.5 bg-orange-100 rounded-lg">
                 <BarChart3 className="h-3.5 w-3.5 text-orange-600" />
               </div>
-              <h3 className="text-[13px] font-semibold text-foreground">Karimnagar Constituency</h3>
+              <h3 className="text-[13px] font-semibold text-foreground">{constituency || 'Constituency'}</h3>
             </div>
-            <span className="text-[10px] text-muted-foreground font-medium">MP Bandi Sanjay Kumar · 7 ACs</span>
+            <span className="text-[10px] text-muted-foreground font-medium">{politicianName || 'Leader'} · {locationKeywords?.length || 0} Areas</span>
           </div>
           <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
             <div className="w-full h-[480px]">

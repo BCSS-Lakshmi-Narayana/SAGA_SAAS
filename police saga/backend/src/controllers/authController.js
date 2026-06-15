@@ -2,19 +2,34 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const User = require('../models/User');
+const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { sendPasswordResetEmail } = require('../utils/mailer');
 
-const generateToken = (id) => {
-  return jwt.sign({ user_id: id }, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production', {
-    expiresIn: '24h',
-  });
+const generateToken = (user) => {
+  return jwt.sign(
+    {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      tenantId: user.tenant_id
+    },
+    process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production',
+    { expiresIn: '24h' }
+  );
 };
 
-const generateRefreshToken = (id) => {
-  return jwt.sign({ user_id: id }, process.env.REFRESH_TOKEN_SECRET || process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production', {
-    expiresIn: '7d',
-  });
+const generateRefreshToken = (user) => {
+  return jwt.sign(
+    {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      tenantId: user.tenant_id
+    },
+    process.env.REFRESH_TOKEN_SECRET || process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production',
+    { expiresIn: '7d' }
+  );
 };
 
 const getTokenFromRequest = (req) => {
@@ -33,20 +48,20 @@ const getTokenFromRequest = (req) => {
 
 // @desc    Register new user
 // @route   POST /api/auth/register
-// @access  Public
+// @access  Public (for super admin creating initial tenant admin)
 const register = async (req, res) => {
   try {
-    const { email, password, full_name } = req.body;
+    const { email, password, full_name, tenant_id } = req.body;
 
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'role')) {
       return res.status(400).json({ message: 'role cannot be set on registration' });
     }
 
-    if (!email || !password || !full_name) {
-      return res.status(400).json({ message: 'Please add all fields' });
+    if (!email || !password || !full_name || !tenant_id) {
+      return res.status(400).json({ message: 'Please add all required fields (email, password, full_name, tenant_id)' });
     }
 
-    if (typeof email !== 'string' || typeof password !== 'string' || typeof full_name !== 'string') {
+    if (typeof email !== 'string' || typeof password !== 'string' || typeof full_name !== 'string' || typeof tenant_id !== 'string') {
       return res.status(400).json({ message: 'Invalid field types' });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -59,8 +74,16 @@ const register = async (req, res) => {
       return res.status(400).json({ message: 'Invalid full_name length' });
     }
 
+    // Verify tenant exists and is active
+    const tenant = await Tenant.findOne({ id: tenant_id, status: { $in: ['trial', 'active'] } });
+    if (!tenant) {
+      return res.status(404).json({ message: 'Tenant not found or inactive' });
+    }
+
     // Check if user exists
-    const userExists = await User.findOne({ email });
+    // Normalize email so storage matches login lookup (lowercase + trim).
+    const normalizedEmail = email.toLowerCase().trim();
+    const userExists = await User.findOne({ email: normalizedEmail });
 
     if (userExists) {
       return res.status(400).json({ message: 'User already exists' });
@@ -71,10 +94,11 @@ const register = async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const user = await User.create({
-      email,
+      email: normalizedEmail,
       password: hashedPassword,
       full_name,
-      role: 'level-1'
+      role: 'level-1',
+      tenant_id: tenant_id
     });
 
     if (user) {
@@ -83,6 +107,7 @@ const register = async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
+        tenant_id: user.tenant_id,
         created_at: user.created_at
       });
     } else {
@@ -98,7 +123,12 @@ const register = async (req, res) => {
 // @access  Public
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { password } = req.body;
+    // Normalize email to match how users are stored (createUser/register store it
+    // lowercased + trimmed), so login is NOT case/whitespace sensitive. Without this,
+    // an officer created via Access Management can't log in unless the email is typed
+    // in the exact lowercase form.
+    const email = String(req.body.email || '').toLowerCase().trim();
 
     // Check for user email
     const user = await User.findOne({ email });
@@ -108,10 +138,20 @@ const login = async (req, res) => {
         return res.status(403).json({ message: 'Account is inactive' });
       }
 
+      // Validate user's tenant exists and is active
+      if (!user.tenant_id) {
+        return res.status(403).json({ message: 'User has no tenant assigned' });
+      }
+
+      const tenant = await Tenant.findOne({ id: user.tenant_id, status: { $in: ['trial', 'active'] } });
+      if (!tenant) {
+        return res.status(403).json({ message: 'Tenant inactive or not found' });
+      }
+
       await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
 
-      const access_token = generateToken(user.id);
-      const refresh_token = generateRefreshToken(user.id);
+      const access_token = generateToken(user);
+      const refresh_token = generateRefreshToken(user);
       const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
       await User.findByIdAndUpdate(user._id, {
@@ -129,7 +169,8 @@ const login = async (req, res) => {
           id: user.id,
           email: user.email,
           full_name: user.full_name,
-          role: user.role
+          role: user.role,
+          tenant_id: user.tenant_id
         }
       });
     } else {
@@ -160,7 +201,8 @@ const refreshToken = async (req, res) => {
       return res.status(401).json({ message: 'Invalid or expired refresh token' });
     }
 
-    const user = await User.findOne({ id: decoded.user_id });
+    const userId = decoded.sub || decoded.user_id;
+    const user = await User.findOne({ id: userId });
     if (!user || !user.refreshToken || user.refreshToken !== token) {
       return res.status(401).json({ message: 'Refresh token not recognized' });
     }
@@ -169,8 +211,8 @@ const refreshToken = async (req, res) => {
       return res.status(401).json({ message: 'Refresh token expired' });
     }
 
-    const access_token = generateToken(user.id);
-    const refresh_token = generateRefreshToken(user.id);
+    const access_token = generateToken(user);
+    const refresh_token = generateRefreshToken(user);
     const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
     user.refreshToken = refresh_token;
@@ -193,7 +235,16 @@ const refreshToken = async (req, res) => {
 // @route   GET /api/auth/me
 // @access  Private
 const getMe = async (req, res) => {
-  res.status(200).json(req.user);
+  try {
+    // Ensure we have the complete user object
+    const user = await User.findOne({ id: req.user.id }).select('-password').lean();
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+    res.status(200).json(user);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 };
 
 // @desc    Send password-reset email

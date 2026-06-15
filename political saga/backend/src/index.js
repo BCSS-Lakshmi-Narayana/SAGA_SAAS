@@ -24,6 +24,10 @@ const Report = require('./models/Report');
 const cacheService = require('./services/cacheService');
 const { registerWorker } = require('./workers/trendsWorker');
 const { initTrendsQueue } = require('./queues/trendsQueue');
+const tenantMiddleware = require('./middleware/tenantMiddleware');
+const jwtMiddleware = require('./middleware/jwtMiddleware');
+const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
+const queryScopingMiddleware = require('./middleware/queryScopingMiddleware');
 
 const app = express();
 
@@ -34,15 +38,42 @@ app.set('trust proxy', 1);
 app.use(cors({
   origin: true,
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning']
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'X-Tenant-Slug']
 }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
+// Serve static files from public directory
+app.use(express.static(require('path').join(__dirname, '../public')));
+
+// Health check (public, used by Super Admin orchestrator)
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'political-saga', time: new Date().toISOString() }));
+
+// Super Admin (service-to-service) routes — guarded by a shared service key,
+// registered BEFORE tenant resolution so they don't require a tenant subdomain.
+app.use('/api/super-admin', require('./routes/superAdminRoutes'));
+
+// Map reference data (public India geographic library — no tenant scope).
+// Registered BEFORE tenant resolution so the onboarding map picker can read it
+// without a tenant subdomain.
+app.use('/api/map-reference', require('./routes/mapReferenceRoutes'));
+
+// Tenant resolution (all requests)
+app.use(tenantMiddleware);
+
+// Public routes (no auth required)
+app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/tenant', require('./routes/tenantRoutes')); // Includes public /public-config endpoint
+
+// Protected routes (auth required)
+app.use(jwtMiddleware);
+app.use(tenantValidationMiddleware);
+// REMOVED: queryScopingMiddleware - use withTenant() utility instead for explicit filtering
+
 // Routes
 app.use('/api/deepfake', require('./routes/deepfakeRoutes'));
-app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/sources', require('./routes/sourceRoutes'));
 app.use('/api/content', require('./routes/contentRoutes'));
 app.use('/api/alerts', require('./routes/alertRoutes'));
@@ -65,6 +96,7 @@ app.use('/api/ongoing-events', require('./routes/ongoingEventRoutes'));
 app.use('/api/daily-programmes', require('./routes/dailyProgrammeRoutes'));
 app.use('/api/export', require('./routes/exportRoutes'));
 app.use('/api/uploads', require('./routes/uploadRoutes'));
+// Tenant-facing branding image upload removed (branding managed via Super Admin).
 app.use('/api/instagram-stories', require('./routes/instagramStoryRoutes'));
 app.use('/api/dial100-incidents', require('./routes/dial100IncidentRoutes'));
 app.use('/api/criticism', require('./routes/criticismRoutes'));
@@ -158,7 +190,8 @@ const createDefaultUsers = async () => {
         email: process.env.GRIEVANCE_ADMIN_EMAIL || 'sreenu@gmail.com',
         password: process.env.GRIEVANCE_ADMIN_PASSWORD || '123456',
         full_name: process.env.GRIEVANCE_ADMIN_NAME || 'Sreenu',
-        role: 'superadmin'
+        role: 'admin',
+        tenant_id: 'bsk'
       }
     ];
 
@@ -278,73 +311,264 @@ const fixIndexes = async () => {
     const compoundIndexName = 'platform_1_content_id_1';
     const compoundIndex = indexes.find(idx => idx.name === compoundIndexName);
     if (!compoundIndex) {
-      //console.log('Creating compound unique index platform_1_content_id_1 on contents collection...');
       await Content.collection.createIndex({ platform: 1, content_id: 1 }, { unique: true, name: compoundIndexName });
-      //console.log('Compound index created.');
     }
   } catch (error) {
     if (error.code !== 27) {
-      console.error('Error fixing indexes:', error.message);
+      console.error('Error fixing Content indexes:', error.message);
+    }
+  }
+
+  // Fix GrievanceSource index: was platform+handle (cross-tenant), now tenant_id+platform+handle
+  try {
+    const gsIndexes = await GrievanceSource.collection.indexes();
+    const oldGsIndex = gsIndexes.find(idx => idx.name === 'platform_1_handle_1');
+    if (oldGsIndex) {
+      await GrievanceSource.collection.dropIndex('platform_1_handle_1');
+      console.log('[fixIndexes] Dropped old GrievanceSource cross-tenant unique index');
+    }
+    const newGsIndex = gsIndexes.find(idx => idx.name === 'tenant_id_1_platform_1_handle_1');
+    if (!newGsIndex) {
+      await GrievanceSource.collection.createIndex(
+        { tenant_id: 1, platform: 1, handle: 1 },
+        { unique: true, name: 'tenant_id_1_platform_1_handle_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped GrievanceSource unique index');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing GrievanceSource indexes:', error.message);
+    }
+  }
+
+  // Fix Source index: was platform+identifier (cross-tenant), now tenant_id+platform+identifier
+  try {
+    const srcIndexes = await Source.collection.indexes();
+    const oldSrcIndex = srcIndexes.find(idx => idx.name === 'platform_1_identifier_1');
+    if (oldSrcIndex) {
+      await Source.collection.dropIndex('platform_1_identifier_1');
+      console.log('[fixIndexes] Dropped old Source cross-tenant unique index');
+    }
+    const newSrcIndex = srcIndexes.find(idx => idx.name === 'tenant_id_1_platform_1_identifier_1');
+    if (!newSrcIndex) {
+      await Source.collection.createIndex(
+        { tenant_id: 1, platform: 1, identifier: 1 },
+        { unique: true, name: 'tenant_id_1_platform_1_identifier_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped Source unique index');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing Source indexes:', error.message);
+    }
+  }
+
+  // Fix AlertThreshold index: was a GLOBAL unique on `platform` (only one threshold
+  // per platform across ALL tenants — breaks multitenancy), now tenant-scoped
+  // unique on { tenant_id, platform } so each tenant has its own viral thresholds.
+  try {
+    const AlertThreshold = require('./models/AlertThreshold');
+    const atIndexes = await AlertThreshold.collection.indexes();
+    const oldAtIndex = atIndexes.find(idx => idx.name === 'platform_1');
+    if (oldAtIndex) {
+      await AlertThreshold.collection.dropIndex('platform_1');
+      console.log('[fixIndexes] Dropped old AlertThreshold global platform unique index');
+    }
+    const newAtIndex = atIndexes.find(idx => idx.name === 'tenant_id_1_platform_1');
+    if (!newAtIndex) {
+      await AlertThreshold.collection.createIndex(
+        { tenant_id: 1, platform: 1 },
+        { unique: true, name: 'tenant_id_1_platform_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped AlertThreshold unique index');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing AlertThreshold indexes:', error.message);
+    }
+  }
+
+  // Fix NewsArticle index: was a GLOBAL unique on `source_url` (one tenant storing
+  // an article blocked all others) → tenant-scoped unique { tenant_id, source_url }.
+  try {
+    const NewsArticle = require('./models/NewsArticle');
+    const naIndexes = await NewsArticle.collection.indexes();
+    if (naIndexes.find(idx => idx.name === 'source_url_1')) {
+      await NewsArticle.collection.dropIndex('source_url_1');
+      console.log('[fixIndexes] Dropped old GLOBAL NewsArticle unique index source_url_1');
+    }
+    if (!naIndexes.find(idx => idx.name === 'tenant_id_1_source_url_1')) {
+      await NewsArticle.collection.createIndex(
+        { tenant_id: 1, source_url: 1 },
+        { unique: true, name: 'tenant_id_1_source_url_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped NewsArticle unique index tenant_id_1_source_url_1');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing NewsArticle indexes:', error.message);
+    }
+  }
+
+  // Fix RssKeyword index: was a GLOBAL unique on `keyword` (shared keyword list
+  // across ALL tenants) → tenant-scoped unique { tenant_id, keyword }.
+  try {
+    const RssKeyword = require('./models/RssKeyword');
+    const rkIndexes = await RssKeyword.collection.indexes();
+    if (rkIndexes.find(idx => idx.name === 'keyword_1')) {
+      await RssKeyword.collection.dropIndex('keyword_1');
+      console.log('[fixIndexes] Dropped old GLOBAL RssKeyword unique index keyword_1');
+    }
+    if (!rkIndexes.find(idx => idx.name === 'tenant_id_1_keyword_1')) {
+      await RssKeyword.collection.createIndex(
+        { tenant_id: 1, keyword: 1 },
+        { unique: true, name: 'tenant_id_1_keyword_1' }
+      );
+      console.log('[fixIndexes] Created tenant-scoped RssKeyword unique index tenant_id_1_keyword_1');
+    }
+  } catch (error) {
+    if (error.code !== 27) {
+      console.error('Error fixing RssKeyword indexes:', error.message);
     }
   }
 };
 
-// Grievance Auto-Fetch Scheduler - runs every 10 minutes
-const GRIEVANCE_FETCH_INTERVAL = 10 * 60 * 1000; // 10 minutes in milliseconds
-let grievanceSchedulerRunning = false;
+// Grievance Auto-Fetch Scheduler — tenant-aware (one job per active tenant per tick,
+// run in parallel + isolated by the shared tenant worker pool). Replaces the old
+// single global lock that serialized every tenant.
+const { scheduleTenantPipeline } = require('./services/pipeline/tenantScheduler');
 
-const startGrievanceScheduler = () => {
-  //console.log('[Grievance Scheduler] Starting auto-fetch every 10 minutes...');
+// Per-tenant, per-platform last grievance-fetch timers (in-memory; reset on
+// restart so each platform is due immediately after a restart). Keyed:
+// tenantId -> { x, facebook, keywords } -> epochMs.
+const grievanceTimers = new Map();
 
-  // Run immediately on startup (after a small delay to let everything initialize)
-  setTimeout(async () => {
-    await runGrievanceFetch();
-  }, 30000); // 30 second delay on startup
+// Per-tenant grievance fetch: source-based + keyword-based, scoped to this tenant.
+// Honors settings.api_config.grievances — the on/off toggle and the per-platform
+// monitoring frequencies (hours stored as minutes) — so grievance content fetching
+// follows the tenant's configuration.
+const grievanceFetchTenant = async (tenant) => {
+  const Settings = require('./models/Settings');
+  const GrievanceSource = require('./models/GrievanceSource');
+  const Keyword = require('./models/Keyword');
 
-  // Then run every 10 minutes
-  setInterval(async () => {
-    await runGrievanceFetch();
-  }, GRIEVANCE_FETCH_INTERVAL);
-};
+  const settings = await Settings.findOne({ tenant_id: tenant.id }).lean();
+  const gcfg = (settings && settings.api_config && settings.api_config.grievances) || {};
 
-const runGrievanceFetch = async () => {
-  // Prevent concurrent runs
-  if (grievanceSchedulerRunning) {
-    //console.log('[Grievance Scheduler] Previous fetch still running, skipping...');
+  // Respect the Grievance Monitoring on/off switch.
+  if (gcfg.enabled === false) {
+    console.log(`[Grievance] tenant=${tenant.slug} skipped — grievance monitoring disabled`);
     return;
   }
 
-  try {
-    grievanceSchedulerRunning = true;
-
-    // Check if there are any active grievance sources
-    const activeSources = await GrievanceSource.countDocuments({ is_active: true });
-    if (activeSources === 0) {
-      //console.log('[Grievance Scheduler] No active grievance sources configured, skipping fetch');
-      return;
-    }
-
-    //console.log(`[Grievance Scheduler] Auto-fetching grievances for ${activeSources} active sources...`);
-    // Fetch grievances for today (no date filter = recent tweets)
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-
-    const result = await grievanceService.fetchAllGrievances(todayStr, todayStr);
-    //console.log(`[Grievance Scheduler] Auto-fetch complete: ${result.newGrievances} new grievances found`);
-
-    // Also fetch keyword-based content from Facebook, Instagram, YouTube
-    try {
-      const kwResult = await grievanceService.fetchKeywordGrievances();
-      //console.log(`[Grievance Scheduler] Keyword fetch complete: ${kwResult.newGrievances} new from keywords`);
-    } catch (kwErr) {
-      //console.error('[Grievance Scheduler] Keyword fetch error:', kwErr.message);
-    }
-
-  } catch (error) {
-    //console.error('[Grievance Scheduler] Error during auto-fetch:', error.message);
-  } finally {
-    grievanceSchedulerRunning = false;
+  // Skip tenants with no sources AND no keywords — nothing to fetch
+  const [sourceCount, keywordCount] = await Promise.all([
+    GrievanceSource.countDocuments({ tenant_id: tenant.id, is_active: true }),
+    Keyword.countDocuments({ tenant_id: tenant.id, is_active: true }),
+  ]);
+  if (sourceCount === 0 && keywordCount === 0) {
+    console.log(`[Grievance] tenant=${tenant.slug} skipped — no sources or keywords configured`);
+    return;
   }
+
+  const now = Date.now();
+  if (!grievanceTimers.has(tenant.id)) grievanceTimers.set(tenant.id, {});
+  const timers = grievanceTimers.get(tenant.id);
+  // A bucket is "due" when more than its configured interval (minutes) has elapsed.
+  const isDue = (key, defaultMin) => {
+    const intervalMs = (gcfg[key] || defaultMin) * 60 * 1000;
+    return now - (timers[key] || 0) >= intervalMs;
+  };
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const jobs = [];
+
+  // Source-based fetch (government "mention handles"), throttled per platform.
+  if (sourceCount > 0) {
+    for (const platform of ['x', 'facebook']) {
+      if (isDue(platform, 60)) {
+        timers[platform] = now;
+        jobs.push(
+          grievanceService.fetchAllGrievances(todayStr, todayStr, tenant.id, platform)
+            .catch(err => console.error(`[Grievance] tenant=${tenant.slug || tenant.id} ${platform} fetch error:`, err.message))
+        );
+      }
+    }
+  }
+
+  // Keyword-based fetch (political grievance keyword search), throttled by the
+  // smallest configured grievance interval so it tracks the source cadence.
+  if (keywordCount > 0) {
+    const kwInterval = Math.min(gcfg.x || 60, gcfg.facebook || 60);
+    if (isDue('keywords', kwInterval)) {
+      timers.keywords = now;
+      jobs.push(
+        grievanceService.fetchKeywordGrievances(null, tenant.id)
+          .catch(err => console.error(`[Grievance] tenant=${tenant.slug || tenant.id} keyword fetch error:`, err.message))
+      );
+    }
+  }
+
+  if (jobs.length > 0) await Promise.allSettled(jobs);
+};
+
+// ─── Event Content Scanner (runs every 15 minutes, tenant-aware) ─────────────
+const startEventScanner = () => {
+  const INTERVAL_MS = (Number(process.env.EVENT_SCAN_INTERVAL_MIN) || 15) * 60 * 1000;
+  const { getActiveEvents, autoArchiveEndedEvents, scanEventOnce } = require('./services/eventMonitorService');
+  const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+  const Settings = require('./models/Settings');
+
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await autoArchiveEndedEvents();
+      const tenants = await getActiveTenants('political');
+      for (const tenant of tenants) {
+        try {
+          const events = await getActiveEvents(tenant.id);
+          if (events.length === 0) continue;
+          const settings = await Settings.findOne({ tenant_id: tenant.id }).lean()
+            || await Settings.findOne({ id: 'global_settings' }).lean();
+          for (const event of events) {
+            try {
+              const result = await scanEventOnce({ event, settings });
+              if (result.ingested > 0) {
+                console.log(`[EventScan] tenant=${tenant.slug} event="${event.name}" ingested=${result.ingested} alerts=${result.alerts}`);
+              }
+            } catch (evErr) {
+              console.warn(`[EventScan] event "${event.name}" failed:`, evErr.message);
+            }
+          }
+        } catch (tenantErr) {
+          console.warn(`[EventScan] tenant=${tenant.slug} failed:`, tenantErr.message);
+        }
+      }
+    } catch (err) {
+      console.warn('[EventScan] tick failed:', err.message);
+    } finally {
+      running = false;
+    }
+  };
+
+  setTimeout(tick, 60 * 1000); // first run 1 min after boot
+  setInterval(tick, INTERVAL_MS);
+  console.log(`[EventScan] Tenant-aware event scanner started (interval=${INTERVAL_MS / 60000}m)`);
+};
+
+const startGrievanceScheduler = () => {
+  const intervalMs = Math.max(60000, (Number(process.env.GRIEVANCE_INTERVAL_MIN) || 10) * 60 * 1000);
+  const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
+  scheduleTenantPipeline({
+    name: 'grievance',
+    intervalMs,
+    startDelayMs: 30000,
+    jobFn: grievanceFetchTenant,
+    timeoutMs: jobTimeoutMs,
+  });
+  console.log(`[Grievance] Tenant-aware grievance fetch started (interval=${intervalMs / 60000}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 
 // ─── Engager Analysis Auto-Queue (runs every hour) ───────────────────────────
@@ -353,8 +577,13 @@ const startEngagerAutoQueue = () => {
   const safeCall = async () => {
     try {
       const svc = require('./services/engagerAnalysisService');
-      if (typeof svc.autoQueueNewHandles === 'function') {
-        await svc.autoQueueNewHandles();
+      if (typeof svc.autoQueueNewHandles !== 'function') return;
+      // Run per active tenant — background caller has no req, so build a minimal req-like object
+      const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+      const tenants = await getActiveTenants('political');
+      for (const tenant of tenants) {
+        const fakeReq = { tenantId: tenant.id };
+        await svc.autoQueueNewHandles(fakeReq);
       }
     } catch (err) {
       console.warn('[EngagerAutoQueue] tick failed:', err.message);
@@ -401,7 +630,7 @@ const runAvailabilityCheckOnce = async () => {
 const warmGatedAlertIdsCache = async () => {
   try {
     const gatedAlertIds = await Alert.find(
-      { matched_keywords: { $exists: true, $ne: [] } },
+      {},
       { id: 1 }
     ).lean().exec();
     const alertIdArray = gatedAlertIds.map(a => a.id);
@@ -429,7 +658,7 @@ const warmProfilesCache = async () => {
 
     if (gatedAlertIds.length === 0) {
       const alertDocs = await Alert.find(
-        { matched_keywords: { $exists: true, $ne: [] } },
+        {},
         { id: 1 }
       ).lean().exec();
       gatedAlertIds = alertDocs.map(a => a.id);
@@ -535,6 +764,13 @@ const startServer = async () => {
   } else {
     console.log('[Server] USE_ENGINE=true -> skipping backend Grievance Auto-Fetch (handled by engine)');
   }
+
+  // Event content scanning is now handled inside the per-tenant monitor job
+  // (monitorTenant), which honors settings.api_config.events (on/off + per-platform
+  // intervals) — matching the police saga. The old fixed 15-minute startEventScanner
+  // ignored that config, so it is intentionally no longer started here.
+  // (Engine mode handles events via the external engine.)
+  // startEventScanner();
 
   // Start Engager Analysis Auto-Queue (every 15 minutes)
   startEngagerAutoQueue();

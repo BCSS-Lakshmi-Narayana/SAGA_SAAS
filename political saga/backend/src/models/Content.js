@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const contentSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const contentSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   source_id: {
     type: String,
@@ -64,7 +69,7 @@ const contentSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
-  // ── Content Availability Tracking ─────────────────────────────
+  // â”€â”€ Content Availability Tracking â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Whether the original post/reel/story has been deleted by the author
   is_deleted: {
     type: Boolean,
@@ -225,3 +230,4 @@ contentSchema.index({ platform: 1, source_id: 1, content_type: 1, published_at: 
 contentSchema.index({ is_deleted: 1 });
 
 module.exports = mongoose.model('Content', contentSchema);
+

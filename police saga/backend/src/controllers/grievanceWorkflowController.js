@@ -4,6 +4,7 @@ const Grievance = require('../models/Grievance');
 const { generateGrievanceWorkflowCode } = require('../services/grievanceWorkflowCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
+const { withTenant } = require('../utils/tenantFilter');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -79,11 +80,11 @@ const createReport = async (req, res) => {
 
     if (!grievance_id) return res.status(400).json({ error: 'grievance_id is required' });
 
-    const grievanceDoc = await Grievance.findOne({ id: grievance_id });
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
     if (!grievanceDoc) return res.status(404).json({ error: 'Grievance not found' });
 
     // Re-use existing report for same grievance
-    const existing = await GrievanceWorkflowReport.findOne({ grievance_id });
+    const existing = await GrievanceWorkflowReport.findOne(withTenant(req, { grievance_id }));
     const unique_code = existing?.unique_code || await generateGrievanceWorkflowCode(platform || grievanceDoc.platform || 'x');
 
     // Collect & archive media
@@ -155,7 +156,7 @@ const createReport = async (req, res) => {
       // preserve status_history
       payload.status_history = existing.status_history || [];
       report = await GrievanceWorkflowReport.findOneAndUpdate(
-        { grievance_id }, { $set: payload }, { new: true }
+        withTenant(req, { grievance_id }), { $set: payload }, { new: true }
       );
     } else {
       payload.status_history = [{
@@ -165,7 +166,7 @@ const createReport = async (req, res) => {
         note: 'Report created',
         timestamp: new Date()
       }];
-      report = await GrievanceWorkflowReport.create(payload);
+      report = await GrievanceWorkflowReport.create({ ...payload, tenant_id: req.tenantId });
       created = true;
     }
 
@@ -208,7 +209,7 @@ const shareReport = async (req, res) => {
     const { id } = req.params;
     const { contact_name, contact_phone, contact_department, set_status, shared_message } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne({ id });
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const prevStatus = report.status;
@@ -243,7 +244,7 @@ const shareReport = async (req, res) => {
     await report.save();
 
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       {
         $set: {
           'grievance_workflow.status': report.status,
@@ -272,7 +273,7 @@ const closeReport = async (req, res) => {
       fir_status, fir_number, closing_media_urls, closing_media_s3_urls
     } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne({ id });
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
     if (report.status === 'CLOSED') return res.status(400).json({ error: 'Report already closed' });
 
@@ -348,7 +349,7 @@ const closeReport = async (req, res) => {
       grievanceUpdate.fir_converted_at = new Date();
     }
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       { $set: grievanceUpdate }
     );
 
@@ -373,7 +374,7 @@ const updateReportStatus = async (req, res) => {
       return res.status(400).json({ error: 'Invalid status' });
     }
 
-    const report = await GrievanceWorkflowReport.findOne({ id });
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const prevStatus = report.status || 'PENDING';
@@ -394,7 +395,7 @@ const updateReportStatus = async (req, res) => {
     await report.save();
 
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       { $set: { 'grievance_workflow.status': status } }
     );
 
@@ -412,7 +413,7 @@ const updateReportStatus = async (req, res) => {
 const getReports = async (req, res) => {
   try {
     const { page = 1, limit = 50, platform, from, to, status, search, sort = 'created_at', order = 'desc', category } = req.query;
-    const query = {};
+    const query = withTenant(req);
     const normalizedStatus = String(status || '').trim().toUpperCase();
 
     if (platform && platform !== 'all') query.platform = platform;
@@ -466,7 +467,7 @@ const getReports = async (req, res) => {
     // Populate grievance context for X thread display
     const grievanceIds = reports.map(r => r.grievance_id).filter(Boolean);
     if (grievanceIds.length > 0) {
-      const grievances = await Grievance.find({ id: { $in: grievanceIds } })
+      const grievances = await Grievance.find(withTenant(req, { id: { $in: grievanceIds } }))
         .select('id context content posted_by post_date')
         .lean();
       const gMap = new Map(grievances.map(g => [g.id, g]));
@@ -483,7 +484,7 @@ const getReports = async (req, res) => {
 
     console.log('[getReports] Found', reports.length, 'reports. First report status:', reports[0]?.status);
 
-    const statsQuery = {};
+    const statsQuery = withTenant(req);
     if (platform && platform !== 'all') statsQuery.platform = platform;
     if (category && category !== 'all') statsQuery.category = category;
     if (from || to) {
@@ -515,7 +516,7 @@ const getReports = async (req, res) => {
     }
 
     // Build a matching query for the Grievance collection to get total received
-    const grievanceTotalQuery = {};
+    const grievanceTotalQuery = withTenant(req);
     if (platform && platform !== 'all') grievanceTotalQuery.platform = platform;
     if (from || to) {
       grievanceTotalQuery.post_date = {};
@@ -548,13 +549,13 @@ const getReports = async (req, res) => {
 
 const getReport = async (req, res) => {
   try {
-    const report = await GrievanceWorkflowReport.findOne({ id: req.params.id }).lean();
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id: req.params.id })).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     // Populate the original grievance context (thread / in_reply_to / quoted) for X thread display
     if (report.grievance_id) {
       try {
-        const grievance = await Grievance.findOne({ id: report.grievance_id })
+        const grievance = await Grievance.findOne(withTenant(req, { id: report.grievance_id }))
           .select('context content posted_by post_date platform')
           .lean();
         if (grievance) {
@@ -581,7 +582,7 @@ const getReport = async (req, res) => {
 const exportReports = async (req, res) => {
   try {
     const { platform, from, to, status } = req.query;
-    const query = {};
+    const query = withTenant(req);
     const normalizedStatus = String(status || '').trim().toUpperCase();
     if (platform && platform !== 'all') query.platform = platform;
     if (normalizedStatus && normalizedStatus !== 'ALL') {
@@ -691,7 +692,7 @@ const exportReports = async (req, res) => {
 
 const getContacts = async (req, res) => {
   try {
-    const contacts = await CriticismContact.find({ is_active: true }).sort({ name: 1 }).lean();
+    const contacts = await CriticismContact.find(withTenant(req, { is_active: true })).sort({ name: 1 }).lean();
     res.json(contacts);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch contacts' });
@@ -703,7 +704,7 @@ const updateReport = async (req, res) => {
     const { id } = req.params;
     const { complainant_logs, officer_logs } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne({ id });
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (complainant_logs) report.complainant_logs = complainant_logs;
@@ -731,7 +732,7 @@ const addCommunicationLog = async (req, res) => {
       return res.status(400).json({ error: 'Message content is required' });
     }
 
-    const report = await GrievanceWorkflowReport.findOne({ id });
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const logEntry = {
@@ -770,14 +771,14 @@ const generateReportPdf = async (req, res) => {
       ? { $or: [{ _id: id }, { id }, { unique_code: id }] }
       : { $or: [{ id }, { unique_code: id }] };
 
-    const report = await GrievanceWorkflowReport.findOne(query).lean();
+    const report = await GrievanceWorkflowReport.findOne(withTenant(req, query)).lean();
 
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     // ── Fetch linked grievance context for thread display ──
     if (report.grievance_id) {
       try {
-        const grievance = await Grievance.findOne({ id: report.grievance_id })
+        const grievance = await Grievance.findOne(withTenant(req, { id: report.grievance_id }))
           .select('context content posted_by post_date platform')
           .lean();
         if (grievance) {
@@ -839,7 +840,7 @@ const generateReportPdf = async (req, res) => {
 
     // ── Save URL to record ──
     await GrievanceWorkflowReport.updateOne(
-      { _id: report._id },
+      withTenant(req, { _id: report._id }),
       { $set: { report_pdf_url: finalPdfUrl, report_pdf_generated_at: new Date() } }
     );
 
@@ -1293,24 +1294,25 @@ ${(firConverted === 'Yes' || firNumber) ? `
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 /*            DASHBOARD STATS (lightweight, by-platform)           */
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
-const getDashboardStats = async (_req, res) => {
+const getDashboardStats = async (req, res) => {
   try {
     // Count ALL GrievanceWorkflowReport documents (the "G flow" reports) per platform,
     // plus per-status breakdowns using case-insensitive regex to match buildStatusFilter logic.
     const [totalRows, pendingRows, escalatedRows, closedRows] = await Promise.all([
       GrievanceWorkflowReport.aggregate([
+        { $match: withTenant(req) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: { status: { $regex: /^\s*pending\s*$/i } } },
+        { $match: withTenant(req, { status: { $regex: /^\s*pending\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: { status: { $regex: /^\s*(escalated|escaled)\s*$/i } } },
+        { $match: withTenant(req, { status: { $regex: /^\s*(escalated|escaled)\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: { status: { $regex: /^\s*closed\s*$/i } } },
+        { $match: withTenant(req, { status: { $regex: /^\s*closed\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ])
     ]);

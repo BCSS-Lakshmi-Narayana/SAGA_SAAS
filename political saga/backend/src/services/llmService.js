@@ -1,13 +1,66 @@
+
 const OpenAI = require("openai");
 const axios = require("axios");
 const mappingService = require("./mappingService");
+const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
+
+/**
+ * Build the JOB 3 (sentiment analysis) prompt section from the tenant's
+ * political config. No hardcoded politician — stays generic when unset.
+ */
+function buildSentimentSection(tenantContext) {
+  // If the tenant provided explicit free-form sentiment instructions, use them.
+  if (tenantContext && tenantContext.sentiment_context && tenantContext.sentiment_context.trim()) {
+    return tenantContext.sentiment_context.trim();
+  }
+
+  // Build PURELY from the tenant's political config — no hardcoded politician/party.
+  const politician = (tenantContext && tenantContext.politician_name) || 'the monitored politician';
+  const party = (tenantContext && tenantContext.party_name) ? ` (${tenantContext.party_name})` : '';
+  const state = (tenantContext && (tenantContext.state || tenantContext.region_name)) || '';
+  const constituency = (tenantContext && tenantContext.constituency) || '';
+  const segments = (tenantContext && Array.isArray(tenantContext.assembly_segments) && tenantContext.assembly_segments.length)
+    ? ` (${tenantContext.assembly_segments.join(', ')})`
+    : '';
+  const regionPhrase = constituency ? `${constituency}${segments}` : (state || 'the region');
+
+  return `Identify the sentiment in the context of ${politician}${party}${state ? `, ${state}` : ''}:
+- 'positive':
+    * Praise, gratitude or support towards ${politician}${party ? `,${party}` : ''}.
+    * Appreciation for ${politician}'s work in ${regionPhrase}.
+    * General positive greetings, festival messages, and celebrations involving ${politician}.
+- 'negative':
+    * Direct criticism, complaints, or anger directed at ${politician} or their party/leaders.
+    * Genuine public grievances within ${regionPhrase} (electricity, water, roads, jobs, farmer issues, law & order).
+    * Hate speech, communal incitement, or personal attacks against ${politician}.
+- 'neutral':
+    * Purely informational news, questions, or vague statements without clear political or emotional bias.`;
+}
 
 /**
  * Advanced Multi-Provider Categorization (V5.1)
  * Uses Local Ollama (llama3.1) as Primary for Unlimited Requests.
  * Uses GitHub Models (GPT-4o) as Reliability Fallback.
+ *
+ * @param {string} text - content to analyze
+ * @param {number} retryCount - internal retry control
+ * @param {object} [tenantContext] - tenant political config for dynamic sentiment context
  */
-async function categorizeText(text, retryCount = 1) {
+// Fixed grievance-topic taxonomy (kept constant across tenants). Exposed via the
+// {{TOPICS}} placeholder so a tenant's custom classification prompt reuses it.
+const GRIEVANCE_TOPICS_BLOCK = `- Political Criticism — criticism of politicians, political parties, government policies, elections
+- Hate Speech — communal hate, caste slurs, religious targeting, extremism
+- Public Complaint — general citizen complaints about public services (electricity, water, sanitation, hospitals, schools, pensions etc.)
+- Corruption Complaint — allegations of bribery, scams, misuse of funds, nepotism
+- Government Praise — content appreciating or praising government work, schemes, or leaders
+- Traffic Complaint — traffic jams, signal issues, road rage, challan disputes, parking problems
+- Public Nuisance — noise pollution, illegal dumping, encroachments, stray animals, eve teasing
+- Road & Infrastructure — potholes, broken roads, damaged bridges, street light issues, construction delays
+- Law & Order — police inaction, crime reports, drug menace, theft, safety concerns
+- Normal — neutral content with no complaint, grievance, or praise (greetings, casual chat, memes, jokes, blessings)`;
+
+async function categorizeText(text, retryCount = 1, tenantContext = null) {
   const primaryProvider = process.env.PRIMARY_LLM_PROVIDER || 'ollama';
   const currentProvider = (retryCount === 1) ? primaryProvider : 'github';
 
@@ -45,137 +98,68 @@ async function categorizeText(text, retryCount = 1) {
 - ${c.category_id}
   ${c.definition || "No definition provided."}
 `).join('\n');
+  const sentimentSection = buildSentimentSection(tenantContext);
 
-  const prompt = `
-You are an elite multilingual content moderation expert specializing in the Indian sociopolitical context.
-You have TWO jobs:
-1. CONTENT MODERATION: Select EXACTLY ONE moderation category from the provided list.
-2. GRIEVANCE TOPIC: Classify what real-world issue this post is about.
-3. SENTIMENT ANALYSIS: Determine the emotional tone of the post.
-
-════════════════════════
-JOB 1: CONTENT MODERATION
-════════════════════════
-ANALYSIS RULES:
-- TRANSLITERATION HANDLING: If the text is an Indian language written in English script (e.g., Romanized Telugu/Hindi), you MUST first correctly translate the intent. Do not assume it is English. 
-- INTENT OVER SURFACE: Identify threats, slurs, and violent intent even when expressed in informal or transliterated slang.
-- CONTEXT: Distinguish between neutral political dissent and targeted harm.
-- RELIGIOUS GREETINGS ARE HARMLESS: Common Indian greetings and blessings like "जय माता दी", "Jai Mata Di", "Jai Shri Ram", "Allahu Akbar", "Waheguru Ji", "Om Namah Shivaya", "Radhe Radhe", "Har Har Mahadev" etc. are NORMAL everyday expressions. They are NOT communal content, NOT hate speech, NOT threats. Tagging a political handle while saying a greeting does NOT make it communal or political.
-- BENIGN CONTENT DEFAULT: If a post is just a greeting, blessing, compliment, congratulation, or casual conversation with NO harmful intent → ALWAYS classify as 'Normal'. Do NOT overthink or force a harmful category onto harmless text.
-
-AVAILABLE CATEGORIES:
-${categoryListStr}
-
-CATEGORY DEFINITIONS:
-${definitionsStr}
-
-- Select EXACTLY ONE category ID from the list above.
-- If the content is harmless/neutral/a greeting/a blessing → 'Normal'.
-- ONLY use harmful categories (Hate_Speech, Communal_Violence, etc.) when there is CLEAR, EXPLICIT harmful content — slurs, threats, incitement, abuse. Never flag benign text.
-
-════════════════════════
-JOB 2: GRIEVANCE TOPIC CLASSIFICATION
-════════════════════════
-Classify the content into EXACTLY ONE of these predefined grievance topics.
-
-ALLOWED GRIEVANCE TOPICS:
-- Political Criticism — criticism of politicians, political parties, government policies, elections
-- Hate Speech — communal hate, caste slurs, religious targeting, extremism
-- Public Complaint — general citizen complaints about public services (electricity, water, sanitation, hospitals, schools, pensions etc.)
-- Corruption Complaint — allegations of bribery, scams, misuse of funds, nepotism
-- Government Praise — content appreciating or praising government work, schemes, or leaders
-- Traffic Complaint — traffic jams, signal issues, road rage, challan disputes, parking problems
-- Public Nuisance — noise pollution, illegal dumping, encroachments, stray animals, eve teasing
-- Road & Infrastructure — potholes, broken roads, damaged bridges, street light issues, construction delays
-- Law & Order — police inaction, crime reports, drug menace, theft, safety concerns
-- Normal — neutral content with no complaint, grievance, or praise (greetings, casual chat, memes, jokes, blessings)
-
-RULES:
-- Select EXACTLY ONE topic from the list above. Do NOT invent new topics.
-- If the post is a greeting, blessing, joke, meme, or casual chat → "Normal".
-- Focus on the GROUND-LEVEL PROBLEM, not who is tagged.
-- If someone tags a politician about power cuts → "Public Complaint" (NOT Political Criticism).
-- If content has political criticism AND a specific complaint, pick the more specific complaint topic.
-- Default to "Normal" when unsure.
-
-════════════════════════
-JOB 3: SENTIMENT ANALYSIS
-════════════════════════
-Identify the sentiment in the context of Shri Bandi Sanjay Kumar (BJP, MP Karimnagar) and the BJP in Telangana:
-- 'positive':
-    * Praise, gratitude or support towards Bandi Sanjay Kumar (BSK), BJP Telangana, or the BJP-led Central Government.
-    * Appreciation for BSK's work in Karimnagar Lok Sabha constituency (Karimnagar, Choppadandi, Vemulawada, Sircilla, Manakondur, Husnabad, Huzurabad).
-    * Criticism, mockery, or reporting of scandals regarding opposition parties in Telangana (INC/Congress, BRS/TRS, AIMIM).
-    * General positive greetings, festival messages, and celebrations involving BSK / BJP.
-- 'negative':
-    * Direct criticism, complaints, or anger directed at Bandi Sanjay Kumar, BJP Telangana, or BJP leaders.
-    * Genuine public grievances within Karimnagar / Telangana (electricity, water, roads, jobs, farmer issues, law & order).
-    * Hate speech, communal incitement, or personal attacks against BSK.
-- 'neutral':
-    * Purely informational news, questions, or vague statements without clear political or emotional bias.
-
-════════════════════════
-JOB 4: RISK ASSESSMENT
-════════════════════════
-Determine the risk level and score:
-- 'low' (0-40): Harmless, informational, or minor citizen complaints.
-- 'medium' (41-71): Moderate complaints, political criticism, or infrastructure issues.
-- 'high' (72-100): Severe threats, hateful rhetoric, communal incitement, or major corruption allegations.
-
-════════════════════════
-OUTPUT FORMAT (STRICT JSON ONLY):
-════════════════════════
-{
-  "category": "<moderation_category_ID>",
-  "reasoning": "<why this moderation category>",
-  "grievance_type": "<short 2-4 word topic label>",
-  "grievance_reasoning": "<1-line plain summary of what the person is complaining about>",
-  "sentiment": "positive | negative | neutral",
-  "risk_level": "low | medium | high",
-  "risk_score": <number 0-100 indicating severity>
-}
-
-────────────────────────
-TEXT TO ANALYZE:
-<<<
-${text}
->>>
-`;
+  // ── Tenant-defined classification prompt (configured in Super Admin) takes
+  //    precedence. The fixed CATEGORIES/TOPICS and the SENTIMENT_SECTION are
+  //    injected via placeholders; {{CONTENT}} carries the post text. ──
+  let prompt;
+  if (tenantContext && tenantContext.classification_prompt && tenantContext.classification_prompt.trim()) {
+    prompt = renderPrompt(tenantContext.classification_prompt, {
+      CATEGORIES: categoryListStr,
+      CATEGORY_DEFINITIONS: definitionsStr,
+      TOPICS: GRIEVANCE_TOPICS_BLOCK,
+      SENTIMENT_SECTION: sentimentSection,
+      CONTENT: text,
+    });
+  } else {
+    // DEFAULT path — render the shared default template (single source of truth,
+    // identical to what the Super Admin "AI Prompts" editor shows).
+    prompt = renderPrompt(DEFAULT_CLASSIFICATION_TEMPLATE, {
+      CATEGORIES: categoryListStr,
+      CATEGORY_DEFINITIONS: definitionsStr,
+      TOPICS: GRIEVANCE_TOPICS_BLOCK,
+      SENTIMENT_SECTION: sentimentSection,
+      CONTENT: text,
+    });
+  }
 
   try {
-    let result;
+    // The actual LLM network call is bounded by a shared concurrency semaphore so
+    // many tenants' analysis requests saturate Ollama without overloading it.
+    const result = await ollamaSemaphore.run(async () => {
+      if (currentProvider === 'ollama') {
+        // Use direct axios for Ollama as it's often more reliable for local setup than SDK
+        const ollamaTimeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10); // 5 min default for remote/cold-load
+        console.log(`[LLM] Calling Ollama at ${config.baseURL} model=${config.model} timeout=${ollamaTimeout}ms (sem ${JSON.stringify(ollamaSemaphore.stats())})`);
+        const response = await axios.post(`${config.baseURL}/api/chat`, {
+          model: config.model,
+          messages: [{ role: "user", content: prompt }],
+          stream: false,
+          format: "json",
+          options: {
+            temperature: 0
+          }
+        }, { timeout: ollamaTimeout });
 
-    if (currentProvider === 'ollama') {
-      // Use direct axios for Ollama as it's often more reliable for local setup than SDK
-      const ollamaTimeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10); // 5 min default for remote/cold-load
-      console.log(`[LLM] Calling Ollama at ${config.baseURL} model=${config.model} timeout=${ollamaTimeout}ms`);
-      const response = await axios.post(`${config.baseURL}/api/chat`, {
-        model: config.model,
-        messages: [{ role: "user", content: prompt }],
-        stream: false,
-        format: "json",
-        options: {
+        const content = response.data?.message?.content;
+        return JSON.parse(content);
+      } else {
+        // Use OpenAI SDK for GitHub
+        const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+        const response = await client.chat.completions.create({
+          messages: [{ role: "user", content: prompt }],
+          model: config.model,
+          response_format: { type: "json_object" },
           temperature: 0
-        }
-      }, { timeout: ollamaTimeout });
-
-      const content = response.data?.message?.content;
-      result = JSON.parse(content);
-    } else {
-      // Use OpenAI SDK for GitHub
-      const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
-      const response = await client.chat.completions.create({
-        messages: [{ role: "user", content: prompt }],
-        model: config.model,
-        response_format: { type: "json_object" },
-        temperature: 0
-      });
-      result = JSON.parse(response.choices[0].message.content);
-    }
+        });
+        return JSON.parse(response.choices[0].message.content);
+      }
+    });
 
     // --- CATEGORY VALIDATION ---
     const availableCategories = (mappingService.mappingData.category_mappings || []).map(c => c.category_id);
-    let finalCategory = result.category;
+    let finalCategory = (result.category && result.category !== 'undefined') ? result.category : null;
 
     console.log(`[LLM] Raw Category: "${finalCategory}"`);
 
@@ -188,7 +172,21 @@ ${text}
       if (exactMatch) {
         finalCategory = exactMatch;
       } else {
-        console.warn(`[LLM] INVALID CATEGORY: "${finalCategory}". Fallback to 'Normal'.`);
+        // --- GRIEVANCE TOPIC RESCUE ---
+        // LLM sometimes puts a grievance topic (Job 2) into the category field (Job 1).
+        // Detect this by normalizing underscores → spaces and checking against allowed topics.
+        const ALLOWED_TOPICS_RESCUE = [
+          'Political Criticism', 'Hate Speech', 'Public Complaint', 'Corruption Complaint',
+          'Government Praise', 'Traffic Complaint', 'Public Nuisance', 'Road & Infrastructure',
+          'Law & Order', 'Normal'
+        ];
+        const normalizedCategory = String(finalCategory).replace(/_/g, ' ').trim();
+        const rescuedTopic = ALLOWED_TOPICS_RESCUE.find(t =>
+          t.toLowerCase() === normalizedCategory.toLowerCase()
+        );
+        if (rescuedTopic && !result.grievance_type) {
+          result.grievance_type = rescuedTopic;
+        }
         finalCategory = 'Normal';
       }
     }
@@ -232,7 +230,7 @@ ${text}
     // Automatic Fallback to GitHub on first error
     if (currentProvider === 'ollama' && retryCount > 0) {
       console.log("[LLM] Local Ollama unavailable. Falling back to GitHub Models...");
-      return categorizeText(text, retryCount - 1);
+      return categorizeText(text, retryCount - 1, tenantContext);
     }
 
     return null;
@@ -240,5 +238,6 @@ ${text}
 }
 
 module.exports = {
-  categorizeText
+  categorizeText,
+  buildSentimentSection
 };

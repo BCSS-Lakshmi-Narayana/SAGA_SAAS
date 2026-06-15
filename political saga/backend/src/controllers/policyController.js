@@ -1,12 +1,13 @@
 const PolicyMapping = require('../models/PolicyMapping');
 const mappingService = require('../services/mappingService');
+const { withTenant } = require('../utils/tenantFilter');
 
 // @desc    Get all policy mappings
 // @route   GET /api/policies
 // @access  Private (Admin)
 exports.getPolicies = async (req, res) => {
     try {
-        const policies = await PolicyMapping.find().sort({ category_id: 1 });
+        const policies = await PolicyMapping.find(withTenant(req, {})).sort({ category_id: 1 });
         res.status(200).json({ success: true, count: policies.length, data: policies });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -18,7 +19,7 @@ exports.getPolicies = async (req, res) => {
 // @access  Private (Admin)
 exports.getPolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findById(req.params.id);
+        const policy = await PolicyMapping.findOne(withTenant(req, { _id: req.params.id }));
         if (!policy) {
             return res.status(404).json({ success: false, error: 'Policy not found' });
         }
@@ -33,7 +34,7 @@ exports.getPolicy = async (req, res) => {
 // @access  Private (Admin)
 exports.createPolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.create(req.body);
+        const policy = await PolicyMapping.create({ ...req.body, tenant_id: req.tenantId });
         // Refresh cache
         await mappingService.forceRefresh();
         res.status(201).json({ success: true, data: policy });
@@ -50,7 +51,7 @@ exports.createPolicy = async (req, res) => {
 // @access  Private (Admin)
 exports.updatePolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findByIdAndUpdate(req.params.id, req.body, {
+        const policy = await PolicyMapping.findOneAndUpdate(withTenant(req, { _id: req.params.id }), req.body, {
             new: true,
             runValidators: true
         });
@@ -70,7 +71,7 @@ exports.updatePolicy = async (req, res) => {
 // @access  Private (Admin)
 exports.deletePolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findByIdAndDelete(req.params.id);
+        const policy = await PolicyMapping.findOneAndDelete(withTenant(req, { _id: req.params.id }));
         if (!policy) {
             return res.status(404).json({ success: false, error: 'Policy not found' });
         }

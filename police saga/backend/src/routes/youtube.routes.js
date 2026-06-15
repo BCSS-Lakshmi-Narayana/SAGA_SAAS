@@ -35,6 +35,7 @@ const mockUser = (req, res, next) => {
 const logAction = async (user, action, resourceType, resourceId, details) => {
     try {
         await AuditLog.create({
+            tenant_id: user.tenant_id || user.tenantId,
             user_id: user.id,
             user_email: user.email,
             user_name: user.name,
@@ -53,7 +54,7 @@ const logAction = async (user, action, resourceType, resourceId, details) => {
 // Get monitored channels
 router.get('/channels', async (req, res) => {
     try {
-        const channels = await Source.find({ platform: 'youtube' }).sort({ created_at: -1 });
+        const channels = await Source.find({ tenant_id: req.tenantId, platform: 'youtube' }).sort({ created_at: -1 });
         res.json(channels);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -124,13 +125,14 @@ router.post('/channels', mockUser, async (req, res) => {
             }
         }
 
-        // Check if exists
-        const existing = await Source.findOne({ identifier: details.id, platform: 'youtube' });
+        // Check if exists (tenant-scoped: each tenant manages its own channels)
+        const existing = await Source.findOne({ tenant_id: req.tenantId, identifier: details.id, platform: 'youtube' });
         if (existing) {
             return res.status(400).json({ message: 'Channel already monitored' });
         }
 
         const newSource = new Source({
+            tenant_id: req.tenantId,
             platform: 'youtube',
             identifier: details.id,
             display_name: details.title + (isPending ? ' (Pending Resolution)' : ''),
@@ -171,7 +173,7 @@ router.post('/channels', mockUser, async (req, res) => {
 router.patch('/channels/:id/status', mockUser, async (req, res) => {
     try {
         const { is_active } = req.body;
-        const source = await Source.findOne({ id: req.params.id });
+        const source = await Source.findOne({ tenant_id: req.tenantId, id: req.params.id });
 
         if (!source) return res.status(404).json({ message: 'Channel not found' });
 
@@ -191,10 +193,10 @@ router.patch('/channels/:id/status', mockUser, async (req, res) => {
 // Delete Channel
 router.delete('/channels/:id', mockUser, async (req, res) => {
     try {
-        const source = await Source.findOne({ id: req.params.id });
+        const source = await Source.findOne({ tenant_id: req.tenantId, id: req.params.id });
         if (!source) return res.status(404).json({ message: 'Channel not found' });
 
-        await Source.deleteOne({ id: req.params.id });
+        await Source.deleteOne({ tenant_id: req.tenantId, id: req.params.id });
         // Optionally delete content, but usually keeping it is better for intelligence history.
         // For compliance we might need to delete. Let's keep for now.
 
@@ -211,11 +213,11 @@ router.delete('/channels/:id', mockUser, async (req, res) => {
 // Sync Videos for a Channel
 router.post('/channels/:id/sync', mockUser, async (req, res) => {
     try {
-        const source = await Source.findOne({ id: req.params.id });
+        const source = await Source.findOne({ tenant_id: req.tenantId, id: req.params.id });
         if (!source) return res.status(404).json({ message: 'Source not found' });
 
-        const settings = await Settings.findOne({ id: 'global_settings' });
-        const activeKeywords = await Keyword.find({ is_active: true });
+        const settings = await Settings.findOne({ tenant_id: req.tenantId });
+        const activeKeywords = await Keyword.find({ tenant_id: req.tenantId, is_active: true });
 
         // Always fetch latest channel stats during sync
         const details = await youtubeService.getChannelDetails(source.identifier);
@@ -247,7 +249,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
 
         for (const video of videos) {
             processedCount++;
-            const existing = await Content.findOne({ content_id: video.id });
+            const existing = await Content.findOne({ tenant_id: source.tenant_id, content_id: video.id });
             if (!existing) {
                 // Use Python threat detection model via analysisService
                 const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
@@ -256,6 +258,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                 const alertRiskLevel = maxScore >= (settings?.high_risk_threshold ?? 70) ? 'HIGH' : 'MEDIUM';
 
                 const newContent = new Content({
+                    tenant_id: source.tenant_id,
                     source_id: source.id,
                     platform: 'youtube',
                     content_id: video.id,
@@ -284,6 +287,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
 
                 // Create detailed analysis record
                 const analysisDoc = await Analysis.create({
+                    tenant_id: source.tenant_id,
                     content_id: newContent.content_id,
                     violence_score: analysisResult.violence_score || 0,
                     threat_score: analysisResult.threat_score || 0,
@@ -297,7 +301,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
 
                 // Create Alert when threat detected
                 if ((triggered_keywords && triggered_keywords.length > 0) || maxScore >= (settings?.medium_risk_threshold ?? 40)) {
-                    const existingAlert = await Alert.findOne({ platform: 'youtube', content_url: newContent.content_url });
+                    const existingAlert = await Alert.findOne({ tenant_id: source.tenant_id, platform: 'youtube', content_url: newContent.content_url });
                     if (!existingAlert) {
                         // Build detailed description
                         let description = '';
@@ -315,6 +319,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                         }
 
                         await Alert.create({
+                            tenant_id: source.tenant_id,
                             content_id: newContent.id,
                             content_published_at: newContent.published_at || new Date(),
                             analysis_id: analysisDoc.id,
@@ -355,10 +360,11 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                 await existing.save();
 
                 // Check and backfill analysis if missing - use Python model
-                const existingAnalysis = await Analysis.findOne({ content_id: existing.content_id });
+                const existingAnalysis = await Analysis.findOne({ tenant_id: source.tenant_id, content_id: existing.content_id });
                 if (!existingAnalysis) {
                     const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
                     await Analysis.create({
+                        tenant_id: source.tenant_id,
                         content_id: existing.content_id,
                         violence_score: analysisResult.violence_score || 0,
                         threat_score: analysisResult.threat_score || 0,
@@ -397,7 +403,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
 router.get('/videos', async (req, res) => {
     try {
         const { risk_level, channel_id, start_date, end_date, limit = 500 } = req.query;
-        let matchStage = { platform: 'youtube' };
+        let matchStage = { tenant_id: req.tenantId, platform: 'youtube' };
 
         if (risk_level) matchStage.risk_level = risk_level;
         if (channel_id) matchStage.source_id = channel_id;
@@ -438,9 +444,9 @@ router.get('/videos', async (req, res) => {
 router.get('/videos/:id', async (req, res) => {
     try {
         // ID could be internal UUID or youtube video ID. Let's try internal first.
-        let video = await Content.findOne({ id: req.params.id });
+        let video = await Content.findOne({ tenant_id: req.tenantId, id: req.params.id });
         if (!video) {
-            video = await Content.findOne({ content_id: req.params.id });
+            video = await Content.findOne({ tenant_id: req.tenantId, content_id: req.params.id });
         }
         if (!video) return res.status(404).json({ message: 'Video not found' });
 
@@ -454,7 +460,7 @@ router.get('/videos/:id', async (req, res) => {
 
 router.get('/videos/:id/comments', async (req, res) => {
     try {
-        const comments = await Comment.find({ video_id: req.params.id }).sort({ published_at: -1 });
+        const comments = await Comment.find({ tenant_id: req.tenantId, video_id: req.params.id }).sort({ published_at: -1 });
         res.json(comments);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -467,7 +473,7 @@ router.get('/videos/:id/comments', async (req, res) => {
 router.get('/videos/:id/transcript', async (req, res) => {
     try {
         const videoId = req.params.id;
-        const doc = await YouTubeTranscript.findOne({ platform: 'youtube', video_id: videoId }).sort({ created_at: -1 });
+        const doc = await YouTubeTranscript.findOne({ tenant_id: req.tenantId, platform: 'youtube', video_id: videoId }).sort({ created_at: -1 });
         if (!doc) return res.status(404).json({ message: 'Transcript not found' });
         res.json(doc);
     } catch (error) {
@@ -529,6 +535,7 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
 
                 // 2. Store Transcript
                 const doc = new YouTubeTranscript({
+                    tenant_id: req.tenantId,
                     transcript_id: transcriptResponse.id || uuidv4(),
                     platform: 'youtube',
                     video_id: videoId,
@@ -574,13 +581,14 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
 
                     // --- SYNC TO MAIN CONTENT & ANALYSIS COLLECTIONS ---
                     try {
-                        // 1. Ensure Content exists
-                        let content = await Content.findOne({ platform: 'youtube', content_id: videoId });
+                        // 1. Ensure Content exists (tenant-scoped)
+                        let content = await Content.findOne({ tenant_id: req.tenantId, platform: 'youtube', content_id: videoId });
 
                         if (!content) {
                             // If content doesn't exist, we must create a shell content record.
                             // We might rely on the `youtubeService` to fetch details, but for now use what we have.
                             content = new Content({
+                                tenant_id: req.tenantId,
                                 platform: 'youtube',
                                 content_id: videoId,
                                 content_url: `https://www.youtube.com/watch?v=${videoId}`,
@@ -629,10 +637,10 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
                         if (maxScore >= 70) riskLevel = 'high'; // or critical
                         else if (maxScore >= 40) riskLevel = 'medium';
 
-                        // 3. Update Analysis Record
-                        let analysis = await Analysis.findOne({ content_id: content.content_id });
+                        // 3. Update Analysis Record (tenant-scoped)
+                        let analysis = await Analysis.findOne({ tenant_id: req.tenantId, content_id: content.content_id });
                         if (!analysis) {
-                            analysis = new Analysis({ content_id: content.content_id });
+                            analysis = new Analysis({ tenant_id: req.tenantId, content_id: content.content_id });
                         }
 
                         analysis.violence_score = violenceScore;
@@ -711,11 +719,12 @@ async function syncCommentsForVideo(content) {
     try {
         const comments = await youtubeService.getVideoComments(content.content_id);
         for (const c of comments) {
-            const existing = await Comment.findOne({ comment_id: c.id });
+            const existing = await Comment.findOne({ tenant_id: content.tenant_id, comment_id: c.id });
             if (!existing) {
                 const analysis = analysisService.analyzeComment(c);
 
                 await Comment.create({
+                    tenant_id: content.tenant_id,
                     content_id: content.id,
                     video_id: content.content_id,
                     comment_id: c.id,

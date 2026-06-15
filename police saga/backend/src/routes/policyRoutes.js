@@ -6,8 +6,15 @@ const {
     updatePolicy,
     deletePolicy
 } = require('../controllers/policyController');
+const { protect } = require('../middleware/authMiddleware');
+const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
 const router = express.Router();
+
+// Policy Manager lives under the Settings page — gate to /settings page access
+// (admin/superadmin bypass inside requireAnyPageAccess). Tenant scope is applied in
+// the controller via withTenant(req).
+router.use(protect, requireAnyPageAccess(['/settings']));
 
 router
     .route('/')

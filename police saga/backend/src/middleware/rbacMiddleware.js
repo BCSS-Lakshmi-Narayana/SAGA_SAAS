@@ -103,7 +103,9 @@ const ensureRbacLoaded = async (req) => {
     throw error;
   }
 
-  if (req.user.role === 'superadmin') {
+  // 'admin' is the tenant's full-access application role (everything). 'superadmin'
+  // is kept as a legacy alias so existing top-role users keep full access.
+  if (req.user.role === 'admin' || req.user.role === 'superadmin') {
     const permissions = buildSuperAdminPermissions();
     req.rbac = {
       isSuperAdmin: true,
@@ -236,6 +238,55 @@ const requirePlatformFeatureAccess = (pagePath, platformResolver) => async (req,
   return denyFeatureAccess(res, pagePath, featureId);
 };
 
+// Role-based RBAC functions (for multi-tenant)
+const { hasPermission: checkPermission, hasRole: checkRole } = require('../config/rbacConfig');
+
+const authorize = (...allowedRoles) => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const hasAllowedRole = allowedRoles.some(role => {
+      return req.user.role === role || checkRole(req.user.role, role);
+    });
+
+    if (!hasAllowedRole) {
+      console.log(`[RBAC] Role authorization denied for ${req.user.email} (${req.user.role})`);
+      return res.status(403).json({
+        message: 'Insufficient role',
+        required_roles: allowedRoles,
+        user_role: req.user.role
+      });
+    }
+
+    console.log(`[RBAC] Role authorization granted for ${req.user.email} (${req.user.role})`);
+    next();
+  };
+};
+
+const requirePermission = (permission) => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const authorized = checkPermission(req.user.role, permission);
+
+    if (!authorized) {
+      console.log(`[RBAC] Permission denied: ${permission} for ${req.user.email} (${req.user.role})`);
+      return res.status(403).json({
+        message: 'Insufficient permissions',
+        required_permission: permission,
+        user_role: req.user.role
+      });
+    }
+
+    console.log(`[RBAC] Permission granted: ${permission} for ${req.user.email} (${req.user.role})`);
+    next();
+  };
+};
+
 module.exports = {
   loadUserPermissions,
   requireAnyPageAccess,
@@ -244,5 +295,7 @@ module.exports = {
   hasPageAccess,
   hasFeatureAccess,
   denyPageAccess,
-  denyFeatureAccess
+  denyFeatureAccess,
+  authorize,
+  requirePermission
 };

@@ -83,7 +83,7 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- PASS A: LLM INTENT ANALYSIS ---
     log("Running Pass A (Primary AI Content Understanding)...");
-    let llmResult = await categorizeText(text);
+    let llmResult = await categorizeText(text, 1, options.tenantContext || null);
 
     if (!llmResult) {
       log("Pass A failed. Using fallback categorization (Normal).");
@@ -173,34 +173,35 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- TARGET-AWARE POLITICAL SENTIMENT (Stages 3 & 4) ---
     // The old category-driven sentiment override is GONE. Sentiment is now
-    // resolved RELATIVE TO Bandi Sanjay Kumar via the deterministic
+    // resolved RELATIVE TO the tenant's configured politician via the deterministic
     // politicalContextService + LLM politicalSentimentService.
     log("Running Stage 3 (Political Context Gate)...");
     const politicalCtx = buildPoliticalContext(text, {
       taggedKeyword: options.taggedKeyword || '',
       authorHandle: options.authorHandle || '',
       platform: options.platform || '',
+      tenantContext: options.tenantContext || null,
     });
-    log(`Political context: mode=${politicalCtx.mode} target=${politicalCtx.primary_target || 'none'} bsk_relevance=${politicalCtx.bsk_relevance.toFixed(2)}`);
+    log(`Political context: mode=${politicalCtx.mode} target=${politicalCtx.primary_target || 'none'} relevance=${politicalCtx.client_relevance.toFixed(2)}`);
 
     log("Running Stage 4 (Target-Aware Political Sentiment LLM)...");
-    const political = await analyzePoliticalSentiment(text, politicalCtx);
-    log(`Stance=${political.stance} bsk_sentiment=${political.bsk_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
+    const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null);
+    log(`Stance=${political.stance} client_sentiment=${political.client_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
 
     // ── Political-risk elevation (sync risk with stance/sentiment) ──
     // Pass A risk is moderation-only (hate/threats). Political damage
-    // to BSK (anti-bsk content) raises risk independently.
-    if (political.stance === 'anti_bsk') {
+    // to the client (anti-client content) raises risk independently.
+    if (political.stance === 'anti_client') {
         finalRiskLevel = 'high';
         finalRiskScore = Math.max(finalRiskScore, 75);
-        log(`Political risk elevation: anti_bsk detected → ${finalRiskLevel} (${finalRiskScore})`);
-    } else if (political.stance === 'anti_bsk_indirect') {
+        log(`Political risk elevation: anti_client detected → ${finalRiskLevel} (${finalRiskScore})`);
+    } else if (political.stance === 'anti_client_indirect') {
         finalRiskLevel = 'medium';
         finalRiskScore = Math.max(finalRiskScore, 55);
-        log(`Political risk elevation: anti_bsk_indirect detected → ${finalRiskLevel} (${finalRiskScore})`);
+        log(`Political risk elevation: anti_client_indirect detected → ${finalRiskLevel} (${finalRiskScore})`);
     }
 
-    const finalSentiment = political.bsk_sentiment || 'neutral';
+    const finalSentiment = political.client_sentiment || 'neutral';
     const currentCategory = llmResult.category;
 
     // --- RESULT CONSOLIDATION ---
@@ -217,12 +218,12 @@ const analyzeContent = async (text, options = {}) => {
       triggered_keywords: mappingResult.triggered_keywords || [],
       sentiment: finalSentiment,
       // ── Target-aware political fields (NEW) ──────────────────────
-      bsk_sentiment: political.bsk_sentiment,
+      client_sentiment: political.client_sentiment,
       generic_sentiment: political.generic_sentiment,
       target_entity: political.target_entity,
       target_entity_canonical: political.target_entity_canonical,
       relevance_score: political.relevance_score,
-      bsk_relevance: politicalCtx.bsk_relevance,
+      client_relevance: politicalCtx.client_relevance,
       stance: political.stance,
       beneficiary: political.beneficiary,
       attack_target: political.attack_target,
@@ -251,7 +252,7 @@ const analyzeContent = async (text, options = {}) => {
         grievance_reasoning: llmResult.grievance_reasoning || '',
         intent: currentCategory,
         sentiment: finalSentiment,
-        bsk_sentiment: political.bsk_sentiment,
+        client_sentiment: political.client_sentiment,
         stance: political.stance,
         beneficiary: political.beneficiary,
         attack_target: political.attack_target,

@@ -1,13 +1,14 @@
 const telegramService = require('../services/telegramService');
 const TelegramGroup = require('../models/TelegramGroup');
 const TelegramMessage = require('../models/TelegramMessage');
+const { withTenant } = require('../utils/tenantFilter');
 
 exports.sendCode = async (req, res) => {
     try {
         const { phone } = req.body;
         if (!phone) return res.status(400).json({ message: 'Phone number is required' });
         console.log(`[Telegram Controller] Requesting code for ${phone}`);
-        const result = await telegramService.sendCode(phone);
+        const result = await telegramService.sendCode(req.tenantId, phone);
         // Result now contains phoneCodeHash
         res.json({ message: 'Code sent', ...result });
     } catch (error) {
@@ -25,7 +26,7 @@ exports.verifyCode = async (req, res) => {
             return res.status(400).json({ message: 'Phone, code, and session hash are required' });
         }
         console.log(`[Telegram Controller] Verifying code for ${phone}`);
-        const result = await telegramService.signIn(phone, code, phoneCodeHash, password);
+        const result = await telegramService.signIn(req.tenantId, phone, code, phoneCodeHash, password);
         res.json({ message: 'Authenticated successfully', result });
     } catch (error) {
         console.error('[Telegram Controller] verifyCode error:', error);
@@ -35,7 +36,7 @@ exports.verifyCode = async (req, res) => {
 
 exports.getStatus = async (req, res) => {
     try {
-        const status = await telegramService.checkStatus();
+        const status = await telegramService.checkStatus(req.tenantId);
         res.json(status);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -46,7 +47,7 @@ exports.search = async (req, res) => {
     try {
         const { q } = req.query;
         if (!q) return res.status(400).json({ message: 'Query is required' });
-        const results = await telegramService.searchGroups(q);
+        const results = await telegramService.searchGroups(req.tenantId, q);
         res.json(results);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -74,7 +75,7 @@ exports.searchGlobal = async (req, res) => {
         // Only run on first page to avoid redundancy
         if (hubOffset === 0) {
             try {
-                publicGroups = await telegramService.searchGroups(q);
+                publicGroups = await telegramService.searchGroups(req.tenantId, q);
                 console.log(`[Telegram Controller] Public search found ${publicGroups.length} groups`);
             } catch (err) {
                 console.error('[Telegram Controller] Public search failed:', err.message);
@@ -83,7 +84,7 @@ exports.searchGlobal = async (req, res) => {
 
         // 2. Multi-strategy discovery (slower — multiple SearchGlobal calls + Hub scanning)
         try {
-            const discovery = await telegramService.discoverInviteLinks(q, hubOffset, isDeepScan, isAutoJoin);
+            const discovery = await telegramService.discoverInviteLinks(req.tenantId, q, hubOffset, isDeepScan, isAutoJoin);
             discoveredResults = discovery.results || [];
             floodWait = discovery.floodWait;
             console.log(`[Telegram Controller] Discovery found ${discoveredResults.length} results`);
@@ -95,7 +96,7 @@ exports.searchGlobal = async (req, res) => {
         // Only on first page
         if (hubOffset === 0) {
             try {
-                myGroups = await telegramService.searchDialogsForKeyword(q);
+                myGroups = await telegramService.searchDialogsForKeyword(req.tenantId, q);
                 console.log(`[Telegram Controller] Dialog scan found ${myGroups.length} groups`);
             } catch (err) {
                 console.error('[Telegram Controller] Dialog scan failed:', err.message);
@@ -125,7 +126,7 @@ exports.join = async (req, res) => {
         const { identifier } = req.body; // username or invite link
         if (!identifier) return res.status(400).json({ message: 'Identifier is required' });
 
-        const result = await telegramService.joinGroup(identifier);
+        const result = await telegramService.joinGroup(req.tenantId, identifier);
 
         // Handle FloodWait
         if (result && result.error === 'flood_wait') {
@@ -146,7 +147,7 @@ exports.join = async (req, res) => {
 
 exports.sync = async (req, res) => {
     try {
-        const syncResults = await telegramService.syncJoinedGroups(true); // Manual bypass
+        const syncResults = await telegramService.syncJoinedGroups(req.tenantId, true); // Manual bypass
         res.json({
             message: `Successfully synced ${syncResults.length} groups from Telegram.`,
             count: syncResults.length
@@ -160,7 +161,7 @@ exports.sync = async (req, res) => {
 exports.getGroups = async (req, res) => {
     try {
         const { status } = req.query;
-        const filter = status ? { status } : { status: { $in: ['joined', 'pending', 'left'] } };
+        const filter = status ? withTenant(req, { status }) : withTenant(req, { status: { $in: ['joined', 'pending', 'left'] } });
         const groups = await TelegramGroup.find(filter).sort({ status: 1, created_at: -1 });
         res.json(groups);
     } catch (error) {
@@ -172,7 +173,7 @@ exports.scrape = async (req, res) => {
     try {
         const { groupId } = req.params;
         const { limit } = req.query;
-        const messages = await telegramService.fetchMessages(groupId, parseInt(limit) || 50);
+        const messages = await telegramService.fetchMessages(req.tenantId, groupId, parseInt(limit) || 50);
         res.json({ count: messages.length, messages });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -182,7 +183,7 @@ exports.scrape = async (req, res) => {
 exports.getMessages = async (req, res) => {
     try {
         const { groupId } = req.params;
-        const messages = await TelegramMessage.find({ group_id: groupId }).sort({ date: -1 }).limit(100);
+        const messages = await TelegramMessage.find(withTenant(req, { group_id: groupId })).sort({ date: -1 }).limit(100);
         res.json(messages);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -194,7 +195,7 @@ exports.discover = async (req, res) => {
         const { q } = req.query;
         if (!q) return res.status(400).json({ message: 'Keyword is required' });
         console.log(`[Telegram Controller] Discovering links for: ${q}`);
-        const links = await telegramService.discoverInviteLinks(q);
+        const links = await telegramService.discoverInviteLinks(req.tenantId, q);
         res.json(links);
     } catch (error) {
         console.error('[Telegram Controller] Discover error:', error);
@@ -204,7 +205,7 @@ exports.discover = async (req, res) => {
 exports.getMedia = async (req, res) => {
     try {
         const { groupId, messageId } = req.params;
-        const { buffer, mimeType, fileName } = await telegramService.downloadMedia(groupId, messageId);
+        const { buffer, mimeType, fileName } = await telegramService.downloadMedia(req.tenantId, groupId, messageId);
         res.set('Content-Type', mimeType);
         if (fileName) {
             const encodedName = encodeURIComponent(fileName);
@@ -219,7 +220,7 @@ exports.getMedia = async (req, res) => {
 
 exports.checkPending = async (req, res) => {
     try {
-        const result = await telegramService.checkPendingGroups(true); // Manual bypass
+        const result = await telegramService.checkPendingGroups(req.tenantId, true); // Manual bypass
         res.json(result);
     } catch (error) {
         console.error('[Telegram Controller] Check pending error:', error.message);
@@ -230,7 +231,7 @@ exports.checkPending = async (req, res) => {
 exports.scrapeAll = async (req, res) => {
     try {
         const { limit } = req.query;
-        const results = await telegramService.scrapeAllGroups(parseInt(limit) || 30, true); // Manual bypass
+        const results = await telegramService.scrapeAllGroups(req.tenantId, parseInt(limit) || 30, true); // Manual bypass
         const totalMessages = results.reduce((sum, r) => sum + r.count, 0);
         const successCount = results.filter(r => r.success).length;
         res.json({
@@ -250,7 +251,7 @@ exports.leaveGroup = async (req, res) => {
     try {
         const { groupId } = req.params;
         if (!groupId) return res.status(400).json({ message: 'Group ID is required' });
-        const result = await telegramService.leaveGroup(groupId);
+        const result = await telegramService.leaveGroup(req.tenantId, groupId);
         res.json(result);
     } catch (error) {
         console.error('[Telegram Controller] Leave group error:', error.message);
@@ -262,7 +263,7 @@ exports.markRead = async (req, res) => {
     try {
         const { groupId } = req.params;
         if (!groupId) return res.status(400).json({ message: 'Group ID is required' });
-        const result = await telegramService.markAsRead(groupId);
+        const result = await telegramService.markAsRead(req.tenantId, groupId);
         res.json(result);
     } catch (error) {
         console.error('[Telegram Controller] Mark read error:', error.message);
@@ -274,7 +275,7 @@ exports.rejoinGroup = async (req, res) => {
     try {
         const { groupId } = req.params;
         if (!groupId) return res.status(400).json({ message: 'Group ID is required' });
-        const result = await telegramService.rejoinGroup(groupId);
+        const result = await telegramService.rejoinGroup(req.tenantId, groupId);
         res.json(result);
     } catch (error) {
         console.error('[Telegram Controller] Rejoin group error:', error.message);
@@ -287,7 +288,7 @@ exports.deleteGroup = async (req, res) => {
         const { groupId } = req.params;
         const { deleteMessages } = req.query;
         if (!groupId) return res.status(400).json({ message: 'Group ID is required' });
-        const result = await telegramService.deleteGroup(groupId, deleteMessages !== 'false');
+        const result = await telegramService.deleteGroup(req.tenantId, groupId, deleteMessages !== 'false');
         res.json(result);
     } catch (error) {
         console.error('[Telegram Controller] Delete group error:', error.message);
@@ -297,7 +298,7 @@ exports.deleteGroup = async (req, res) => {
 
 exports.logout = async (req, res) => {
     try {
-        await telegramService.logout();
+        await telegramService.logout(req.tenantId);
         res.json({ message: 'Logged out successfully' });
     } catch (error) {
         console.error('[Telegram Controller] Logout error:', error.message);

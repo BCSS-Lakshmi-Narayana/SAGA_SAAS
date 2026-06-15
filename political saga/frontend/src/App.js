@@ -48,20 +48,17 @@ const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
 const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
 
+// Super Admin Pages
+
 // Loading fallback
 const PageLoader = () => (
-  <div className="flex flex-col items-center justify-center min-h-[400px] gap-4">
-    <div className="relative">
-      <img
-        src="/policelogo.jpg"
-        alt="Logo"
-        className="h-16 w-16 rounded-full object-cover border-2 border-orange-500 shadow-lg"
-      />
-      <div className="absolute inset-0 rounded-full border-2 border-t-orange-500 border-r-transparent border-b-transparent border-l-transparent animate-spin" />
-    </div>
-    <div className="flex flex-col items-center gap-1">
-      <span className="text-sm font-bold text-slate-700 tracking-wider uppercase">BSK WATCH · BANDI SANJAY KUMAR</span>
-      <span className="text-[11px] text-slate-400 tracking-widest uppercase">Social Media Intelligence for BJP Telangana</span>
+  <div className="flex items-center justify-center min-h-screen">
+    <div className="flex flex-col items-center gap-4">
+      <div className="relative w-12 h-12">
+        <div className="absolute inset-0 rounded-full border-4 border-gray-200"></div>
+        <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-blue-500 animate-spin"></div>
+      </div>
+      <p className="text-sm text-gray-500">Loading...</p>
     </div>
   </div>
 );
@@ -69,16 +66,18 @@ const PageLoader = () => (
 import { NotificationProvider } from './context/NotificationContext';
 import { InstagramCacheProvider } from './contexts/InstagramCacheContext';
 import { RbacProvider } from './contexts/RbacContext';
+import { TenantProvider } from './context/TenantContext';
 import './App.css';
 
 function App() {
   return (
-    <AuthProvider>
-      <DashboardProvider>
-        <NotificationProvider>
-          <BrowserRouter>
-            <RbacProvider>
-            <InstagramCacheProvider>
+    <TenantProvider>
+      <AuthProvider>
+        <DashboardProvider>
+          <NotificationProvider>
+            <BrowserRouter>
+              <RbacProvider>
+              <InstagramCacheProvider>
               <Toaster position="top-right" expand={true} richColors />
               <Suspense fallback={<PageLoader />}>
                 <Routes>
@@ -139,6 +138,7 @@ function App() {
         </NotificationProvider>
       </DashboardProvider>
     </AuthProvider>
+    </TenantProvider>
   );
 }
 

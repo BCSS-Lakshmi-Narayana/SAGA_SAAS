@@ -1,6 +1,7 @@
 const InstagramStory = require('../models/InstagramStory');
 const { archiveStoryMedia, deleteStoryFromS3 } = require('../services/storyS3Service');
 const axios = require('axios');
+const { withTenant } = require('../utils/tenantFilter');
 
 /**
  * GET /api/instagram-stories
@@ -19,7 +20,7 @@ const getStories = async (req, res) => {
       page = 1
     } = req.query;
 
-    const filter = {};
+    const filter = withTenant(req);
     if (source_id) filter.source_id = source_id;
     if (author_handle) filter.author_handle = author_handle.replace('@', '').toLowerCase();
 
@@ -99,7 +100,7 @@ const storeStories = async (req, res) => {
         );
 
         // Check if already stored
-        const existing = await InstagramStory.findOne({ story_pk: storyPk });
+        const existing = await InstagramStory.findOne(withTenant(req, { story_pk: storyPk }));
         if (existing) {
           results.skipped++;
           continue;
@@ -164,6 +165,7 @@ const storeStories = async (req, res) => {
 
         // Create DB record
         const storyDoc = new InstagramStory({
+          tenant_id: req.tenantId,
           source_id: source_id || story.source_id,
           story_pk: storyPk,
           author: author || story.user?.full_name || story.author || author_handle,
@@ -192,7 +194,7 @@ const storeStories = async (req, res) => {
             .then(async (s3Result) => {
               if (s3Result) {
                 await InstagramStory.updateOne(
-                  { story_pk: storyPk },
+                  withTenant(req, { story_pk: storyPk }),
                   {
                     s3_url: s3Result.url,
                     s3_key: s3Result.key,
@@ -211,7 +213,7 @@ const storeStories = async (req, res) => {
               .then(async (s3Result) => {
                 if (s3Result) {
                   await InstagramStory.updateOne(
-                    { story_pk: storyPk },
+                    withTenant(req, { story_pk: storyPk }),
                     {
                       s3_thumbnail_url: s3Result.url,
                       s3_thumbnail_key: s3Result.key,
@@ -249,7 +251,7 @@ const storeStories = async (req, res) => {
 const markViewed = async (req, res) => {
   try {
     const story = await InstagramStory.findOneAndUpdate(
-      { id: req.params.id },
+      withTenant(req, { id: req.params.id }),
       { viewed: true, viewed_at: new Date() },
       { new: true }
     );
@@ -266,7 +268,7 @@ const markViewed = async (req, res) => {
  */
 const deleteStory = async (req, res) => {
   try {
-    const story = await InstagramStory.findOne({ id: req.params.id });
+    const story = await InstagramStory.findOne(withTenant(req, { id: req.params.id }));
     if (!story) return res.status(404).json({ message: 'Story not found' });
 
     // Delete from S3 if archived
@@ -275,7 +277,7 @@ const deleteStory = async (req, res) => {
     if (story.s3_thumbnail_key) deletions.push(deleteStoryFromS3(story.s3_thumbnail_key));
     await Promise.allSettled(deletions);
 
-    await InstagramStory.deleteOne({ id: req.params.id });
+    await InstagramStory.deleteOne(withTenant(req, { id: req.params.id }));
 
     res.json({ message: 'Story deleted successfully', id: req.params.id });
   } catch (error) {
@@ -295,7 +297,7 @@ const bulkDeleteStories = async (req, res) => {
       return res.status(400).json({ message: 'No story IDs provided' });
     }
 
-    const stories = await InstagramStory.find({ id: { $in: ids } });
+    const stories = await InstagramStory.find(withTenant(req, { id: { $in: ids } }));
 
     // Delete S3 files
     const s3Deletions = [];
@@ -305,7 +307,7 @@ const bulkDeleteStories = async (req, res) => {
     });
     await Promise.allSettled(s3Deletions);
 
-    const result = await InstagramStory.deleteMany({ id: { $in: ids } });
+    const result = await InstagramStory.deleteMany(withTenant(req, { id: { $in: ids } }));
 
     res.json({
       message: `Deleted ${result.deletedCount} stories`,
@@ -326,10 +328,10 @@ const cleanupStories = async (req, res) => {
     const { days_old = 7 } = req.body;
     const cutoff = new Date(Date.now() - days_old * 24 * 60 * 60 * 1000);
 
-    const expiredStories = await InstagramStory.find({
+    const expiredStories = await InstagramStory.find(withTenant(req, {
       expires_at: { $lt: new Date() },
       created_at: { $lt: cutoff }
-    });
+    }));
 
     // Delete S3 files for expired stories
     const s3Deletions = [];
@@ -339,14 +341,14 @@ const cleanupStories = async (req, res) => {
     });
     await Promise.allSettled(s3Deletions);
 
-    const result = await InstagramStory.deleteMany({
+    const result = await InstagramStory.deleteMany(withTenant(req, {
       expires_at: { $lt: new Date() },
       created_at: { $lt: cutoff }
-    });
+    }));
 
     // Also mark stories as unavailable if they've expired but are within retention period
     await InstagramStory.updateMany(
-      { expires_at: { $lt: new Date() }, is_available: true },
+      withTenant(req, { expires_at: { $lt: new Date() }, is_available: true }),
       { is_available: false }
     );
 
@@ -369,10 +371,10 @@ const getStoryStats = async (req, res) => {
   try {
     const now = new Date();
     const [total, active, archived, expired] = await Promise.all([
-      InstagramStory.countDocuments(),
-      InstagramStory.countDocuments({ expires_at: { $gt: now }, is_available: true }),
-      InstagramStory.countDocuments({ is_archived: true }),
-      InstagramStory.countDocuments({ expires_at: { $lt: now } })
+      InstagramStory.countDocuments(withTenant(req)),
+      InstagramStory.countDocuments(withTenant(req, { expires_at: { $gt: now }, is_available: true })),
+      InstagramStory.countDocuments(withTenant(req, { is_archived: true })),
+      InstagramStory.countDocuments(withTenant(req, { expires_at: { $lt: now } }))
     ]);
 
     res.json({ total, active, archived, expired });

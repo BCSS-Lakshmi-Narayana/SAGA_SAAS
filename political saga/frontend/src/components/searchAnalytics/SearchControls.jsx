@@ -2,6 +2,7 @@ import React from 'react';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { useTenant } from '../../context/TenantContext';
 import {
   Search,
   RefreshCw,
@@ -48,13 +49,10 @@ const CATEGORIES = [
   { value: 8, label: 'Finance' }
 ];
 
-const EXAMPLES = [
-  'Bandi Sanjay',
-  'Bandi Sanjay Kumar',
-  'BJP Telangana',
-  'Karimnagar MP',
+const DEFAULT_EXAMPLES = [
   'train accident',
-  'andhra floods'
+  'floods',
+  'election'
 ];
 
 const ChipRow = ({ icon: Icon, label, options, value, onChange, valueKey = 'value' }) => (
@@ -101,6 +99,15 @@ const SearchControls = ({
   recent = [],
   onClearRecent
 }) => {
+  const { politicianName, partyName, constituency } = useTenant();
+
+  const EXAMPLES = [
+    ...(politicianName ? [politicianName, `${politicianName} speech`, `${politicianName} news`] : []),
+    ...(partyName ? [`${partyName} Telangana`] : []),
+    ...(constituency ? [`${constituency} MP`] : []),
+    ...DEFAULT_EXAMPLES
+  ];
+
   const handleSubmit = (e) => {
     e.preventDefault();
     onSubmit();
@@ -115,7 +122,7 @@ const SearchControls = ({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder='Enter a keyword — e.g. "bandi sanjay", "train accident"'
+              placeholder={`Enter a keyword — e.g. "${politicianName || 'politician'}", "train accident"`}
               className="pl-10 h-11"
             />
           </div>

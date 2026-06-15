@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const commentSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const commentSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     content_id: {
         type: String,
         required: true,
@@ -78,3 +83,4 @@ const commentSchema = new mongoose.Schema({
 commentSchema.index({ video_id: 1, published_at: -1 });
 
 module.exports = mongoose.model('Comment', commentSchema);
+

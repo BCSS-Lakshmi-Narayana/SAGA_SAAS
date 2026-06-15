@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const telegramGroupSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const telegramGroupSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     telegram_id: {
         type: String,
         required: true,
@@ -83,3 +88,4 @@ telegramGroupSchema.pre('save', function (next) {
 telegramGroupSchema.index({ status: 1 });
 
 module.exports = mongoose.model('TelegramGroup', telegramGroupSchema);
+

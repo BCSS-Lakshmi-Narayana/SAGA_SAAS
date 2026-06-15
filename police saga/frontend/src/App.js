@@ -76,16 +76,18 @@ const PageLoader = () => (
 import { NotificationProvider } from './context/NotificationContext';
 import { InstagramCacheProvider } from './contexts/InstagramCacheContext';
 import { RbacProvider } from './contexts/RbacContext';
+import { TenantProvider } from './context/TenantContext';
 import './App.css';
 
 function App() {
   return (
-    <AuthProvider>
-      <DashboardProvider>
-        <NotificationProvider>
-          <BrowserRouter>
-            <RbacProvider>
-            <InstagramCacheProvider>
+    <TenantProvider>
+      <AuthProvider>
+        <DashboardProvider>
+          <NotificationProvider>
+            <BrowserRouter>
+              <RbacProvider>
+              <InstagramCacheProvider>
               <Toaster position="top-right" expand={true} richColors />
               <Suspense fallback={<PageLoader />}>
                 <Routes>
@@ -164,6 +166,7 @@ function App() {
         </NotificationProvider>
       </DashboardProvider>
     </AuthProvider>
+    </TenantProvider>
   );
 }
 

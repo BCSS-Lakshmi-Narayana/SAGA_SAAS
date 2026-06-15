@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const twitterAccountSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     username: {
         type: String,
         required: true,
@@ -53,3 +58,4 @@ twitterAccountSchema.methods.isReady = function () {
 };
 
 module.exports = mongoose.model('TwitterAccount', twitterAccountSchema);
+

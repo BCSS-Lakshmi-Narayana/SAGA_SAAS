@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 /**
@@ -10,6 +10,11 @@ const grievanceSettingsSchema = new mongoose.Schema({
     type: String,
     default: 'grievance_settings',
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   // Maximum number of government accounts allowed
   max_sources: {
@@ -72,3 +77,4 @@ grievanceSettingsSchema.pre('save', function(next) {
 });
 
 module.exports = mongoose.model('GrievanceSettings', grievanceSettingsSchema);
+

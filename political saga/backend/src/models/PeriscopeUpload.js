@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 /**
@@ -11,6 +11,11 @@ const periscopeUploadSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     // The date the document is for (same as DailyProgramme.date)
     date: {
         type: Date,
@@ -36,7 +41,7 @@ const periscopeUploadSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
-    // Abstract of Programmes – summary breakdown
+    // Abstract of Programmes â€“ summary breakdown
     abstract: [{
         categoryKey: String,     // e.g. "category1"
         categoryLabel: String,   // e.g. "Government Programmes /TG, CM/..."
@@ -62,3 +67,4 @@ const periscopeUploadSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('PeriscopeUpload', periscopeUploadSchema);
+

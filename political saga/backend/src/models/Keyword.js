@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const keywordSchema = new mongoose.Schema({
@@ -7,10 +7,14 @@ const keywordSchema = new mongoose.Schema({
     default: uuidv4,
     unique: true
   },
-  keyword: {
+  tenant_id: {
     type: String,
     required: true,
-    unique: true
+    index: true
+  },
+  keyword: {
+    type: String,
+    required: true
   },
   category: {
     type: String,
@@ -36,4 +40,11 @@ const keywordSchema = new mongoose.Schema({
   }
 });
 
+// Keyword uniqueness is PER TENANT (not global) — two tenants may use the same
+// keyword. Requires dropping the legacy global `keyword_1` unique index (see
+// scripts/migrate-keyword-tenant-unique-index.js).
+keywordSchema.index({ tenant_id: 1, keyword: 1 }, { unique: true });
+keywordSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
+
 module.exports = mongoose.model('Keyword', keywordSchema);
+

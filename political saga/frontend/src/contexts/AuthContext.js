@@ -36,12 +36,28 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     try {
-      const response = await api.post('/auth/login', { email, password });
+      let response;
+      try {
+        response = await api.post('/auth/login', { email, password });
+      } catch (err) {
+        // A stale tenantSlug (pointing to a deleted tenant) makes the backend
+        // reject login with 403 "Tenant not found". The response interceptor has
+        // already cleared the bad slug, so retry once — this request falls back
+        // to the backend's DEFAULT_TENANT_SLUG.
+        if (err.response?.status === 403 && err.response?.data?.error === 'Tenant not found') {
+          response = await api.post('/auth/login', { email, password });
+        } else {
+          throw err;
+        }
+      }
       const { access_token, user: userData } = response.data;
 
       localStorage.setItem('token', access_token);
       setToken(access_token);
       setUser(userData);
+
+      // Dispatch custom event to notify TenantContext of token change
+      window.dispatchEvent(new Event('tokenChanged'));
 
       toast.success('Logged in successfully');
       return userData;
@@ -67,6 +83,10 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
+
+    // Dispatch custom event to notify TenantContext of token change
+    window.dispatchEvent(new Event('tokenChanged'));
+
     toast.info('Logged out');
   };
 

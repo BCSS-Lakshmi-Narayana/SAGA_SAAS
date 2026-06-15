@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const auditLogSchema = new mongoose.Schema({
@@ -6,6 +6,11 @@ const auditLogSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   user_id: {
     type: String,
@@ -39,3 +44,4 @@ const auditLogSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('AuditLog', auditLogSchema);
+

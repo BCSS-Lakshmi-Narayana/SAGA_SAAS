@@ -4,6 +4,7 @@ const Grievance = require('../models/Grievance');
 const { generateSuggestionCode } = require('../services/suggestionCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
+const { withTenant } = require('../utils/tenantFilter');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -75,12 +76,12 @@ const createReport = async (req, res) => {
       return res.status(400).json({ error: 'grievance_id is required' });
     }
 
-    const grievanceDoc = await Grievance.findOne({ id: grievance_id });
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
     if (!grievanceDoc) {
       return res.status(404).json({ error: 'Grievance not found' });
     }
 
-    const existingReport = await SuggestionReport.findOne({ grievance_id });
+    const existingReport = await SuggestionReport.findOne(withTenant(req, { grievance_id }));
     const unique_code = existingReport?.unique_code || await generateSuggestionCode(platform || grievanceDoc.platform || 'x');
 
     const payloadMediaItems = Array.isArray(media_items) && media_items.length > 0
@@ -156,12 +157,12 @@ const createReport = async (req, res) => {
     let created = false;
     if (existingReport) {
       report = await SuggestionReport.findOneAndUpdate(
-        { grievance_id },
+        withTenant(req, { grievance_id }),
         { $set: reportPayload },
         { new: true }
       );
     } else {
-      report = await SuggestionReport.create(reportPayload);
+      report = await SuggestionReport.create({ ...reportPayload, tenant_id: req.tenantId });
       created = true;
     }
 
@@ -198,7 +199,7 @@ const shareReport = async (req, res) => {
     const { id } = req.params;
     const { contact_name, contact_phone, contact_department } = req.body;
 
-    const report = await SuggestionReport.findOne({ id });
+    const report = await SuggestionReport.findOne(withTenant(req, { id }));
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     report.informed_to = {
@@ -213,7 +214,7 @@ const shareReport = async (req, res) => {
     await report.save();
 
     await Grievance.findOneAndUpdate(
-      { id: report.grievance_id },
+      withTenant(req, { id: report.grievance_id }),
       {
         $set: {
           'suggestion.action_taken_at': report.action_taken_at,
@@ -238,7 +239,7 @@ const shareReport = async (req, res) => {
 const getReports = async (req, res) => {
   try {
     const { page = 1, limit = 50, platform, from, to, unique_code, search, sort, order, category } = req.query;
-    const query = {};
+    const query = withTenant(req);
 
     if (platform && platform !== 'all') query.platform = platform;
     if (category && category !== 'all') query.category = category;
@@ -313,7 +314,7 @@ const getReports = async (req, res) => {
  */
 const getReport = async (req, res) => {
   try {
-    const report = await SuggestionReport.findOne({ id: req.params.id }).lean();
+    const report = await SuggestionReport.findOne(withTenant(req, { id: req.params.id })).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
     res.json(report);
   } catch (error) {
@@ -328,7 +329,7 @@ const getReport = async (req, res) => {
 const exportReports = async (req, res) => {
   try {
     const { platform, from, to, unique_code, search } = req.query;
-    const query = {};
+    const query = withTenant(req);
 
     if (platform && platform !== 'all') query.platform = platform;
     const searchText = String(search || unique_code || '').trim();
@@ -437,7 +438,7 @@ const exportReports = async (req, res) => {
 
 const getContacts = async (req, res) => {
   try {
-    const contacts = await CriticismContact.find({ is_active: true })
+    const contacts = await CriticismContact.find(withTenant(req, { is_active: true }))
       .sort({ name: 1 })
       .lean();
     res.json(contacts);
@@ -454,7 +455,7 @@ const generateReportPdf = async (req, res) => {
       ? { $or: [{ _id: id }, { id }, { unique_code: id }] }
       : { $or: [{ id }, { unique_code: id }] };
 
-    const report = await SuggestionReport.findOne(query).lean();
+    const report = await SuggestionReport.findOne(withTenant(req, query)).lean();
 
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
@@ -501,7 +502,7 @@ const generateReportPdf = async (req, res) => {
 
     // ── Save URL to record ──
     await SuggestionReport.updateOne(
-      { _id: report._id },
+      withTenant(req, { _id: report._id }),
       { $set: { report_pdf_url: pdfUrl, report_pdf_generated_at: new Date() } }
     );
 

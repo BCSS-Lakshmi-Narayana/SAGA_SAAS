@@ -48,7 +48,7 @@ const rapidRequestX = async (config, retryCount = 0) => {
                 'x-rapidapi-key': apiKey,
                 'x-rapidapi-host': apiHost
             },
-            timeout: 30000 // 30s timeout
+            timeout: 90000 // 90s timeout (API calls can take 25-30s under load)
         });
         return response;
     } catch (error) {

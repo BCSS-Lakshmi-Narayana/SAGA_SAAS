@@ -297,14 +297,14 @@ const AccessManagement = () => {
 
     const getRoleColor = (role) => {
         switch (role) {
-            case 'superadmin': return 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800';
+            case 'admin': return 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800';
             case 'level-2': return 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800';
             default: return 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-slate-800 dark:text-gray-300 dark:border-slate-600';
         }
     };
 
-    // Only superadmin can access this page
-    if (user?.role !== 'superadmin') {
+    // Only admin can access this page
+    if (user?.role !== 'admin') {
         return <Navigate to="/dashboard" replace />;
     }
 
@@ -387,7 +387,7 @@ const AccessManagement = () => {
                                 </div>
                                 <div className="flex items-center gap-2 mt-3">
                                     <span className={`px-2 py-1 text-xs font-medium rounded-md border ${getRoleColor(selectedUser.role)}`}>
-                                        {selectedUser.role === 'superadmin' && <Crown size={12} className="inline mr-1" />}
+                                        {selectedUser.role === 'admin' && <Crown size={12} className="inline mr-1" />}
                                         {selectedUser.role.toUpperCase()}
                                     </span>
                                     {hasCustomPermissions && (
@@ -406,7 +406,7 @@ const AccessManagement = () => {
                                         <Edit2 size={14} />
                                         Edit Details
                                     </button>
-                                    {selectedUser.role !== 'superadmin' && (
+                                    {selectedUser.role !== 'admin' && (
                                         <button
                                             onClick={handleDeleteUser}
                                             disabled={deletingUser}
@@ -462,14 +462,14 @@ const AccessManagement = () => {
                         <div className="p-4 border-b border-gray-200 dark:border-slate-700 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <h2 className="font-semibold text-gray-700 dark:text-gray-300">Module Permissions</h2>
-                                {selectedUser && selectedUser.role !== 'superadmin' && (
+                                {selectedUser && selectedUser.role !== 'admin' && (
                                     <span className="text-sm text-gray-500">
                                         {Object.values(permissions).filter(p => p.enabled).length} / {pages.filter(p => p.path !== '/access-management').length} enabled
                                     </span>
                                 )}
                             </div>
 
-                            {selectedUser && selectedUser.role !== 'superadmin' && (
+                            {selectedUser && selectedUser.role !== 'admin' && (
                                 <div className="flex items-center gap-2">
                                     <button
                                         onClick={selectAll}
@@ -499,7 +499,7 @@ const AccessManagement = () => {
                                     <h3 className="text-gray-700 dark:text-gray-300 font-medium mb-1">No Officer Selected</h3>
                                     <p className="text-sm text-gray-500 dark:text-gray-400 max-w-xs">Choose an officer from the left panel to manage their permissions</p>
                                 </div>
-                            ) : selectedUser?.role === 'superadmin' ? (
+                            ) : selectedUser?.role === 'admin' ? (
                                 <div className="h-full flex flex-col items-center justify-center p-8 text-center">
                                     <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mb-4">
                                         <Crown size={28} className="text-purple-600" />
@@ -670,9 +670,9 @@ const AccessManagement = () => {
                                         value={newUserForm.role}
                                         onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
                                     >
+                                        <option value="admin">Admin</option>
                                         <option value="level-1">Level 1</option>
                                         <option value="level-2">Level 2</option>
-                                        <option value="superadmin">Super Admin</option>
                                     </select>
                                 </div>
                                 <div className="flex gap-3 pt-4">
@@ -761,9 +761,9 @@ const AccessManagement = () => {
                                             value={editUserForm.role}
                                             onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
                                         >
+                                            <option value="admin">Admin</option>
                                             <option value="level-1">Level 1</option>
                                             <option value="level-2">Level 2</option>
-                                            <option value="superadmin">Super Admin</option>
                                         </select>
                                     </div>
                                     <div className="flex gap-3 pt-4">

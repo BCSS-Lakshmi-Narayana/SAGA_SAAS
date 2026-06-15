@@ -746,7 +746,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
         const postDate = toSafeDate(mention.created_at);
         if ((startDate || endDate) && !isWithinDateRange(postDate, startDate, endDate)) continue;
 
-        const existing = await GrievanceModel.findOne({ tweet_id: mention.tweet_id });
+        const existing = await GrievanceModel.findOne({ tweet_id: mention.tweet_id, tenant_id: source.tenant_id });
         if (existing) continue;
 
         const preparedMention = await archiveMentionFn(mention, archiveMediaFn);
@@ -759,6 +759,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
             tweet_id: preparedMention.tweet_id,
             tagged_account: source.handle,
             grievance_source_id: source.id,
+            tenant_id: source.tenant_id,
             platform: 'x',
             posted_by: {
                 handle: preparedMention.author.handle,
@@ -808,7 +809,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
         totalFetched += 1;
 
         const canonicalPostId = `facebook:post:${postId}`;
-        const existingPost = await Grievance.findOne({ tweet_id: canonicalPostId });
+        const existingPost = await Grievance.findOne({ tweet_id: canonicalPostId, tenant_id: source.tenant_id });
         const postUrl = post.url || `https://facebook.com/${postId}`;
         const postMedia = normalizeFacebookMedia(post.media);
         const postAuthorHandle = toSafeHandle(post.author_id || post.author_name);
@@ -826,6 +827,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tweet_id: canonicalPostId,
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
+                tenant_id: source.tenant_id,
                 platform: 'facebook',
                 posted_by: {
                     handle: postAuthorHandle,
@@ -875,7 +877,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
             totalFetched += 1;
 
             const canonicalCommentId = `facebook:comment:${commentId}`;
-            const existingComment = await Grievance.findOne({ tweet_id: canonicalCommentId });
+            const existingComment = await Grievance.findOne({ tweet_id: canonicalCommentId, tenant_id: source.tenant_id });
             if (existingComment) continue;
 
             const commentUrl = postUrl.includes('?')
@@ -892,6 +894,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tweet_id: canonicalCommentId,
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
+                tenant_id: source.tenant_id,
                 platform: 'facebook',
                 posted_by: {
                     handle: toSafeHandle(comment.author_id || comment.author_name),
@@ -961,9 +964,11 @@ const upsertGrievancesForSource = async (source, startDate = null, endDate = nul
 /**
  * Fetch and process grievances for all active sources with optional date filter
  */
-const fetchAllGrievances = async (startDate = null, endDate = null) => {
+const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = null) => {
     try {
-        const sources = await GrievanceSource.find({ is_active: true });
+        const sourceQuery = { is_active: true };
+        if (tenantId) sourceQuery.tenant_id = tenantId;
+        const sources = await GrievanceSource.find(sourceQuery);
         let totalNew = 0;
 
         for (const source of sources) {
@@ -988,9 +993,11 @@ const fetchAllGrievances = async (startDate = null, endDate = null) => {
 /**
  * Fetch grievances for a specific source with optional date filter
  */
-const fetchGrievancesForSource = async (sourceId, startDate = null, endDate = null) => {
+const fetchGrievancesForSource = async (sourceId, startDate = null, endDate = null, tenantId = null) => {
     try {
-        const source = await GrievanceSource.findOne({ id: sourceId });
+        // Tenant-scope the source lookup so one tenant can't fetch into another's source.
+        const sourceQuery = tenantId ? { id: sourceId, tenant_id: tenantId } : { id: sourceId };
+        const source = await GrievanceSource.findOne(sourceQuery);
         if (!source) {
             throw new Error('Source not found');
         }
@@ -998,7 +1005,7 @@ const fetchGrievancesForSource = async (sourceId, startDate = null, endDate = nu
         const result = await upsertGrievancesForSource(source, startDate, endDate);
 
         await GrievanceSource.findOneAndUpdate(
-            { id: sourceId },
+            sourceQuery,
             {
                 $inc: { total_grievances: result.newCount },
                 last_fetched: new Date()
@@ -1014,19 +1021,21 @@ const fetchGrievancesForSource = async (sourceId, startDate = null, endDate = nu
 /**
  * Generate unique report number
  */
-const generateReportNumber = async () => {
+const generateReportNumber = async (tenantId = null) => {
     const date = new Date();
     const day = String(date.getDate()).padStart(2, '0');
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const year = String(date.getFullYear()).slice(-2);
 
-    // Get count of reports generated today
+    // Get count of reports generated today (per-tenant so report serials don't
+    // collide/skip across tenants).
     const startOfDay = new Date(date);
     startOfDay.setHours(0, 0, 0, 0);
     const endOfDay = new Date(date);
     endOfDay.setHours(23, 59, 59, 999);
 
     const count = await Grievance.countDocuments({
+        ...(tenantId ? { tenant_id: tenantId } : {}),
         'complaint.report_number': { $exists: true, $ne: null },
         'complaint.action_taken_at': { $gte: startOfDay, $lte: endOfDay }
     });
@@ -1038,21 +1047,25 @@ const generateReportNumber = async () => {
 /**
  * Generate PDF report for a grievance
  */
-const generatePDFReport = async (grievanceId) => {
+const generatePDFReport = async (grievanceId, tenantId = null) => {
     try {
-        const grievance = await Grievance.findOne({ id: grievanceId });
+        // Tenant-scope the grievance lookup so a PDF can't be generated for another tenant.
+        const grievance = await Grievance.findOne(tenantId ? { id: grievanceId, tenant_id: tenantId } : { id: grievanceId });
         if (!grievance) {
             throw new Error('Grievance not found');
         }
 
+        const effectiveTenantId = tenantId || grievance.tenant_id;
+
         // Generate report number if not exists
         if (!grievance.complaint.report_number) {
-            grievance.complaint.report_number = await generateReportNumber();
+            grievance.complaint.report_number = await generateReportNumber(effectiveTenantId);
             grievance.complaint.action_taken_at = new Date();
             await grievance.save();
         }
 
-        const settings = await GrievanceSettings.findOne({ id: 'grievance_settings' });
+        // Per-tenant grievance settings (the old global `grievance_settings` singleton was removed).
+        const settings = await GrievanceSettings.findOne({ tenant_id: effectiveTenantId });
         const reportSettings = settings?.report_settings || {};
 
         // Create PDF

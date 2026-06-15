@@ -50,12 +50,17 @@ const api = axios.create({
   }
 });
 
-// Request interceptor to add token
+// Request interceptor to add token and tenant info
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
     if (token) {
       config.headers['Authorization'] = `Bearer ${token}`;
+    }
+    // Add tenant slug from localStorage if in dev/localhost
+    const tenantSlug = localStorage.getItem('tenantSlug');
+    if (tenantSlug) {
+      config.headers['X-Tenant-Slug'] = tenantSlug;
     }
     return config;
   },
@@ -64,13 +69,25 @@ api.interceptors.request.use(
   }
 );
 
-// Response interceptor to handle 401s
+// Response interceptor to handle 401s and stale tenant slugs
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     const url = error?.config?.url || '';
     const isUploadRequest = url.includes('/uploads/cloudinary');
-    if (error.response && error.response.status === 401 && !isUploadRequest) {
+    const status = error.response?.status;
+
+    // Stale tenant slug: the cached tenantSlug points to a tenant that no longer
+    // exists (e.g. deleted from the super admin dashboard). The backend's
+    // tenantMiddleware responds with 403 { error: 'Tenant not found' }. Because
+    // the slug is attached to every request (including /auth/login), this would
+    // otherwise block login forever. Clear it so the next request falls back to
+    // the backend's DEFAULT_TENANT_SLUG and the user can authenticate fresh.
+    if (status === 403 && error.response?.data?.error === 'Tenant not found') {
+      localStorage.removeItem('tenantSlug');
+    }
+
+    if (status === 401 && !isUploadRequest) {
       // Token expired or invalid
       localStorage.removeItem('token');
       window.location.href = '/login';

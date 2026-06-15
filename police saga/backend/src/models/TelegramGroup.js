@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const telegramGroupSchema = new mongoose.Schema({
@@ -7,10 +7,16 @@ const telegramGroupSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     telegram_id: {
         type: String,
-        required: true,
-        unique: true
+        required: true
+        // NOT globally unique — uniqueness is per-tenant (see compound index below)
+        // so two tenants can independently monitor the same Telegram channel.
     },
     title: {
         type: String,
@@ -81,5 +87,9 @@ telegramGroupSchema.pre('save', function (next) {
 });
 
 telegramGroupSchema.index({ status: 1 });
+// Per-tenant uniqueness: the same telegram_id can exist once PER tenant (each tenant
+// has their own account and may monitor the same public channel independently).
+telegramGroupSchema.index({ tenant_id: 1, telegram_id: 1 }, { unique: true });
 
 module.exports = mongoose.model('TelegramGroup', telegramGroupSchema);
+

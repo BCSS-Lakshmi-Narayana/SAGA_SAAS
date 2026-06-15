@@ -1,0 +1,97 @@
+const express = require('express');
+const router = express.Router();
+const superAdminController = require('../controllers/superAdminController');
+const { protect, authorize } = require('../middleware/authMiddleware');
+
+// Public routes
+router.post('/auth/login', superAdminController.loginSuperAdmin);
+router.get('/health', superAdminController.getSystemHealth);
+
+// Protected routes - require authentication
+router.use(protect);
+
+// Tenant management
+const canManage = authorize('manage_political_tenants', 'manage_police_tenants');
+
+// Map reference (India geographic library, proxied to political saga) — for the onboarding map picker
+router.get('/map-reference/states', superAdminController.getMapStates);
+router.get('/map-reference/states/:slug', superAdminController.getMapState);
+router.get('/map-reference/states/:slug/geojson', superAdminController.getMapStateGeojson);
+router.get('/map-reference/states/:slug/resolve', superAdminController.resolveMapConstituency);
+
+router.get('/tenants', superAdminController.getAllTenants);
+router.post('/tenants', canManage, superAdminController.createTenant);
+router.get('/tenants/:tenantId/:type', superAdminController.getTenantDetail);
+router.get('/tenants/:tenantId/:type/stats', superAdminController.getTenantStats);
+router.get('/tenants/:tenantId/:type/activity', superAdminController.getTenantActivity);
+router.put('/tenants/:tenantId/:type', canManage, superAdminController.updateTenant);
+router.put('/tenants/:tenantId/:type/account', canManage, superAdminController.updateTenantPrimaryAccount);
+router.put('/tenants/:tenantId/:type/location', canManage, superAdminController.updateTenantLocation);
+router.get('/tenants/:tenantId/:type/default-prompts', superAdminController.getTenantDefaultPrompts);
+router.post('/tenants/:tenantId/:type/branding-upload', canManage, superAdminController.uploadTenantBranding);
+router.put('/tenants/:tenantId/:type/branding', canManage, superAdminController.updateTenantBranding);
+router.put('/tenants/:tenantId/:type/status', canManage, superAdminController.updateTenantStatus);
+router.delete('/tenants/:tenantId/:type', canManage, superAdminController.deleteTenant);
+
+// Tenant Profile Management (proxied to the tenant's Saga backend)
+router.get('/tenants/:tenantId/:type/profiles', superAdminController.getTenantProfiles);
+router.get('/tenants/:tenantId/:type/profiles/:profileId/poi', superAdminController.getTenantProfilePOI);
+router.post('/tenants/:tenantId/:type/profiles', canManage, superAdminController.createTenantProfile);
+router.put('/tenants/:tenantId/:type/profiles/:profileId', canManage, superAdminController.updateTenantProfile);
+router.delete('/tenants/:tenantId/:type/profiles/:profileId', canManage, superAdminController.deleteTenantProfile);
+router.put('/tenants/:tenantId/:type/profiles/:profileId/toggle', canManage, superAdminController.toggleTenantProfile);
+router.post('/tenants/:tenantId/:type/profiles/:profileId/scan', canManage, superAdminController.scanTenantProfile);
+
+// Tenant Keyword Management (proxied to the tenant's Saga backend)
+router.get('/tenants/:tenantId/:type/keywords', superAdminController.getTenantKeywords);
+router.post('/tenants/:tenantId/:type/keywords', canManage, superAdminController.createTenantKeyword);
+router.post('/tenants/:tenantId/:type/keywords/scan', canManage, superAdminController.scanTenantKeywords);
+router.delete('/tenants/:tenantId/:type/keywords/:keywordId', canManage, superAdminController.deleteTenantKeyword);
+
+// Tenant Event Management (proxied to the tenant's Saga backend)
+router.get('/tenants/:tenantId/:type/events', superAdminController.getTenantEvents);
+router.post('/tenants/:tenantId/:type/events', canManage, superAdminController.createTenantEvent);
+router.put('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminController.updateTenantEvent);
+router.delete('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminController.deleteTenantEvent);
+router.post('/tenants/:tenantId/:type/events/:eventId/:action', canManage, superAdminController.eventActionTenantEvent);
+
+// Tenant Grievance Management (proxied to the tenant's Saga backend)
+// Config = "mention handles" CRUD; analytics is read-only and type-aware.
+router.get('/tenants/:tenantId/:type/grievance-analytics', superAdminController.getTenantGrievanceAnalytics);
+router.get('/tenants/:tenantId/:type/grievance-sources', superAdminController.getTenantGrievanceSources);
+router.post('/tenants/:tenantId/:type/grievance-sources', canManage, superAdminController.createTenantGrievanceSource);
+router.put('/tenants/:tenantId/:type/grievance-sources/:sourceId', canManage, superAdminController.updateTenantGrievanceSource);
+router.delete('/tenants/:tenantId/:type/grievance-sources/:sourceId', canManage, superAdminController.deleteTenantGrievanceSource);
+
+// Tenant Report-Template Management (proxied to the tenant's Saga backend)
+// Legal-notice report templates selected during escalation report generation.
+router.get('/tenants/:tenantId/:type/templates', superAdminController.getTenantTemplates);
+router.get('/tenants/:tenantId/:type/templates/:templateId', superAdminController.getTenantTemplate);
+router.post('/tenants/:tenantId/:type/templates', canManage, superAdminController.createTenantTemplate);
+router.put('/tenants/:tenantId/:type/templates/:templateId/content', canManage, superAdminController.updateTenantTemplateContent);
+router.put('/tenants/:tenantId/:type/templates/:templateId/default', canManage, superAdminController.setTenantTemplateDefault);
+router.delete('/tenants/:tenantId/:type/templates/:templateId', canManage, superAdminController.deleteTenantTemplate);
+
+// Tenant Policy-Mapping Management / Policy Manager (proxied to the tenant's Saga backend)
+// Category → legal sections + platform policies; drives tenant-scoped analysis.
+router.get('/tenants/:tenantId/:type/policies', superAdminController.getTenantPolicies);
+router.post('/tenants/:tenantId/:type/policies', canManage, superAdminController.createTenantPolicy);
+router.put('/tenants/:tenantId/:type/policies/:policyId', canManage, superAdminController.updateTenantPolicy);
+router.delete('/tenants/:tenantId/:type/policies/:policyId', canManage, superAdminController.deleteTenantPolicy);
+
+// Tenant Threshold / Configuration Management (proxied to the tenant's Saga backend)
+router.get('/tenants/:tenantId/:type/settings', superAdminController.getTenantSettings);
+router.put('/tenants/:tenantId/:type/settings', canManage, superAdminController.updateTenantSettings);
+router.get('/tenants/:tenantId/:type/alert-thresholds', superAdminController.getTenantAlertThresholds);
+router.put('/tenants/:tenantId/:type/alert-thresholds/bulk', canManage, superAdminController.updateTenantAlertThresholds);
+
+// Tenant Access Management (proxied to the tenant's Saga backend)
+router.get('/tenants/:tenantId/:type/access-pages', superAdminController.getTenantAccessPages);
+router.get('/tenants/:tenantId/:type/users', superAdminController.getTenantUsers);
+router.post('/tenants/:tenantId/:type/users', canManage, superAdminController.createTenantUser);
+router.put('/tenants/:tenantId/:type/users/:userId', canManage, superAdminController.updateTenantUser);
+router.delete('/tenants/:tenantId/:type/users/:userId', canManage, superAdminController.deleteTenantUser);
+router.get('/tenants/:tenantId/:type/users/:userId/permissions', superAdminController.getTenantUserPermissions);
+router.put('/tenants/:tenantId/:type/users/:userId/permissions', canManage, superAdminController.updateTenantUserPermissions);
+
+module.exports = router;

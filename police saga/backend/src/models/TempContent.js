@@ -1,6 +1,11 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 
 const tempContentSchema = new mongoose.Schema({
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
   tenant_name: { type: String, required: true, index: true },
   module: { type: String, enum: ['profile', 'event', 'grievance', 'telegram', 'media_backfill'], required: true },
   platform: { type: String, enum: ['x', 'instagram', 'facebook', 'youtube', 'telegram'], required: true },
@@ -30,3 +35,4 @@ const tempContentSchema = new mongoose.Schema({
 tempContentSchema.index({ tenant_name: 1, status: 1, created_at: 1 });
 
 module.exports = mongoose.model('TempContent', tempContentSchema);
+

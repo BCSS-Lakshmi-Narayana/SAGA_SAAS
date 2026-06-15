@@ -2,6 +2,7 @@ const POI = require('../models/POI');
 const Source = require('../models/Source');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity } = require('../services/platformIdentityService');
+const { withTenant } = require('../utils/tenantFilter');
 
 const PROFILE_PLATFORMS = ['x', 'facebook', 'instagram', 'youtube', ];
 const SOURCE_SYNC_PLATFORMS = new Set(['x', 'facebook', 'instagram', 'youtube']);
@@ -27,7 +28,7 @@ const normalizeIdentifier = (platform, identifier) => {
     return id;
 };
 
-const findSourceByAnyId = async (sourceId) => {
+const findSourceByAnyId = async (sourceId, req) => {
     const raw = String(sourceId || '').trim();
     if (!raw) return null;
 
@@ -36,7 +37,7 @@ const findSourceByAnyId = async (sourceId) => {
         orQuery.push({ _id: raw });
     }
 
-    return Source.findOne({ $or: orQuery });
+    return Source.findOne(withTenant(req, { $or: orQuery }));
 };
 
 // GET /api/poi — List all POIs
@@ -44,7 +45,7 @@ const getAllPOIs = async (req, res) => {
     try {
         const { status, search, platform, minLinkedPlatforms, page = 1, limit = 50 } = req.query;
 
-        const filter = {};
+        const filter = withTenant(req);
         if (status) {
             filter.status = status;
         }
@@ -120,7 +121,7 @@ const getAllPOIs = async (req, res) => {
 // GET /api/poi/:id — Get single POI
 const getPOIById = async (req, res) => {
     try {
-        const poi = await POI.findById(req.params.id).lean();
+        const poi = await POI.findOne(withTenant(req, { _id: req.params.id })).lean();
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
         }
@@ -163,6 +164,7 @@ const createPOI = async (req, res) => {
         }
 
         const poi = await POI.create({
+            tenant_id: req.tenantId,
             name: name.trim(),
             realName: realName || '',
             aliasNames: aliasNames || [],
@@ -210,13 +212,13 @@ const createPOI = async (req, res) => {
 
                 let source = null;
                 if (sm.sourceId) {
-                    source = await findSourceByAnyId(sm.sourceId);
+                    source = await findSourceByAnyId(sm.sourceId, req);
                 }
                 if (!source && resolvedUserId) {
-                    source = await Source.findOne({ platform, platform_user_id: resolvedUserId });
+                    source = await Source.findOne(withTenant(req, { platform, platform_user_id: resolvedUserId }));
                 }
                 if (!source) {
-                    source = await Source.findOne({ platform, identifier: resolvedHandle });
+                    source = await Source.findOne(withTenant(req, { platform, identifier: resolvedHandle }));
                 }
 
                 if (source) {
@@ -232,6 +234,7 @@ const createPOI = async (req, res) => {
                     await source.save();
                 } else {
                     source = await Source.create({
+                        tenant_id: req.tenantId,
                         platform,
                         identifier: resolvedHandle,
                         platform_user_id: resolvedUserId,
@@ -281,7 +284,7 @@ const createPOI = async (req, res) => {
 const updatePOI = async (req, res) => {
     try {
         // Fetch old POI to detect is_active changes and skip unchanged handles
-        const oldPoi = await POI.findById(req.params.id).lean();
+        const oldPoi = await POI.findOne(withTenant(req, { _id: req.params.id })).lean();
 
         // Build lookup of old social media by platform+handle to skip API calls for unchanged rows
         const oldSmMap = {};
@@ -360,18 +363,18 @@ const updatePOI = async (req, res) => {
                 let source = null;
                 if (sm.sourceId || (handleUnchanged && oldSm.sourceId)) {
                     const sid = sm.sourceId || oldSm.sourceId;
-                    source = await findSourceByAnyId(sid);
+                    source = await findSourceByAnyId(sid, req);
                 }
 
                 if (!source && resolvedUserId) {
-                    source = await Source.findOne({
+                    source = await Source.findOne(withTenant(req, {
                         platform: sm.platform,
                         platform_user_id: resolvedUserId
-                    });
+                    }));
                 }
 
                 if (!source) {
-                    source = await Source.findOne({ platform: sm.platform, identifier: resolvedHandle });
+                    source = await Source.findOne(withTenant(req, { platform: sm.platform, identifier: resolvedHandle }));
                 }
 
                 const sourceUpdateData = {
@@ -403,6 +406,7 @@ const updatePOI = async (req, res) => {
                 } else {
                     source = await Source.create({
                         ...sourceUpdateData,
+                        tenant_id: req.tenantId,
                         created_by: req.user?.id || 'system'
                     });
                 }
@@ -428,8 +432,8 @@ const updatePOI = async (req, res) => {
             nextBody.socialMedia = normalizedSocialMedia;
         }
 
-        const poi = await POI.findByIdAndUpdate(
-            req.params.id,
+        const poi = await POI.findOneAndUpdate(
+            withTenant(req, { _id: req.params.id }),
             { $set: nextBody },
             { new: true, runValidators: true }
         );
@@ -474,7 +478,7 @@ const updatePOI = async (req, res) => {
                     if (Object.keys(updateData).length > 0) {
                         // Update by UUID (id) OR ObjectId (_id)
                         const mongoose = require('mongoose');
-                        const query = { $or: [{ id: sm.sourceId }] };
+                        const query = withTenant(req, { $or: [{ id: sm.sourceId }] });
                         if (mongoose.Types.ObjectId.isValid(sm.sourceId)) {
                             query.$or.push({ _id: sm.sourceId });
                         }
@@ -500,7 +504,7 @@ const updatePOI = async (req, res) => {
 // GET /api/poi/:id/report/latest — Redirect to latest S3 report
 const getLatestReport = async (req, res) => {
     try {
-        const poi = await POI.findById(req.params.id);
+        const poi = await POI.findOne(withTenant(req, { _id: req.params.id }));
         if (!poi || !poi.s3ReportUrl) {
             console.log(`[POI] No report found for ID: ${req.params.id}`);
             return res.status(404).send('<h1>No report found</h1><p>The report for this profile has not been uploaded yet.</p>');
@@ -516,7 +520,7 @@ const getLatestReport = async (req, res) => {
 // DELETE /api/poi/:id — Delete POI
 const deletePOI = async (req, res) => {
     try {
-        const poi = await POI.findByIdAndDelete(req.params.id);
+        const poi = await POI.findOneAndDelete(withTenant(req, { _id: req.params.id }));
 
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
@@ -534,16 +538,16 @@ const getPoiBySourceId = async (req, res) => {
     try {
         const { sourceId } = req.params;
         // Try matching by sourceId first
-        let poi = await POI.findOne({ 'socialMedia.sourceId': sourceId }).lean();
+        let poi = await POI.findOne(withTenant(req, { 'socialMedia.sourceId': sourceId })).lean();
         if (!poi) {
             // Fallback: try matching by handle + platform from query params
             const { handle, platform } = req.query;
             if (handle && platform) {
                 const normalizedPlatform = platform === 'twitter' ? 'x' : platform;
-                poi = await POI.findOne({
+                poi = await POI.findOne(withTenant(req, {
                     'socialMedia.handle': { $regex: `^${handle.replace(/^@/, '')}$`, $options: 'i' },
                     'socialMedia.platform': normalizedPlatform
-                }).lean();
+                })).lean();
             }
         }
         if (!poi) {
@@ -557,9 +561,10 @@ const getPoiBySourceId = async (req, res) => {
 };
 
 // GET /api/poi/stats — Platform-wise profile stats (active/inactive)
-const getPoiStats = async (_req, res) => {
+const getPoiStats = async (req, res) => {
     try {
         const rows = await POI.aggregate([
+            { $match: withTenant(req) },
             {
                 $project: {
                     createdAt: '$createdAt',

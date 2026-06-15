@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const reportSchema = new mongoose.Schema({
@@ -7,6 +7,11 @@ const reportSchema = new mongoose.Schema({
         default: uuidv4,
         unique: true
     },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
+  },
     serial_number: {
         type: String,
         required: true,
@@ -95,3 +100,4 @@ reportSchema.index(
 );
 
 module.exports = mongoose.model('Report', reportSchema);
+

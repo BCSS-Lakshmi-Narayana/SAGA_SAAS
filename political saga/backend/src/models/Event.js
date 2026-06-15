@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const eventKeywordSchema = new mongoose.Schema(
@@ -18,6 +18,11 @@ const eventSchema = new mongoose.Schema({
     type: String,
     default: uuidv4,
     unique: true
+  },
+  tenant_id: {
+    type: String,
+    required: true,
+    index: true
   },
   name: {
     type: String,
@@ -122,3 +127,4 @@ eventSchema.pre('save', function (next) {
 });
 
 module.exports = mongoose.model('Event', eventSchema);
+
