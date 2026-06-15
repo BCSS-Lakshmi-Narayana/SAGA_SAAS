@@ -93,7 +93,7 @@ const Layout = () => {
   };
 
   const allNavigation = [
-    { name: 'Telangana', href: '/telangana-map', icon: Globe },
+    { name: 'Constituency Map', href: '/constituency-map', icon: Globe },
     { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },

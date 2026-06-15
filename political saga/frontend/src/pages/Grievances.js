@@ -178,7 +178,17 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 /* ═══════════════════════════════════════════════════════════════ */
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
-    const { politicianName, constituency } = useTenant();
+    const { politicianName, constituency, locationConfig } = useTenant();
+    // Districts for the news filter come from THIS tenant's configured region
+    // (super-admin map), never a hardcoded state list.
+    const tenantDistricts = useMemo(() => {
+        const fromCfg = Array.isArray(locationConfig?.districts) ? locationConfig.districts.filter(Boolean) : [];
+        if (fromCfg.length) return fromCfg;
+        const fromSegments = Array.isArray(locationConfig?.assembly_segments)
+            ? [...new Set(locationConfig.assembly_segments.map((s) => s?.district).filter(Boolean))]
+            : [];
+        return fromSegments;
+    }, [locationConfig]);
     const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
     // Get logged-in user from AuthContext (full_name is the canonical field)
@@ -2265,7 +2275,7 @@ const Grievances = () => {
                                         value={rssKwInput}
                                         onChange={e => setRssKwInput(e.target.value)}
                                         onKeyDown={e => { if (e.key === 'Enter') handleAddRssKeyword(); }}
-                                        placeholder="Add keyword, e.g. karimnagar, bjp, telangana..."
+                                        placeholder={`Add keyword, e.g. ${constituency || 'city'}, party, region...`}
                                         disabled={rssKwSaving}
                                         className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
                                     />
@@ -2340,15 +2350,7 @@ const Grievances = () => {
                             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
                         >
                             <option value="all">All Districts</option>
-                            {['Karimnagar','Rajanna Sircilla','Jagtial','Peddapalli','Siddipet',
-                              'Hyderabad','Secunderabad','Rangareddy','Medchal-Malkajgiri',
-                              'Warangal','Hanamkonda','Khammam','Bhadradri Kothagudem',
-                              'Nizamabad','Kamareddy','Mahbubnagar','Nalgonda','Suryapet',
-                              'Sangareddy','Medak','Adilabad','Nirmal','Mancherial',
-                              'Kumuram Bheem Asifabad','Mahabubabad','Jangaon',
-                              'Jayashankar Bhupalpally','Wanaparthy','Nagarkurnool',
-                              'Jogulamba Gadwal','Vikarabad','Narayanpet','Mulugu',
-                              'Yadadri Bhuvanagiri'].map(d => (
+                            {tenantDistricts.map(d => (
                                 <option key={d} value={d}>{d}</option>
                             ))}
                         </select>

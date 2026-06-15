@@ -132,7 +132,7 @@ const updateEvent = async (req, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
-    const event = await MasterCalendarEvent.findOne({ id });
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     const allowedFields = ['occasion', 'date', 'monitoringRange', 'keywords', 'remarks'];
@@ -149,10 +149,10 @@ const updateEvent = async (req, res) => {
 const deleteEvent = async (req, res) => {
   try {
     const { id } = req.params;
-    const event = await MasterCalendarEvent.findOne({ id });
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
-    await MasterCalendarEvent.deleteOne({ id });
+    await MasterCalendarEvent.deleteOne(withTenant(req, { id }));
     res.json({ message: 'Event deleted' });
   } catch (error) {
     res.status(500).json({ message: error.message });

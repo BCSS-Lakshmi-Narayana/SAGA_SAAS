@@ -255,7 +255,7 @@ const markViewed = async (req, res) => {
  */
 const deleteStory = async (req, res) => {
   try {
-    const story = await InstagramStory.findOne({ id: req.params.id });
+    const story = await InstagramStory.findOne(withTenant(req, { id: req.params.id }));
     if (!story) return res.status(404).json({ message: 'Story not found' });
 
     // Delete from S3 if archived
@@ -264,7 +264,7 @@ const deleteStory = async (req, res) => {
     if (story.s3_thumbnail_key) deletions.push(deleteStoryFromS3(story.s3_thumbnail_key));
     await Promise.allSettled(deletions);
 
-    await InstagramStory.deleteOne({ id: req.params.id });
+    await InstagramStory.deleteOne(withTenant(req, { id: req.params.id }));
 
     res.json({ message: 'Story deleted successfully', id: req.params.id });
   } catch (error) {

@@ -53,12 +53,14 @@ const _VILLAGE_STOPWORDS = new Set([
     'gram', 'village', 'mandal', 'district', 'state', 'india'
 ]);
 
-const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acByKey: new Map(), villageIndex: new Map(), stateName: '', regionName: '', defaultDistrict: '' };
+const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acList: [], acByKey: new Map(), villageIndex: new Map(), stateName: '', regionName: '', defaultDistrict: '' };
 
 // Build the tenant's DYNAMIC location matcher from location_config.assembly_segments
-// (set by the super-admin map picker). No hardcoded region, no round-robin.
+// (set by the super-admin map picker). No hardcoded region.
 //   villageIndex : normalized village/town name -> { ac, district, village }
 //   acByKey      : normalized AC name + aliases  -> { ac, district }
+//   acList       : ordered [{ ac, district }] — used for the round-robin fallback,
+//                  so unmatched grievances are spread across THIS tenant's own ACs.
 // When a tenant has no constituency configured, hasConfig=false and grievances
 // are simply left untagged (we never guess/spread a location).
 const buildTenantLocationConfig = async (tenantId) => {
@@ -75,11 +77,13 @@ const buildTenantLocationConfig = async (tenantId) => {
             const acByKey = new Map();
             const villageIndex = new Map();
             const acNames = [];
+            const acList = [];
             for (const s of segments) {
                 if (!s.name) continue;
                 const ac = s.name;
                 const district = s.district || '';
                 acNames.push(ac);
+                acList.push({ ac, district });
                 const aliases = (Array.isArray(s.aliases) && s.aliases.length) ? s.aliases : [ac];
                 for (const a of [ac, ...aliases]) {
                     const k = _normLoc(a);
@@ -93,6 +97,7 @@ const buildTenantLocationConfig = async (tenantId) => {
             cfg = {
                 hasConfig: acNames.length > 0,
                 acNames,
+                acList,
                 acByKey,
                 villageIndex,
                 stateName: lc.state_name || '',
@@ -235,23 +240,46 @@ const detectConstituencyFromText = async (text, cfg) => {
     return null;
 };
 
+// Deterministic 0..n-1 index from a stable id (UUID). Same id → same bucket, so a
+// grievance keeps its round-robin AC across re-runs and the spread is even.
+const _stableIndex = (id, n) => {
+    if (!n) return 0;
+    const s = String(id || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return h % n;
+};
+
 /**
  * Extract location from a grievance and persist it — TENANT-DYNAMIC.
  * Uses ONLY the tenant's configured constituency (location_config.assembly_segments:
- * its ACs + their villages). No hardcoded region, NO round-robin: a grievance that
- * can't be matched to one of the tenant's villages/ACs is left explicitly untagged.
- * Non-blocking: failures are logged but never throw.
+ * its ACs + their villages). Cascade, all scoped to the tenant's own region:
+ *   1. PROFILE + TEXT/METADATA  → match villages / AC names (highest confidence)
+ *   2. EXTERNAL location service → resolved THROUGH the tenant's village/AC index
+ *   3. ROUND-ROBIN              → deterministically spread across the tenant's own
+ *                                 ACs (source='round_robin') so the map stays populated
+ * Tenants with no constituency configured are left untagged (never guess). All writes
+ * are tenant-scoped. Non-blocking: failures are logged but never throw.
  */
 const extractAndSaveLocation = async (grievanceId, text, postedBy = {}, extraContext = {}) => {
     try {
-        if (!text || !text.trim()) return;
+        // Note: empty text is allowed. Media-only posts (no caption) still get a
+        // round-robin AC so they appear on the map. Profile fields (location/bio)
+        // are also matched even when the post text is empty.
+        text = text || '';
 
-        const ownerDoc = await Grievance.findOne({ id: grievanceId }).select('tenant_id').lean();
-        const tenantId = extraContext.tenantId || ownerDoc?.tenant_id || null;
+        // Bootstrap the owning tenant: prefer the explicit context, else look up by id.
+        const tenantId = extraContext.tenantId
+            || (await Grievance.findOne({ id: grievanceId }).select('tenant_id').lean())?.tenant_id
+            || null;
+        if (!tenantId) return;                 // can't scope the write → skip safely
         const cfg = await buildTenantLocationConfig(tenantId);
 
         // No constituency configured for this tenant → nothing to tag (never guess).
         if (!cfg.hasConfig) return;
+
+        // Every write below is scoped to (id + tenant_id) so we never touch another tenant.
+        const ownFilter = { id: grievanceId, tenant_id: tenantId };
 
         const userLocation = postedBy.location || '';
         const userBio = postedBy.bio || postedBy.description || '';
@@ -262,7 +290,9 @@ const extractAndSaveLocation = async (grievanceId, text, postedBy = {}, extraCon
 
         // ── SECONDARY: external location service, but resolved THROUGH the tenant's own
         //    village/AC index so the result stays scoped to this constituency. ──
-        if (!detected) {
+        //    Skipped in localOnly mode (bulk re-tag) to avoid hammering the shared
+        //    Python service across a tenant's whole history.
+        if (!detected && !extraContext.localOnly && text.trim()) {
             try {
                 const hashtags = (text.match(/#\w+/g) || []).join(' ');
                 const res = await axios.post(
@@ -285,6 +315,23 @@ const extractAndSaveLocation = async (grievanceId, text, postedBy = {}, extraCon
             }
         }
 
+        // ── TERTIARY: round-robin across THIS tenant's own ACs (last resort) ──
+        //    Spreads grievances that named no place across the tenant's configured
+        //    assembly segments so the constituency map is fully populated. Stays
+        //    strictly within the tenant's own region; flagged source='round_robin'
+        //    so it's distinguishable from genuine detections.
+        if (!detected && cfg.acList.length) {
+            const pick = cfg.acList[_stableIndex(grievanceId, cfg.acList.length)];
+            detected = {
+                constituency: pick.ac,
+                district: pick.district || null,
+                city: pick.ac,
+                keyword_matched: null,
+                confidence: 0.3,
+                source: 'round_robin'
+            };
+        }
+
         if (detected) {
             const enriched = {
                 location_found: true,
@@ -296,18 +343,61 @@ const extractAndSaveLocation = async (grievanceId, text, postedBy = {}, extraCon
                 confidence: detected.confidence ?? 0.8,
                 source: detected.source || 'tenant_match'
             };
-            await Grievance.findOneAndUpdate({ id: grievanceId }, { $set: { detected_location: enriched } });
+            await Grievance.findOneAndUpdate(ownFilter, { $set: { detected_location: enriched } });
             console.log(`[GrievanceLocation] Tagged ${grievanceId}: ${enriched.constituency} (${enriched.source})`);
         } else {
-            // No match → mark explicitly unresolved (no fake round-robin spread).
+            // No config / no ACs → mark explicitly unresolved.
             await Grievance.findOneAndUpdate(
-                { id: grievanceId },
+                ownFilter,
                 { $set: { 'detected_location.location_found': false, 'detected_location.source': 'unresolved' } }
             );
         }
     } catch (error) {
         console.error(`[GrievanceLocation] extraction error for ${grievanceId}:`, error.message);
     }
+};
+
+/**
+ * Re-tag a tenant's existing grievances after its constituency/ACs change in
+ * Super Admin. Without this, old detected_location values point at the PREVIOUS
+ * region's ACs (which no longer match the new map) → orphaned/stale map counts.
+ *
+ * Runs the LOCAL cascade only (text/profile match + round-robin, no external
+ * service) so a full-history re-tag is fast and never hammers the shared Python
+ * service. Strictly tenant-scoped. Designed to be fired in the background.
+ */
+const retagTenantGrievances = async (tenantId) => {
+    if (!tenantId) return { retagged: 0 };
+    invalidateTenantLocationCache(tenantId);
+    const cfg = await buildTenantLocationConfig(tenantId);
+
+    // Constituency cleared entirely → drop stale tags so the map doesn't show
+    // ACs from a region this tenant no longer owns.
+    if (!cfg.hasConfig) {
+        const r = await Grievance.updateMany(
+            { tenant_id: tenantId },
+            { $set: { 'detected_location.location_found': false, 'detected_location.constituency': '', 'detected_location.city': '', 'detected_location.district': '', 'detected_location.source': 'unresolved' } }
+        );
+        console.log(`[GrievanceLocation] Cleared location tags for ${r.modifiedCount} grievances (tenant ${tenantId} has no constituency)`);
+        return { retagged: 0, cleared: r.modifiedCount };
+    }
+
+    let n = 0;
+    const cursor = Grievance.find({ tenant_id: tenantId, is_active: true })
+        .select('id content.text posted_by')
+        .lean()
+        .cursor();
+    for (let doc = await cursor.next(); doc; doc = await cursor.next()) {
+        const text = doc?.content?.text || '';
+        try {
+            // Empty-text posts are included: they still get a round-robin AC so the map
+            // reflects the new constituency for every grievance.
+            await extractAndSaveLocation(doc.id, text, doc.posted_by || {}, { tenantId, localOnly: true });
+            n++;
+        } catch (e) { /* per-doc failures never abort the batch */ }
+    }
+    console.log(`[GrievanceLocation] Re-tagged ${n} grievances for tenant ${tenantId} after constituency change`);
+    return { retagged: n };
 };
 
 
@@ -476,15 +566,20 @@ const textMatchesAnyKeyword = (text, keywords) => {
     });
 };
 
-let _keywordCache = { ts: 0, data: [] };
+// Active keywords cache — PER TENANT. A global cache would let one tenant's
+// ingestion match another tenant's keywords (cross-tenant contamination).
+// Fail-closed: no tenantId → no keywords (so unscoped callers can't leak).
+const _keywordCacheByTenant = new Map(); // tenantId -> { ts, data }
 const KEYWORD_CACHE_TTL_MS = 60 * 1000;
-const getActiveKeywordsCached = async () => {
+const getActiveKeywordsCached = async (tenantId) => {
+    if (!tenantId) return [];
     const now = Date.now();
-    if (now - _keywordCache.ts < KEYWORD_CACHE_TTL_MS && _keywordCache.data.length > 0) {
-        return _keywordCache.data;
+    const cached = _keywordCacheByTenant.get(tenantId);
+    if (cached && now - cached.ts < KEYWORD_CACHE_TTL_MS && cached.data.length > 0) {
+        return cached.data;
     }
-    const data = await Keyword.find({ is_active: true }).lean();
-    _keywordCache = { ts: now, data };
+    const data = await Keyword.find({ is_active: true, tenant_id: tenantId }).lean();
+    _keywordCacheByTenant.set(tenantId, { ts: now, data });
     return data;
 };
 
@@ -1128,7 +1223,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
             await grievance.save();
             newCount += 1;
             console.log(`[Grievance][X] Saved tweet ${mention.tweet_id} with full analysis (${newCount}/${toProcess.length})`);
-            try { await extractAndSaveLocation(grievance.id, preparedMention.text, preparedMention.author, { tagged_account: source.handle }); } catch (e) { /* ignore */ }
+            try { await extractAndSaveLocation(grievance.id, preparedMention.text, preparedMention.author, { tagged_account: source.handle, tenantId: source.tenant_id }); } catch (e) { /* ignore */ }
         } catch (err) {
             console.error(`[Grievance][X] Failed to process tweet ${mention.tweet_id}: ${err.message}`);
         }
@@ -1138,7 +1233,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
 };
 
 const upsertFacebookGrievancesForSource = async (source, startDate = null, endDate = null) => {
-    const keywords = await getActiveKeywordsCached();
+    const keywords = await getActiveKeywordsCached(source.tenant_id);
     const posts = await rapidApiFacebookService.fetchPagePosts(source.handle, 40, source.display_name);
     let newCount = 0;
     let totalFetched = 0;
@@ -1208,7 +1303,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
             await grievance.save();
             newCount += 1;
             console.log(`[Grievance][FB] Saved post ${canonicalPostId} with full analysis`);
-            try { await extractAndSaveLocation(grievance.id, postText, { location: '', bio: '' }, { tagged_account: source.handle }); } catch (e) { /* ignore */ }
+            try { await extractAndSaveLocation(grievance.id, postText, { location: '', bio: '' }, { tagged_account: source.handle, tenantId: source.tenant_id }); } catch (e) { /* ignore */ }
         }
 
         const comments = await rapidApiFacebookService.fetchPostComments(postId, 50);
@@ -1297,7 +1392,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
             await grievance.save();
             newCount += 1;
             console.log(`[Grievance][FB] Saved comment ${canonicalCommentId} with full analysis`);
-            try { await extractAndSaveLocation(grievance.id, commentText, { location: '', bio: '' }); } catch (e) { /* ignore */ }
+            try { await extractAndSaveLocation(grievance.id, commentText, { location: '', bio: '' }, { tenantId: source.tenant_id }); } catch (e) { /* ignore */ }
         }
     }
 
@@ -1723,9 +1818,7 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
 
     // Skip keyword relevance gate when caller already validated via API keyword search.
     if (!trusted) {
-        const keywords = tenantId
-            ? await Keyword.find({ is_active: true, tenant_id: tenantId }).lean()
-            : await getActiveKeywordsCached();
+        const keywords = await getActiveKeywordsCached(tenantId);
         if (!textMatchesAnyKeyword(post.text, keywords)) {
             console.log(`[createGrievanceFromPost] Skipping ${post.tweet_id}: no keyword match in "${String(post.text).substring(0, 80)}..."`);
             return null;
@@ -1826,6 +1919,15 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
     await grievance.save();
     console.log(`[Grievance][${platform}] Saved ${post.tweet_id} with full analysis`);
 
+    // TENANT-DYNAMIC location tagging for the MAIN ingestion path. Without this,
+    // keyword-search grievances (FB/X/IG/YouTube) never get a detected_location
+    // and never appear on the constituency map. Skipped when a location was forced.
+    if (!forceLocation) {
+        try {
+            await extractAndSaveLocation(grievance.id, textContent, post.author || {}, { tenantId });
+        } catch (e) { /* non-fatal — tagging never blocks ingestion */ }
+    }
+
     // Trigger background media archival if video exists
     if (sanitizedMedia.some(m => m.type === 'video')) {
         const mediaAnalyzerService = require('./mediaAnalyzerService');
@@ -1837,7 +1939,7 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
                 if (result && result.download_url) {
                     console.log(`[MediaArchival] Archival SUCCESS for ${grievance.id}. Result URL: ${result.download_url}`);
                     await Grievance.findOneAndUpdate(
-                        { id: grievance.id },
+                        { id: grievance.id, tenant_id: tenantId },
                         { $set: { 'content.archived_video_url': result.download_url } }
                     );
                     console.log(`[MediaArchival] Updated DB for ${grievance.id}`);
@@ -2115,6 +2217,7 @@ module.exports = {
     analyzeGrievanceContent,
     extractAndSaveLocation,
     invalidateTenantLocationCache,
+    retagTenantGrievances,
     fetchKeywordGrievances,
     createGrievanceFromPost,
     textMatchesAnyKeyword,

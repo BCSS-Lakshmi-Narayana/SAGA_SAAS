@@ -88,6 +88,21 @@ const tenantSchema = new mongoose.Schema(
       }]
     },
 
+    // Per-tenant letterhead/seed values for the takedown/complaint report
+    // generator (GenerateReport). Every field is optional; the frontend falls
+    // back to tenant state / generic placeholders when a value is not set, so a
+    // new tenant never inherits another tenant's jurisdiction.
+    report_config: {
+      govt_name: String,          // e.g. "Government of <State>"
+      department_name: String,    // e.g. "(POLICE DEPARTMENT)"
+      office_name: String,        // e.g. "IT Cell, <City>"
+      jurisdiction_city: String,  // e.g. "<City>"
+      office_address: String,     // multi-line address block
+      contact_mobile: String,
+      contact_email: String,
+      case_number_prefix: String  // e.g. "Cr.No 11/2026"
+    },
+
     ai_config: {
       model: { type: String, default: 'gpt-4' },
       temperature: { type: Number, default: 0.7 },
