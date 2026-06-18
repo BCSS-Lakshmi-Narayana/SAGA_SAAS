@@ -17,8 +17,18 @@ const normalizeAnalysisText = (value) => {
     .trim();
 };
 
-const getCachedAnalysis = (text) => {
-  const key = normalizeAnalysisText(text);
+// Cache key MUST include the tenant: analysis depends on the tenant's AI context
+// (politician/party/opposition/prompt overrides), so the same text can yield
+// different results per tenant. A text-only key would leak one tenant's verdict
+// to another.
+const analysisCacheKey = (text, tenantId) => {
+  const norm = normalizeAnalysisText(text);
+  if (!norm) return '';
+  return `${tenantId || 'none'}::${norm}`;
+};
+
+const getCachedAnalysis = (text, tenantId) => {
+  const key = analysisCacheKey(text, tenantId);
   if (!key) return null;
   const cached = analysisCache.get(key);
   if (!cached) return null;
@@ -29,8 +39,8 @@ const getCachedAnalysis = (text) => {
   return cached.value;
 };
 
-const setCachedAnalysis = (text, value) => {
-  const key = normalizeAnalysisText(text);
+const setCachedAnalysis = (text, value, tenantId) => {
+  const key = analysisCacheKey(text, tenantId);
   if (!key || !value) return;
 
   if (analysisCache.size >= ANALYSIS_CACHE_MAX_ITEMS) {
@@ -116,7 +126,7 @@ const analyzeContent = async (text, options = {}) => {
   }
 
   try {
-    const cached = getCachedAnalysis(text);
+    const cached = getCachedAnalysis(text, options.tenant_id);
     if (cached) {
       return {
         ...cached,
@@ -224,7 +234,7 @@ const analyzeContent = async (text, options = {}) => {
     setCachedAnalysis(text, {
       ...finalResult,
       forensic_results: null
-    });
+    }, options.tenant_id);
 
     return finalResult;
 

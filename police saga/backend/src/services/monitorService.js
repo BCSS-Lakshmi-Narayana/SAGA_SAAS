@@ -2162,7 +2162,7 @@ const scanSourceOnce = async (source, options = {}) => {
     // Actually user wants "no need to raise again new alert", implies updating or just created once.
     // Since this is "New Content" loop, it's usually the first time we see it.
     // But scan might run multiple times.
-    let existingAlert = await Alert.findOne({ content_id: content.id });
+    let existingAlert = await Alert.findOne({ tenant_id: content.tenant_id, content_id: content.id });
 
     if (existingAlert) {
       // Update if upgrading to Viral or Higher Risk

@@ -31,6 +31,7 @@ exports.health = async (req, res) => {
 // GET /api/rag/collections
 exports.collections = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get('/api/rag/collections', { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
@@ -91,6 +92,7 @@ exports.queryAsync = async (req, res) => {
 // GET /api/rag/jobs/:id
 exports.getJob = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`, {
       params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
     });
@@ -105,6 +107,7 @@ exports.getJob = async (req, res) => {
 // GET /api/rag/jobs?collection=&limit=&status=
 exports.listJobs = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get('/api/rag/jobs', {
       params: { ...req.query, tenant_id: req.tenantId }, ...tenantHeaders(req)
     });
@@ -119,6 +122,7 @@ exports.listJobs = async (req, res) => {
 // DELETE /api/rag/jobs/:id
 exports.deleteJob = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.delete(`/api/rag/jobs/${encodeURIComponent(req.params.id)}`, {
       params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
     });
@@ -134,12 +138,12 @@ exports.deleteJob = async (req, res) => {
 exports.ingest = async (req, res) => {
   try {
     if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
-    const { collection } = req.body;
+    const { collection, force } = req.body;
     if (!collection) {
       return res.status(400).json({ error: 'collection is required' });
     }
     const { data } = await ragApi.post('/api/rag/ingest', {
-      collection, tenant_id: req.tenantId
+      collection, tenant_id: req.tenantId, force: !!force
     }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
@@ -153,6 +157,7 @@ exports.ingest = async (req, res) => {
 // GET /api/rag/stats
 exports.stats = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get('/api/rag/stats', {
       params: { tenant_id: req.tenantId }, ...tenantHeaders(req)
     });
@@ -181,6 +186,7 @@ exports.topAlertsByCategory = async (req, res) => {
 // GET /api/rag/top-alerts/cached
 exports.topAlertsCached = async (req, res) => {
   try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get('/api/rag/top-alerts/cached', {
       params: { ...req.query, tenant_id: req.tenantId }, ...tenantHeaders(req)
     });

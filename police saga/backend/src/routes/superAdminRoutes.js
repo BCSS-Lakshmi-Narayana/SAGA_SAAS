@@ -83,6 +83,7 @@ router.put('/tenants/:tenantId/alert-thresholds/bulk', superAdminController.upda
 // (templatesController reads the template id from :id.)
 router.get('/tenants/:tenantId/templates', superAdminController.listTenantTemplates);
 router.get('/tenants/:tenantId/templates/:id', superAdminController.getTenantTemplate);
+router.post('/tenants/:tenantId/templates/parse', superAdminController.parseTenantTemplate);
 router.post('/tenants/:tenantId/templates', superAdminController.createTenantTemplate);
 router.put('/tenants/:tenantId/templates/:id/content', superAdminController.updateTenantTemplateContent);
 router.put('/tenants/:tenantId/templates/:id/default', superAdminController.setTenantTemplateDefault);

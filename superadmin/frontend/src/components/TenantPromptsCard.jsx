@@ -104,7 +104,7 @@ export default function TenantPromptsCard({ tenant, type, apiBase, onSaved, show
             <MessageSquare className="h-5 w-5 text-[#033A66]" />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-gray-800">AI Prompts</h3>
+            <h3 className="text-lg font-bold text-gray-800">AI Classification</h3>
             <p className="text-xs text-gray-500">Review &amp; edit the exact prompts used to analyse this tenant's content.</p>
           </div>
         </div>

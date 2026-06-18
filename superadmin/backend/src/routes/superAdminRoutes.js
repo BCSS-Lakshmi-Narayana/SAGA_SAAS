@@ -67,6 +67,7 @@ router.delete('/tenants/:tenantId/:type/grievance-sources/:sourceId', canManage,
 // Legal-notice report templates selected during escalation report generation.
 router.get('/tenants/:tenantId/:type/templates', superAdminController.getTenantTemplates);
 router.get('/tenants/:tenantId/:type/templates/:templateId', superAdminController.getTenantTemplate);
+router.post('/tenants/:tenantId/:type/templates/parse', canManage, superAdminController.parseTenantTemplate);
 router.post('/tenants/:tenantId/:type/templates', canManage, superAdminController.createTenantTemplate);
 router.put('/tenants/:tenantId/:type/templates/:templateId/content', canManage, superAdminController.updateTenantTemplateContent);
 router.put('/tenants/:tenantId/:type/templates/:templateId/default', canManage, superAdminController.setTenantTemplateDefault);

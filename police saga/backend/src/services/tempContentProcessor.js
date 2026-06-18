@@ -278,16 +278,26 @@ async function markSourceCheckedFromTemp(item) {
 
 // Per-cycle cache of each tenant's {settings, keywords} so engine-mode processing
 // scopes analysis to the item's OWN tenant — never a global/shared keyword set.
-const tenantCfgCache = new Map();
+// TTL-bounded so a tenant's settings/keyword changes propagate (and so it stays
+// coherent across multiple backend instances) instead of being pinned until restart;
+// size-capped so it can't grow without bound as tenant count rises.
+const TENANT_CFG_TTL_MS = Math.max(5000, Number(process.env.TEMP_TENANT_CFG_TTL_MS) || 30000);
+const TENANT_CFG_MAX = Number(process.env.TEMP_TENANT_CFG_MAX) || 2000;
+const tenantCfgCache = new Map(); // tenantId -> { value, expiresAt }
 const getTenantCfg = async (tenantId) => {
   if (!tenantId) return { settings: null, keywords: [] };
-  if (tenantCfgCache.has(tenantId)) return tenantCfgCache.get(tenantId);
+  const hit = tenantCfgCache.get(tenantId);
+  if (hit && Date.now() < hit.expiresAt) return hit.value;
   const [settings, keywords] = await Promise.all([
     Settings.findOne({ tenant_id: tenantId }),
     Keyword.find({ tenant_id: tenantId, is_active: true })
   ]);
   const cfg = { settings, keywords };
-  tenantCfgCache.set(tenantId, cfg);
+  if (tenantCfgCache.size >= TENANT_CFG_MAX) {
+    const oldest = tenantCfgCache.keys().next().value;
+    if (oldest !== undefined) tenantCfgCache.delete(oldest);
+  }
+  tenantCfgCache.set(tenantId, { value: cfg, expiresAt: Date.now() + TENANT_CFG_TTL_MS });
   return cfg;
 };
 

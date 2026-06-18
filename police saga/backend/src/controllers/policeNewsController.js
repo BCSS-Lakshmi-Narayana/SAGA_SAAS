@@ -1,5 +1,6 @@
 const PoliceNewsArticle = require('../models/PoliceNewsArticle');
 const PoliceRssKeyword  = require('../models/PoliceRssKeyword');
+const { withTenant } = require('../utils/tenantFilter');
 
 const CONFIG_KEYWORDS = [
   'hyderabad police','cyberabad police','rachakonda police','telangana police',
@@ -28,7 +29,7 @@ function canDelete(user) {
 exports.getArticles = async (req, res) => {
   try {
     const { page = 1, limit = 20, search, district, category, source_type, language } = req.query;
-    const filter = {};
+    const filter = { ...withTenant(req) };
 
     if (search) {
       const rx = new RegExp(search, 'i');
@@ -66,7 +67,8 @@ exports.getArticles = async (req, res) => {
 exports.clearAll = async (req, res) => {
   if (!canDelete(req.user)) return res.status(403).json({ message: 'Not authorized' });
   try {
-    const result = await PoliceNewsArticle.deleteMany({});
+    // Scoped to this tenant only — never wipe other tenants' news.
+    const result = await PoliceNewsArticle.deleteMany(withTenant(req));
     res.json({ message: `Deleted ${result.deletedCount} articles`, count: result.deletedCount });
   } catch (err) {
     res.status(500).json({ message: 'Failed to clear articles' });
@@ -77,7 +79,7 @@ exports.clearAll = async (req, res) => {
 exports.deleteArticle = async (req, res) => {
   if (!canDelete(req.user)) return res.status(403).json({ message: 'Not authorized' });
   try {
-    const article = await PoliceNewsArticle.findByIdAndDelete(req.params.id);
+    const article = await PoliceNewsArticle.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!article) return res.status(404).json({ message: 'Article not found' });
     res.json({ message: 'Article deleted' });
   } catch (err) {
@@ -88,15 +90,16 @@ exports.deleteArticle = async (req, res) => {
 // ── GET /api/police-news/keywords ─────────────────────────────────────────────
 exports.getKeywords = async (req, res) => {
   try {
-    const existing = await PoliceRssKeyword.find({}, { keyword: 1 }).lean();
+    // Seed any config keywords not yet in DB — for THIS tenant.
+    const existing = await PoliceRssKeyword.find(withTenant(req), { keyword: 1 }).lean();
     const existingSet = new Set(existing.map(k => k.keyword));
     const toInsert = CONFIG_KEYWORDS
       .filter(kw => !existingSet.has(kw))
-      .map(kw => ({ keyword: kw, is_active: true, source: 'config' }));
+      .map(kw => ({ tenant_id: req.tenantId, keyword: kw, is_active: true, source: 'config' }));
     if (toInsert.length > 0) {
       await PoliceRssKeyword.insertMany(toInsert, { ordered: false }).catch(() => {});
     }
-    const keywords = await PoliceRssKeyword.find().sort({ source: 1, keyword: 1 }).lean();
+    const keywords = await PoliceRssKeyword.find(withTenant(req)).sort({ source: 1, keyword: 1 }).lean();
     res.json(keywords);
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch keywords' });
@@ -109,6 +112,7 @@ exports.addKeyword = async (req, res) => {
   if (!keyword?.trim()) return res.status(400).json({ message: 'Keyword is required' });
   try {
     const kw = await PoliceRssKeyword.create({
+      tenant_id: req.tenantId,
       keyword: keyword.trim().toLowerCase(),
       is_active: true,
       source: 'user',
@@ -124,7 +128,7 @@ exports.addKeyword = async (req, res) => {
 // ── PATCH /api/police-news/keywords/:id ──────────────────────────────────────
 exports.toggleKeyword = async (req, res) => {
   try {
-    const kw = await PoliceRssKeyword.findById(req.params.id);
+    const kw = await PoliceRssKeyword.findOne(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     kw.is_active = !kw.is_active;
     await kw.save();
@@ -137,7 +141,7 @@ exports.toggleKeyword = async (req, res) => {
 // ── DELETE /api/police-news/keywords/:id ─────────────────────────────────────
 exports.deleteKeyword = async (req, res) => {
   try {
-    const kw = await PoliceRssKeyword.findByIdAndDelete(req.params.id);
+    const kw = await PoliceRssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     res.json({ message: 'Keyword deleted' });
   } catch (err) {

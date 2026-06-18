@@ -9,6 +9,7 @@ import tempfile
 from flask import Blueprint, render_template, request, jsonify, session, current_app
 from werkzeug.utils import secure_filename
 from services.image_metadata_service import get_image_metadata_service, ImageMetadata
+import tenant_context as tc
 
 # Create blueprint
 image_bp = Blueprint('image_intel', __name__, url_prefix='/image-intel')
@@ -27,8 +28,8 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
 def _is_authorized():
-    """Check if user is logged in."""
-    return bool(session.get("police_email"))
+    """Authorized iff a valid JWT bound a trusted tenant_id for this request."""
+    return tc.is_authorized()
 
 
 def allowed_file(filename):
@@ -114,12 +115,13 @@ def upload_image():
         return jsonify({"error": f"MIME type not allowed: {mime_type}"}), 400
     
     try:
-        # Generate secure filename with UUID
+        # Generate secure filename with UUID, stored under a per-tenant subfolder.
         ext = file.filename.rsplit('.', 1)[1].lower()
         unique_filename = f"{uuid.uuid4().hex}.{ext}"
         filename = secure_filename(unique_filename)
-        filepath = os.path.join(UPLOAD_FOLDER, filename)
-        
+        tenant_dir = tc.tenant_upload_dir(UPLOAD_FOLDER, tc.current_tenant())
+        filepath = os.path.join(tenant_dir, filename)
+
         # Save file
         file.save(filepath)
         
@@ -131,7 +133,7 @@ def upload_image():
             return jsonify({"error": "File too large (max 50MB)"}), 400
         
         # Store in session for processing
-        session['pending_image'] = {
+        session[tc.session_key('pending_image')] = {
             'filename': filename,
             'original_name': file.filename,
             'filepath': filepath,
@@ -161,7 +163,7 @@ def analyze_image():
         return jsonify({"error": "Unauthorized"}), 401
     
     # Get pending image from session
-    pending = session.get('pending_image')
+    pending = session.get(tc.session_key('pending_image'))
     if not pending:
         return jsonify({"error": "No image uploaded. Please upload first."}), 400
     
@@ -178,12 +180,12 @@ def analyze_image():
         result = _metadata_to_dict(metadata, pending)
         
         # Store result in session for potential download
-        session['last_image_analysis'] = result
+        session[tc.session_key('last_image_analysis')] = result
         
         # Clean up file after analysis
         try:
             os.remove(filepath)
-            session.pop('pending_image', None)
+            session.pop(tc.session_key('pending_image'), None)
         except OSError:
             pass
         
@@ -199,7 +201,7 @@ def analyze_image():
                 os.remove(filepath)
         except OSError:
             pass
-        session.pop('pending_image', None)
+        session.pop(tc.session_key('pending_image'), None)
         
         return jsonify({"error": f"Analysis failed: {str(e)}"}), 500
 
@@ -317,7 +319,7 @@ def download_json():
     from flask import Response
     import json
 
-    result = session.get('last_image_analysis')
+    result = session.get(tc.session_key('last_image_analysis'))
     if not result:
         return jsonify({"error": "No analysis data available"}), 404
 
@@ -345,7 +347,7 @@ def download_pdf():
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from services.pdf_report_service import generate_image_pdf
 
-    result = session.get('last_image_analysis')
+    result = session.get(tc.session_key('last_image_analysis'))
     if not result:
         return jsonify({"error": "No analysis data available. Run an image scan first."}), 404
 

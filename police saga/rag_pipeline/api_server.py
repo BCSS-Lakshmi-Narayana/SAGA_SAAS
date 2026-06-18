@@ -113,6 +113,10 @@ class QueryRequest(BaseModel):
 class IngestRequest(BaseModel):
     collection: str
     tenant_id: str | None = None
+    # When True, re-embed and re-tag docs even if their _id is already embedded.
+    # Used to backfill metadata.tenant_id onto chunks ingested before tenant-tagging
+    # existed. Default False keeps the cheap incremental behaviour.
+    force: bool = False
 
 
 # Common timestamp field names found across the BluraSaga collections.
@@ -1635,13 +1639,18 @@ def _record_run(doc: dict):
         logger.warning("Could not persist ingest run record: %s", e)
 
 
-def _run_ingest(collection: str, tenant_id: Optional[str] = None) -> dict:
+def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = False) -> dict:
     """Incrementally ingest new docs from a source collection into its vector store.
 
     Scoped to *tenant_id*: only that tenant's source docs are streamed, and every
     stored chunk is tagged with ``metadata.tenant_id`` so retrieval can enforce a
     hard tenant boundary. Skips documents whose `_id` is already embedded, so it's
     safe to call repeatedly (e.g. on a schedule) — only new data hits Ollama.
+
+    When *force* is True the already-embedded skip-set is ignored, so every matching
+    doc is re-embedded and re-upserted. Use this once to backfill metadata.tenant_id
+    onto chunks that were ingested before tenant-tagging existed (upsert overwrites
+    in place — no data is lost).
     """
     vec_col = f"{VECTOR_COLLECTION}_{collection}"
     logger.info("Ingestion start: '%s' → '%s' (tenant=%s)", collection, vec_col, tenant_id)
@@ -1657,7 +1666,9 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None) -> dict:
         raise RuntimeError("Ollama embedding model not available")
 
     tenant_q = {"tenant_id": tenant_id} if tenant_id else None
-    already_done = store.get_embedded_doc_ids()
+    # force=True → re-embed everything (ignore the already-embedded skip-set) so
+    # existing chunks get their metadata.tenant_id backfilled via upsert.
+    already_done = set() if force else store.get_embedded_doc_ids()
     total_docs = streamer.count_documents(tenant_q)
 
     docs_processed = 0
@@ -1725,7 +1736,7 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None) -> dict:
 def ingest(req: IngestRequest):
     """Trigger incremental ingestion for a specific collection (runs synchronously)."""
     try:
-        return _run_ingest(req.collection, tenant_id=req.tenant_id)
+        return _run_ingest(req.collection, tenant_id=req.tenant_id, force=req.force)
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
