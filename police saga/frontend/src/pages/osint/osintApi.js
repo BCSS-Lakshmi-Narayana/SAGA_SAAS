@@ -9,6 +9,25 @@ function osintUrl(endpoint) {
   return `${OSINT_BASE_URL}${endpoint}`;
 }
 
+// The OSINT Flask app is reached directly by the browser and verifies the SAGA
+// JWT itself to derive a TRUSTED tenant_id (no spoofable headers). Send the token
+// on every call: as a Bearer header for fetch, and as a ?token= query param for
+// EventSource/SSE (which cannot set custom headers).
+function authToken() {
+  return localStorage.getItem('token') || '';
+}
+
+function authHeaders() {
+  const token = authToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// Build an SSE URL with the auth token appended as a query param.
+function streamUrl(endpoint) {
+  const sep = endpoint.includes('?') ? '&' : '?';
+  return osintUrl(`${endpoint}${sep}token=${encodeURIComponent(authToken())}`);
+}
+
 function siteFromUrl(url) {
   if (!url) return '';
   try {
@@ -74,6 +93,7 @@ async function osintFetch(endpoint, options = {}) {
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders(),
       ...options.headers,
     },
   });
@@ -87,7 +107,7 @@ async function osintFetch(endpoint, options = {}) {
 // ─── Email Tools ───────────────────────────────────────────────────────────
 
 export function streamHolehe(email, onEvent) {
-  const url = osintUrl(`/api/stream/holehe?email=${encodeURIComponent(email)}`);
+  const url = streamUrl(`/api/stream/holehe?email=${encodeURIComponent(email)}`);
   const es = createEventSource(url);
   es.onmessage = (e) => {
     try {
@@ -125,7 +145,7 @@ export function fetchPhoneIntelligence(phone) {
 // ─── Username Tools ────────────────────────────────────────────────────────
 
 export function streamSherlock(username, onEvent) {
-  const url = osintUrl(`/api/stream/sherlock?username=${encodeURIComponent(username)}`);
+  const url = streamUrl(`/api/stream/sherlock?username=${encodeURIComponent(username)}`);
   const es = createEventSource(url);
   es.onmessage = (e) => {
     try {
@@ -146,7 +166,7 @@ export function streamSherlock(username, onEvent) {
 }
 
 export function streamMaigret(username, onEvent) {
-  const url = osintUrl(`/api/stream/maigret?username=${encodeURIComponent(username)}`);
+  const url = streamUrl(`/api/stream/maigret?username=${encodeURIComponent(username)}`);
   const es = createEventSource(url);
   es.onmessage = (e) => {
     try {
@@ -167,7 +187,7 @@ export function streamMaigret(username, onEvent) {
 }
 
 export function streamUsernameFootprint(username, onEvent) {
-  const url = osintUrl(`/api/stream/username-footprint?username=${encodeURIComponent(username)}`);
+  const url = streamUrl(`/api/stream/username-footprint?username=${encodeURIComponent(username)}`);
   const es = createEventSource(url);
   es.onmessage = (e) => {
     try {
@@ -190,7 +210,7 @@ export function streamUsernameFootprint(username, onEvent) {
 // ─── User Scanner ────────────────────────────────────────────────────────
 
 export function streamUserScanner(scanType, query, onEvent) {
-  const url = osintUrl(`/api/stream/scan?type=${encodeURIComponent(scanType)}&query=${encodeURIComponent(query)}`);
+  const url = streamUrl(`/api/stream/scan?type=${encodeURIComponent(scanType)}&query=${encodeURIComponent(query)}`);
   const es = createEventSource(url);
   es.onmessage = (e) => {
     try {
@@ -218,6 +238,7 @@ export function uploadImage(file) {
   return fetch(osintUrl('/image-intel/upload'), {
     method: 'POST',
     credentials: 'include',
+    headers: { ...authHeaders() },
     body: formData,
   }).then((r) => r.json());
 }
@@ -226,12 +247,14 @@ export function analyzeImage() {
   return fetch(osintUrl('/image-intel/analyze'), {
     method: 'POST',
     credentials: 'include',
+    headers: { ...authHeaders() },
   }).then((r) => r.json());
 }
 
 export function checkImageStatus() {
   return fetch(osintUrl('/image-intel/status'), {
     credentials: 'include',
+    headers: { ...authHeaders() },
   }).then((r) => r.json());
 }
 
@@ -259,7 +282,7 @@ export function exportDashboardPDF(payload) {
   return fetch(osintUrl('/api/export/dashboard-pdf'), {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(payload),
   }).then((r) => {
     if (!r.ok) return r.json().then((j) => { throw new Error(j.error || 'Export failed'); });

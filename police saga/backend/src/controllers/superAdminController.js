@@ -723,6 +723,27 @@ const superAdminController = {
     }
   },
 
+  // POST /api/super-admin/tenants/:tenantId/templates/parse
+  // Body: { file_base64 } (raw base64 or data: URL). Converts the uploaded DOCX to
+  // HTML so the super admin can edit it before saving (the "Parse & Edit" flow),
+  // delegating to the SAME templatesController.parseTemplate the tenant app uses.
+  // No DB write — pure DOCX→HTML — but we still validate the tenant exists.
+  parseTenantTemplate: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const raw = req.body?.file_base64 || req.body?.file || '';
+      if (!raw) return res.status(400).json({ message: 'file_base64 (DOCX) is required' });
+      const b64 = String(raw).includes(',') ? String(raw).split(',').pop() : String(raw);
+      req.file = { buffer: Buffer.from(b64, 'base64') };
+      return templatesController.parseTemplate(req, res);
+    } catch (error) {
+      console.error('[parseTenantTemplate]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   // PUT /api/super-admin/tenants/:tenantId/templates/:id/content
   updateTenantTemplateContent: async (req, res) => {
     try {

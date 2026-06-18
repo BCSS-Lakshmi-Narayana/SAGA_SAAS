@@ -20,6 +20,7 @@ const Keyword = require('../../models/Keyword');
 const Source = require('../../models/Source');
 
 const TTL_MS = Math.max(5000, (Number(process.env.TENANT_CONTEXT_TTL_SEC) || 60) * 1000);
+const CACHE_MAX = Number(process.env.TENANT_CONTEXT_CACHE_MAX) || 2000;
 
 const cache = new Map(); // tenant_id -> { value, expiresAt }
 
@@ -91,6 +92,11 @@ const getContext = async (tenantId, opts = {}) => {
   if (!opts.force && hit && hit.expiresAt > now) return hit.value;
 
   const value = await loadContext(tenantId);
+  // Bound memory so the cache can't grow without limit as tenant count rises.
+  if (cache.size >= CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
   // Cache even null briefly to avoid repeated lookups for deleted tenants
   cache.set(tenantId, { value, expiresAt: now + TTL_MS });
   return value;

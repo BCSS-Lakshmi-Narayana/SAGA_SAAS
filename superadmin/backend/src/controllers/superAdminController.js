@@ -761,6 +761,25 @@ const superAdminController = {
     }
   },
 
+  // POST /api/tenants/:tenantId/:type/templates/parse  (body: { file_base64 })
+  // Converts an uploaded DOCX to editable HTML (the "Parse & Edit" flow) without
+  // creating a template record yet.
+  parseTenantTemplate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/parse`;
+      const response = await axios.post(endpoint, req.body, {
+        headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity
+      });
+      res.status(response.status || 200).json(response.data);
+    } catch (error) {
+      console.error('[parseTenantTemplate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
   // PUT /api/tenants/:tenantId/:type/templates/:templateId/content
   updateTenantTemplateContent: async (req, res) => {
     try {

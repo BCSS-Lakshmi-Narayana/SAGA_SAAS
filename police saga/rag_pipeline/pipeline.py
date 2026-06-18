@@ -227,6 +227,7 @@ def run_ingestion(full: bool = False):
         for doc in docs:
             doc_id = str(doc.get("_id", ""))
             doc_created_at = doc.get("created_at")
+            doc_tenant_id = doc.get("tenant_id")
 
             text = converter.convert(doc)
             if not text.strip():
@@ -235,6 +236,7 @@ def run_ingestion(full: bool = False):
             doc_chunks = chunker.chunk_document(text, COLLECTION_NAME, doc_id)
             for chunk in doc_chunks:
                 chunk._source_created_at = doc_created_at
+                chunk._tenant_id = doc_tenant_id
                 all_chunks.append(chunk)
                 all_texts.append(chunk.text)
 
@@ -255,6 +257,9 @@ def run_ingestion(full: bool = False):
                         "chunk_index": chunk.metadata.chunk_index,
                         "total_chunks": chunk.metadata.total_chunks,
                         "source_created_at": getattr(chunk, '_source_created_at', None),
+                        # tenant tag → cosine_search filters retrieval on this (hard
+                        # multi-tenant boundary). Matches the API server's _run_ingest.
+                        "tenant_id": getattr(chunk, '_tenant_id', None),
                     },
                 })
             if batch_to_store:

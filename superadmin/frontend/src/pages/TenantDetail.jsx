@@ -274,7 +274,7 @@ const TenantDetail = () => {
               ...(type === 'police' ? [{ key: 'templates', label: 'Report Templates', icon: FileText }] : []),
               ...(type === 'police' ? [{ key: 'policies', label: 'Policy Manager', icon: Scale }] : []),
               // AI Prompts tab for BOTH sagas (police = classification only; political = classification + sentiment).
-              { key: 'prompts', label: 'AI Prompts', icon: MessageSquare },
+              { key: 'prompts', label: 'AI Classification', icon: MessageSquare },
             ].map(({ key, label, icon: Icon }) => {
               const active = configTab === key;
               return (

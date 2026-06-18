@@ -388,10 +388,16 @@ const migrateReportTenantIndexes = async () => {
   const ComprehensiveReport = require('./models/ComprehensiveReport');
   const DailyIntelligenceReport = require('./models/DailyIntelligenceReport');
   const SoceyeReportSnapshot = require('./models/SoceyeReportSnapshot');
+  const PoliceNewsArticle = require('./models/PoliceNewsArticle');
+  const PoliceRssKeyword = require('./models/PoliceRssKeyword');
   const targets = [
     { model: ComprehensiveReport, stale: ['date_key_1'] },
     { model: DailyIntelligenceReport, stale: ['date_key_1'] },
     { model: SoceyeReportSnapshot, stale: ['date_key_1_window_hours_1'] },
+    // Police news: move from GLOBAL unique (source_url / keyword) to TENANT-SCOPED
+    // compound uniques so tenants can independently hold the same URL/keyword.
+    { model: PoliceNewsArticle, stale: ['source_url_1'] },
+    { model: PoliceRssKeyword, stale: ['keyword_1'] },
   ];
   for (const { model, stale } of targets) {
     try {

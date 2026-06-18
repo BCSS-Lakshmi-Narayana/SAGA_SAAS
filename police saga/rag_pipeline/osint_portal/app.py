@@ -30,6 +30,7 @@ if _APP_DIR not in sys.path:
 
 import Sam.core as hc
 from services.user_scanner_service import get_scanner_service, UserScannerService
+import tenant_context as tc
 
 app = Flask(__name__)
 app.secret_key = os.getenv("APP_SECRET_KEY", "change-this-in-production")
@@ -123,11 +124,20 @@ def _load_police_accounts():
     return accounts
 
 
+def _police_users_file():
+    # Per-tenant portal accounts (legacy global POLICE_USERS_FILE is no longer used).
+    tenant_id = tc.current_tenant()
+    if not tenant_id:
+        return None
+    return tc.tenant_data_file(tenant_id, "police_users.json")
+
+
 def _load_file_police_accounts():
-    if not os.path.exists(POLICE_USERS_FILE):
+    path = _police_users_file()
+    if not path or not os.path.exists(path):
         return {}
     try:
-        with open(POLICE_USERS_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             return raw
@@ -137,8 +147,10 @@ def _load_file_police_accounts():
 
 
 def _save_file_police_accounts(accounts):
-    os.makedirs(os.path.dirname(POLICE_USERS_FILE), exist_ok=True)
-    with open(POLICE_USERS_FILE, "w", encoding="utf-8") as f:
+    path = _police_users_file()
+    if not path:
+        return
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(accounts, f, indent=2, ensure_ascii=False)
 
 LINK_CATEGORIES = [
@@ -155,11 +167,20 @@ LINK_CATEGORIES = [
 OTHER_LINKS_FILE = os.getenv("OTHER_LINKS_FILE", os.path.join(_APP_DIR, "data", "other_links.json"))
 
 
+def _other_links_file():
+    # Per-tenant saved-links library (legacy global OTHER_LINKS_FILE is no longer used).
+    tenant_id = tc.current_tenant()
+    if not tenant_id:
+        return None
+    return tc.tenant_data_file(tenant_id, "other_links.json")
+
+
 def _load_other_links():
-    if not os.path.exists(OTHER_LINKS_FILE):
+    path = _other_links_file()
+    if not path or not os.path.exists(path):
         return []
     try:
-        with open(OTHER_LINKS_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, list):
             return raw
@@ -169,8 +190,10 @@ def _load_other_links():
 
 
 def _save_other_links(links):
-    os.makedirs(os.path.dirname(OTHER_LINKS_FILE), exist_ok=True)
-    with open(OTHER_LINKS_FILE, "w", encoding="utf-8") as f:
+    path = _other_links_file()
+    if not path:
+        return
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(links, f, indent=2, ensure_ascii=False)
 
 
@@ -184,15 +207,15 @@ def _verify_password(stored_password, provided_password):
 
 
 @app.before_request
-def _bootstrap_integrated_session():
+def _bind_tenant_identity():
     """
-    The OSINT module is embedded in the main product flow, so it no longer
-    maintains its own login/logout boundary. Seed a stable internal identity
-    for audit trails and admin-only UI/actions.
+    The OSINT module is embedded in the multi-tenant product. Every request must
+    carry a verified JWT (Authorization header, or ?token= for SSE/EventSource);
+    we verify it and bind the trusted tenant_id + identity onto flask.g. There is
+    NO default/fallback tenant — protected routes refuse to serve without one, so
+    one tenant can never read another's audit trail, links, or cached results.
     """
-    session["authorized"] = True
-    session.setdefault("police_email", PORTAL_DEFAULT_USER)
-    session.setdefault("police_role", PORTAL_DEFAULT_ROLE)
+    tc.bind_identity()
 
 
 @app.context_processor
@@ -212,7 +235,7 @@ def _portal_template_helpers():
 
 
 def _is_admin():
-    return (session.get("police_role") or PORTAL_DEFAULT_ROLE) == "admin"
+    return tc.is_admin()
 
 
 _USERNAME_RE = re.compile(r'^[a-zA-Z0-9_.]{1,20}$')
@@ -244,23 +267,39 @@ def _validate_password_strength(password: str):
 
 
 def _write_audit_log(action, status="success", details=None):
+    # Per-tenant, append-only audit trail. With no trusted tenant there is nothing
+    # to scope the entry to, so we skip rather than write to a shared file.
+    tenant_id = tc.current_tenant()
+    if not tenant_id:
+        return
     details = details or {}
-    os.makedirs(os.path.dirname(AUDIT_LOG_PATH), exist_ok=True)
+    user = tc.current_user()
+    path = tc.tenant_audit_path(tenant_id)
     entry = {
         "timestamp_utc": datetime.now(dt_timezone.utc).isoformat(),
+        "tenant_id": tenant_id,
         "action": action,
         "status": status,
-        "user_email": session.get("police_email"),
-        "user_role": session.get("police_role"),
+        "user_email": user.get("email"),
+        "user_role": user.get("role"),
         "remote_addr": request.headers.get("X-Forwarded-For", request.remote_addr),
         "details": details,
     }
-    with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    return redirect(url_for("index"))
+    # No standalone login: identity comes from the SAGA app's signed JWT. If a
+    # browser reaches us without one, show a notice instead of bouncing to index
+    # (which would redirect right back here — an infinite loop).
+    if _is_authorized():
+        return redirect(url_for("index"))
+    return Response(
+        "OSINT tools must be opened from within the authenticated SAGA application.",
+        status=403,
+        mimetype="text/plain",
+    )
 
 
 @app.route('/logout')
@@ -359,7 +398,8 @@ def other_links():
 
 
 def _is_authorized():
-    return True
+    # Authorized iff a valid JWT bound a trusted tenant_id for this request.
+    return tc.is_authorized()
 
 
 @app.route('/brand-logo')
@@ -750,7 +790,7 @@ def download_results(fmt):
     if not _is_authorized():
         return redirect(url_for("login"))
 
-    payload = session.get("last_export")
+    payload = session.get(tc.session_key("last_export"))
     if not payload:
         return redirect(url_for("index"))
 
@@ -831,7 +871,7 @@ def infra_intel_download_pdf():
     if not _is_authorized():
         return redirect(url_for('login'))
 
-    saved = session.get('last_infra_scan')
+    saved = session.get(tc.session_key('last_infra_scan'))
     if not saved:
         return "No infrastructure scan data available. Run a scan first.", 404
 
@@ -864,7 +904,7 @@ def ask_ai_download_pdf():
     if not _is_authorized():
         return redirect(url_for('login'))
 
-    saved = session.get('last_ask_ai')
+    saved = session.get(tc.session_key('last_ask_ai'))
     if not saved:
         return "No AI analysis data available. Run an Ask AI query first.", 404
 
@@ -1576,7 +1616,7 @@ def infra_intel():
                 resolved_ip, display_target = _resolve_infra_target(query)
                 host_raw = _query_shodan(resolved_ip)
                 result   = _parse_shodan(host_raw, display_target, resolved_ip)
-                session['last_infra_scan'] = {'result': result, 'query': query}
+                session[tc.session_key('last_infra_scan')] = {'result': result, 'query': query}
                 _write_audit_log(
                     "infra_intel_scan", "success",
                     {"query": query, "resolved_ip": resolved_ip}
@@ -1697,7 +1737,7 @@ def api_ask_ai():
     except (KeyError, json.JSONDecodeError) as exc:
         return jsonify({"error": f"AI returned an unparseable response: {str(exc)}"}), 502
 
-    session['last_ask_ai'] = {'query': query, 'result': result}
+    session[tc.session_key('last_ask_ai')] = {'query': query, 'result': result}
     _write_audit_log("ask_ai", "success", {"query_preview": query[:200]})
     return jsonify(result)
 

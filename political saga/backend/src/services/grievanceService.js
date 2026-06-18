@@ -35,7 +35,43 @@ const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'http://178.255
 const Tenant = require('../models/Tenant');
 
 
-const _tenantLocationCache = new Map();
+// ── Per-tenant config cache (multi-instance safe) ──────────────────────────
+// In-process cache with a TTL and an LRU size cap. The TTL bounds cross-instance
+// staleness: with N backend instances behind a load balancer, an explicit
+// invalidation only clears the instance that handled the super-admin request, so
+// the others rely on the TTL to pick up a tenant's new config within TTL ms.
+// The size cap keeps memory bounded no matter how many tenants exist.
+const CONFIG_TTL_MS = Number(process.env.TENANT_CONFIG_TTL_MS || 60000);
+const CONFIG_CACHE_MAX = Number(process.env.TENANT_CONFIG_CACHE_MAX || 5000);
+
+class TtlLruCache {
+    constructor(ttlMs, max) { this.ttl = ttlMs; this.max = max; this.m = new Map(); }
+    _fresh(key) {
+        const e = this.m.get(key);
+        if (!e) return null;
+        if (Date.now() > e.exp) { this.m.delete(key); return null; }
+        return e;
+    }
+    has(key) { return this._fresh(key) !== null; }            // distinguishes a cached null from a miss
+    get(key) {
+        const e = this._fresh(key);
+        if (!e) return undefined;
+        this.m.delete(key); this.m.set(key, e);                // refresh LRU recency
+        return e.val;
+    }
+    set(key, val) {
+        if (this.m.has(key)) this.m.delete(key);
+        this.m.set(key, { val, exp: Date.now() + this.ttl });
+        if (this.m.size > this.max) {
+            const oldest = this.m.keys().next().value;
+            if (oldest !== undefined) this.m.delete(oldest);
+        }
+    }
+    delete(key) { this.m.delete(key); }
+    clear() { this.m.clear(); }
+}
+
+const _tenantLocationCache = new TtlLruCache(CONFIG_TTL_MS, CONFIG_CACHE_MAX);
 
 // Normalize a place string into space-separated ascii tokens for matching.
 // Drops "(SC)"/"(ST)" suffixes and punctuation; lowercases.
@@ -124,7 +160,7 @@ const invalidateTenantLocationCache = (tenantId) => {
 // Build the AI/sentiment context for a tenant (politician name, party, region).
 // Returns null when the tenant has no political config, so the LLM service falls
 // back to its built-in default (Bandi Sanjay Kumar) wording for the BSK tenant.
-const _tenantAICache = new Map();
+const _tenantAICache = new TtlLruCache(CONFIG_TTL_MS, CONFIG_CACHE_MAX);
 const buildTenantAIContext = async (tenantId) => {
     if (!tenantId) return null;
     if (_tenantAICache.has(tenantId)) return _tenantAICache.get(tenantId);
@@ -569,17 +605,14 @@ const textMatchesAnyKeyword = (text, keywords) => {
 // Active keywords cache — PER TENANT. A global cache would let one tenant's
 // ingestion match another tenant's keywords (cross-tenant contamination).
 // Fail-closed: no tenantId → no keywords (so unscoped callers can't leak).
-const _keywordCacheByTenant = new Map(); // tenantId -> { ts, data }
 const KEYWORD_CACHE_TTL_MS = 60 * 1000;
+const _keywordCacheByTenant = new TtlLruCache(KEYWORD_CACHE_TTL_MS, CONFIG_CACHE_MAX);
 const getActiveKeywordsCached = async (tenantId) => {
     if (!tenantId) return [];
-    const now = Date.now();
     const cached = _keywordCacheByTenant.get(tenantId);
-    if (cached && now - cached.ts < KEYWORD_CACHE_TTL_MS && cached.data.length > 0) {
-        return cached.data;
-    }
+    if (cached && cached.length > 0) return cached;
     const data = await Keyword.find({ is_active: true, tenant_id: tenantId }).lean();
-    _keywordCacheByTenant.set(tenantId, { ts: now, data });
+    _keywordCacheByTenant.set(tenantId, data);
     return data;
 };
 
