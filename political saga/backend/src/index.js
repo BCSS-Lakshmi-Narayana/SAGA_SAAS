@@ -87,6 +87,7 @@ app.use('/api/x', require('./routes/x.routes'));
 app.use('/api/media', require('./routes/media.routes'));
 app.use('/api/search', require('./routes/searchRoutes'));
 app.use('/api/events', require('./routes/eventRoutes'));
+app.use('/api/viral-campaigns', require('./routes/viralCampaignRoutes'));
 app.use('/api/master-calendar', require('./routes/masterCalendarRoutes'));
 app.use('/api/alert-thresholds', require('./routes/alertThresholdRoutes'));
 

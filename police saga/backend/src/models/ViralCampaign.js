@@ -13,16 +13,27 @@ const viralCampaignSchema = new mongoose.Schema(
     content_type: { type: String, enum: ['post', 'video', 'reel', 'story'] },
     target_platforms: [String],
     target_reach: Number,
-    budget: Number,
+    budget: Number,            // budget requested by the tenant
+    location: String,          // optional geographic targeting the tenant wants
     deadline: Date,
-    status: { 
-      type: String, 
-      enum: ['pending', 'open', 'assigned', 'in_progress', 'completed', 'cancelled'], 
-      default: 'pending' 
+    status: {
+      type: String,
+      enum: ['pending', 'open', 'assigned', 'in_progress', 'completed', 'cancelled', 'rejected'],
+      default: 'pending'
     },
+    // Super-admin review fields (set when the request is validated → auction).
+    offer_type: { type: String, enum: ['auction', 'fixed'], default: 'auction' },
+    approved_budget: Number,   // money the super admin sets (may differ from requested)
+    fixed_amount: Number,      // payout when offer_type === 'fixed'
+    linked_campaign_id: String,// the Super Admin InfluencerCampaign _id once in auction
+    rejection_reason: String,
     assigned_influencer_id: String,
     influencer_accepted_at: Date,
     results: {
+      posts: Number,
+      reach: Number,
+      likes: Number,
+      comments: Number,
       actual_reach: Number,
       impressions: Number,
       engagement_rate: Number,

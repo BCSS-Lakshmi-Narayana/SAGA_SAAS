@@ -1,57 +1,65 @@
 require('dotenv').config();
-const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const connectDB = require('../config/db');
 const SuperAdmin = require('../models/SuperAdmin');
 
+// Credentials — overridable via env so production can pass its own without code edits.
+const EMAIL = (process.env.SEED_ADMIN_EMAIL || 'superadmin@blurasaga.com').toLowerCase().trim();
+const PASSWORD = process.env.SEED_ADMIN_PASSWORD || 'Blura@Saga2026';
+const FULL_NAME = process.env.SEED_ADMIN_NAME || 'BLURA SAGA Super Admin';
+
+// All modules enabled (political + police tenants, the new influencer module, and
+// super-admin management). manage_influencers also has a schema default of true.
+const PERMISSIONS = {
+  manage_political_tenants: true,
+  manage_police_tenants: true,
+  manage_influencers: true,
+  manage_super_admins: true,
+  view_analytics: true,
+};
+
 const seedSuperAdmin = async () => {
   try {
     await connectDB();
 
-    // Check if super admin exists
-    const existing = await SuperAdmin.findOne({ email: 'admin@saga-platform.in' });
+    const hashedPassword = await bcrypt.hash(PASSWORD, 10);
+    const existing = await SuperAdmin.findOne({ email: EMAIL });
+
     if (existing) {
-      console.log('✓ Super admin already exists');
-      process.exit(0);
+      // Idempotent: re-running resets the password + ensures full permissions.
+      existing.password = hashedPassword;
+      existing.full_name = FULL_NAME;
+      existing.is_active = true;
+      existing.permissions = PERMISSIONS;
+      await existing.save();
+      console.log(`\n✓ Super admin already existed — password & permissions refreshed\n`);
+    } else {
+      await new SuperAdmin({
+        id: uuidv4(),
+        email: EMAIL,
+        password: hashedPassword,
+        full_name: FULL_NAME,
+        is_active: true,
+        permissions: PERMISSIONS,
+      }).save();
+      console.log('\n✓ Super Admin created successfully\n');
     }
 
-    // Create super admin with full permissions
-    const password = 'Admin@123456'; // Change in production!
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const superAdmin = new SuperAdmin({
-      id: uuidv4(),
-      email: 'admin@saga-platform.in',
-      password: hashedPassword,
-      full_name: 'SAGA Platform Admin',
-      is_active: true,
-      permissions: {
-        manage_political_tenants: true,
-        manage_police_tenants: true,
-        manage_super_admins: true,
-        view_analytics: true
-      }
-    });
-
-    await superAdmin.save();
-
-    console.log('\n✓ Super Admin created successfully\n');
     console.log('════════════════════════════════════════');
-    console.log('Super Admin Credentials:');
+    console.log('Super Admin Credentials');
     console.log('════════════════════════════════════════');
-    console.log(`Email: admin@saga-platform.in`);
-    console.log(`Password: ${password}`);
+    console.log(`Database : ${mongoose.connection.name}`);
+    console.log(`Email    : ${EMAIL}`);
+    console.log(`Password : ${PASSWORD}`);
     console.log('════════════════════════════════════════');
-    console.log('\n⚠️  IMPORTANT ACTIONS:');
-    console.log('   1. Change this password IMMEDIATELY in production');
-    console.log('   2. Store credentials in secure password manager');
-    console.log('   3. Enable 2FA when available\n');
+    console.log('⚠️  Change this password after first login in production.\n');
 
     process.exit(0);
   } catch (error) {
-    console.error('✗ Error seeding super admin:', error);
+    console.error('✗ Error seeding super admin:', error.message);
     process.exit(1);
   }
 };

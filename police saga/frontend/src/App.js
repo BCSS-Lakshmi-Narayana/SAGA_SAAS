@@ -33,6 +33,7 @@ const HelpGuide = lazy(() => import('./pages/HelpGuide'));
 const PoliceRssNews = lazy(() => import('./pages/PoliceRssNews'));
 const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
+const ViralCampaigns = lazy(() => import('./pages/ViralCampaigns'));
 const Announcements = lazy(() => import('./pages/Announcements'));
 const Reports = lazy(() => import('./pages/Reports'));
 const GenerateReport = lazy(() => import('./pages/GenerateReport'));
@@ -117,6 +118,7 @@ function App() {
                     <Route path="analytics" element={<Analytics />} />
                     <Route path="global-search" element={<GlobalSearch />} />
                     <Route path="events" element={<ErrorBoundary label="Events page"><Events /></ErrorBoundary>} />
+                    <Route path="viral-campaigns" element={<ErrorBoundary label="Viral Campaign page"><ViralCampaigns /></ErrorBoundary>} />
                     <Route path="announcements" element={<Announcements />} />
                     <Route path="unified-reports" element={<UnifiedReports />} />
                     <Route path="settings" element={<Settings />} />

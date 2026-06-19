@@ -23,6 +23,12 @@ const RequireAuth = ({ children }) => {
   return token ? children : <Navigate to="/login" replace />;
 };
 
+// Influencer portal guard — checks the separate influencer token.
+const RequireInfluencerAuth = ({ children }) => {
+  const token = localStorage.getItem('influencer_token');
+  return token ? children : <Navigate to="/influencer/login" replace />;
+};
+
 const SuperAdminLogin = lazy(() => import('./pages/SuperAdminLogin'));
 const SuperAdminLayout = lazy(() => import('./pages/SuperAdminLayout'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -30,6 +36,20 @@ const Tenants = lazy(() => import('./pages/Tenants'));
 const TenantOnboarding = lazy(() => import('./pages/TenantOnboarding'));
 const TenantDetail = lazy(() => import('./pages/TenantDetail'));
 const Health = lazy(() => import('./pages/Health'));
+
+// Influencer module — super-admin management pages
+const Influencers = lazy(() => import('./pages/influencers/Influencers'));
+const InfluencerCampaigns = lazy(() => import('./pages/influencers/Campaigns'));
+const InfluencerPerformance = lazy(() => import('./pages/influencers/Performance'));
+const ViralRequests = lazy(() => import('./pages/influencers/ViralRequests'));
+
+// Influencer module — self-service portal (separate auth principal)
+const InfluencerAuth = lazy(() => import('./pages/influencer/InfluencerAuth'));
+const PortalLayout = lazy(() => import('./pages/influencer/PortalLayout'));
+const PortalDashboard = lazy(() => import('./pages/influencer/Dashboard'));
+const PortalAuctions = lazy(() => import('./pages/influencer/Auctions'));
+const PortalMyBids = lazy(() => import('./pages/influencer/MyBids'));
+const PortalAssignments = lazy(() => import('./pages/influencer/Assignments'));
 
 const PageLoader = () => (
   <div className="flex items-center justify-center min-h-screen bg-gray-50">
@@ -46,12 +66,28 @@ function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<SuperAdminLogin />} />
+
+          {/* Influencer self-service portal (separate auth principal) */}
+          <Route path="/influencer/login" element={<InfluencerAuth mode="login" />} />
+          <Route path="/influencer/register" element={<InfluencerAuth mode="register" />} />
+          <Route path="/influencer" element={<RequireInfluencerAuth><PortalLayout /></RequireInfluencerAuth>}>
+            <Route index element={<Navigate to="/influencer/dashboard" replace />} />
+            <Route path="dashboard" element={<PortalDashboard />} />
+            <Route path="auctions" element={<PortalAuctions />} />
+            <Route path="bids" element={<PortalMyBids />} />
+            <Route path="assignments" element={<PortalAssignments />} />
+          </Route>
+
           <Route path="/" element={<RequireAuth><SuperAdminLayout /></RequireAuth>}>
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<Dashboard />} />
             <Route path="tenants" element={<Tenants />} />
             <Route path="onboarding" element={<TenantOnboarding />} />
             <Route path="tenant/:tenantId/:type" element={<TenantDetail />} />
+            <Route path="influencers" element={<Influencers />} />
+            <Route path="viral-requests" element={<ViralRequests />} />
+            <Route path="influencer-campaigns" element={<InfluencerCampaigns />} />
+            <Route path="influencer-performance" element={<InfluencerPerformance />} />
             <Route path="health" element={<Health />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />

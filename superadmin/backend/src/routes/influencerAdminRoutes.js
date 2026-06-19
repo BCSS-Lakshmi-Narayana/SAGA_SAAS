@@ -1,0 +1,72 @@
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
+const router = express.Router();
+const influencerAdminController = require('../controllers/influencerAdminController');
+const viralRequestController = require('../controllers/viralRequestController');
+const { protect, authorize } = require('../middleware/authMiddleware');
+
+// Campaign content (image/video) uploads → local disk under public/uploads/influencers.
+const uploadDir = path.join(__dirname, '../../public/uploads/influencers');
+fs.mkdirSync(uploadDir, { recursive: true });
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => {
+    const safe = (file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safe}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB (videos)
+  fileFilter: (req, file, cb) => {
+    const ok = /^(image|video)\//.test(file.mimetype);
+    cb(ok ? null : new Error('Only image and video files are allowed'), ok);
+  },
+});
+
+// Super-admin auth. canManage ORs the influencer permission with the existing tenant
+// permissions so current super admins keep access without re-issuing their token.
+router.use(protect);
+const canManage = authorize('manage_influencers', 'manage_political_tenants', 'manage_police_tenants');
+router.use(canManage);
+
+// Influencer roster + onboarding approval + full CRUD
+router.get('/influencers', influencerAdminController.listInfluencers);
+router.post('/influencers', influencerAdminController.createInfluencer);
+router.put('/influencers/:id', influencerAdminController.updateInfluencer);
+router.delete('/influencers/:id', influencerAdminController.deleteInfluencer);
+router.put('/influencers/:id/approve', influencerAdminController.approveInfluencer);
+router.put('/influencers/:id/reject', influencerAdminController.rejectInfluencer);
+
+// Campaigns (auctions)
+router.get('/campaigns', influencerAdminController.listCampaigns);
+router.post('/campaigns', influencerAdminController.createCampaign);
+router.get('/campaigns/:id', influencerAdminController.getCampaign);
+router.put('/campaigns/:id', influencerAdminController.updateCampaign);
+router.delete('/campaigns/:id', influencerAdminController.deleteCampaign);
+router.post('/campaigns/:id/assets', upload.array('files', 10), influencerAdminController.uploadCampaignAssets);
+router.delete('/campaigns/:id/assets', influencerAdminController.removeCampaignAsset);
+router.put('/campaigns/:id/publish', influencerAdminController.publishCampaign);
+
+// Bids + awarding
+router.get('/campaigns/:id/bids', influencerAdminController.listBids);
+router.post('/bids/:bidId/award', influencerAdminController.awardBid);
+
+// Assignments
+router.get('/assignments', influencerAdminController.listAssignments);
+router.put('/assignments/:id', influencerAdminController.updateAssignment);
+
+// Posts + analytics
+router.get('/posts', influencerAdminController.listPosts);
+router.get('/analytics', influencerAdminController.analytics);
+
+// Viral Campaign requests (raised by tenants in their Saga app → reviewed here).
+router.get('/viral-requests', viralRequestController.getViralRequests);
+router.put('/viral-requests/:type/:id', viralRequestController.updateViralRequest);
+router.post('/viral-requests/:type/:id/approve', viralRequestController.approveViralRequest);
+router.post('/viral-requests/:type/:id/reject', viralRequestController.rejectViralRequest);
+
+module.exports = router;

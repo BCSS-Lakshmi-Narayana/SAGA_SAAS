@@ -1,0 +1,119 @@
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const Influencer = require('../models/Influencer');
+
+const JWT_SECRET = () => process.env.JWT_SECRET || 'your-secret-key';
+
+// Public shape — never leak the password hash to the client.
+const publicInfluencer = (inf) => ({
+  id: inf.id,
+  _id: inf._id,
+  email: inf.email,
+  name: inf.name,
+  phone: inf.phone,
+  niche: inf.niche,
+  location: inf.location,
+  bio: inf.bio,
+  socialHandles: inf.socialHandles,
+  status: inf.status,
+  rejectionReason: inf.rejectionReason,
+  totalFollowers: inf.totalFollowers,
+});
+
+const signToken = (inf) =>
+  jwt.sign({ id: inf._id, role: 'influencer', email: inf.email }, JWT_SECRET(), { expiresIn: '7d' });
+
+const influencerAuthController = {
+  // POST /api/influencer-portal/auth/register
+  register: async (req, res) => {
+    try {
+      const { email, password, name } = req.body;
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password required' });
+      }
+      const existing = await Influencer.findOne({ email: String(email).toLowerCase().trim() });
+      if (existing) {
+        return res.status(409).json({ message: 'An account with this email already exists' });
+      }
+      const passwordHash = await bcrypt.hash(password, 10);
+      const influencer = await Influencer.create({
+        email: String(email).toLowerCase().trim(),
+        passwordHash,
+        name: name || '',
+        status: 'incomplete',
+      });
+      res.status(201).json({ ok: true, token: signToken(influencer), influencer: publicInfluencer(influencer) });
+    } catch (error) {
+      console.error('[influencer:register]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/influencer-portal/auth/login
+  login: async (req, res) => {
+    try {
+      const { email, password } = req.body;
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password required' });
+      }
+      const influencer = await Influencer.findOne({ email: String(email).toLowerCase().trim() });
+      if (!influencer) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+      const match = await bcrypt.compare(password, influencer.passwordHash);
+      if (!match) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+      influencer.last_login = new Date();
+      await influencer.save();
+      res.json({ ok: true, token: signToken(influencer), influencer: publicInfluencer(influencer) });
+    } catch (error) {
+      console.error('[influencer:login]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/influencer-portal/me
+  getMe: async (req, res) => {
+    res.json({ ok: true, influencer: publicInfluencer(req.influencer) });
+  },
+
+  // PUT /api/influencer-portal/profile
+  // Submitting a profile with at least one social handle moves the account from
+  // `incomplete`/`rejected` into `pending` (awaiting admin approval). An already
+  // approved influencer keeps their approved status when editing details.
+  updateProfile: async (req, res) => {
+    try {
+      const inf = req.influencer;
+      const { name, phone, niche, location, bio, socialHandles } = req.body;
+
+      if (name !== undefined) inf.name = name;
+      if (phone !== undefined) inf.phone = phone;
+      if (niche !== undefined) inf.niche = niche;
+      if (location !== undefined) inf.location = location;
+      if (bio !== undefined) inf.bio = bio;
+      if (Array.isArray(socialHandles)) {
+        inf.socialHandles = socialHandles.map((h) => ({
+          platform: h.platform || '',
+          url: h.url || '',
+          followerCount: Number(h.followerCount) || 0,
+          screenshotUrl: h.screenshotUrl || '',
+        }));
+      }
+
+      const hasHandles = (inf.socialHandles || []).length > 0;
+      if (hasHandles && (inf.status === 'incomplete' || inf.status === 'rejected')) {
+        inf.status = 'pending';
+        inf.rejectionReason = '';
+      }
+
+      await inf.save();
+      res.json({ ok: true, influencer: publicInfluencer(inf) });
+    } catch (error) {
+      console.error('[influencer:updateProfile]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+};
+
+module.exports = { influencerAuthController, publicInfluencer };

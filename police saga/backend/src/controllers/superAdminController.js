@@ -1202,6 +1202,44 @@ const superAdminController = {
       console.error('[updateTenantUserPermissions]', error);
       res.status(500).json({ message: error.message });
     }
+  },
+
+  // ── Viral Campaign requests (cross-tenant; service-key only) ───────────────
+  // The orchestrator aggregates requests from every tenant of this vertical so the
+  // super admin can validate them. This is intentionally NOT tenant-scoped — it is
+  // reachable only via the service-key super-admin routes, never the tenant JWT.
+
+  // GET /api/super-admin/viral-campaigns?status=
+  listAllViralCampaigns: async (req, res) => {
+    try {
+      const ViralCampaign = require('../models/ViralCampaign');
+      const query = {};
+      if (req.query.status && req.query.status !== 'all') query.status = req.query.status;
+      const requests = await ViralCampaign.find(query).sort({ created_at: -1 }).lean();
+      const tenantIds = [...new Set(requests.map((r) => r.tenant_id).filter(Boolean))];
+      const tenants = await Tenant.find({ id: { $in: tenantIds } }).select('id name slug').lean();
+      const nameById = new Map(tenants.map((t) => [t.id, t.name || t.slug || t.id]));
+      res.json({ ok: true, requests: requests.map((r) => ({ ...r, tenant_name: nameById.get(r.tenant_id) || r.tenant_id })) });
+    } catch (error) {
+      console.error('[listAllViralCampaigns]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/viral-campaigns/:id
+  updateViralCampaignAdmin: async (req, res) => {
+    try {
+      const ViralCampaign = require('../models/ViralCampaign');
+      const campaign = await ViralCampaign.findOne({ id: req.params.id });
+      if (!campaign) return res.status(404).json({ message: 'Viral campaign not found' });
+      const allowed = ['status', 'approved_budget', 'offer_type', 'fixed_amount', 'linked_campaign_id', 'rejection_reason', 'results'];
+      allowed.forEach((f) => { if (req.body[f] !== undefined) campaign[f] = req.body[f]; });
+      await campaign.save();
+      res.json({ ok: true, campaign });
+    } catch (error) {
+      console.error('[updateViralCampaignAdmin]', error);
+      res.status(500).json({ message: error.message });
+    }
   }
 };
 

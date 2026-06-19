@@ -7,7 +7,7 @@ import { useTenant } from '../context/TenantContext';
 import AccessDenied from './AccessDenied';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
-  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp
+  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -96,6 +96,7 @@ const Layout = () => {
     //{ name: 'Instagram Monitor', href: '/instagram-monitor', icon: Instagram },
     { name: 'Grievances', href: '/grievances', icon: MessageSquare },
     { name: 'Events', href: '/events', icon: CalendarDays },
+    { name: 'Viral Campaign', href: '/viral-campaigns', icon: Megaphone },
         //{ name: 'Global Search', href: '/global-search', icon: Globe },
     
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
