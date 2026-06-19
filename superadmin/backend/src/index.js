@@ -27,6 +27,17 @@ app.use(express.urlencoded({ limit: '10mb', extended: true }));
 // Connect to database
 connectDB();
 
+// Static serving for influencer campaign content (images/videos) uploaded by the admin.
+app.use('/uploads', express.static(require('path').join(__dirname, '../public/uploads')));
+
+// Influencer module — additive, lives entirely in the Super Admin DB. Mounted BEFORE
+// the '/api' catch-all below, because that router applies its own `protect` gate to
+// every /api/* path and would otherwise 401 these more-specific routes.
+//  - /api/influencer-portal: self-service influencer auth + bidding + post metrics
+//  - /api/influencer-admin:  super-admin management (approvals, campaigns, analytics)
+app.use('/api/influencer-portal', require('./routes/influencerPortalRoutes'));
+app.use('/api/influencer-admin', require('./routes/influencerAdminRoutes'));
+
 // Routes
 app.use('/api', superAdminRoutes);
 

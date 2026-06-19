@@ -97,6 +97,7 @@ app.use('/api/x', require('./routes/x.routes'));
 // NOTE: '/api/media' is mounted earlier (before the JWT gate) so media elements can load.
 app.use('/api/search', require('./routes/searchRoutes'));
 app.use('/api/events', require('./routes/eventRoutes'));
+app.use('/api/viral-campaigns', require('./routes/viralCampaignRoutes'));
 app.use('/api/alert-thresholds', require('./routes/alertThresholdRoutes'));
 app.use('/api/maigret', require('./routes/maigretRoutes'));
 app.use('/api/wmn', require('./routes/wmnRoutes'));

@@ -11,6 +11,7 @@ const superAdminSchema = new mongoose.Schema(
     permissions: {
       manage_political_tenants: { type: Boolean, default: true },
       manage_police_tenants: { type: Boolean, default: true },
+      manage_influencers: { type: Boolean, default: true },
       manage_super_admins: { type: Boolean, default: false },
       view_analytics: { type: Boolean, default: true }
     },

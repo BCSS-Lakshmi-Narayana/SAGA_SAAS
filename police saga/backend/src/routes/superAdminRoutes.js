@@ -107,4 +107,9 @@ router.delete('/tenants/:tenantId/users/:userId', superAdminController.deleteTen
 router.get('/tenants/:tenantId/users/:userId/permissions', superAdminController.getTenantUserPermissions);
 router.put('/tenants/:tenantId/users/:userId/permissions', superAdminController.updateTenantUserPermissions);
 
+// Viral Campaign requests (cross-tenant). The orchestrator lists all tenants' requests
+// to validate them, and updates review fields (status / money / offer type / link).
+router.get('/viral-campaigns', superAdminController.listAllViralCampaigns);
+router.put('/viral-campaigns/:id', superAdminController.updateViralCampaignAdmin);
+
 module.exports = router;
