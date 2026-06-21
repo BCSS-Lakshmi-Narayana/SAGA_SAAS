@@ -269,8 +269,11 @@ const superAdminController = {
       const filename = `${tenantId}-${k}-${Date.now()}.${ext}`;
       fs.writeFileSync(path.join(dir, filename), buf);
 
-      const base = process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`;
-      res.json({ ok: true, url: `${base}/uploads/branding/${filename}` });
+      // Store a RELATIVE url so the asset resolves against whatever tenant
+      // subdomain the browser is on (https://<slug>.<domain>/uploads/...). This
+      // upload runs server-to-server (super-admin → this backend), so req.host
+      // would be the internal address (localhost:8001) — never use it here.
+      res.json({ ok: true, url: `/uploads/branding/${filename}` });
     } catch (error) {
       console.error('[police.uploadTenantBranding]', error);
       res.status(500).json({ message: error.message });
