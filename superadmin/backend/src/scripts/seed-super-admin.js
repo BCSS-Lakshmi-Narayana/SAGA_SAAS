@@ -7,9 +7,9 @@ const connectDB = require('../config/db');
 const SuperAdmin = require('../models/SuperAdmin');
 
 // Credentials — overridable via env so production can pass its own without code edits.
-const EMAIL = (process.env.SEED_ADMIN_EMAIL || 'superadmin@blurasaga.com').toLowerCase().trim();
-const PASSWORD = process.env.SEED_ADMIN_PASSWORD || 'Blura@Saga2026';
-const FULL_NAME = process.env.SEED_ADMIN_NAME || 'BLURA SAGA Super Admin';
+const EMAIL = (process.env.SEED_ADMIN_EMAIL || 'superadmin@saga.com').toLowerCase().trim();
+const PASSWORD = process.env.SEED_ADMIN_PASSWORD || '123456';
+const FULL_NAME = process.env.SEED_ADMIN_NAME || 'SAGA Super Admin';
 
 // All modules enabled (political + police tenants, the new influencer module, and
 // super-admin management). manage_influencers also has a schema default of true.
