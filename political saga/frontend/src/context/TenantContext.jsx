@@ -1,7 +1,19 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
 const TenantContext = createContext();
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
+
+const getBackendUrl = () => {
+  const env = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');
+  if (env) return env;
+  if (typeof window === 'undefined') return 'http://localhost:8000';
+  const { hostname, port } = window.location;
+  const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://localhost:8000';
+  if (isIP || port === '3000') return `http://${hostname}:8000`;
+  return ''; // relative — production behind nginx
+};
+
+const BACKEND_URL = getBackendUrl();
 
 export const TenantProvider = ({ children }) => {
   const [tenant, setTenant] = useState(null);
