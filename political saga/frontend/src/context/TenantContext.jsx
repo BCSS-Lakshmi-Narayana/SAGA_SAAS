@@ -4,7 +4,16 @@ const TenantContext = createContext();
 
 const getBackendUrl = () => {
   const env = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');
-  if (env) return env;
+  if (env) {
+    // Mixed-content guard: an https page cannot call an http:// backend. When the
+    // build was made with REACT_APP_BACKEND_URL=http://localhost:8000 but is served
+    // over https (production subdomain), fall back to a same-origin relative URL so
+    // nginx proxies /api to the right tenant backend.
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && env.startsWith('http://')) {
+      return '';
+    }
+    return env;
+  }
   if (typeof window === 'undefined') return 'http://localhost:8000';
   const { hostname, port } = window.location;
   const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
