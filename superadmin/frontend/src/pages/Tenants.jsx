@@ -15,6 +15,12 @@ const OFF_WHITE = '#FFFAFA';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+// Base domain each app's tenant subdomains live under (per deployment env).
+const baseDomainFor = (system) =>
+  (system === 'police'
+    ? import.meta.env.VITE_POLICE_BASE_DOMAIN
+    : import.meta.env.VITE_POLITICAL_BASE_DOMAIN) || 'saga.in';
+
 const STATUS_OPTS = ['all', 'active', 'trial', 'suspended', 'terminated'];
 const SYSTEM_OPTS = ['all', 'political', 'police'];
 
@@ -225,7 +231,7 @@ const Tenants = () => {
                         </div>
                         <div>
                           <p className="font-bold text-black text-sm group-hover:text-[#033A66] transition">{t.name}</p>
-                          <p className="text-[10px] text-gray-400 font-medium">{t.slug}.saga.in</p>
+                          <p className="text-[10px] text-gray-400 font-medium">{t.slug}.{baseDomainFor(t.system)}</p>
                         </div>
                       </div>
                     </td>
@@ -268,7 +274,7 @@ const Tenants = () => {
                           style={{ background: DEEP_BLUE }}>
                           <Settings2 className="h-3 w-3" /> Manage
                         </button>
-                        <a href={`https://${t.slug}.saga.in`} target="_blank" rel="noopener noreferrer"
+                        <a href={`https://${t.slug}.${baseDomainFor(t.system)}`} target="_blank" rel="noopener noreferrer"
                           className="flex items-center justify-center h-7 w-7 rounded-xl border border-gray-100 text-gray-300 hover:text-[#033A66] hover:bg-gray-50 transition">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>

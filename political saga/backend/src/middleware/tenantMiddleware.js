@@ -1,21 +1,26 @@
 const Tenant = require('../models/Tenant');
 
+// Resolve the tenant slug from the request host.
+//  - Real subdomain (e.g. "bsk.politicalsaga.com" -> "bsk") always wins.
+//  - When there is NO usable subdomain — localhost, a bare IP (IP-based testing),
+//    the apex domain, or "www" — fall back to the X-Tenant-Slug header or the
+//    DEFAULT_TENANT_SLUG env var. This fallback only fires without a subdomain, so
+//    production subdomain requests can never be spoofed via the header.
+const resolveSlugFromHost = (req) => {
+  const host = (req.headers.host || '').split(':')[0].toLowerCase(); // strip port
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  const labels = host.split('.');
+  const hasSubdomain = !isIp && labels.length >= 3 && labels[0] !== 'www';
+  if (hasSubdomain) return labels[0];
+  return req.headers['x-tenant-slug'] || process.env.DEFAULT_TENANT_SLUG || null;
+};
+
 const tenantMiddleware = async (req, res, next) => {
   try {
-    const host = req.headers.host || '';
-    let slug = null;
-
-    if (host.includes('localhost') || host.includes('127.0.0.1')) {
-      // Development: use X-Tenant-Slug header or DEFAULT_TENANT_SLUG env var
-      slug = req.headers['x-tenant-slug'] || process.env.DEFAULT_TENANT_SLUG || 'default';
-    } else {
-      // Production: extract subdomain from host (e.g., "bsk.saga.in" -> "bsk")
-      const parts = host.split('.');
-      slug = parts[0];
-    }
+    const slug = resolveSlugFromHost(req);
 
     if (!slug) {
-      console.log('[tenantMiddleware] No tenant slug resolved from host:', host);
+      console.log('[tenantMiddleware] No tenant slug resolved from host:', req.headers.host);
       return res.status(400).json({ error: 'Unable to resolve tenant' });
     }
 

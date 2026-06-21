@@ -29,6 +29,14 @@ const ORANGE = '#E05F27';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+// Base domain each app's tenant subdomains live under (per deployment env).
+const BASE_DOMAINS = {
+  political: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in',
+  police: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in',
+};
+const sanitizeSlug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const SLUG_RE = /^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$/;
+
 const TABS = ['Overview', 'Config', 'Stats', 'Activity', 'Manage'];
 
 const STATUS_STYLE = {
@@ -54,6 +62,9 @@ const TenantDetail = () => {
   const [toast, setToast] = useState(null);
   const [moduleFilters, setModuleFilters] = useState({});   // { [moduleKey]: { ...filters } }
   const [loadingModule, setLoadingModule] = useState(null); // moduleKey currently refetching
+  const [editingSlug, setEditingSlug] = useState(false);
+  const [slugDraft, setSlugDraft] = useState('');
+  const [slugSaving, setSlugSaving] = useState(false);
 
   const base = `${API_URL}/api/tenants/${tenantId}/${type}`;
 
@@ -103,6 +114,28 @@ const TenantDetail = () => {
     } finally { setStatusLoading(false); }
   };
 
+  const startEditSlug = () => { setSlugDraft(tenant.slug || ''); setEditingSlug(true); };
+
+  const saveSlug = async () => {
+    const s = sanitizeSlug(slugDraft);
+    if (!SLUG_RE.test(s)) {
+      showToast('Invalid subdomain — 3–40 lowercase letters, numbers, hyphens (no leading/trailing hyphen).', 'error');
+      return;
+    }
+    if (s === tenant.slug) { setEditingSlug(false); return; }
+    setSlugSaving(true);
+    try {
+      const r = await axios.put(base, { slug: s }, auth());
+      if (r.data.ok) {
+        setTenant((t) => ({ ...t, slug: r.data.tenant?.slug || s }));
+        setEditingSlug(false);
+        showToast('Subdomain updated — share the new URL with the client.');
+      }
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to update subdomain', 'error');
+    } finally { setSlugSaving(false); }
+  };
+
   const handleDelete = async () => {
     setDeleteLoading(true);
     try {
@@ -116,6 +149,7 @@ const TenantDetail = () => {
   };
 
   const cfg = type === 'political' ? tenant?.political_config : tenant?.police_config;
+  const baseDomain = BASE_DOMAINS[type] || 'saga.in';
 
   if (loading) {
     return (
@@ -172,7 +206,34 @@ const TenantDetail = () => {
             </div>
             <div>
               <h1 className="text-xl lg:text-2xl font-bold text-white leading-tight">{tenant.name}</h1>
-              <p className="text-xs text-white/60 mt-0.5 font-medium">{tenant.slug}.saga.in</p>
+              {editingSlug ? (
+                <div className="mt-1 flex items-center gap-1">
+                  <input
+                    autoFocus
+                    value={slugDraft}
+                    onChange={(e) => setSlugDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') saveSlug(); if (e.key === 'Escape') setEditingSlug(false); }}
+                    className="px-2 py-0.5 rounded-md text-xs font-mono text-gray-800 bg-white/95 outline-none w-40"
+                    placeholder="subdomain"
+                  />
+                  <span className="text-xs text-white/60 font-mono">.{baseDomain}</span>
+                  <button onClick={saveSlug} disabled={slugSaving}
+                    className="ml-1 p-1 rounded-md bg-white/15 hover:bg-white/25 text-white disabled:opacity-50" title="Save">
+                    <Save className="h-3.5 w-3.5" />
+                  </button>
+                  <button onClick={() => setEditingSlug(false)} disabled={slugSaving}
+                    className="p-1 rounded-md bg-white/15 hover:bg-white/25 text-white disabled:opacity-50" title="Cancel">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button onClick={startEditSlug}
+                  className="mt-0.5 flex items-center gap-1.5 text-xs text-white/60 hover:text-white/90 font-medium transition group"
+                  title="Edit subdomain">
+                  <span className="font-mono">{tenant.slug}.{baseDomain}</span>
+                  <Edit3 className="h-3 w-3 opacity-0 group-hover:opacity-100 transition" />
+                </button>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -191,7 +252,7 @@ const TenantDetail = () => {
                 : { background: '#fff3e0', color: '#ef6c00', borderColor: '#ffcc80' }}>
               {type}
             </span>
-            <a href={`https://${tenant.slug}.saga.in`} target="_blank" rel="noopener noreferrer"
+            <a href={`https://${tenant.slug}.${baseDomain}`} target="_blank" rel="noopener noreferrer"
               className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold border border-white/20 text-white/70 hover:bg-white/10 transition">
               <ExternalLink className="h-3 w-3" /> Visit
             </a>

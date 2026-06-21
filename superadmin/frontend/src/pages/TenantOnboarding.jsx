@@ -16,6 +16,16 @@ const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('
 
 const STEPS = ['Product', 'Details', 'Config', 'Review'];
 
+// Base domain each app's tenant subdomains live under. Configured per deployment;
+// falls back to saga.in so dev still renders something sensible.
+const BASE_DOMAINS = {
+  political: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in',
+  police: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in',
+};
+
+// Sanitize free text into a valid subdomain slug (mirror of the backend rule).
+const sanitizeSlug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
 const TenantOnboarding = () => {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
@@ -27,6 +37,7 @@ const TenantOnboarding = () => {
   const [form, setForm] = useState({
     type: 'political',
     name: '',
+    subdomain: '',          // optional override; defaults to a slug derived from name
     client_email: '',
     password: '',
     // political
@@ -45,9 +56,10 @@ const TenantOnboarding = () => {
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
-  const slugPreview = form.name
-    ? form.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    : 'your-app';
+  // The slug the tenant will actually get: explicit subdomain if provided, else
+  // derived from the application name. baseDomain switches with the product type.
+  const slugPreview = sanitizeSlug(form.subdomain) || sanitizeSlug(form.name) || 'your-app';
+  const baseDomain = BASE_DOMAINS[form.type] || 'saga.in';
 
   const validateStep = () => {
     setError('');
@@ -56,6 +68,10 @@ const TenantOnboarding = () => {
       if (!form.name.trim()) { setError('Application name is required.'); return false; }
       if (!form.client_email.trim()) { setError('Admin email is required.'); return false; }
       if (!form.password.trim() || form.password.length < 6) { setError('Password must be at least 6 characters.'); return false; }
+      // If the operator typed a custom subdomain, it must be a valid slug.
+      if (form.subdomain.trim() && sanitizeSlug(form.subdomain).length < 3) {
+        setError('Subdomain must be at least 3 characters (lowercase letters, numbers, hyphens).'); return false;
+      }
     }
     return true;
   };
@@ -75,6 +91,9 @@ const TenantOnboarding = () => {
         client_email: form.client_email.trim(),
         password: form.password,
       };
+      // Send the chosen subdomain only when explicitly set; otherwise the backend
+      // derives a unique slug from the name.
+      if (form.subdomain.trim()) payload.subdomain = sanitizeSlug(form.subdomain);
       if (form.type === 'political') {
         payload.political_config = {
           politician_name: form.politician_name,
@@ -246,11 +265,20 @@ const TenantOnboarding = () => {
               <Field label="Application Name" icon={Globe} required>
                 <input value={form.name} onChange={(e) => set('name', e.target.value)}
                   placeholder="e.g. BSK Watch" className={inputCls} />
-                {form.name && (
-                  <p className="text-xs text-gray-400 mt-1">
-                    Subdomain: <span className="font-mono font-semibold text-gray-700">{slugPreview}.saga.in</span>
-                  </p>
-                )}
+              </Field>
+              <Field label="Subdomain" icon={Globe}>
+                <div className="flex items-stretch">
+                  <input value={form.subdomain} onChange={(e) => set('subdomain', e.target.value)}
+                    placeholder={sanitizeSlug(form.name) || 'your-app'}
+                    className={`${inputCls} rounded-r-none`} />
+                  <span className="inline-flex items-center px-3 rounded-r-lg border border-l-0 border-gray-200 bg-gray-50 text-xs font-mono text-gray-500 whitespace-nowrap">
+                    .{baseDomain}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-400 mt-1">
+                  Tenant will be reached at <span className="font-mono font-semibold text-gray-700">{slugPreview}.{baseDomain}</span>.
+                  Leave blank to auto-generate from the name. Editable later in Configuration.
+                </p>
               </Field>
               <Field label="Admin Email" icon={Mail} required>
                 <input type="email" value={form.client_email} onChange={(e) => set('client_email', e.target.value)}
@@ -353,7 +381,7 @@ const TenantOnboarding = () => {
               </ReviewSection>
               <ReviewSection title="Application">
                 <ReviewRow label="Name" value={form.name} />
-                <ReviewRow label="Subdomain" value={`${slugPreview}.saga.in`} mono />
+                <ReviewRow label="Subdomain" value={`${slugPreview}.${baseDomain}`} mono />
                 <ReviewRow label="Admin Email" value={form.client_email} />
                 <ReviewRow label="Password" value="••••••••" />
               </ReviewSection>
