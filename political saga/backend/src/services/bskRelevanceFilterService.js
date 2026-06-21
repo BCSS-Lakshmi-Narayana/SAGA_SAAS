@@ -25,7 +25,7 @@
  */
 const axios = require('axios');
 
-const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://32.192.131.130:11434').replace(/\/+$/, '');
+const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL    = process.env.OLLAMA_MODEL    || 'llama3.1:latest';
 const OLLAMA_TIMEOUT  = parseInt(process.env.BSK_FILTER_TIMEOUT_MS || '15000', 10);
 

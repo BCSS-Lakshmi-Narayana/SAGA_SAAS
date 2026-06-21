@@ -20,7 +20,7 @@ const translationService = require('./translationService');
 // ═══════════════════════════════════════════════════════════════
 //          LOCATION EXTRACTION (backend-side)
 // ═══════════════════════════════════════════════════════════════
-const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'http://178.255.44.130:5003';
+const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'http://localhost:5003';
 
 // ── City / Town → District mapping for keyword detection (Telangana) ──
 

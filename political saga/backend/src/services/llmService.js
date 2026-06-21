@@ -75,7 +75,7 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
   };
 
   if (currentProvider === 'ollama') {
-    config.baseURL = process.env.OLLAMA_BASE_URL || "http://32.192.131.130:11434";
+    config.baseURL = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
     config.model = process.env.OLLAMA_MODEL || "qwen2.5:14b-instruct-q4_K_M";
     config.apiKey = "ollama"; // Dummy key for OpenAI SDK compatibility
   } else if (currentProvider === 'github') {
