@@ -366,6 +366,7 @@ const superAdminController = {
 
       // Keep the Super Admin mirror in sync with config edits.
       await upsertTenantMirror(tenantId, type, {
+        slug: response.data.tenant?.slug,
         name: req.body.name,
         plan: req.body.plan,
         client_name: req.body.client_name,

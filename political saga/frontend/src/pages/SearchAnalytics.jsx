@@ -58,7 +58,7 @@ const SearchAnalytics = () => {
     } catch {
       /* ignore quota errors */
     }
-  }, [query, country, range, property, category, autoRefresh, PREFS_STORAGE_KEY]);
+  }, [query, country, range, autoRefresh, PREFS_STORAGE_KEY]);
 
   const pushRecent = useCallback((kw) => {
     setRecent((prev) => {

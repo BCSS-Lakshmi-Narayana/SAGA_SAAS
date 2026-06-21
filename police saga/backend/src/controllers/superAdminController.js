@@ -9,6 +9,14 @@ const AuditLog = require('../models/AuditLog');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 
+// Base domain this app's tenant subdomains live under (e.g. policesaga.com →
+// <slug>.policesaga.com). Configured per deployment; falls back to saga.in.
+const TENANT_BASE_DOMAIN = process.env.TENANT_BASE_DOMAIN || 'saga.in';
+
+// Subdomain slug rule: 3–40 chars, lowercase letters/numbers/hyphens, no leading
+// or trailing hyphen. Shared by onboarding + slug-edit validation.
+const SLUG_RE = /^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$/;
+
 // Existing tenant-facing controllers. The super admin reuses these EXACT functions
 // (no reimplementation) so profiles created/edited from the super admin behave
 // identically to those created by the tenant — same Source creation, POI linking,
@@ -133,6 +141,20 @@ const superAdminController = {
       for (const key of allowed) {
         if (req.body[key] !== undefined) update[key] = req.body[key];
       }
+
+      // Subdomain (slug) edit — validate format + enforce global uniqueness
+      // (excluding this tenant). The tenant_id (UUID) is the real isolation key, so
+      // changing the slug only changes the access URL; existing sessions/data are safe.
+      if (req.body.slug !== undefined) {
+        const s = String(req.body.slug || '').toLowerCase().trim();
+        if (!SLUG_RE.test(s)) {
+          return res.status(400).json({ message: 'Invalid subdomain. Use 3–40 lowercase letters, numbers and hyphens (no leading/trailing hyphen).' });
+        }
+        const clash = await Tenant.findOne({ slug: s, id: { $ne: tenantId } });
+        if (clash) return res.status(409).json({ message: 'That subdomain is already taken by another tenant.' });
+        update.slug = s;
+      }
+
       update.updated_at = new Date();
 
       const tenant = await Tenant.findOneAndUpdate({ id: tenantId }, { $set: update }, { new: true });
@@ -457,7 +479,7 @@ const superAdminController = {
         message: 'Police tenant created successfully',
         tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name, type: tenant.type, status: tenant.status },
         admin_credentials: { email: d.client_email, password: adminPassword, temporary: !providedPassword, note: providedPassword ? 'Password set by admin' : 'Change password on first login' },
-        subdomain_url: `https://${slug}.saga.in`,
+        subdomain_url: `https://${slug}.${TENANT_BASE_DOMAIN}`,
         slug
       });
     } catch (error) {

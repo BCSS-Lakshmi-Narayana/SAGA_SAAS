@@ -15,6 +15,12 @@ const LIGHT_BLUE = '#C5E7F7';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+// Base domain each app's tenant subdomains live under (per deployment env).
+const baseDomainFor = (system) =>
+  (system === 'police'
+    ? import.meta.env.VITE_POLICE_BASE_DOMAIN
+    : import.meta.env.VITE_POLITICAL_BASE_DOMAIN) || 'saga.in';
+
 const Dashboard = () => {
   const navigate = useNavigate();
   const [tenants, setTenants] = useState({ political: [], police: [] });
@@ -217,7 +223,7 @@ const Dashboard = () => {
                           </div>
                           <div>
                             <p className="font-bold text-gray-800 text-sm group-hover:text-[#033A66] transition">{t.name}</p>
-                            <p className="text-[10px] text-gray-400 font-medium">{t.slug}.saga.in</p>
+                            <p className="text-[10px] text-gray-400 font-medium">{t.slug}.{baseDomainFor(t.system)}</p>
                           </div>
                         </div>
                       </td>
