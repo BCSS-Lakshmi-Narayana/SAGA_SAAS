@@ -110,37 +110,51 @@ class MongoStreamProcessor:
         skip_ids = skip_ids or set()
         collection = self._connect()
 
-        query = {}
+        # Base filter (everything except the _id pagination cursor).
+        base_query: Dict[str, Any] = {}
         if since:
-            query["created_at"] = {"$gt": since}
-        elif skip_ids:
-            oid_list = []
+            base_query["created_at"] = {"$gt": since}
+        if extra_filter:
+            base_query.update(extra_filter)
+
+        skip_oids = []
+        if skip_ids:
             for sid in skip_ids:
                 try:
-                    oid_list.append(ObjectId(sid))
+                    skip_oids.append(ObjectId(sid))
                 except Exception:
                     pass
-            if oid_list:
-                query = {"_id": {"$nin": oid_list}}
 
-        if extra_filter:
-            query.update(extra_filter)
-
-        cursor = collection.find(
-            query,
-            no_cursor_timeout=True,
-            batch_size=self.batch_size,
-        )
-
+        # Paginate by _id instead of a long-lived no_cursor_timeout cursor.
+        # noTimeout cursors are rejected by Atlas shared tiers, and short-lived
+        # paginated reads also survive network blips during a slow embed run.
         processed = 0
+        last_id = None
         try:
-            for doc in cursor:
-                processed += 1
-                if processed % 1000 == 0:
-                    logger.info("Progress: %d documents streamed", processed)
-                yield doc
+            while True:
+                id_cond: Dict[str, Any] = {}
+                if last_id is not None:
+                    id_cond["$gt"] = last_id
+                if skip_oids:
+                    id_cond["$nin"] = skip_oids
+                query = dict(base_query)
+                if id_cond:
+                    query["_id"] = id_cond
+
+                batch = list(
+                    collection.find(query)
+                    .sort("_id", 1)
+                    .limit(self.batch_size)
+                )
+                if not batch:
+                    break
+                for doc in batch:
+                    processed += 1
+                    if processed % 1000 == 0:
+                        logger.info("Progress: %d documents streamed", processed)
+                    yield doc
+                last_id = batch[-1]["_id"]
         finally:
-            cursor.close()
             self.close()
             logger.info("Stream finished — %d yielded", processed)
 

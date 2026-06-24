@@ -132,6 +132,20 @@ def _tenant_filter(tenant_id: Optional[str]) -> dict:
     return {"tenant_id": tenant_id} if tenant_id else {}
 
 
+def _require_tenant(tenant_id: Optional[str]) -> str:
+    """Fail-closed tenant guard for data endpoints.
+
+    The Node proxy ALWAYS injects the caller's tenant_id (it 403s without one),
+    but this FastAPI binds 0.0.0.0 so a direct/non-Node call could otherwise hit
+    a data endpoint with no tenant_id — which would fall back to an empty filter
+    and leak every tenant's data. Reject such requests instead of failing open.
+    """
+    tid = (tenant_id or "").strip()
+    if not tid:
+        raise HTTPException(status_code=400, detail="tenant_id is required (multi-tenant boundary)")
+    return tid
+
+
 def _allow_ids_within_window(collection: str, days: int, tenant_id: Optional[str] = None) -> Optional[set]:
     """Return a set of stringified _id values whose timestamp is within the
     last *days* days (scoped to tenant_id). Returns None if no timestamp field
@@ -1217,6 +1231,7 @@ def query(req: QueryRequest):
     """
     if not req.use_db:
         return _chat_only_answer(req.question)
+    _require_tenant(req.tenant_id)
     raw_col = (req.collection or "").strip().lower()
     if raw_col in ("", "all", "*", "global", "everything"):
         out = _global_query(req.question, req.top_k, req.time_window_days, tenant_id=req.tenant_id)
@@ -1508,6 +1523,7 @@ def query_async(req: QueryRequest):
     If no embeddings exist for the requested collection, the background worker
     will auto-ingest before answering — no manual ingestion required.
     """
+    _require_tenant(req.tenant_id)
     collection = req.collection or os.getenv("COLLECTION_NAME", "contents")
 
     # Verify the source collection actually exists in the database
@@ -1577,6 +1593,7 @@ def _serialize_job(doc: dict) -> dict:
 @app.get("/api/rag/jobs/{job_id}")
 def get_job(job_id: str, tenant_id: Optional[str] = None):
     """Return the current status / result of a job (scoped to tenant_id)."""
+    _require_tenant(tenant_id)
     doc = _jobs_col().find_one({"job_id": job_id, **_tenant_filter(tenant_id)})
     if not doc:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -1586,6 +1603,7 @@ def get_job(job_id: str, tenant_id: Optional[str] = None):
 @app.get("/api/rag/jobs")
 def list_jobs(collection: Optional[str] = None, limit: int = 50, status: Optional[str] = None, tenant_id: Optional[str] = None):
     """Return recent jobs for this tenant, newest first. Optionally filter by collection / status."""
+    _require_tenant(tenant_id)
     q: dict = dict(_tenant_filter(tenant_id))
     if collection:
         q["collection"] = collection
@@ -1601,6 +1619,7 @@ def list_jobs(collection: Optional[str] = None, limit: int = 50, status: Optiona
 @app.delete("/api/rag/jobs/{job_id}")
 def delete_job(job_id: str, tenant_id: Optional[str] = None):
     """Remove a job from history (scoped to tenant_id)."""
+    _require_tenant(tenant_id)
     res = _jobs_col().delete_one({"job_id": job_id, **_tenant_filter(tenant_id)})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -1735,6 +1754,7 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
 @app.post("/api/rag/ingest")
 def ingest(req: IngestRequest):
     """Trigger incremental ingestion for a specific collection (runs synchronously)."""
+    _require_tenant(req.tenant_id)
     try:
         return _run_ingest(req.collection, tenant_id=req.tenant_id, force=req.force)
     except RuntimeError as e:
@@ -1901,6 +1921,7 @@ def scheduler_runs(limit: int = 20):
 @app.get("/api/rag/stats")
 def stats(tenant_id: Optional[str] = None):
     """Return ingestion stats across all vector collections (scoped to tenant_id)."""
+    _require_tenant(tenant_id)
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         db = client[DB_NAME]
@@ -2255,6 +2276,7 @@ class TopAlertsRequest(BaseModel):
 def top_alerts(req: TopAlertsRequest):
     """Fetch all alerts from the last N hours, ask Ollama to rank the top-50
     unique most-important ones, and return them with full document data."""
+    _require_tenant(req.tenant_id)
     hours = max(1, min(req.hours, 168))   # clamp 1h–7d
     top_n = max(1, min(req.top_n, 100))
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -2573,6 +2595,7 @@ def top_alerts_by_category(req: TopAlertsByCategoryRequest):
     alerts. Runs categories in parallel for latency. Returns a flat list of
     ranked alerts (preserving per-category internal order) plus per-category
     counts and breakdown."""
+    _require_tenant(req.tenant_id)
     hours = max(1, min(req.hours, 168))
     top_n = max(1, min(req.top_n_per_category, 100))
     requested_subset = {c.strip().lower() for c in (req.categories or []) if c}
@@ -3504,12 +3527,13 @@ def _start_dir_scheduler():
 
 
 @app.get("/api/rag/top-alerts/history")
-def top_alerts_history(limit: int = 14):
-    """List past top-alert runs stored in rag_top_alerts, newest first."""
+def top_alerts_history(limit: int = 14, tenant_id: Optional[str] = None):
+    """List past top-alert runs stored in rag_top_alerts, newest first (scoped to tenant_id)."""
+    _require_tenant(tenant_id)
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         col = client[DB_NAME]["rag_top_alerts"]
-        docs = list(col.find({}, {"alert_meta": 0}).sort("generated_at", DESCENDING).limit(min(limit, 60)))
+        docs = list(col.find(_tenant_filter(tenant_id), {"alert_meta": 0}).sort("generated_at", DESCENDING).limit(min(limit, 60)))
         client.close()
         for d in docs:
             d.pop("_id", None)
@@ -3526,6 +3550,7 @@ def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optiona
     `mode` can be omitted (legacy single-list cache) or "by_category" for the
     per-category cache. Returns alert_ids + alert_meta so frontend can fetch
     full cards via /api/alerts/bulk."""
+    _require_tenant(tenant_id)
     date_key = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
