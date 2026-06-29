@@ -5,6 +5,7 @@ const multer = require('multer');
 const router = express.Router();
 const influencerAdminController = require('../controllers/influencerAdminController');
 const viralRequestController = require('../controllers/viralRequestController');
+const campaignSuggestionController = require('../controllers/campaignSuggestionController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 
 // Campaign content (image/video) uploads → local disk under public/uploads/influencers.
@@ -68,5 +69,11 @@ router.get('/viral-requests', viralRequestController.getViralRequests);
 router.put('/viral-requests/:type/:id', viralRequestController.updateViralRequest);
 router.post('/viral-requests/:type/:id/approve', viralRequestController.approveViralRequest);
 router.post('/viral-requests/:type/:id/reject', viralRequestController.rejectViralRequest);
+
+// AI Campaign Suggestions (generated from tenant grievances/alerts → one-click auction).
+router.get('/suggestions', campaignSuggestionController.getSuggestions);
+router.post('/suggestions/:type/:tenantId/generate', campaignSuggestionController.generateSuggestions);
+router.post('/suggestions/:type/:id/approve', campaignSuggestionController.approveSuggestion);
+router.put('/suggestions/:type/:id/dismiss', campaignSuggestionController.dismissSuggestion);
 
 module.exports = router;

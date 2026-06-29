@@ -1265,6 +1265,59 @@ const superAdminController = {
       console.error('[updateViralCampaignAdmin]', error);
       res.status(500).json({ message: error.message });
     }
+  },
+
+  // ── AI Campaign Suggestions (cross-tenant; service-key only) ───────────────
+  // Generated on demand from a single tenant's own grievances + alerts.
+
+  // GET /api/super-admin/campaign-suggestions?status=
+  listAllCampaignSuggestions: async (req, res) => {
+    try {
+      const CampaignSuggestion = require('../models/CampaignSuggestion');
+      const query = {};
+      if (req.query.status && req.query.status !== 'all') query.status = req.query.status;
+      else if (!req.query.status) query.status = 'new';
+      const suggestions = await CampaignSuggestion.find(query)
+        .sort({ impact_score: -1, urgency_score: -1, created_at: -1 }).lean();
+      const tenantIds = [...new Set(suggestions.map((s) => s.tenant_id).filter(Boolean))];
+      const tenants = await Tenant.find({ id: { $in: tenantIds } }).select('id name slug').lean();
+      const nameById = new Map(tenants.map((t) => [t.id, t.name || t.slug || t.id]));
+      res.json({ ok: true, suggestions: suggestions.map((s) => ({ ...s, tenant_name: nameById.get(s.tenant_id) || s.tenant_id })) });
+    } catch (error) {
+      console.error('[listAllCampaignSuggestions]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/campaign-suggestions/generate
+  generateCampaignSuggestions: async (req, res) => {
+    try {
+      const tenant = await Tenant.findOne({ id: req.params.tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      const { generateForTenant } = require('../services/campaignSuggestionService');
+      const days = Math.min(Math.max(Number(req.body?.days) || 7, 1), 30);
+      const suggestions = await generateForTenant(tenant.id, { days });
+      res.json({ ok: true, suggestions });
+    } catch (error) {
+      if (error.code === 'AI_NOT_CONFIGURED') return res.status(503).json({ message: error.message });
+      console.error('[generateCampaignSuggestions]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/campaign-suggestions/:id  (status / linked_campaign_id)
+  updateCampaignSuggestion: async (req, res) => {
+    try {
+      const CampaignSuggestion = require('../models/CampaignSuggestion');
+      const suggestion = await CampaignSuggestion.findOne({ id: req.params.id });
+      if (!suggestion) return res.status(404).json({ message: 'Suggestion not found' });
+      ['status', 'linked_campaign_id'].forEach((f) => { if (req.body[f] !== undefined) suggestion[f] = req.body[f]; });
+      await suggestion.save();
+      res.json({ ok: true, suggestion });
+    } catch (error) {
+      console.error('[updateCampaignSuggestion]', error);
+      res.status(500).json({ message: error.message });
+    }
   }
 };
 
