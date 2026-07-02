@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Building2, UserPlus, LogOut,
-  Activity, Menu, Users, Megaphone, BarChart3, Rocket
+  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles
 } from 'lucide-react';
 
 const DEEP_BLUE = '#033A66';
@@ -17,6 +17,7 @@ const NAV_ITEMS = [
   { name: 'Create Tenant', href: '/onboarding', icon: UserPlus },
   { name: 'Tenants', href: '/tenants', icon: Building2 },
   { name: 'Influencers', href: '/influencers', icon: Users },
+  { name: 'AI Suggestions', href: '/suggestions', icon: Sparkles },
   { name: 'Viral Campaign', href: '/viral-requests', icon: Rocket },
   { name: 'Campaigns', href: '/influencer-campaigns', icon: Megaphone },
   { name: 'Performance', href: '/influencer-performance', icon: BarChart3 },
@@ -177,6 +178,7 @@ const PAGE_TITLES = {
   '/tenants': { title: 'Tenants', sub: 'Manage all client applications' },
   '/onboarding': { title: 'Create Tenant', sub: 'Onboard a new client' },
   '/influencers': { title: 'Influencers', sub: 'Onboarding approvals & roster' },
+  '/suggestions': { title: 'AI Suggestions', sub: 'AI-detected campaigns from grievances & alerts' },
   '/viral-requests': { title: 'Viral Campaign', sub: 'Tenant requests → validate & auction' },
   '/influencer-campaigns': { title: 'Campaigns', sub: 'Run auctions & assign content' },
   '/influencer-performance': { title: 'Performance', sub: 'Reach, likes & comments per client' },

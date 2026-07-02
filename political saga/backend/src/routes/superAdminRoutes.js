@@ -97,4 +97,10 @@ router.put('/tenants/:tenantId/users/:userId/permissions', superAdminController.
 router.get('/viral-campaigns', superAdminController.listAllViralCampaigns);
 router.put('/viral-campaigns/:id', superAdminController.updateViralCampaignAdmin);
 
+// AI Campaign Suggestions (cross-tenant). Generated on demand from a tenant's own
+// grievances + alerts; the orchestrator lists, triggers generation, and updates status.
+router.get('/campaign-suggestions', superAdminController.listAllCampaignSuggestions);
+router.post('/tenants/:tenantId/campaign-suggestions/generate', superAdminController.generateCampaignSuggestions);
+router.put('/campaign-suggestions/:id', superAdminController.updateCampaignSuggestion);
+
 module.exports = router;
