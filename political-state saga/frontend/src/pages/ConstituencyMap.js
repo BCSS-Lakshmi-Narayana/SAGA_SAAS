@@ -138,7 +138,7 @@ const ConstituencyMap = ({ embedded = false }) => {
   // State‑party product: when a candidate is selected, the map follows THAT candidate's
   // constituency; otherwise it falls back to the tenant's own location_config (legacy
   // single‑leader tenants) or the party's whole‑state view (state_config.state_slug).
-  const { selectedCandidate } = (typeof useCandidate === 'function' ? useCandidate() : {}) || {};
+  const { selectedCandidate } = useCandidate() || {};
   const effectiveLocCfg = selectedCandidate?.constituency || tenant?.location_config || {};
   const [geojson, setGeojson] = useState(null);
   const [loading, setLoading] = useState(true);
