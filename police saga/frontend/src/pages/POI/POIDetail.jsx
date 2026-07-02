@@ -191,7 +191,16 @@ const POIDetail = () => {
             // Abort if a newer request has been started (prevents race conditions)
             if (currentFetchId !== reportFetchIdRef.current) return;
 
-            const reportsData = res.data || [];
+            // /reports may return a bare array (legacy) or a paginated envelope
+            // { reports: [...], total, page } / { data: [...] }. Normalise to array.
+            const payload = res.data;
+            const reportsData = Array.isArray(payload)
+                ? payload
+                : Array.isArray(payload?.reports)
+                    ? payload.reports
+                    : Array.isArray(payload?.data)
+                        ? payload.data
+                        : [];
 
             if (isLoadMore) {
                 setReports(prev => [...prev, ...reportsData]);
@@ -353,8 +362,13 @@ const POIDetail = () => {
             const predRes = await api.get(`/uploads/predict?filename=${fileName}`);
             const { url: finalS3Url, key: finalS3Key } = predRes.data;
 
+            // The backend now returns a RELATIVE /files URL. Make it ABSOLUTE using
+            // the page origin (the tenant's own subdomain) so the QR code is
+            // scannable by an external phone and resolves to this tenant's file.
+            const toAbsolute = (u) => (u && u.startsWith('/') ? `${window.location.origin}${u}` : u);
+
             // 2. Synchronously set the predictive URL for the NEXT render
-            setPredictiveQrUrl(finalS3Url);
+            setPredictiveQrUrl(toAbsolute(finalS3Url));
 
             // S3 Authority requires absolute sync. We wait for QR to render.
             await new Promise(resolve => setTimeout(resolve, 1200));
@@ -466,7 +480,9 @@ const POIDetail = () => {
                 throw new Error("Server responded with 200 but no upload metadata found.");
             }
 
-            const s3Url = uploadRes.data.uploads[0].url;
+            // Absolute URL (origin + relative /files path) — used for the QR code,
+            // the stored s3ReportUrl, and the in-app link, all scannable/openable.
+            const s3Url = toAbsolute(uploadRes.data.uploads[0].url);
             const s3Key = uploadRes.data.uploads[0].key;
 
             // CRITICAL: Verify the upload used the exact key we predicted for the QR code

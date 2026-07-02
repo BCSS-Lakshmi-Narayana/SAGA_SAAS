@@ -218,7 +218,8 @@ const getAlerts = async (req, res) => {
       }
     }
 
-    // Date Range Filter — filter by content publish date (actual post date on platform)
+    // Date Range Filter — only applied when the user actually picks a range.
+    // (No forced default window — that would hide existing/undated alerts.)
     if (startDate || endDate) {
       query.content_published_at = {};
       if (startDate) query.content_published_at.$gte = new Date(startDate);
@@ -504,6 +505,18 @@ const updateAlert = async (req, res) => {
       updateDoc.acknowledged_at = new Date();
     }
 
+    // Log the status transition (append-only) so the Workflow KPI can attribute
+    // who moved the alert to which status and when. Only log real changes.
+    const statusTransition = (status && status !== alert.status)
+      ? {
+          to: status,
+          from: alert.status || null,
+          changed_by: req.user?.id || null,
+          changed_by_email: req.user?.email || null,
+          at: new Date()
+        }
+      : null;
+
     // Handle risk level update
     if (risk_level && ['low', 'medium', 'high'].includes(risk_level)) {
       updateDoc.risk_level = risk_level;
@@ -512,9 +525,14 @@ const updateAlert = async (req, res) => {
     if (notes) updateDoc.notes = notes;
     if (source_id !== undefined) updateDoc.source_id = source_id; // Allow linking to source
 
+    const updateOps = { $set: updateDoc };
+    if (statusTransition) {
+      updateOps.$push = { status_history: statusTransition };
+    }
+
     const updatedAlert = await Alert.findOneAndUpdate(
       withTenant(req, { id: req.params.id }),
-      updateDoc,
+      updateOps,
       { new: true }
     );
 
@@ -605,6 +623,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
     if (alert_type === 'risk') query.alert_type = { $in: ['keyword_risk', 'ai_risk', null] };
     else query.alert_type = alert_type;
   }
+  // Date range only applied when the user picks a range (no forced default).
   if (startDate || endDate) {
     query.content_published_at = {};
     if (startDate) query.content_published_at.$gte = new Date(startDate);
@@ -2070,6 +2089,187 @@ const getAlertsByIds = async (req, res) => {
   }
 };
 
+// Status transitions the Workflow KPI tracks (per day + per user).
+const TRACKED_TRANSITIONS = ['acknowledged', 'escalated', 'resolved', 'false_positive'];
+
+// @desc    Alert workflow KPI — daily + per-user counts of status transitions
+// @route   GET /api/alerts/workflow-kpi?start=YYYY-MM-DD&end=YYYY-MM-DD&format=json|csv
+// @access  Private (tenant-scoped)
+const getWorkflowKpi = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ message: 'tenant context required' });
+    const tenantMatch = { tenant_id: req.tenantId };
+    const format = String(req.query.format || 'json').toLowerCase();
+
+    // Default range = today (IST). Users can widen via the date pickers.
+    const now = new Date();
+    const istTodayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+    const [yy, mm, dd] = istTodayStr.split('-').map(Number);
+    const defaultStart = new Date(Date.UTC(yy, mm - 1, dd, 0, 0, 0) - 5.5 * 3600 * 1000);
+    const defaultEnd = new Date(Date.UTC(yy, mm - 1, dd, 23, 59, 59, 999) - 5.5 * 3600 * 1000);
+
+    // Interpret bare YYYY-MM-DD inputs as IST day boundaries (aggregation buckets by IST).
+    const parseIstBoundary = (s, endOfDay) => {
+      if (!s) return null;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s);
+      const [y, m, d] = s.split('-').map(Number);
+      const base = Date.UTC(y, m - 1, d, endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+      return new Date(base - 5.5 * 3600 * 1000);
+    };
+    const start = parseIstBoundary(req.query.start, false) || defaultStart;
+    const end = parseIstBoundary(req.query.end, true) || defaultEnd;
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+      return res.status(400).json({ message: 'Invalid date range' });
+    }
+
+    // Two sources: (1) transitions logged in status_history (post-feature);
+    // (2) legacy alerts without status_history — fall back to current status +
+    // acknowledged_at. Every pipeline stage is scoped to this tenant.
+    const rows = await Alert.aggregate([
+      { $match: tenantMatch },
+      { $unwind: '$status_history' },
+      { $match: {
+          'status_history.at': { $gte: start, $lte: end },
+          'status_history.to': { $in: TRACKED_TRANSITIONS }
+      } },
+      { $project: {
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$status_history.at', timezone: 'Asia/Kolkata' } },
+          to: '$status_history.to'
+      } },
+      { $unionWith: {
+          coll: 'alerts',
+          pipeline: [
+            { $match: {
+                ...tenantMatch,
+                status: { $in: TRACKED_TRANSITIONS },
+                acknowledged_at: { $gte: start, $lte: end },
+                $or: [
+                  { status_history: { $exists: false } },
+                  { status_history: { $size: 0 } }
+                ]
+            } },
+            { $project: {
+                date: { $dateToString: { format: '%Y-%m-%d', date: '$acknowledged_at', timezone: 'Asia/Kolkata' } },
+                to: '$status'
+            } }
+          ]
+      } },
+      { $group: { _id: { date: '$date', to: '$to' }, count: { $sum: 1 } } }
+    ]);
+
+    const istKey = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+    const dailyMap = new Map();
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const key = istKey(d);
+      if (dailyMap.has(key)) continue;
+      const row = { date: key, total: 0 };
+      for (const status of TRACKED_TRANSITIONS) row[status] = 0;
+      dailyMap.set(key, row);
+    }
+    const totals = TRACKED_TRANSITIONS.reduce((acc, s) => (acc[s] = 0, acc), { total: 0 });
+    for (const r of rows) {
+      const row = dailyMap.get(r._id.date);
+      if (!row) continue;
+      row[r._id.to] = r.count;
+      row.total += r.count;
+      totals[r._id.to] += r.count;
+      totals.total += r.count;
+    }
+    const daily = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+    // Per-user breakdown (tenant-scoped)
+    const userRows = await Alert.aggregate([
+      { $match: tenantMatch },
+      { $unwind: '$status_history' },
+      { $match: {
+          'status_history.at': { $gte: start, $lte: end },
+          'status_history.to': { $in: TRACKED_TRANSITIONS },
+          'status_history.changed_by': { $nin: [null, ''] }
+      } },
+      { $group: {
+          _id: { user: '$status_history.changed_by', to: '$status_history.to' },
+          email: { $first: '$status_history.changed_by_email' },
+          count: { $sum: 1 }
+      } }
+    ]);
+
+    const userMap = new Map();
+    for (const r of userRows) {
+      const uid = String(r._id.user);
+      if (!userMap.has(uid)) {
+        const row = { user_id: uid, name: '', email: r.email || '', total: 0 };
+        for (const s of TRACKED_TRANSITIONS) row[s] = 0;
+        userMap.set(uid, row);
+      }
+      const row = userMap.get(uid);
+      row[r._id.to] = (row[r._id.to] || 0) + r.count;
+      row.total += r.count;
+      if (!row.email && r.email) row.email = r.email;
+    }
+
+    // Resolve names from User collection (tenant-scoped, best-effort)
+    if (userMap.size > 0) {
+      try {
+        const mongoose = require('mongoose');
+        const User = require('../models/User');
+        const ids = Array.from(userMap.keys());
+        const objectIds = ids.filter(id => mongoose.Types.ObjectId.isValid(id));
+        const emails = Array.from(userMap.values()).map(u => u.email).filter(Boolean);
+        const users = await User.find(withTenant(req, {
+          $or: [
+            ...(objectIds.length ? [{ _id: { $in: objectIds } }] : []),
+            ...(emails.length ? [{ email: { $in: emails } }] : [])
+          ]
+        })).select('full_name email').lean();
+        for (const u of users) {
+          const byId = userMap.get(String(u._id));
+          if (byId && !byId.name) byId.name = u.full_name || '';
+          for (const row of userMap.values()) {
+            if (!row.name && row.email && row.email === u.email) row.name = u.full_name || '';
+          }
+        }
+      } catch (e) {
+        console.warn('[WorkflowKpi] user name lookup failed:', e.message);
+      }
+    }
+
+    const byUser = Array.from(userMap.values())
+      .sort((a, b) => (b.escalated - a.escalated) || (b.total - a.total));
+
+    if (format === 'csv') {
+      const header = ['date', ...TRACKED_TRANSITIONS, 'total'];
+      const lines = [header.join(',')];
+      for (const row of daily) lines.push(header.map((h) => row[h] ?? 0).join(','));
+      lines.push(['TOTAL', ...TRACKED_TRANSITIONS.map((s) => totals[s]), totals.total].join(','));
+      lines.push('');
+      lines.push(['user', 'email', ...TRACKED_TRANSITIONS, 'total'].join(','));
+      const csvEscape = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+      for (const u of byUser) {
+        lines.push([
+          csvEscape(u.name || u.user_id), csvEscape(u.email),
+          ...TRACKED_TRANSITIONS.map((s) => u[s] || 0), u.total
+        ].join(','));
+      }
+      const csv = lines.join('\n');
+      const filename = `alert-workflow-${start.toISOString().slice(0, 10)}_to_${end.toISOString().slice(0, 10)}.csv`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res.status(200).send(csv);
+    }
+
+    return res.status(200).json({
+      range: { start: start.toISOString(), end: end.toISOString() },
+      statuses: TRACKED_TRANSITIONS,
+      daily,
+      totals,
+      byUser
+    });
+  } catch (err) {
+    console.error('[AlertController] getWorkflowKpi error:', err.message);
+    res.status(500).json({ message: err.message });
+  }
+};
+
 module.exports = {
   getAlerts,
   getAlertById,
@@ -2083,5 +2283,6 @@ module.exports = {
   investigateLink,
   translateAlertContent,
   getSimilarEscalatedAlerts,
-  changeAlertCategory
+  changeAlertCategory,
+  getWorkflowKpi
 };

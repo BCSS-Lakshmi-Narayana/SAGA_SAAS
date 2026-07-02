@@ -1,50 +1,42 @@
-const { S3Client, PutObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
+const fs = require('fs');
+const path = require('path');
 const { randomUUID } = require('crypto');
 
-const s3Client = new S3Client({
-    region: process.env.AWS_REGION || 'eu-north-1',
-    credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-    }
-});
+// ─── On-prem, tenant-isolated local storage (replaces AWS S3) ──────────────
+// Telegram media lives under storage/<tenant_id>/telegram-media/... and is
+// served by the /files route (tenant resolved from the request subdomain).
+const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
 
-const BUCKET = process.env.AWS_BUCKET_NAME;
 const TELEGRAM_FOLDER = 'telegram-media';
 
 /**
- * Upload a buffer to S3 for Telegram media.
+ * Write a Telegram media buffer to on-prem local storage (tenant-scoped).
+ * Name kept as uploadToS3 for backwards compatibility with callers.
  */
-const uploadToS3 = async (buffer, key, contentType = 'application/octet-stream') => {
-    await s3Client.send(new PutObjectCommand({
-        Bucket: BUCKET,
-        Key: key,
-        Body: buffer,
-        ContentType: contentType,
-    }));
+const uploadToS3 = async (buffer, key, _contentType = 'application/octet-stream', tenantId = null) => {
+    const absPath = path.join(STORAGE_DIR, safeTenant(tenantId), key);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    await fs.promises.writeFile(absPath, buffer);
 
-    const url = `https://${BUCKET}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${key}`;
+    const url = `/files/${key.split('/').map(encodeURIComponent).join('/')}`;
     return { url, key };
 };
 
 /**
- * Check if a file already exists in S3.
+ * Check if a file already exists on disk (tenant-scoped).
  */
-const existsInS3 = async (key) => {
+const existsInS3 = async (key, tenantId = null) => {
     try {
-        await s3Client.send(new HeadObjectCommand({
-            Bucket: BUCKET,
-            Key: key
-        }));
+        await fs.promises.access(path.join(STORAGE_DIR, safeTenant(tenantId), key), fs.constants.F_OK);
         return true;
     } catch (err) {
-        if (err.name === 'NotFound') return false;
         return false;
     }
 };
 
 /**
- * Generate a consistent S3 key for Telegram media.
+ * Generate a consistent storage key for Telegram media.
  */
 const getTelegramS3Key = (groupId, messageId, fileId, extension = 'dat') => {
     return `${TELEGRAM_FOLDER}/${groupId}/${messageId}_${fileId}.${extension}`;

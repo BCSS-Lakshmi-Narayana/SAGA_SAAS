@@ -105,7 +105,8 @@ const createReport = async (req, res) => {
           folder: 'grievance-workflow-content',
           useUniqueFileName: true,
           replaceOriginalUrls: false,
-          postUrl: post_link || grievanceDoc.tweet_url
+          postUrl: post_link || grievanceDoc.tweet_url,
+          tenantId: req.tenantId
         })
         : [];
     } catch (e) { console.error('Media archive warning:', e.message); }
@@ -295,7 +296,8 @@ const closeReport = async (req, res) => {
         }));
         const archived = await archiveContentMedia(closingMediaItems, report.grievance_id, {
           folder: 'grievance-workflow-closing',
-          useUniqueFileName: true
+          useUniqueFileName: true,
+          tenantId: req.tenantId
         });
         archivedClosingS3Urls = archived.flatMap(i => [i?.s3_url, i?.s3_preview]).filter(Boolean);
       } catch (e) { console.error('Closing media archive warning:', e.message); }
@@ -793,11 +795,15 @@ const generateReportPdf = async (req, res) => {
     }
 
     // ── Prepare final PDF URL up front so QR in generated PDF can point to this file ──
-    const region = process.env.AWS_REGION || 'eu-north-1';
-    const bucket = process.env.AWS_BUCKET_NAME;
-    const folder = process.env.AWS_S3_FOLDER || 'uploads';
-    const key = `${folder}/grievance-reports/${report.unique_code || report.id}-${Date.now()}.pdf`;
-    const finalPdfUrl = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+    // On-prem, tenant-isolated storage. Absolute url from the request so the QR is
+    // scannable and the subdomain resolves to this tenant's /files folder.
+    const path = require('path');
+    const fs = require('fs');
+    const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+    const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
+    const key = `grievance-reports/${report.unique_code || report.id}-${Date.now()}.pdf`;
+    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const finalPdfUrl = `${proto}://${req.get('host')}/files/${key.split('/').map(encodeURIComponent).join('/')}`;
 
     // ── Build self-contained HTML for the report ──
     const html = buildReportHtml(
@@ -820,23 +826,10 @@ const generateReportPdf = async (req, res) => {
     });
     await browser.close();
 
-    // ── Upload to S3 ──
-    const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
-    const s3 = new S3Client({
-      region,
-      credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-      }
-    });
-
-    await s3.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: pdfBuffer,
-      ContentType: 'application/pdf',
-      ContentDisposition: `inline; filename="${report.unique_code || report.id}.pdf"`
-    }));
+    // ── Write to on-prem disk under the tenant's namespace ──
+    const absPath = path.join(STORAGE_DIR, safeTenant(req.tenantId), key);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    await fs.promises.writeFile(absPath, pdfBuffer);
 
     // ── Save URL to record ──
     await GrievanceWorkflowReport.updateOne(

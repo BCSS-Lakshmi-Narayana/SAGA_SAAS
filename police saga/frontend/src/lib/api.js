@@ -1,32 +1,40 @@
 import axios from 'axios';
 
 const getDefaultBackendUrl = () => {
-  if (typeof window === 'undefined') return 'http://localhost:8000';
+  const env = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');
+  if (env) {
+    // Mixed-content guard: an https page cannot call an http:// backend. When a
+    // build was made with REACT_APP_BACKEND_URL=http://localhost:8001 but is
+    // served over https (production subdomain), fall back to a same-origin
+    // relative URL so nginx proxies to the right tenant backend. This prevents
+    // localhost URLs (media/api) leaking into production.
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && env.startsWith('http://')) {
+      return window.location.origin;
+    }
+    return env;
+  }
 
-  const { hostname, origin, port } = window.location;
+  if (typeof window === 'undefined') return 'http://localhost:8001';
+
+  const { hostname, port } = window.location;
   const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
 
-  // If explicitly set in environment, use that UNLESS it's localhost and we are on an IP
-  if (process.env.REACT_APP_BACKEND_URL) {
-    const envUrl = process.env.REACT_APP_BACKEND_URL;
-    const envIsLocalhost = envUrl.includes('localhost') || envUrl.includes('127.0.0.1');
-    if (!(envIsLocalhost && isIP)) {
-      return envUrl;
-    }
-  }
-
-  // Handle local development (localhost or 127.0.0.1)
+  // Local development (police backend runs on :8001)
   if (hostname === 'localhost' || hostname === '127.0.0.1') {
-    return 'http://localhost:8000';
+    return 'http://localhost:8001';
   }
 
-  // If accessing via IP (local network testing) or dev port 3000, assume backend is on port 8000
+  // Raw IP / CRA dev port → backend on :8001 on the same host
   if (isIP || port === '3000') {
-    return `http://${hostname}:8000`;
+    return `http://${hostname}:8001`;
   }
 
-  // Default fallback
-  return origin;
+  // Production behind nginx → ABSOLUTE same-origin URL (https://<slug>.domain).
+  // Same subdomain, so the Host header — and the resolved tenant — is preserved.
+  // Using the full origin (not a bare '') keeps the media-proxy guard working
+  // (`url.startsWith(BACKEND_URL)` must not match every URL) and keeps the built
+  // `${BACKEND_URL}/api/media/stream` absolute + https.
+  return window.location.origin;
 };
 
 export const BACKEND_URL = getDefaultBackendUrl();

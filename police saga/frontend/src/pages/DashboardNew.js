@@ -16,6 +16,7 @@ import { useDashboard } from '../contexts/DashboardContext';
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
 const TodaysEventsWidget = lazy(() => import('../components/dashboard/TodaysEventsWidget'));
 const Dial100FeedWidget = lazy(() => import('../components/dashboard/Dial100FeedWidget'));
+const WorkflowKpiCard = lazy(() => import('../components/dashboard/WorkflowKpiCard'));
 
 // Platform configurations
 const PLATFORMS = [
@@ -769,14 +770,60 @@ const Dashboard = () => {
 <div className="flex-1 min-w-0 lg:min-w-[60%] space-y-4">
       <Suspense fallback={<LoadingSpinner />}>
 
+        {/* Dial 100 feed — hidden per request.
         <div className="min-h-[380x] h-[380px] min-h-0 overflow-hidden">
           <Dial100FeedWidget className="h-full" />
         </div>
+        */}
+
+        {/* ═══ Events Card (moved above Periscope, matching Blura_Hub layout) ═══ */}
+        <Card className="relative overflow-hidden border border-amber-200/50 dark:border-amber-500/20 shadow-sm hover:shadow-lg hover:shadow-amber-500/5 transition-all duration-300">
+          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-400" />
+          <div className="p-4 pt-5">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 bg-gradient-to-br from-amber-500 to-orange-600 rounded-lg shadow-sm shadow-amber-200">
+                  <CalendarDays className="h-4 w-4 text-white" />
+                </div>
+                <span className="text-sm font-bold tracking-tight">Events</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="flex flex-col items-end">
+                  <p className="text-xl font-black bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent leading-none">{getEventCount()}</p>
+                  <p className="text-[8px] text-muted-foreground uppercase font-bold tracking-tighter">Active</p>
+                </div>
+                <Link to="/events?status=active" className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
+                  View <ArrowRight className="h-3 w-3" />
+                </Link>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-1.5 max-h-[148px] overflow-y-auto pr-1 custom-scrollbar">
+              {activeEvents.length > 0 ? (
+                activeEvents.map((event, i) => (
+                  <div key={i} className="flex items-center gap-2 p-2 rounded-lg bg-amber-50/50 dark:bg-amber-500/5 border border-amber-100/50 dark:border-amber-500/10 group hover:border-amber-300 transition-all">
+                    <div className="w-1.5 h-1.5 rounded-full shrink-0 bg-green-500 animate-pulse" />
+                    <span className="text-[11px] font-semibold truncate flex-1 text-foreground/80 group-hover:text-foreground">
+                      {event.name || `Event #${i + 1}`}
+                    </span>
+                    <span className="text-[8px] font-bold text-green-600 dark:text-green-400 uppercase tracking-tighter">Live</span>
+                  </div>
+                ))
+              ) : (
+                <div className="flex flex-col items-center justify-center py-6 text-muted-foreground/40">
+                  <CalendarDays className="h-8 w-8 mb-2 opacity-20" />
+                  <p className="text-[10px] font-medium italic">No active events found</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
 
         <div className="min-h-[560px] h-[560px] min-h-0 overflow-hidden">
           <TodaysEventsWidget className="h-full" />
         </div>
 
+        {/* SB Live Inputs — hidden per request.
         <div className="min-h-[310px] h-[310px] min-h-0 overflow-hidden">
           <ManagedRibbonWidget
              title="SB Live Inputs"
@@ -793,7 +840,14 @@ const Dashboard = () => {
              heightClass="h-full"
           />
         </div>
+        */}
 
+      </Suspense>
+
+      {/* Alert Workflow KPI — daily + per-user status-transition counts, polls
+          every 15s. In its own Suspense so a slower widget can't hide it. */}
+      <Suspense fallback={<LoadingSpinner />}>
+        <WorkflowKpiCard />
       </Suspense>
     </div>
 
@@ -986,48 +1040,8 @@ const Dashboard = () => {
               </div>
             </Card>
 
-            {/* ═══ 3. Events Card ═══ */}
-            <Card className="relative overflow-hidden border border-amber-200/50 dark:border-amber-500/20 shadow-sm hover:shadow-lg hover:shadow-amber-500/5 transition-all duration-300">
-              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-400" />
-              <div className="p-4 pt-5">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-1.5 bg-gradient-to-br from-amber-500 to-orange-600 rounded-lg shadow-sm shadow-amber-200">
-                      <CalendarDays className="h-4 w-4 text-white" />
-                    </div>
-                    <span className="text-sm font-bold tracking-tight">Events</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <div className="flex flex-col items-end">
-                      <p className="text-xl font-black bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent leading-none">{getEventCount()}</p>
-                      <p className="text-[8px] text-muted-foreground uppercase font-bold tracking-tighter">Active</p>
-                    </div>
-                    <Link to="/events?status=active" className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
-                      View <ArrowRight className="h-3 w-3" />
-                    </Link>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-1.5 max-h-[148px] overflow-y-auto pr-1 custom-scrollbar">
-                  {activeEvents.length > 0 ? (
-                    activeEvents.map((event, i) => (
-                      <div key={i} className="flex items-center gap-2 p-2 rounded-lg bg-amber-50/50 dark:bg-amber-500/5 border border-amber-100/50 dark:border-amber-500/10 group hover:border-amber-300 transition-all">
-                        <div className="w-1.5 h-1.5 rounded-full shrink-0 bg-green-500 animate-pulse" />
-                        <span className="text-[11px] font-semibold truncate flex-1 text-foreground/80 group-hover:text-foreground">
-                          {event.name || `Event #${i + 1}`}
-                        </span>
-                        <span className="text-[8px] font-bold text-green-600 dark:text-green-400 uppercase tracking-tighter">Live</span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-6 text-muted-foreground/40">
-                      <CalendarDays className="h-8 w-8 mb-2 opacity-20" />
-                      <p className="text-[10px] font-medium italic">No active events found</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </Card>
+            {/* Events Card moved to the top of the left main content (above the
+                Periscope widget), matching the Blura_Hub layout. */}
 
             {/* ═══ 4. Grievances Card ═══ */}
             <Card className="relative overflow-hidden border border-emerald-200/50 dark:border-emerald-500/20 shadow-sm hover:shadow-lg hover:shadow-emerald-500/5 transition-all duration-300">

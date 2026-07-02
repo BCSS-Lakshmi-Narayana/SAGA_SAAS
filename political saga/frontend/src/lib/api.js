@@ -6,8 +6,9 @@ const getDefaultBackendUrl = () => {
   const envBackendUrl = normalizeBaseUrl(process.env.REACT_APP_BACKEND_URL);
   if (envBackendUrl) {
     if (typeof window !== 'undefined' && window.location.protocol === 'https:' && envBackendUrl.startsWith('http://')) {
-      // Avoid mixed content in browser (https page cannot call http API directly).
-      return '';
+      // Avoid mixed content (https page can't call an http:// backend). Fall back
+      // to the current same-origin (https) instead.
+      return window.location.origin;
     }
     return envBackendUrl;
   }
@@ -28,10 +29,12 @@ const getDefaultBackendUrl = () => {
     return `http://${hostname}:8000`;
   }
 
-  // Production behind a domain + nginx reverse proxy → relative URL (same-origin).
-  // Critical for multi-tenant subdomains: each subdomain calls its OWN /api, so the
-  // Host header (and therefore the resolved tenant) is preserved.
-  return '';
+  // Production behind a domain + nginx reverse proxy → ABSOLUTE same-origin URL
+  // (e.g. https://<slug>.domain). Same subdomain, so the Host header — and the
+  // resolved tenant — is preserved. Using the full origin (not a bare '') keeps
+  // the media-proxy guard working: `url.startsWith(BACKEND_URL)` must not match
+  // every URL, and the built `${BACKEND_URL}/api/media/stream` stays https.
+  return window.location.origin;
 };
 
 export const BACKEND_URL = getDefaultBackendUrl();

@@ -1773,14 +1773,15 @@ const archiveMessageMedia = async (tlClient, dbGroup, messageDoc, gramJsMsg) => 
             const ext = item.mimeType ? item.mimeType.split('/').pop() : 'dat';
             const s3Key = telegramS3Service.getTelegramS3Key(dbGroup.id, gramJsMsg.id, item.file_id || i, ext);
 
-            // Check if already exists in S3 (e.g. from a previous failed DB update)
+            // Check if already exists on disk (e.g. from a previous failed DB update)
             let s3Result;
-            const alreadyExists = await telegramS3Service.existsInS3(s3Key);
+            const alreadyExists = await telegramS3Service.existsInS3(s3Key, dbGroup.tenant_id);
 
             if (alreadyExists) {
-                console.log(`[Telegram Service] Media already in S3: ${s3Key}`);
+                console.log(`[Telegram Service] Media already on disk: ${s3Key}`);
                 s3Result = {
-                    url: `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${s3Key}`,
+                    // Relative URL (no tenant id) — served per-tenant by the /files route.
+                    url: `/files/${s3Key.split('/').map(encodeURIComponent).join('/')}`,
                     key: s3Key
                 };
             } else {
@@ -1791,9 +1792,9 @@ const archiveMessageMedia = async (tlClient, dbGroup, messageDoc, gramJsMsg) => 
 
                 if (!buffer || buffer.length === 0) continue;
 
-                // Upload to S3
-                s3Result = await telegramS3Service.uploadToS3(buffer, s3Key, item.mimeType || 'application/octet-stream');
-                console.log(`[Telegram Service] ✅ Archived to S3: ${s3Result.url}`);
+                // Store on disk (tenant-scoped)
+                s3Result = await telegramS3Service.uploadToS3(buffer, s3Key, item.mimeType || 'application/octet-stream', dbGroup.tenant_id);
+                console.log(`[Telegram Service] ✅ Archived to disk: ${s3Result.url}`);
             }
 
             if (s3Result) {

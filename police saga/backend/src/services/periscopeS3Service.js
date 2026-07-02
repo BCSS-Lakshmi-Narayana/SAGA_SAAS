@@ -1,65 +1,51 @@
 /**
  * periscopeS3Service.js
  * ---------------------
- * Handles uploading Periscope DOCX files to S3 and generating
- * pre-signed download URLs so users can retrieve the original document.
+ * Stores generated Periscope DOCX files on the on-prem server disk (replaces
+ * AWS S3) under storage/<tenant_id>/periscope-documents/... and returns a
+ * server-relative download URL. The /files route serves each tenant only its
+ * own folder (tenant resolved from the request subdomain).
  */
 
-const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
-const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+const fs = require('fs');
+const path = require('path');
 
-// ─── S3 Client (same credentials as other services) ──────────────────────
-const s3Client = new S3Client({
-    region: process.env.AWS_REGION || 'eu-north-1',
-    credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-    }
-});
+const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
 
-const BUCKET = process.env.AWS_BUCKET_NAME;
 const PERISCOPE_FOLDER = 'periscope-documents';
 
 /**
- * Upload a DOCX buffer to S3.
+ * Write a DOCX buffer to on-prem storage (tenant-scoped).
  * Key format: periscope-documents/2026-02-07/Periscope_for_the_day_07.02.2026.docx
  *
  * @param {Buffer} buffer - File buffer
  * @param {string} dateStr - Date string YYYY-MM-DD
  * @param {string} originalFilename - Original file name
+ * @param {string} tenantId - owning tenant
  * @returns {{ url: string, key: string }}
  */
-const uploadPeriscopeToS3 = async (buffer, dateStr, originalFilename) => {
-    // Sanitize filename for S3 key
-    const safeName = originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
+const uploadPeriscopeToS3 = async (buffer, dateStr, originalFilename, tenantId = null) => {
+    const safeName = String(originalFilename || 'periscope.docx').replace(/[^a-zA-Z0-9._-]/g, '_');
     const key = `${PERISCOPE_FOLDER}/${dateStr}/${safeName}`;
 
-    await s3Client.send(new PutObjectCommand({
-        Bucket: BUCKET,
-        Key: key,
-        Body: buffer,
-        ContentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        ContentDisposition: `attachment; filename="${originalFilename}"`,
-    }));
+    const absPath = path.join(STORAGE_DIR, safeTenant(tenantId), key);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    await fs.promises.writeFile(absPath, buffer);
 
-    const url = `https://${BUCKET}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${key}`;
+    const url = `/files/${key.split('/').map(encodeURIComponent).join('/')}`;
     return { url, key };
 };
 
 /**
- * Generate a pre-signed download URL for a stored DOCX.
- * Valid for 1 hour.
+ * Build the server-relative download URL for a stored DOCX. No presigning is
+ * needed on-prem — the /files route serves it (tenant-scoped by subdomain).
  *
- * @param {string} s3Key - The S3 object key
- * @returns {string} Pre-signed URL
+ * @param {string} s3Key - The stored object key
+ * @returns {string} relative download URL
  */
 const getPeriscopeDownloadUrl = async (s3Key) => {
-    const command = new GetObjectCommand({
-        Bucket: BUCKET,
-        Key: s3Key,
-    });
-    const signedUrl = await getSignedUrl(s3Client, command, { expiresIn: 3600 });
-    return signedUrl;
+    return `/files/${String(s3Key).split('/').map(encodeURIComponent).join('/')}`;
 };
 
 module.exports = {

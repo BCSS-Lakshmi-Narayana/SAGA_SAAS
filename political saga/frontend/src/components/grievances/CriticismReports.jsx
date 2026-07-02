@@ -558,7 +558,7 @@ const CriticismReportDetailView = ({ report: r, onClose, onPrint, onUpdate }) =>
 };
 
 export const CriticismReports = ({ openReportCode = '', onReportCodeHandled }) => {
-    const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
+    const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? window.location.origin : 'http://localhost:8000');
     const [reports, setReports] = useState([]);
     const [loading, setLoading] = useState(false);
     const [exporting, setExporting] = useState(false);

@@ -104,8 +104,9 @@ const createEvent = async (req, res) => {
       return res.status(400).json({ message: 'end_date must be after start_date' });
     }
 
-    // All events start paused — user manually resumes monitoring
-    payload.status = 'paused';
+    // New events start active so the engine picks them up immediately.
+    // The user can still pause from the UI if they don't want monitoring yet.
+    payload.status = payload.status || 'active';
     payload.auto_archive = false;
 
     const event = await Event.create({
@@ -117,6 +118,20 @@ const createEvent = async (req, res) => {
     await createAuditLog(req.user, 'create', 'event', event.id, { name: event.name });
 
     res.status(201).json(event);
+
+    // Fire an initial scan in the background (tenant-scoped) so the dashboard
+    // isn't empty when the user lands on the new event. Errors are logged but
+    // never block the create response.
+    if (event.status === 'active') {
+      (async () => {
+        try {
+          const settings = await Settings.findOne({ tenant_id: req.tenantId });
+          await scanEventOnce({ event, settings });
+        } catch (err) {
+          console.warn(`[Events] Initial scan failed for ${event.id}: ${err.message}`);
+        }
+      })();
+    }
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -469,22 +484,17 @@ module.exports = {
       }, {});
       const highRiskCount = content.filter(c => c.risk_level === 'high' || c.risk_level === 'critical').length;
 
-      // ── Prepare S3 key ──
-      const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
-      const s3 = new S3Client({
-        region: process.env.AWS_REGION || 'eu-north-1',
-        credentials: {
-          accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-          secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-        }
-      });
-
-      const folder = process.env.AWS_S3_FOLDER || 'uploads';
+      // ── Prepare on-prem, tenant-isolated storage key ──
+      // The PDF embeds a QR of its own URL, so build an ABSOLUTE url from the
+      // request (its subdomain resolves to this tenant's /files folder).
+      const nodePath = require('path');
+      const nodeFs = require('fs');
+      const STORAGE_DIR = process.env.FILE_STORAGE_DIR || nodePath.join(__dirname, '..', '..', 'storage');
+      const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
       const safeEventName = (event.name || 'event').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 50);
-      const key = `${folder}/event-reports/${event.id}-${safeEventName}-${Date.now()}.pdf`;
-      const region = process.env.AWS_REGION || 'eu-north-1';
-      const bucket = process.env.AWS_BUCKET_NAME;
-      const pdfUrl = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+      const key = `event-reports/${event.id}-${safeEventName}-${Date.now()}.pdf`;
+      const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+      const pdfUrl = `${proto}://${req.get('host')}/files/${key.split('/').map(encodeURIComponent).join('/')}`;
 
       // ── Build HTML ──
       const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -592,14 +602,10 @@ module.exports = {
       });
       await browser.close();
 
-      // ── Upload to S3 ──
-      await s3.send(new PutObjectCommand({
-        Bucket: bucket,
-        Key: key,
-        Body: pdfBuffer,
-        ContentType: 'application/pdf',
-        ContentDisposition: `inline; filename="${safeEventName}.pdf"`
-      }));
+      // ── Write to on-prem disk under the tenant's namespace ──
+      const absPath = nodePath.join(STORAGE_DIR, safeTenant(req.tenantId), key);
+      nodeFs.mkdirSync(nodePath.dirname(absPath), { recursive: true });
+      await nodeFs.promises.writeFile(absPath, pdfBuffer);
 
       // ── Save URL on Event record ──
       await Event.updateOne(

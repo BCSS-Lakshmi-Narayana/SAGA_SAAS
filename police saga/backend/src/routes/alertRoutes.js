@@ -13,7 +13,8 @@ const {
     investigateLink,
     translateAlertContent,
     getSimilarEscalatedAlerts,
-    changeAlertCategory
+    changeAlertCategory,
+    getWorkflowKpi
 } = require('../controllers/alertController');
 const { protect } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess, requireFeatureAccess } = require('../middleware/rbacMiddleware');
@@ -40,6 +41,8 @@ const resolveAlertStatusFromBody = (req) => (
 // stay protected by the /alerts page gate + feature gates.
 router.get('/dashboard-stats', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getDashboardStats);
 router.get('/unread', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getUnreadCount);
+// Alert Workflow KPI (dashboard widget) — accessible to /alerts OR /dashboard users.
+router.get('/workflow-kpi', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getWorkflowKpi);
 
 router.use(protect, requireAnyPageAccess(['/alerts']));
 

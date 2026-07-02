@@ -530,7 +530,8 @@ const uploadPeriscope = async (req, res) => {
             s3Info = await uploadPeriscopeToS3(
                 req.file.buffer,
                 date,
-                req.file.originalname || `Periscope_${date}.docx`
+                req.file.originalname || `Periscope_${date}.docx`,
+                req.tenantId
             );
         } catch (s3Err) {
             console.error('[Periscope] S3 upload failed (non-fatal):', s3Err.message);

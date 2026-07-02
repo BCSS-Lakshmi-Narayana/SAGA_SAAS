@@ -556,11 +556,22 @@ const searchUsers = async (query, limit = 1) => {
  * Tries hashtag/tag search endpoints, which is the closest to keyword search on Instagram.
  */
 const searchPosts = async (query, limit = 50) => {
-    const cleanQuery = String(query || '').trim().replace(/^#/, '');
+    const rawQuery = String(query || '').trim();
+    // Strip wrapping quotes that the event monitor adds around multi-word phrases.
+    const unquoted = rawQuery.replace(/^"|"$/g, '').trim();
+    const cleanQuery = unquoted.replace(/^#/, '');
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 50);
     if (!cleanQuery) return [];
 
-    // instagram120 API has no hashtag/search endpoint — fetch posts from the user matching the query
+    // instagram120 has no general keyword/hashtag search endpoint — it can only
+    // look up a username. Phrases with spaces or invalid handle chars can't be
+    // resolved that way, so bail out cleanly instead of wasting an API call.
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(cleanQuery)) {
+        console.log(`[Instagram] Skipping unsupported keyword query "${rawQuery}" — no general search endpoint`);
+        return [];
+    }
+
+    // Fetch posts from the user matching the query
     try {
         const rawPosts = await fetchUserPosts(cleanQuery);
         if (!rawPosts) return [];
