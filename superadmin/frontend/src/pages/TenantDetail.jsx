@@ -33,7 +33,13 @@ const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('
 // Base domain each app's tenant subdomains live under (per deployment env).
 const BASE_DOMAINS = {
   political: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in',
+  state: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in',
   police: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in',
+};
+const PRODUCT_META = {
+  political: { label: 'Political', icon: Landmark, badge: { background: '#ede7f6', color: '#5e35b1', borderColor: '#ce93d8' } },
+  state: { label: 'Political-State', icon: Landmark, badge: { background: '#e0f2fe', color: '#075985', borderColor: '#7dd3fc' } },
+  police: { label: 'Police', icon: ShieldCheck, badge: { background: '#fff3e0', color: '#ef6c00', borderColor: '#ffcc80' } },
 };
 const sanitizeSlug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const SLUG_RE = /^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$/;
@@ -149,8 +155,8 @@ const TenantDetail = () => {
     }
   };
 
-  const cfg = type === 'political' ? tenant?.political_config : tenant?.police_config;
   const baseDomain = BASE_DOMAINS[type] || 'saga.in';
+  const ProductIcon = PRODUCT_META[type]?.icon || ShieldCheck;
 
   if (loading) {
     return (
@@ -201,9 +207,7 @@ const TenantDetail = () => {
           <div className="flex items-center gap-4">
             <div className="h-14 w-14 rounded-2xl ring-2 ring-white/20 flex items-center justify-center flex-shrink-0"
               style={{ background: 'rgba(255,255,255,0.12)' }}>
-              {type === 'political'
-                ? <Landmark className="h-7 w-7 text-white" />
-                : <ShieldCheck className="h-7 w-7 text-white" />}
+              <ProductIcon className="h-7 w-7 text-white" />
             </div>
             <div>
               <h1 className="text-xl lg:text-2xl font-bold text-white leading-tight">{tenant.name}</h1>
@@ -248,10 +252,8 @@ const TenantDetail = () => {
               );
             })()}
             <span className="inline-flex items-center px-3 py-1 rounded-full text-[10px] font-bold border capitalize"
-              style={type === 'political'
-                ? { background: '#ede7f6', color: '#5e35b1', borderColor: '#ce93d8' }
-                : { background: '#fff3e0', color: '#ef6c00', borderColor: '#ffcc80' }}>
-              {type}
+              style={PRODUCT_META[type]?.badge || PRODUCT_META.police.badge}>
+              {PRODUCT_META[type]?.label || type}
             </span>
             <a href={`https://${tenant.slug}.${baseDomain}`} target="_blank" rel="noopener noreferrer"
               className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold border border-white/20 text-white/70 hover:bg-white/10 transition">

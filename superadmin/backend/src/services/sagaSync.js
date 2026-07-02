@@ -13,7 +13,7 @@ const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'appli
 // raised. Best-effort: never throw into the caller's request path.
 const pushViralResults = async (sourceType, sourceRequestId, { results, status } = {}) => {
   try {
-    if (!['political', 'police'].includes(sourceType) || !sourceRequestId) return;
+    if (!['political', 'state', 'police'].includes(sourceType) || !sourceRequestId) return;
     const body = {};
     if (results) body.results = results;
     if (status) body.status = status;

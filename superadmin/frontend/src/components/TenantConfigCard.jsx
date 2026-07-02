@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import axios from 'axios';
 import { Pencil, Save, X, Loader2 } from 'lucide-react';
 
-// Editable Political / Police configuration card for a tenant.
+// Editable Political / Political-State / Police configuration card for a tenant.
 //
 // Saving PUTs the FULL config object to the orchestrator's updateTenant proxy,
 // which updates BOTH the tenant's Saga DB (the source of truth the tenant app
@@ -10,10 +10,15 @@ import { Pencil, Save, X, Loader2 } from 'lucide-react';
 // the form doesn't expose (aliases, default_keywords, etc.) are preserved rather
 // than wiped by the backend's $set on the whole sub-document.
 //
-// Props: tenant, type ('political'|'police'), apiBase, onSaved(), showToast(msg,kind)
+// Props: tenant, type ('political'|'state'|'police'), apiBase, onSaved(), showToast(msg,kind)
+
+const configKeyFor = (type) => (
+  type === 'political' ? 'political_config' : type === 'state' ? 'state_config' : 'police_config'
+);
 
 const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
-  const cfg = (type === 'political' ? tenant?.political_config : tenant?.police_config) || {};
+  const configKey = configKeyFor(type);
+  const cfg = tenant?.[configKey] || {};
   const authHeaders = { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` };
 
   const [editing, setEditing] = useState(false);
@@ -23,21 +28,30 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const startEdit = () => {
-    setForm(type === 'political'
-      ? {
-          politician_name: cfg.politician_name || '',
-          party_name: cfg.party_name || '',
-          constituency: cfg.constituency || '',
-          state: cfg.state || '',
-          ai_context: cfg.ai_context || ''
-        }
-      : {
-          department_name: cfg.department_name || '',
-          commandant_name: cfg.commandant_name || '',
-          state: cfg.state || '',
-          districts: (cfg.districts || []).join(', '),
-          ai_context: cfg.ai_context || ''
-        });
+    if (type === 'political') {
+      setForm({
+        politician_name: cfg.politician_name || '',
+        party_name: cfg.party_name || '',
+        constituency: cfg.constituency || '',
+        state: cfg.state || '',
+        ai_context: cfg.ai_context || ''
+      });
+    } else if (type === 'state') {
+      setForm({
+        party_name: cfg.party_name || '',
+        state: cfg.state || '',
+        state_slug: cfg.state_slug || '',
+        ai_context: cfg.ai_context || ''
+      });
+    } else {
+      setForm({
+        department_name: cfg.department_name || '',
+        commandant_name: cfg.commandant_name || '',
+        state: cfg.state || '',
+        districts: (cfg.districts || []).join(', '),
+        ai_context: cfg.ai_context || ''
+      });
+    }
     setEditing(true);
   };
 
@@ -46,26 +60,30 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
     try {
       const csv = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
       const payload = type === 'political'
-        ? {
-            political_config: {
-              ...cfg,
-              politician_name: form.politician_name.trim(),
-              party_name: form.party_name.trim(),
-              constituency: form.constituency.trim(),
-              state: form.state.trim(),
-              ai_context: form.ai_context.trim()
-            }
-          }
-        : {
-            police_config: {
-              ...cfg,
-              department_name: form.department_name.trim(),
-              commandant_name: form.commandant_name.trim(),
-              state: form.state.trim(),
-              districts: csv(form.districts),
-              ai_context: form.ai_context.trim()
-            }
-          };
+        ? { [configKey]: {
+          ...cfg,
+          politician_name: form.politician_name.trim(),
+          party_name: form.party_name.trim(),
+          constituency: form.constituency.trim(),
+          state: form.state.trim(),
+          ai_context: form.ai_context.trim()
+        } }
+        : type === 'state'
+          ? { [configKey]: {
+            ...cfg,
+            party_name: form.party_name.trim(),
+            state: form.state.trim(),
+            state_slug: form.state_slug.trim(),
+            ai_context: form.ai_context.trim()
+          } }
+          : { [configKey]: {
+            ...cfg,
+            department_name: form.department_name.trim(),
+            commandant_name: form.commandant_name.trim(),
+            state: form.state.trim(),
+            districts: csv(form.districts),
+            ai_context: form.ai_context.trim()
+          } };
       await axios.put(apiBase, payload, { headers: authHeaders });
       showToast && showToast('Configuration updated');
       setEditing(false);
@@ -86,7 +104,13 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
         // AI Context removed — the per-tenant analysis prompts (classification +
         // political sentiment) are configured in the dedicated "AI Prompts" tab.
       ]
-    : [
+    : type === 'state'
+      ? [
+        { key: 'party_name', label: 'Party' },
+        { key: 'state', label: 'State' },
+        { key: 'state_slug', label: 'State Slug' }
+      ]
+      : [
         { key: 'department_name', label: 'Department' },
         { key: 'commandant_name', label: 'Commandant' },
         { key: 'state', label: 'State' },
@@ -103,7 +127,9 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
   return (
     <div className="bg-[#FFFAFA] rounded-2xl border border-gray-100 p-6">
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100">
-        <h2 className="font-bold text-gray-800 text-sm">{type === 'political' ? 'Political Configuration' : 'Police Configuration'}</h2>
+        <h2 className="font-bold text-gray-800 text-sm">
+          {type === 'political' ? 'Political Configuration' : type === 'state' ? 'Political-State Configuration' : 'Police Configuration'}
+        </h2>
         {!editing ? (
           <button onClick={startEdit} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-[#033A66] border border-gray-200 hover:bg-gray-50 transition">
             <Pencil className="h-3.5 w-3.5" /> Edit

@@ -14,7 +14,7 @@ const assignmentSchema = new mongoose.Schema(
 
     // Denormalized tenant scope (mirrors the campaign) for cheap per-client queries.
     tenantId: { type: String, index: true },
-    tenantType: { type: String, enum: ['political', 'police'] },
+    tenantType: { type: String, enum: ['political', 'state', 'police'] },
 
     finalAmount: { type: Number, default: 0 },
     status: {

@@ -31,7 +31,7 @@ const upload = multer({
 // Super-admin auth. canManage ORs the influencer permission with the existing tenant
 // permissions so current super admins keep access without re-issuing their token.
 router.use(protect);
-const canManage = authorize('manage_influencers', 'manage_political_tenants', 'manage_police_tenants');
+const canManage = authorize('manage_influencers', 'manage_political_tenants', 'manage_state_tenants', 'manage_police_tenants');
 router.use(canManage);
 
 // Influencer roster + onboarding approval + full CRUD

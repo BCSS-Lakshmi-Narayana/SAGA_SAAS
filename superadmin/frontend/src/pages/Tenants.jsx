@@ -15,14 +15,18 @@ const OFF_WHITE = '#FFFAFA';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+const PRODUCT_META = {
+  political: { label: 'Political', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
+  state: { label: 'Political-State', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
+  police: { label: 'Police', icon: ShieldCheck, color: ORANGE, domain: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in' },
+};
+const PRODUCT_TYPES = ['political', 'state', 'police'];
+
 // Base domain each app's tenant subdomains live under (per deployment env).
-const baseDomainFor = (system) =>
-  (system === 'police'
-    ? import.meta.env.VITE_POLICE_BASE_DOMAIN
-    : import.meta.env.VITE_POLITICAL_BASE_DOMAIN) || 'saga.in';
+const baseDomainFor = (system) => PRODUCT_META[system]?.domain || 'saga.in';
 
 const STATUS_OPTS = ['all', 'active', 'trial', 'suspended', 'terminated'];
-const SYSTEM_OPTS = ['all', 'political', 'police'];
+const SYSTEM_OPTS = ['all', ...PRODUCT_TYPES];
 
 const STATUS_STYLE = {
   active: { bg: '#e8f5e9', text: '#2e7d32', border: '#a5d6a7' },
@@ -49,10 +53,7 @@ const Tenants = () => {
       const res = await axios.get(`${API_URL}/api/tenants`, auth());
       if (res.data.ok) {
         const t = res.data.tenants;
-        const flat = [
-          ...(t.political || []).map((x) => ({ ...x, system: 'political' })),
-          ...(t.police || []).map((x) => ({ ...x, system: 'police' })),
-        ];
+        const flat = PRODUCT_TYPES.flatMap((type) => (t[type] || []).map((x) => ({ ...x, system: type })));
         setTenants(flat);
       }
     } catch (err) {
@@ -224,10 +225,11 @@ const Tenants = () => {
                     <td className="px-4 py-3.5">
                       <div className="flex items-center gap-3">
                         <div className="h-9 w-9 rounded-xl flex items-center justify-center flex-shrink-0"
-                          style={{ background: t.system === 'political' ? `${MED_BLUE}15` : `${ORANGE}15` }}>
-                          {t.system === 'political'
-                            ? <Landmark className="h-4 w-4" style={{ color: MED_BLUE }} />
-                            : <ShieldCheck className="h-4 w-4" style={{ color: ORANGE }} />}
+                          style={{ background: `${PRODUCT_META[t.system]?.color || DEEP_BLUE}15` }}>
+                          {(() => {
+                            const Icon = PRODUCT_META[t.system]?.icon || Building2;
+                            return <Icon className="h-4 w-4" style={{ color: PRODUCT_META[t.system]?.color || DEEP_BLUE }} />;
+                          })()}
                         </div>
                         <div>
                           <p className="font-bold text-black text-sm group-hover:text-[#033A66] transition">{t.name}</p>
@@ -237,7 +239,7 @@ const Tenants = () => {
                     </td>
                     {/* System */}
                     <td className="px-4 py-3.5">
-                      <span className="text-[10px] font-bold capitalize text-gray-400">{t.system}</span>
+                      <span className="text-[10px] font-bold text-gray-400">{PRODUCT_META[t.system]?.label || t.system}</span>
                     </td>
                     {/* Status */}
                     <td className="px-4 py-3.5">
@@ -299,10 +301,10 @@ const SegControl = ({ value, options, onChange }) => (
   <div className="flex gap-0.5 bg-gray-100 rounded-xl p-1">
     {options.map((o) => (
       <button key={o} onClick={() => onChange(o)}
-        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold capitalize transition border-2 border-black
+        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition border-2 border-black
           ${value === o ? 'text-white' : 'text-gray-400 hover:text-gray-600'}`}
         style={value === o ? { background: ORANGE } : { background: '#fff' }}>
-        {o}
+        {o === 'all' ? 'All' : PRODUCT_META[o]?.label || o}
       </button>
     ))}
   </div>

@@ -13,6 +13,7 @@ const SENT_CLS = {
   negative: 'bg-red-50 text-red-600', positive: 'bg-green-50 text-green-700',
   neutral: 'bg-gray-100 text-gray-500', mixed: 'bg-indigo-50 text-indigo-700',
 };
+const TENANT_TYPES = ['political', 'state', 'police'];
 
 const Suggestions = () => {
   const [tenants, setTenants] = useState([]);
@@ -25,8 +26,7 @@ const Suggestions = () => {
   const loadTenants = async () => {
     const res = await axios.get(`${API_URL}/api/tenants`, auth());
     const t = res.data.tenants || {};
-    setTenants([...(t.political || []).map((x) => ({ ...x, type: 'political' })),
-                ...(t.police || []).map((x) => ({ ...x, type: 'police' }))]);
+    setTenants(TENANT_TYPES.flatMap((type) => (t[type] || []).map((x) => ({ ...x, type }))));
   };
   const loadSuggestions = async () => {
     setLoading(true);

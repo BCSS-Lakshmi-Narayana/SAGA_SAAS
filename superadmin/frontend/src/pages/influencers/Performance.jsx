@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, TrendingUp, Heart, MessageCircle, FileStack } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 
+const TENANT_TYPES = ['political', 'state', 'police'];
+
 const Performance = () => {
   const [analytics, setAnalytics] = useState(null);
   const [posts, setPosts] = useState([]);
@@ -49,8 +51,7 @@ const Performance = () => {
   const loadTenants = async () => {
     const res = await axios.get(`${API_URL}/api/tenants`, auth());
     const t = res.data.tenants || {};
-    setTenants([...(t.political || []).map((x) => ({ ...x, type: 'political' })),
-                ...(t.police || []).map((x) => ({ ...x, type: 'police' }))]);
+    setTenants(TENANT_TYPES.flatMap((type) => (t[type] || []).map((x) => ({ ...x, type }))));
   };
 
   useEffect(() => { loadTenants(); }, []);
