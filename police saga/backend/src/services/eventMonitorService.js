@@ -78,16 +78,37 @@ const buildEventQueries = (event) => {
 const normalizeForKeywordMatch = (text) =>
   squeezeWhitespace(String(text || '').toLowerCase());
 
+// Collapse whitespace and strip non-word punctuation so that "Telangana Fest",
+// "telanganafest", and "#TelanganaFest" all collide on a single comparable form.
+const collapseForFuzzyMatch = (text) =>
+  String(text || '')
+    .toLowerCase()
+    .replace(/[\s_\-.,!?'"():;/\\#@]+/g, '');
+
 const keywordMatchesText = (keyword, text) => {
   const k = normalizeForKeywordMatch(keyword);
   if (!k) return false;
   if (!text) return false;
 
-  // Keep hashtag matching strict, everything else relaxed for multilingual text.
+  // 1) Direct substring (works for hashtags, mentions, multi-word phrases)
+  if (text.includes(k)) return true;
+
+  // 2) Strip a leading # / @ and try again — a keyword like "#TelanganaFest"
+  //    should still match plain "telangana fest" appearing in body text.
   if (k.startsWith('#') || k.startsWith('@')) {
-    return text.includes(k);
+    const bare = k.slice(1);
+    if (bare && text.includes(bare)) return true;
   }
-  return text.includes(k);
+
+  // 3) Whitespace/punctuation-insensitive fallback — "Telangana Fest" matches
+  //    "#TelanganaFest", "telanganafest", etc. (min length 3 to avoid noise).
+  const kFuzzy = collapseForFuzzyMatch(k);
+  if (kFuzzy && kFuzzy.length >= 3) {
+    const tFuzzy = collapseForFuzzyMatch(text);
+    if (tFuzzy.includes(kFuzzy)) return true;
+  }
+
+  return false;
 };
 
 const filterTweetsByEventRelevance = (tweets, event) => {

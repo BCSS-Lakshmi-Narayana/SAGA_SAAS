@@ -23,7 +23,15 @@ const s3Client = new S3Client({
 const BUCKET = process.env.AWS_BUCKET_NAME;
 const CONTENT_FOLDER = 'instagram-content'; // separate folder from stories
 const TWITTER_FOLDER = 'twitter-content';
+const FACEBOOK_FOLDER = 'facebook-content';
 const MEDIA_DOWNLOAD_URL = process.env.MEDIA_ANALYZER_URL || 'http://localhost:8005';
+
+// Social-media auto-archival is OFF by default: social posts render directly
+// from the platform CDN via the /api/media/stream proxy — no copy is downloaded
+// or stored. Set ENABLE_SOCIAL_MEDIA_ARCHIVE=1 to re-enable archiving.
+const SOCIAL_FOLDERS = new Set([CONTENT_FOLDER, TWITTER_FOLDER, FACEBOOK_FOLDER]);
+const SOCIAL_ARCHIVE_ENABLED = process.env.ENABLE_SOCIAL_MEDIA_ARCHIVE === '1' || process.env.ENABLE_SOCIAL_MEDIA_ARCHIVE === 'true';
+const isSocialAutoArchive = (folder) => !SOCIAL_ARCHIVE_ENABLED && SOCIAL_FOLDERS.has(folder || CONTENT_FOLDER);
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -330,12 +338,21 @@ const archiveContentMedia = async (mediaArray, contentId, options = {}) => {
   if (!Array.isArray(mediaArray) || mediaArray.length === 0) {
     return mediaArray;
   }
+
+  const folder = options.folder || CONTENT_FOLDER;
+
+  // Social-media auto-archival disabled — return the media untouched so the UI
+  // streams from the original platform CDN URL (via /api/media/stream). No
+  // download, no storage.
+  if (isSocialAutoArchive(folder)) {
+    return mediaArray;
+  }
+
   if (!BUCKET) {
     console.warn(`[ContentS3] ⚠️ AWS_BUCKET_NAME is not configured. Skipping archive for ${contentId}.`);
     return mediaArray;
   }
 
-  const folder = options.folder || CONTENT_FOLDER;
   const replaceOriginalUrls = options.replaceOriginalUrls === true;
   const useUniqueFileName = options.useUniqueFileName === true;
   const mediaArchiver = options.archiveMediaItemFn || archiveMediaItem;

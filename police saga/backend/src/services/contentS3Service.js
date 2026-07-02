@@ -7,25 +7,33 @@
  * link expires or the author deletes the post.
  */
 
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
 const { randomUUID } = require('crypto');
 const cheerio = require('cheerio');
 
-// ─── S3 Client (re-uses the same env vars as storyS3Service) ──────────────
-const s3Client = new S3Client({
-  region: process.env.AWS_REGION || 'eu-north-1',
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-  }
-});
+// ─── On-prem, tenant-isolated local storage (replaces AWS S3) ──────────────
+// Files live under storage/<tenant_id>/<folder>/... and are served by the
+// /files route, which resolves the tenant from the request subdomain. The
+// public URL is RELATIVE (no tenant id) so it works on any tenant subdomain
+// over HTTPS and never leaks another tenant's path.
+const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
 
-const BUCKET = process.env.AWS_BUCKET_NAME;
 const CONTENT_FOLDER = 'instagram-content'; // separate folder from stories
 const TWITTER_FOLDER = 'twitter-content';
 const FACEBOOK_FOLDER = 'facebook-content';
 const MEDIA_DOWNLOAD_URL = process.env.MEDIA_ANALYZER_URL || 'http://localhost:8005';
+
+// Social-media auto-archival is OFF by default: social posts (instagram / twitter /
+// facebook) render directly from the platform CDN via the /api/media/stream proxy —
+// no copy is stored. User-uploaded evidence (criticism / query / suggestion /
+// grievance folders) is NOT social, so it still archives to disk. Set
+// ENABLE_SOCIAL_MEDIA_ARCHIVE=1 to also store social media on disk.
+const SOCIAL_FOLDERS = new Set([CONTENT_FOLDER, TWITTER_FOLDER, FACEBOOK_FOLDER]);
+const SOCIAL_ARCHIVE_ENABLED = process.env.ENABLE_SOCIAL_MEDIA_ARCHIVE === '1' || process.env.ENABLE_SOCIAL_MEDIA_ARCHIVE === 'true';
+const isSocialAutoArchive = (folder) => !SOCIAL_ARCHIVE_ENABLED && SOCIAL_FOLDERS.has(folder || CONTENT_FOLDER);
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -232,18 +240,20 @@ const fetchTwitterVideoUrl = async (tweetId) => {
 };
 
 /**
- * Upload a buffer to S3.
+ * Write a buffer to on-prem local storage under the tenant's namespace and
+ * return a server-relative URL. Name kept as uploadToS3 for backwards
+ * compatibility with internal callers.
  * @returns {{ url: string, key: string }}
  */
-const uploadToS3 = async (buffer, key, contentType = 'application/octet-stream') => {
-  await s3Client.send(new PutObjectCommand({
-    Bucket: BUCKET,
-    Key: key,
-    Body: buffer,
-    ContentType: contentType,
-  }));
+const uploadToS3 = async (buffer, key, _contentType = 'application/octet-stream', tenantId = null) => {
+  const absPath = path.join(STORAGE_DIR, safeTenant(tenantId), key);
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  await fs.promises.writeFile(absPath, buffer);
 
-  const url = `https://${BUCKET}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${key}`;
+  // Relative URL (no tenant id in it) — the /files route serves each tenant its
+  // OWN folder based on the request subdomain, so this resolves correctly and a
+  // URL is meaningless outside its own tenant subdomain.
+  const url = `/files/${key.split('/').map(encodeURIComponent).join('/')}`;
   return { url, key };
 };
 
@@ -377,7 +387,7 @@ const MIN_VIDEO_SIZE_BYTES = 10 * 1024; // 10 KB
  * @returns {{ url, key } | null}
  */
 const archiveMediaItem = async (mediaUrl, contentId, mediaType = 'photo', index = 0, options = {}) => {
-  if (!mediaUrl || !BUCKET) return null;
+  if (!mediaUrl) return null;
 
   try {
     let dl = null;
@@ -473,7 +483,7 @@ const archiveMediaItem = async (mediaUrl, contentId, mediaType = 'photo', index 
     const filename = `${baseName}${uniqueSuffix}.${ext}`;
     const key = `${folder}/${contentId}/${filename}`;
 
-    const result = await uploadToS3(dl.buffer, key, dl.contentType);
+    const result = await uploadToS3(dl.buffer, key, dl.contentType, options.tenantId);
     console.log(`[ContentS3] ✅ Archived ${contentId}/${index}.${ext} (${(dl.buffer.length / 1024).toFixed(1)} KB)`);
     if (resolvedFacebookPreviewUrl) {
       result.previewUrl = resolvedFacebookPreviewUrl;
@@ -490,7 +500,7 @@ const archiveMediaItem = async (mediaUrl, contentId, mediaType = 'photo', index 
  * @returns {{ url, key } | null}
  */
 const archivePreview = async (previewUrl, contentId, index = 0, options = {}) => {
-  if (!previewUrl || !BUCKET) return null;
+  if (!previewUrl) return null;
 
   try {
     const dl = await downloadMedia(previewUrl);
@@ -502,7 +512,7 @@ const archivePreview = async (previewUrl, contentId, index = 0, options = {}) =>
     const uniqueSuffix = useUniqueFileName ? `-${Date.now()}-${randomUUID().slice(0, 8)}` : '';
     const key = `${folder}/${contentId}/preview_${index}${uniqueSuffix}.${ext}`;
 
-    const result = await uploadToS3(dl.buffer, key, dl.contentType);
+    const result = await uploadToS3(dl.buffer, key, dl.contentType, options.tenantId);
     return result;
   } catch (err) {
     console.error(`[ContentS3] ❌ Preview archive failed for ${contentId}[${index}]: ${err.message}`);
@@ -527,12 +537,16 @@ const archiveContentMedia = async (mediaArray, contentId, options = {}) => {
   if (!Array.isArray(mediaArray) || mediaArray.length === 0) {
     return mediaArray;
   }
-  if (!BUCKET) {
-    console.warn(`[ContentS3] ⚠️ AWS_BUCKET_NAME is not configured. Skipping archive for ${contentId}.`);
+
+  const folder = options.folder || CONTENT_FOLDER;
+
+  // Social-media auto-archival disabled — return the media untouched so the UI
+  // streams from the original platform CDN URL (via /api/media/stream). Only
+  // non-social folders (user-uploaded evidence) fall through to disk archival.
+  if (isSocialAutoArchive(folder)) {
     return mediaArray;
   }
 
-  const folder = options.folder || CONTENT_FOLDER;
   const replaceOriginalUrls = options.replaceOriginalUrls === true;
   const useUniqueFileName = options.useUniqueFileName === true;
   const mediaArchiver = options.archiveMediaItemFn || archiveMediaItem;
@@ -567,7 +581,8 @@ const archiveContentMedia = async (mediaArray, contentId, options = {}) => {
         folder,
         useUniqueFileName,
         postUrl: item.post_url || options.postUrl,
-        previewUrl
+        previewUrl,
+        tenantId: options.tenantId
       });
       if (archiveResult) {
         item.s3_url = archiveResult.url;
@@ -587,7 +602,8 @@ const archiveContentMedia = async (mediaArray, contentId, options = {}) => {
     if (effectivePreviewUrl && effectivePreviewUrl !== mainUrl) {
       const previewResult = await previewArchiver(effectivePreviewUrl, contentId, i, {
         folder,
-        useUniqueFileName
+        useUniqueFileName,
+        tenantId: options.tenantId
       });
       if (previewResult) {
         item.s3_preview = previewResult.url;
@@ -610,11 +626,12 @@ const archiveContentMedia = async (mediaArray, contentId, options = {}) => {
 };
 
 /**
- * Delete all S3 objects for a content's media.
+ * Delete all on-disk objects for a content's media (tenant-scoped).
  * @param {Array} mediaArray – the enriched media array with s3_key fields
+ * @param {string} tenantId  – owner tenant (files live under storage/<tenant>/)
  */
-const deleteContentMediaFromS3 = async (mediaArray) => {
-  if (!Array.isArray(mediaArray) || !BUCKET) return;
+const deleteContentMediaFromS3 = async (mediaArray, tenantId = null) => {
+  if (!Array.isArray(mediaArray)) return;
 
   const keys = mediaArray
     .flatMap(item => [item.s3_key, item.s3_preview_key])
@@ -622,7 +639,7 @@ const deleteContentMediaFromS3 = async (mediaArray) => {
 
   await Promise.allSettled(
     keys.map(key =>
-      s3Client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+      fs.promises.unlink(path.join(STORAGE_DIR, safeTenant(tenantId), key))
         .then(() => console.log(`[ContentS3] 🗑️ Deleted ${key}`))
         .catch(err => console.error(`[ContentS3] ❌ Delete failed for ${key}: ${err.message}`))
     )

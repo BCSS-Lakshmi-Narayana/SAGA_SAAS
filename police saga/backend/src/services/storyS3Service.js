@@ -1,16 +1,14 @@
-const { S3Client, PutObjectCommand, DeleteObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const axios = require('axios');
+const fs = require('fs');
 const path = require('path');
 
-const s3Client = new S3Client({
-  region: process.env.AWS_REGION || 'eu-north-1',
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-  }
-});
+// ─── On-prem, tenant-isolated local storage (replaces AWS S3) ──────────────
+// Instagram stories expire in ~24h, so we DO keep archiving them — but to the
+// server's disk under storage/<tenant_id>/instagram-stories/... The public URL
+// is relative (no tenant id); the /files route serves each tenant its own folder.
+const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
 
-const BUCKET = process.env.AWS_BUCKET_NAME;
 const STORIES_FOLDER = 'instagram-stories';
 const MEDIA_DOWNLOAD_URL = process.env.MEDIA_ANALYZER_URL || 'http://localhost:8005';
 
@@ -25,7 +23,7 @@ const downloadViaPythonService = async (mediaUrl) => {
     }, {
         headers: { 'x-api-key': process.env.GATEWAY_API_KEY || '' }
     });
-    
+
     if (!dlRes.data || !dlRes.data.download_url) throw new Error("No download URL returned");
 
     // 2. Fetch file content
@@ -34,53 +32,46 @@ const downloadViaPythonService = async (mediaUrl) => {
         method: 'GET',
         url: fileUrl,
         responseType: 'arraybuffer',
-        timeout: 60000 
+        timeout: 60000
     });
-    
+
     return {
         buffer: Buffer.from(fileRes.data),
         contentType: fileRes.headers['content-type']
     };
   } catch (err) {
-      // console.error(`[StoryS3] Python download failed: ${err.message}`); 
       // Silent fail to allow fallback
       return null;
   }
 }
 
 /**
- * Upload a buffer or stream to S3 for story archival.
+ * Write a story media buffer to on-prem local storage (tenant-scoped).
+ * Name kept for backwards compatibility with callers.
  */
-const uploadStoryToS3 = async (buffer, filename, contentType = 'application/octet-stream') => {
+const uploadStoryToS3 = async (buffer, filename, _contentType = 'application/octet-stream', tenantId = null) => {
   const key = `${STORIES_FOLDER}/${filename}`;
+  const absPath = path.join(STORAGE_DIR, safeTenant(tenantId), key);
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  await fs.promises.writeFile(absPath, buffer);
 
-  const command = new PutObjectCommand({
-    Bucket: BUCKET,
-    Key: key,
-    Body: buffer,
-    ContentType: contentType,
-  });
-
-  await s3Client.send(command);
-
-  const url = `https://${BUCKET}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${key}`;
-
+  const url = `/files/${key.split('/').map(encodeURIComponent).join('/')}`;
   return { url, key };
 };
 
 /**
- * Download media from a URL and upload it to S3.
+ * Download media from a URL and store it on disk (tenant-scoped).
  * Returns { url, key } on success, null on failure.
  */
-const archiveStoryMedia = async (mediaUrl, storyPk, mediaType = 'image', suffix = '') => {
-  if (!mediaUrl || !BUCKET) return null;
+const archiveStoryMedia = async (mediaUrl, storyPk, mediaType = 'image', suffix = '', tenantId = null) => {
+  if (!mediaUrl) return null;
 
   try {
     let buffer, contentType;
 
     // 1. Try Python Download Service first (Required for robust Stories/Reels fetching)
     const pyDl = await downloadViaPythonService(mediaUrl);
-    
+
     if (pyDl) {
         buffer = pyDl.buffer;
         contentType = pyDl.contentType;
@@ -102,7 +93,7 @@ const archiveStoryMedia = async (mediaUrl, storyPk, mediaType = 'image', suffix 
     const ext = mediaType === 'video' ? 'mp4' : 'jpg';
     const filename = `${storyPk}${suffix}.${ext}`;
 
-    const result = await uploadStoryToS3(buffer, filename, contentType);
+    const result = await uploadStoryToS3(buffer, filename, contentType, tenantId);
     console.log(`[StoryS3] ✅ Archived story ${storyPk}${suffix} → ${result.key}`);
     return result;
   } catch (error) {
@@ -112,16 +103,13 @@ const archiveStoryMedia = async (mediaUrl, storyPk, mediaType = 'image', suffix 
 };
 
 /**
- * Delete a story's media from S3.
+ * Delete a story's media from disk (tenant-scoped).
  */
-const deleteStoryFromS3 = async (s3Key) => {
-  if (!s3Key || !BUCKET) return false;
+const deleteStoryFromS3 = async (s3Key, tenantId = null) => {
+  if (!s3Key) return false;
 
   try {
-    await s3Client.send(new DeleteObjectCommand({
-      Bucket: BUCKET,
-      Key: s3Key
-    }));
+    await fs.promises.unlink(path.join(STORAGE_DIR, safeTenant(tenantId), s3Key));
     console.log(`[StoryS3] 🗑️ Deleted ${s3Key}`);
     return true;
   } catch (error) {
@@ -131,16 +119,13 @@ const deleteStoryFromS3 = async (s3Key) => {
 };
 
 /**
- * Check if a story media file exists in S3.
+ * Check if a story media file exists on disk (tenant-scoped).
  */
-const storyExistsInS3 = async (s3Key) => {
-  if (!s3Key || !BUCKET) return false;
+const storyExistsInS3 = async (s3Key, tenantId = null) => {
+  if (!s3Key) return false;
 
   try {
-    await s3Client.send(new HeadObjectCommand({
-      Bucket: BUCKET,
-      Key: s3Key
-    }));
+    await fs.promises.access(path.join(STORAGE_DIR, safeTenant(tenantId), s3Key), fs.constants.F_OK);
     return true;
   } catch (error) {
     return false;

@@ -109,7 +109,8 @@ const createReport = async (req, res) => {
           folder: 'query-content',
           useUniqueFileName: true,
           replaceOriginalUrls: false,
-          postUrl: post_link || grievanceDoc.tweet_url
+          postUrl: post_link || grievanceDoc.tweet_url,
+          tenantId: req.tenantId
         }
       )
       : [];
@@ -474,9 +475,15 @@ const generateReportPdf = async (req, res) => {
 
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
-    const folder = process.env.AWS_S3_FOLDER || 'uploads';
-    const key = `${folder}/query-reports/${report.unique_code || report.id}-${Date.now()}.pdf`;
-    const pdfUrl = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION || 'eu-north-1'}.amazonaws.com/${key}`;
+    // On-prem, tenant-isolated storage. The PDF embeds a QR of its own URL, so
+    // build an ABSOLUTE url from the request (its subdomain resolves to this tenant).
+    const path = require('path');
+    const fs = require('fs');
+    const STORAGE_DIR = process.env.FILE_STORAGE_DIR || path.join(__dirname, '..', '..', 'storage');
+    const safeTenant = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
+    const key = `query-reports/${report.unique_code || report.id}-${Date.now()}.pdf`;
+    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const pdfUrl = `${proto}://${req.get('host')}/files/${key.split('/').map(encodeURIComponent).join('/')}`;
 
     // ── Build self-contained HTML for the report ──
     const html = buildReportHtml(report, pdfUrl);
@@ -496,23 +503,10 @@ const generateReportPdf = async (req, res) => {
     });
     await browser.close();
 
-    // ── Upload to S3 ──
-    const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
-    const s3 = new S3Client({
-      region: process.env.AWS_REGION || 'eu-north-1',
-      credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-      }
-    });
-
-    await s3.send(new PutObjectCommand({
-      Bucket: process.env.AWS_BUCKET_NAME,
-      Key: key,
-      Body: pdfBuffer,
-      ContentType: 'application/pdf',
-      ContentDisposition: `inline; filename="${report.unique_code || report.id}.pdf"`
-    }));
+    // ── Write to on-prem disk under the tenant's namespace ──
+    const absPath = path.join(STORAGE_DIR, safeTenant(req.tenantId), key);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    await fs.promises.writeFile(absPath, pdfBuffer);
 
     // ── Save URL to record ──
     await QueryReport.updateOne(

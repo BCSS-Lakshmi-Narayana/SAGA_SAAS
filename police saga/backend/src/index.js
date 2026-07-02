@@ -68,6 +68,39 @@ app.use('/api/media', require('./routes/media.routes'));
 // Tenant resolution (all requests)
 app.use(tenantMiddleware);
 
+// ── On-prem file serving (tenant-isolated) — replaces AWS S3 hosting ──
+// Mounted AFTER tenantMiddleware (so req.tenantId is set from the subdomain)
+// but BEFORE the JWT gate (so native <img>/<video>/<a>/QR requests, which can't
+// send an Authorization header, still load). Each request is served ONLY from
+// storage/<tenant_id>/… — the tenant comes from the request, never the URL, so
+// a file URL is meaningless outside its own tenant subdomain and one tenant can
+// never read another tenant's files.
+{
+  const filePath = require('path');
+  const fileFs = require('fs');
+  const FILE_STORAGE_DIR = process.env.FILE_STORAGE_DIR || filePath.join(__dirname, '..', 'storage');
+  const safeTenantSeg = (t) => (String(t || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'unknown');
+  const serveTenantFile = (req, res) => {
+    if (!req.tenantId) return res.status(403).end();
+    let rel;
+    try { rel = decodeURIComponent(req.params[0] || ''); } catch (_) { return res.status(400).end(); }
+    const tenantRoot = filePath.join(FILE_STORAGE_DIR, safeTenantSeg(req.tenantId));
+    const abs = filePath.join(tenantRoot, rel);
+    // Path-traversal guard: resolved path must stay inside this tenant's folder.
+    if (!filePath.resolve(abs).startsWith(filePath.resolve(tenantRoot))) return res.status(400).end();
+    if (!fileFs.existsSync(abs) || !fileFs.statSync(abs).isFile()) return res.status(404).end();
+    if (abs.toLowerCase().endsWith('.pdf')) {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${filePath.basename(abs)}"`);
+    }
+    return res.sendFile(abs);
+  };
+  // Both /files and /api/files (the latter so reverse proxies that only forward
+  // /api still expose stored files).
+  app.get('/files/*', serveTenantFile);
+  app.get('/api/files/*', serveTenantFile);
+}
+
 // Public routes (no auth required)
 app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/tenant', require('./routes/tenantRoutes')); // Includes public /public-config endpoint

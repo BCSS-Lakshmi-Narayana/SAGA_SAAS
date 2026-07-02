@@ -190,7 +190,7 @@ const storeStories = async (req, res) => {
 
         // Archive to S3 in background (don't await to keep response fast)
         if (originalUrl) {
-          archiveStoryMedia(originalUrl, storyPk, isVideo ? 'video' : 'image')
+          archiveStoryMedia(originalUrl, storyPk, isVideo ? 'video' : 'image', '', req.tenantId)
             .then(async (s3Result) => {
               if (s3Result) {
                 await InstagramStory.updateOne(
@@ -209,7 +209,7 @@ const storeStories = async (req, res) => {
 
           // Also archive thumbnail if different from main
           if (thumbnailUrl && thumbnailUrl !== originalUrl) {
-            archiveStoryMedia(thumbnailUrl, storyPk, 'image', '_thumb')
+            archiveStoryMedia(thumbnailUrl, storyPk, 'image', '_thumb', req.tenantId)
               .then(async (s3Result) => {
                 if (s3Result) {
                   await InstagramStory.updateOne(
@@ -273,8 +273,8 @@ const deleteStory = async (req, res) => {
 
     // Delete from S3 if archived
     const deletions = [];
-    if (story.s3_key) deletions.push(deleteStoryFromS3(story.s3_key));
-    if (story.s3_thumbnail_key) deletions.push(deleteStoryFromS3(story.s3_thumbnail_key));
+    if (story.s3_key) deletions.push(deleteStoryFromS3(story.s3_key, req.tenantId));
+    if (story.s3_thumbnail_key) deletions.push(deleteStoryFromS3(story.s3_thumbnail_key, req.tenantId));
     await Promise.allSettled(deletions);
 
     await InstagramStory.deleteOne(withTenant(req, { id: req.params.id }));
@@ -302,8 +302,8 @@ const bulkDeleteStories = async (req, res) => {
     // Delete S3 files
     const s3Deletions = [];
     stories.forEach(story => {
-      if (story.s3_key) s3Deletions.push(deleteStoryFromS3(story.s3_key));
-      if (story.s3_thumbnail_key) s3Deletions.push(deleteStoryFromS3(story.s3_thumbnail_key));
+      if (story.s3_key) s3Deletions.push(deleteStoryFromS3(story.s3_key, req.tenantId));
+      if (story.s3_thumbnail_key) s3Deletions.push(deleteStoryFromS3(story.s3_thumbnail_key, req.tenantId));
     });
     await Promise.allSettled(s3Deletions);
 
@@ -336,8 +336,8 @@ const cleanupStories = async (req, res) => {
     // Delete S3 files for expired stories
     const s3Deletions = [];
     expiredStories.forEach(story => {
-      if (story.s3_key) s3Deletions.push(deleteStoryFromS3(story.s3_key));
-      if (story.s3_thumbnail_key) s3Deletions.push(deleteStoryFromS3(story.s3_thumbnail_key));
+      if (story.s3_key) s3Deletions.push(deleteStoryFromS3(story.s3_key, req.tenantId));
+      if (story.s3_thumbnail_key) s3Deletions.push(deleteStoryFromS3(story.s3_thumbnail_key, req.tenantId));
     });
     await Promise.allSettled(s3Deletions);
 

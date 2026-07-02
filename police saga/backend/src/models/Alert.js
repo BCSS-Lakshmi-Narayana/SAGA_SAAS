@@ -120,6 +120,18 @@ const alertSchema = new mongoose.Schema({
     enum: ['active', 'acknowledged', 'resolved', 'false_positive', 'escalated', 'all'],
     default: 'active'
   },
+  // Append-only log of status transitions — powers the Alert Workflow KPI.
+  // Each entry records who moved the alert to which status and when.
+  status_history: {
+    type: [{
+      to: { type: String },
+      from: { type: String, default: null },
+      changed_by: { type: String, default: null },       // User.id
+      changed_by_email: { type: String, default: null },
+      at: { type: Date, default: Date.now }
+    }],
+    default: []
+  },
   content_published_at: {
     type: Date,
     default: null
