@@ -9,6 +9,7 @@ import {
   Radar, Phone, Brain, Send, Share2, Newspaper, Database
 } from 'lucide-react';
 import ProfilesManager from '../components/ProfilesManager';
+import CandidatesManager from '../components/CandidatesManager';
 import KeywordsManager from '../components/KeywordsManager';
 import EventsManager from '../components/EventsManager';
 import GrievancesManager from '../components/GrievancesManager';
@@ -325,6 +326,8 @@ const TenantDetail = () => {
           <div className="flex items-center gap-2 flex-wrap">
             {[
               { key: 'configuration', label: 'Configuration', icon: SlidersHorizontal },
+              // Candidate management is the STATE product's core (party candidates + geo).
+              ...(type === 'state' ? [{ key: 'candidates', label: 'Candidates', icon: UserSquare2 }] : []),
               { key: 'profiles', label: 'Profiles', icon: UserSquare2 },
               { key: 'keywords', label: 'Keywords', icon: Hash },
               { key: 'events', label: 'Events', icon: CalendarDays },
@@ -368,6 +371,12 @@ const TenantDetail = () => {
               {/* AI Prompts moved to its own "AI Prompts" sub-tab (see below). */}
               <BrandingManager tenant={tenant} type={type} apiBase={base} onSaved={load} showToast={showToast} />
             </div>
+          )}
+
+          {configTab === 'candidates' && type === 'state' && (
+            <CandidatesManager tenantId={tenant.id} type={type}
+              stateSlug={tenant?.state_config?.state_slug}
+              stateName={tenant?.state_config?.state} />
           )}
 
           {configTab === 'profiles' && (

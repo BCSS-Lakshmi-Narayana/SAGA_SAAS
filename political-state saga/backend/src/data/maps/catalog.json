@@ -1,0 +1,330 @@
+{
+  "generated_at": "2026-06-01T06:37:35.782Z",
+  "source": "DataMeet India_AC (ECI scrape)",
+  "total_states": 31,
+  "total_acs": 4182,
+  "states": [
+    {
+      "state": "ANDHRA PRADESH",
+      "slug": "andhra-pradesh",
+      "file": "states/andhra-pradesh.geojson",
+      "ac_count": 177,
+      "pc_count": 26,
+      "district_count": 13,
+      "status": [],
+      "size_kb": 600
+    },
+    {
+      "state": "ARUNACHAL PRADESH",
+      "slug": "arunachal-pradesh",
+      "file": "states/arunachal-pradesh.geojson",
+      "ac_count": 61,
+      "pc_count": 2,
+      "district_count": 16,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 162
+    },
+    {
+      "state": "ASSAM",
+      "slug": "assam",
+      "file": "states/assam.geojson",
+      "ac_count": 133,
+      "pc_count": 14,
+      "district_count": 23,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 378
+    },
+    {
+      "state": "BIHAR",
+      "slug": "bihar",
+      "file": "states/bihar.geojson",
+      "ac_count": 243,
+      "pc_count": 40,
+      "district_count": 37,
+      "status": [],
+      "size_kb": 933
+    },
+    {
+      "state": "CHHATTISGARH",
+      "slug": "chhattisgarh",
+      "file": "states/chhattisgarh.geojson",
+      "ac_count": 90,
+      "pc_count": 11,
+      "district_count": 16,
+      "status": [],
+      "size_kb": 439
+    },
+    {
+      "state": "DELHI",
+      "slug": "delhi",
+      "file": "states/delhi.geojson",
+      "ac_count": 70,
+      "pc_count": 7,
+      "district_count": 0,
+      "status": [],
+      "size_kb": 60
+    },
+    {
+      "state": "GOA",
+      "slug": "goa",
+      "file": "states/goa.geojson",
+      "ac_count": 41,
+      "pc_count": 3,
+      "district_count": 2,
+      "status": [],
+      "size_kb": 54
+    },
+    {
+      "state": "GUJARAT",
+      "slug": "gujarat",
+      "file": "states/gujarat.geojson",
+      "ac_count": 172,
+      "pc_count": 27,
+      "district_count": 25,
+      "status": [],
+      "size_kb": 882
+    },
+    {
+      "state": "HARYANA",
+      "slug": "haryana",
+      "file": "states/haryana.geojson",
+      "ac_count": 90,
+      "pc_count": 10,
+      "district_count": 19,
+      "status": [],
+      "size_kb": 269
+    },
+    {
+      "state": "HIMACHAL PRADESH",
+      "slug": "himachal-pradesh",
+      "file": "states/himachal-pradesh.geojson",
+      "ac_count": 68,
+      "pc_count": 4,
+      "district_count": 12,
+      "status": [],
+      "size_kb": 250
+    },
+    {
+      "state": "JAMMU & KASHMIR",
+      "slug": "jammu-kashmir",
+      "file": "states/jammu-kashmir.geojson",
+      "ac_count": 107,
+      "pc_count": 7,
+      "district_count": 14,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 351
+    },
+    {
+      "state": "JHARKHAND",
+      "slug": "jharkhand",
+      "file": "states/jharkhand.geojson",
+      "ac_count": 95,
+      "pc_count": 14,
+      "district_count": 22,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 304
+    },
+    {
+      "state": "KARNATAKA",
+      "slug": "karnataka",
+      "file": "states/karnataka.geojson",
+      "ac_count": 225,
+      "pc_count": 29,
+      "district_count": 27,
+      "status": [],
+      "size_kb": 938
+    },
+    {
+      "state": "KERALA",
+      "slug": "kerala",
+      "file": "states/kerala.geojson",
+      "ac_count": 141,
+      "pc_count": 20,
+      "district_count": 14,
+      "status": [],
+      "size_kb": 376
+    },
+    {
+      "state": "MADHYA PRADESH",
+      "slug": "madhya-pradesh",
+      "file": "states/madhya-pradesh.geojson",
+      "ac_count": 226,
+      "pc_count": 29,
+      "district_count": 48,
+      "status": [],
+      "size_kb": 1204
+    },
+    {
+      "state": "MAHARASHTRA",
+      "slug": "maharashtra",
+      "file": "states/maharashtra.geojson",
+      "ac_count": 302,
+      "pc_count": 49,
+      "district_count": 35,
+      "status": [],
+      "size_kb": 1228
+    },
+    {
+      "state": "MANIPUR",
+      "slug": "manipur",
+      "file": "states/manipur.geojson",
+      "ac_count": 68,
+      "pc_count": 2,
+      "district_count": 9,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 127
+    },
+    {
+      "state": "MEGHALAYA",
+      "slug": "meghalaya",
+      "file": "states/meghalaya.geojson",
+      "ac_count": 60,
+      "pc_count": 2,
+      "district_count": 7,
+      "status": [],
+      "size_kb": 110
+    },
+    {
+      "state": "MIZORAM",
+      "slug": "mizoram",
+      "file": "states/mizoram.geojson",
+      "ac_count": 40,
+      "pc_count": 1,
+      "district_count": 8,
+      "status": [],
+      "size_kb": 96
+    },
+    {
+      "state": "NAGALAND",
+      "slug": "nagaland",
+      "file": "states/nagaland.geojson",
+      "ac_count": 60,
+      "pc_count": 1,
+      "district_count": 8,
+      "status": [
+        "Pre delimitation"
+      ],
+      "size_kb": 98
+    },
+    {
+      "state": "ORISSA",
+      "slug": "orissa",
+      "file": "states/orissa.geojson",
+      "ac_count": 147,
+      "pc_count": 21,
+      "district_count": 30,
+      "status": [],
+      "size_kb": 761
+    },
+    {
+      "state": "PUDUCHERRY",
+      "slug": "puducherry",
+      "file": "states/puducherry.geojson",
+      "ac_count": 30,
+      "pc_count": 1,
+      "district_count": 4,
+      "status": [],
+      "size_kb": 34
+    },
+    {
+      "state": "PUNJAB",
+      "slug": "punjab",
+      "file": "states/punjab.geojson",
+      "ac_count": 117,
+      "pc_count": 13,
+      "district_count": 17,
+      "status": [],
+      "size_kb": 420
+    },
+    {
+      "state": "RAJASTHAN",
+      "slug": "rajasthan",
+      "file": "states/rajasthan.geojson",
+      "ac_count": 201,
+      "pc_count": 25,
+      "district_count": 32,
+      "status": [],
+      "size_kb": 940
+    },
+    {
+      "state": "SIKKIM",
+      "slug": "sikkim",
+      "file": "states/sikkim.geojson",
+      "ac_count": 38,
+      "pc_count": 2,
+      "district_count": 4,
+      "status": [],
+      "size_kb": 60
+    },
+    {
+      "state": "TAMIL NADU",
+      "slug": "tamil-nadu",
+      "file": "states/tamil-nadu.geojson",
+      "ac_count": 234,
+      "pc_count": 39,
+      "district_count": 30,
+      "status": [],
+      "size_kb": 881
+    },
+    {
+      "state": "TELANGANA",
+      "slug": "telangana",
+      "file": "states/telangana.geojson",
+      "ac_count": 119,
+      "pc_count": 17,
+      "district_count": 10,
+      "status": [],
+      "size_kb": 373
+    },
+    {
+      "state": "TRIPURA",
+      "slug": "tripura",
+      "file": "states/tripura.geojson",
+      "ac_count": 60,
+      "pc_count": 3,
+      "district_count": 4,
+      "status": [],
+      "size_kb": 108
+    },
+    {
+      "state": "UTTAR PRADESH",
+      "slug": "uttar-pradesh",
+      "file": "states/uttar-pradesh.geojson",
+      "ac_count": 403,
+      "pc_count": 80,
+      "district_count": 70,
+      "status": [],
+      "size_kb": 1602
+    },
+    {
+      "state": "UTTARKHAND",
+      "slug": "uttarkhand",
+      "file": "states/uttarkhand.geojson",
+      "ac_count": 70,
+      "pc_count": 5,
+      "district_count": 13,
+      "status": [],
+      "size_kb": 233
+    },
+    {
+      "state": "WEST BENGAL",
+      "slug": "west-bengal",
+      "file": "states/west-bengal.geojson",
+      "ac_count": 294,
+      "pc_count": 42,
+      "district_count": 19,
+      "status": [],
+      "size_kb": 888
+    }
+  ]
+}
