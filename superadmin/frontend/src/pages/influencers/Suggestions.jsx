@@ -22,6 +22,7 @@ const Suggestions = () => {
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [msg, setMsg] = useState('');
+  const [days, setDays] = useState(7);
 
   const loadTenants = async () => {
     const res = await axios.get(`${API_URL}/api/tenants`, auth());
@@ -43,12 +44,12 @@ const Suggestions = () => {
     const [type, id] = tenantKey.split(':');
     setGenerating(true); setMsg('');
     try {
-      await axios.post(`${ADMIN_BASE}/suggestions/${type}/${id}/generate`, { days: 7 }, auth());
+      await axios.post(`${ADMIN_BASE}/suggestions/${type}/${id}/generate`, { days }, auth());
       await loadSuggestions();
       setMsg('Suggestions generated.');
     } catch (e) {
       setMsg(e.response?.status === 503
-        ? 'AI is not configured on that tenant’s backend (set OPENAI_API_KEY or GEMINI_API_KEY).'
+        ? "AI not configured on that tenant backend (check OLLAMA_BASE_URL / OPENAI_API_KEY / GEMINI_API_KEY)."
         : (e.response?.data?.message || 'Failed to generate.'));
     } finally { setGenerating(false); }
   };
@@ -70,6 +71,13 @@ const Suggestions = () => {
             <option value="">Select a client…</option>
             {tenants.map((t) => <option key={`${t.type}:${t.id}`} value={`${t.type}:${t.id}`}>{(t.name || t.slug)} — {t.type}</option>)}
           </select>
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))}
+            className="h-10 px-3 text-sm border border-gray-200 rounded-lg bg-white">
+            <option value={1}>Last 24 hrs</option>
+            <option value={3}>Last 3 days</option>
+            <option value={7}>Last 7 days</option>
+            <option value={30}>Last 30 days</option>
+          </select>
           <button onClick={generate} disabled={generating}
             className="h-10 px-5 rounded-xl font-bold text-xs text-white flex items-center gap-2 disabled:opacity-60" style={{ background: ORANGE }}>
             <Sparkles className="h-4 w-4" /> {generating ? 'Analysing…' : 'Generate suggestions'}
@@ -77,7 +85,7 @@ const Suggestions = () => {
         </div>
       </div>
       {msg && <p className="text-sm text-gray-500">{msg}</p>}
-      <p className="text-xs text-gray-400">Suggestions are generated from each client’s own grievances & alerts, ranked by impact and urgency.</p>
+      <p className="text-xs text-gray-400">Suggestions are generated from each client's own grievances & alerts, ranked by impact and urgency.</p>
 
       {loading ? <div className="text-gray-400 text-sm">Loading…</div>
         : !suggestions.length ? (

@@ -2,13 +2,32 @@ const Grievance = require('../models/Grievance');
 const Alert = require('../models/Alert');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 
-const SAGA_TYPE = 'political';
+const axios = require('axios');
+
+const SAGA_TYPE = 'state';
 
 // ── LLM helper ───────────────────────────────────────────────────────────────
-// Prefer OpenAI (OPENAI_API_KEY), fall back to Gemini (GEMINI_API_KEY). If neither is
-// configured, throw a clear error the controller surfaces as 503 — never crashes startup
-// or any existing flow (this is only ever called on demand).
+// Priority: Ollama (PRIMARY_LLM_PROVIDER=ollama) → OpenAI → Gemini.
+// If none is configured throws a 503-safe error — never crashes startup.
 async function callLLM(systemPrompt, userPrompt) {
+  const provider = process.env.PRIMARY_LLM_PROVIDER || 'ollama';
+
+  if (provider === 'ollama') {
+    const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+    const model = process.env.OLLAMA_MODEL || 'llama3.1:latest';
+    const timeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10);
+    const res = await axios.post(`${baseURL}/api/chat`, {
+      model,
+      stream: false,
+      options: { temperature: 0.4 },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    }, { timeout });
+    return res.data?.message?.content || '';
+  }
+
   if (process.env.OPENAI_API_KEY) {
     const OpenAI = require('openai');
     const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -23,6 +42,7 @@ async function callLLM(systemPrompt, userPrompt) {
     });
     return res.choices?.[0]?.message?.content || '';
   }
+
   if (process.env.GEMINI_API_KEY) {
     const { GoogleGenerativeAI } = require('@google/generative-ai');
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
@@ -30,7 +50,8 @@ async function callLLM(systemPrompt, userPrompt) {
     const result = await model.generateContent(`${systemPrompt}\n\n${userPrompt}`);
     return result.response.text();
   }
-  const err = new Error('AI not configured — set OPENAI_API_KEY or GEMINI_API_KEY on this backend');
+
+  const err = new Error('AI not configured — set PRIMARY_LLM_PROVIDER=ollama or OPENAI_API_KEY or GEMINI_API_KEY');
   err.code = 'AI_NOT_CONFIGURED';
   throw err;
 }

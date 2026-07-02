@@ -7,6 +7,7 @@ const ALL_PAGES = [
   { path: '/global-search', name: 'Global Search', icon: 'Globe' },
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
+  { path: '/campaign-suggestions', name: 'AI Campaign Suggestions', icon: 'Sparkles' },
   { path: '/unified-reports', name: 'Unified Reports', icon: 'FileText' },
   { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
