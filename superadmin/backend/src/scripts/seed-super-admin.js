@@ -11,10 +11,11 @@ const EMAIL = (process.env.SEED_ADMIN_EMAIL || 'superadmin@saga.com').toLowerCas
 const PASSWORD = process.env.SEED_ADMIN_PASSWORD || '123456';
 const FULL_NAME = process.env.SEED_ADMIN_NAME || 'SAGA Super Admin';
 
-// All modules enabled (political + police tenants, the new influencer module, and
-// super-admin management). manage_influencers also has a schema default of true.
+// All modules enabled (political + state + police tenants, the new influencer module,
+// and super-admin management). manage_influencers also has a schema default of true.
 const PERMISSIONS = {
   manage_political_tenants: true,
+  manage_state_tenants: true,
   manage_police_tenants: true,
   manage_influencers: true,
   manage_super_admins: true,

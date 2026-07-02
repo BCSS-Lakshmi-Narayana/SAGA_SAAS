@@ -62,7 +62,9 @@ export const CandidateProvider = ({ children }) => {
 };
 
 export const useCandidate = () => {
-  const ctx = useContext(CandidateContext);
-  if (!ctx) throw new Error('useCandidate must be used within CandidateProvider');
-  return ctx;
+  // Optional context. Most consumers (Layout, Candidates) always render inside the
+  // CandidateProvider, but ConstituencyMap can be used in an `embedded` mode outside
+  // it. Return an empty object instead of throwing so callers can call this hook
+  // unconditionally (satisfying react-hooks/rules-of-hooks) and safely destructure.
+  return useContext(CandidateContext) || {};
 };

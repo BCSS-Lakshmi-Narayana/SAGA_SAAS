@@ -6,8 +6,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { useTenant } from '../context/TenantContext';
-import * as ReactToPrintModule from 'react-to-print';
-const useReactToPrint = ReactToPrintModule.useReactToPrint || (ReactToPrintModule.default && ReactToPrintModule.default.useReactToPrint);
+import { useReactToPrint } from 'react-to-print';
 import { format } from 'date-fns';
 
 const RichTextEditor = lazy(() => import('../components/RichTextEditor'));
