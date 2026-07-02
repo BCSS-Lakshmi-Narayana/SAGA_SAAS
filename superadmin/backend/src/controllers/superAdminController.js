@@ -7,14 +7,15 @@ const jwt = require('jsonwebtoken');
 
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000';
 const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
+const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
 
 // Shared secret used for service-to-service calls from the Super Admin orchestrator
 // to each Saga backend. The Saga backends verify this on their /api/super-admin/* routes.
 const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
 
-const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : POLICE_SAGA_API);
+const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
-const permKeyFor = (type) => (type === 'political' ? 'manage_political_tenants' : 'manage_police_tenants');
+const permKeyFor = (type) => (type === 'political' ? 'manage_political_tenants' : type === 'state' ? 'manage_state_tenants' : 'manage_police_tenants');
 
 // ── Tenant mirror helpers ───────────────────────────────────────────────────
 // Keep a synced copy of each tenant in the Super Admin DB. The Saga DB stays the
@@ -25,7 +26,7 @@ const upsertTenantMirror = async (id, type, fields = {}) => {
   try {
     const set = { type, updated_at: new Date(), synced_at: new Date() };
     for (const k of ['slug', 'name', 'status', 'plan', 'client_name', 'client_email', 'client_phone',
-      'branding', 'political_config', 'police_config', 'location_config', 'ai_config']) {
+      'branding', 'political_config', 'police_config', 'state_config', 'location_config', 'ai_config']) {
       if (fields[k] !== undefined) set[k] = fields[k];
     }
     await TenantMirror.findOneAndUpdate(
@@ -100,40 +101,28 @@ const superAdminController = {
       const tenants = {
         political: [],
         police: [],
+        state: [],
         total: 0
       };
 
-      // Fetch political tenants
-      if (req.superAdmin.permissions?.manage_political_tenants) {
+      // Fetch tenants from each product backend the admin may manage.
+      const fetchType = async (key, base, permKey) => {
+        if (!req.superAdmin.permissions?.[permKey]) return;
         try {
-          const response = await axios.get(`${POLITICAL_SAGA_API}/api/super-admin/tenants`, {
-            headers: svcHeaders(),
-            timeout: 8000
-          });
-          if (response.data.ok) {
-            tenants.political = response.data.tenants || [];
-          }
+          const response = await axios.get(`${base}/api/super-admin/tenants`, { headers: svcHeaders(), timeout: 8000 });
+          if (response.data.ok) tenants[key] = response.data.tenants || [];
         } catch (err) {
-          console.error('Failed to fetch political tenants:', err.response?.status, err.response?.data?.message || err.message);
+          console.error(`Failed to fetch ${key} tenants:`, err.response?.status, err.response?.data?.message || err.message);
         }
-      }
+      };
+      await Promise.all([
+        fetchType('political', POLITICAL_SAGA_API, 'manage_political_tenants'),
+        fetchType('police', POLICE_SAGA_API, 'manage_police_tenants'),
+        fetchType('state', STATE_SAGA_API, 'manage_state_tenants'),
+      ]);
 
-      // Fetch police tenants
-      if (req.superAdmin.permissions?.manage_police_tenants) {
-        try {
-          const response = await axios.get(`${POLICE_SAGA_API}/api/super-admin/tenants`, {
-            headers: svcHeaders(),
-            timeout: 8000
-          });
-          if (response.data.ok) {
-            tenants.police = response.data.tenants || [];
-          }
-        } catch (err) {
-          console.error('Failed to fetch police tenants:', err.response?.status, err.response?.data?.message || err.message);
-        }
-      }
-
-      tenants.total = tenants.political.length + tenants.police.length;
+      const all = [...tenants.political, ...tenants.police, ...tenants.state];
+      tenants.total = all.length;
 
       res.json({
         ok: true,
@@ -142,8 +131,9 @@ const superAdminController = {
           total_tenants: tenants.total,
           political_tenants: tenants.political.length,
           police_tenants: tenants.police.length,
-          active_tenants: [...tenants.political, ...tenants.police].filter(t => t.status === 'active').length,
-          trial_tenants: [...tenants.political, ...tenants.police].filter(t => t.status === 'trial').length
+          state_tenants: tenants.state.length,
+          active_tenants: all.filter(t => t.status === 'active').length,
+          trial_tenants: all.filter(t => t.status === 'trial').length
         }
       });
     } catch (error) {
@@ -157,7 +147,7 @@ const superAdminController = {
     try {
       const { type, ...tenantData } = req.body;
 
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type. Must be political or police.' });
       }
 
@@ -195,6 +185,7 @@ const superAdminController = {
         // server-side from the map picker selection) so the mirror matches the saga DB
         political_config: created.political_config || tenantData.political_config,
         police_config: tenantData.police_config,
+        state_config: created.state_config || tenantData.state_config,
         location_config: created.location_config || tenantData.location_config
       });
 
@@ -220,7 +211,7 @@ const superAdminController = {
       const { tenantId, type } = req.params;
       const { status } = req.body;
 
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
 
@@ -257,7 +248,7 @@ const superAdminController = {
   updateTenantPrimaryAccount: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -283,7 +274,7 @@ const superAdminController = {
   uploadTenantBranding: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/branding-upload`;
       const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity });
@@ -298,7 +289,7 @@ const superAdminController = {
   updateTenantBranding: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/branding`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
@@ -325,7 +316,7 @@ const superAdminController = {
     try {
       const { tenantId, type } = req.params;
 
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
 
@@ -354,7 +345,7 @@ const superAdminController = {
   updateTenant: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -375,6 +366,7 @@ const superAdminController = {
         branding: req.body.branding,
         political_config: req.body.political_config,
         police_config: req.body.police_config,
+        state_config: req.body.state_config,
         location_config: req.body.location_config,
         ai_config: req.body.ai_config
       });
@@ -392,7 +384,7 @@ const superAdminController = {
   deleteTenant: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -419,7 +411,7 @@ const superAdminController = {
   getTenantStats: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -449,7 +441,7 @@ const superAdminController = {
   getTenantActivity: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -472,10 +464,77 @@ const superAdminController = {
   // ───────────────────────────────────────────────────────────────────────────
 
   // GET /api/tenants/:tenantId/:type/profiles
+  // ── Candidate management (STATE product) — proxy to the state saga backend ──
+  // GET /api/tenants/:tenantId/:type/candidates
+  getTenantCandidates: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.get(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidates`, { headers: svcHeaders(), params: req.query, timeout: 10000 });
+      res.json({ ok: true, candidates: r.data, system: type });
+    } catch (error) {
+      console.error('[getTenantCandidates]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // POST /api/tenants/:tenantId/:type/candidates
+  createTenantCandidate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.post(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidates`, req.body, { headers: svcHeaders(), timeout: 20000 });
+      res.status(r.status || 201).json(r.data);
+    } catch (error) {
+      console.error('[createTenantCandidate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // PUT /api/tenants/:tenantId/:type/candidates/:candidateId
+  updateTenantCandidate: async (req, res) => {
+    try {
+      const { tenantId, type, candidateId } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.put(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidates/${candidateId}`, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[updateTenantCandidate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // PUT /api/tenants/:tenantId/:type/candidates/:candidateId/constituency
+  setTenantCandidateConstituency: async (req, res) => {
+    try {
+      const { tenantId, type, candidateId } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.put(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidates/${candidateId}/constituency`, req.body, { headers: svcHeaders(), timeout: 15000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[setTenantCandidateConstituency]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // DELETE /api/tenants/:tenantId/:type/candidates/:candidateId
+  deleteTenantCandidate: async (req, res) => {
+    try {
+      const { tenantId, type, candidateId } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.delete(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidates/${candidateId}`, { headers: svcHeaders(), timeout: 10000 });
+      res.status(r.status || 200).json(r.data || { ok: true });
+    } catch (error) {
+      console.error('[deleteTenantCandidate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
   getTenantProfiles: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -501,7 +560,7 @@ const superAdminController = {
   createTenantProfile: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -522,7 +581,7 @@ const superAdminController = {
   updateTenantProfile: async (req, res) => {
     try {
       const { tenantId, type, profileId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -543,7 +602,7 @@ const superAdminController = {
   deleteTenantProfile: async (req, res) => {
     try {
       const { tenantId, type, profileId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -564,7 +623,7 @@ const superAdminController = {
   toggleTenantProfile: async (req, res) => {
     try {
       const { tenantId, type, profileId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -585,7 +644,7 @@ const superAdminController = {
   getTenantProfilePOI: async (req, res) => {
     try {
       const { tenantId, type, profileId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -610,7 +669,7 @@ const superAdminController = {
   scanTenantProfile: async (req, res) => {
     try {
       const { tenantId, type, profileId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -636,7 +695,7 @@ const superAdminController = {
   getTenantKeywords: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -655,7 +714,7 @@ const superAdminController = {
   createTenantKeyword: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -674,7 +733,7 @@ const superAdminController = {
   deleteTenantKeyword: async (req, res) => {
     try {
       const { tenantId, type, keywordId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -693,7 +752,7 @@ const superAdminController = {
   scanTenantKeywords: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -719,7 +778,7 @@ const superAdminController = {
   getTenantTemplates: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 15000 });
@@ -734,7 +793,7 @@ const superAdminController = {
   getTenantTemplate: async (req, res) => {
     try {
       const { tenantId, type, templateId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 15000 });
@@ -749,7 +808,7 @@ const superAdminController = {
   createTenantTemplate: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates`;
       const response = await axios.post(endpoint, req.body, {
@@ -768,7 +827,7 @@ const superAdminController = {
   parseTenantTemplate: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/parse`;
       const response = await axios.post(endpoint, req.body, {
@@ -785,7 +844,7 @@ const superAdminController = {
   updateTenantTemplateContent: async (req, res) => {
     try {
       const { tenantId, type, templateId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}/content`;
       const response = await axios.put(endpoint, req.body, {
@@ -802,7 +861,7 @@ const superAdminController = {
   setTenantTemplateDefault: async (req, res) => {
     try {
       const { tenantId, type, templateId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}/default`;
       const response = await axios.put(endpoint, req.body || {}, { headers: svcHeaders(), timeout: 15000 });
@@ -817,7 +876,7 @@ const superAdminController = {
   deleteTenantTemplate: async (req, res) => {
     try {
       const { tenantId, type, templateId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/templates/${templateId}`;
       const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
@@ -839,7 +898,7 @@ const superAdminController = {
   getTenantPolicies: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), params: req.query, timeout: 15000 });
@@ -854,7 +913,7 @@ const superAdminController = {
   createTenantPolicy: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies`;
       const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
@@ -869,7 +928,7 @@ const superAdminController = {
   updateTenantPolicy: async (req, res) => {
     try {
       const { tenantId, type, policyId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies/${policyId}`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
@@ -884,7 +943,7 @@ const superAdminController = {
   deleteTenantPolicy: async (req, res) => {
     try {
       const { tenantId, type, policyId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/policies/${policyId}`;
       const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
@@ -904,7 +963,7 @@ const superAdminController = {
   getTenantEvents: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -923,7 +982,7 @@ const superAdminController = {
   createTenantEvent: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -942,7 +1001,7 @@ const superAdminController = {
   updateTenantEvent: async (req, res) => {
     try {
       const { tenantId, type, eventId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -961,7 +1020,7 @@ const superAdminController = {
   deleteTenantEvent: async (req, res) => {
     try {
       const { tenantId, type, eventId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -980,7 +1039,7 @@ const superAdminController = {
   eventActionTenantEvent: async (req, res) => {
     try {
       const { tenantId, type, eventId, action } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!['pause', 'resume', 'archive', 'scan'].includes(action)) {
@@ -1013,7 +1072,7 @@ const superAdminController = {
   getTenantGrievanceSources: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1032,7 +1091,7 @@ const superAdminController = {
   createTenantGrievanceSource: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1052,7 +1111,7 @@ const superAdminController = {
   updateTenantGrievanceSource: async (req, res) => {
     try {
       const { tenantId, type, sourceId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1071,7 +1130,7 @@ const superAdminController = {
   deleteTenantGrievanceSource: async (req, res) => {
     try {
       const { tenantId, type, sourceId } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1093,7 +1152,7 @@ const superAdminController = {
   getTenantGrievanceAnalytics: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1143,7 +1202,7 @@ const superAdminController = {
   getTenantSettings: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1162,7 +1221,7 @@ const superAdminController = {
   updateTenantSettings: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1181,7 +1240,7 @@ const superAdminController = {
   getTenantAlertThresholds: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1200,7 +1259,7 @@ const superAdminController = {
   updateTenantAlertThresholds: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) {
+      if (!['political', 'police', 'state'].includes(type)) {
         return res.status(400).json({ message: 'Invalid tenant type' });
       }
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
@@ -1226,7 +1285,7 @@ const superAdminController = {
   getTenantAccessPages: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/access-pages`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
@@ -1241,7 +1300,7 @@ const superAdminController = {
   getTenantUsers: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
@@ -1256,7 +1315,7 @@ const superAdminController = {
   createTenantUser: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users`;
       const response = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
@@ -1271,7 +1330,7 @@ const superAdminController = {
   updateTenantUser: async (req, res) => {
     try {
       const { tenantId, type, userId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
@@ -1286,7 +1345,7 @@ const superAdminController = {
   deleteTenantUser: async (req, res) => {
     try {
       const { tenantId, type, userId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}`;
       const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
@@ -1301,7 +1360,7 @@ const superAdminController = {
   getTenantUserPermissions: async (req, res) => {
     try {
       const { tenantId, type, userId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to view ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}/permissions`;
       const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
@@ -1316,7 +1375,7 @@ const superAdminController = {
   updateTenantUserPermissions: async (req, res) => {
     try {
       const { tenantId, type, userId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/users/${userId}/permissions`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
@@ -1351,7 +1410,7 @@ const superAdminController = {
   getTenantDefaultPrompts: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
       const r = await axios.get(`${apiFor(type)}/api/super-admin/tenants/${tenantId}/default-prompts`, { headers: svcHeaders(), timeout: 10000 });
       res.json(r.data);
     } catch (error) {

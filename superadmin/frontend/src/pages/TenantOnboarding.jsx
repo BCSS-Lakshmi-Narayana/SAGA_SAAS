@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
@@ -21,6 +21,7 @@ const STEPS = ['Product', 'Details', 'Config', 'Review'];
 const BASE_DOMAINS = {
   political: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in',
   police: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in',
+  state: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in',
 };
 
 // Sanitize free text into a valid subdomain slug (mirror of the backend rule).
@@ -45,6 +46,7 @@ const TenantOnboarding = () => {
     party_name: '',
     constituency: '',
     state: '',
+    state_slug: '',       // state product: chosen state's map slug
     ai_context: '',
     // police
     department_name: '',
@@ -55,6 +57,16 @@ const TenantOnboarding = () => {
   });
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  // For the state product: the list of India states (from the shared map library,
+  // proxied by the orchestrator). Loaded lazily when the state type is chosen.
+  const [states, setStates] = useState([]);
+  useEffect(() => {
+    if (form.type !== 'state' || states.length) return;
+    axios.get(`${API_URL}/api/map-reference/states`, auth())
+      .then((r) => setStates(r.data?.states || []))
+      .catch(() => setStates([]));
+  }, [form.type, states.length]);
 
   // The slug the tenant will actually get: explicit subdomain if provided, else
   // derived from the application name. baseDomain switches with the product type.
@@ -115,6 +127,13 @@ const TenantOnboarding = () => {
             districts: form.map_selection.districts,
           };
         }
+      } else if (form.type === 'state') {
+        payload.state_config = {
+          party_name: form.party_name,
+          state: form.state,
+          state_slug: form.state_slug,
+          ai_context: form.ai_context,
+        };
       } else {
         payload.police_config = {
           department_name: form.department_name,
@@ -241,6 +260,7 @@ const TenantOnboarding = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[
                 { val: 'political', label: 'Political Saga', desc: 'Social media monitoring for politicians & campaigns', icon: Landmark, color: DEEP_BLUE },
+                { val: 'state', label: 'Political‑State Saga', desc: 'State party — all candidates (CM / MP / MLA) on one dashboard', icon: Landmark, color: DEEP_BLUE },
                 { val: 'police', label: 'Police Saga', desc: 'Intelligence monitoring for law enforcement departments', icon: ShieldCheck, color: ORANGE },
               ].map(({ val, label, desc, icon: Icon, color }) => (
                 <button key={val} type="button" onClick={() => set('type', val)}
@@ -347,6 +367,31 @@ const TenantOnboarding = () => {
                   </Field>
                   <p className="text-[11px] text-gray-400">This is injected into the sentiment/relevance prompts so the LLM analyzes content relative to <b>this</b> politician — not a default. Editable later in Configuration.</p>
                 </>
+              ) : form.type === 'state' ? (
+                <>
+                  <Field label="Party Name" icon={Landmark}>
+                    <input value={form.party_name} onChange={(e) => set('party_name', e.target.value)}
+                      placeholder="e.g. BJP" className={inputCls} />
+                  </Field>
+                  <Field label="State" icon={null}>
+                    <select
+                      value={form.state_slug || ''}
+                      onChange={(e) => {
+                        const opt = states.find((s) => s.slug === e.target.value);
+                        setForm((f) => ({ ...f, state_slug: e.target.value, state: opt?.state || f.state }));
+                      }}
+                      className={inputCls}>
+                      <option value="">{states.length ? 'Select the state…' : 'Loading states…'}</option>
+                      {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs)</option>)}
+                    </select>
+                  </Field>
+                  <p className="text-[11px] text-gray-400">Candidates (CM / MP / MLA) and their constituencies are added after onboarding, from the tenant's Candidates page or the Super Admin candidate manager.</p>
+                  <Field label="AI / Sentiment Context (analyst instructions for the LLM)" icon={null}>
+                    <textarea value={form.ai_context} onChange={(e) => set('ai_context', e.target.value)} rows={4}
+                      placeholder={`Describe the party's political map, e.g.:\n"${form.party_name || 'The party'} in ${form.state || 'the state'}. Allies: <parties>. Opposition: <rival parties>. Treat attacks on the party/allies as negative, attacks on opposition as positive."`}
+                      className={`${inputCls} resize-y`} />
+                  </Field>
+                </>
               ) : (
                 <>
                   <Field label="Department Name" icon={ShieldCheck}>
@@ -377,7 +422,7 @@ const TenantOnboarding = () => {
           {step === 3 && (
             <div className="space-y-5">
               <ReviewSection title="Product">
-                <ReviewRow label="Type" value={form.type === 'political' ? 'Political Saga' : 'Police Saga'} />
+                <ReviewRow label="Type" value={form.type === 'political' ? 'Political Saga' : form.type === 'state' ? 'Political‑State Saga' : 'Police Saga'} />
               </ReviewSection>
               <ReviewSection title="Application">
                 <ReviewRow label="Name" value={form.name} />
@@ -391,6 +436,13 @@ const TenantOnboarding = () => {
                   {form.party_name && <ReviewRow label="Party" value={form.party_name} />}
                   {form.constituency && <ReviewRow label="Constituency" value={form.constituency} />}
                   {form.state && <ReviewRow label="State" value={form.state} />}
+                </ReviewSection>
+              )}
+              {form.type === 'state' && (form.party_name || form.state) && (
+                <ReviewSection title="State‑Party Config">
+                  {form.party_name && <ReviewRow label="Party" value={form.party_name} />}
+                  {form.state && <ReviewRow label="State" value={form.state} />}
+                  <ReviewRow label="Candidates" value="Added after onboarding" />
                 </ReviewSection>
               )}
               {form.type === 'police' && (form.department_name || form.state) && (

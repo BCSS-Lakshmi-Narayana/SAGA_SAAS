@@ -48,8 +48,8 @@ const campaignSuggestionController = {
           return [];
         }
       };
-      const [political, police] = await Promise.all([fetchFrom('political'), fetchFrom('police')]);
-      const suggestions = [...political, ...police];
+      const [political, police, state] = await Promise.all([fetchFrom('political'), fetchFrom('police'), fetchFrom('state')]);
+      const suggestions = [...political, ...police, ...state];
 
       // Enrich with matching approved influencers from our own pool.
       const approved = await Influencer.find({ status: 'approved' }).select('name email niche socialHandles').lean();
@@ -69,7 +69,7 @@ const campaignSuggestionController = {
   generateSuggestions: async (req, res) => {
     try {
       const { type, tenantId } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
       const r = await axios.post(
         `${apiFor(type)}/api/super-admin/tenants/${tenantId}/campaign-suggestions/generate`,
         { days: req.body?.days },
@@ -87,7 +87,7 @@ const campaignSuggestionController = {
   dismissSuggestion: async (req, res) => {
     try {
       const { type, id } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
       await axios.put(`${apiFor(type)}/api/super-admin/campaign-suggestions/${id}`, { status: 'dismissed' }, { headers: svcHeaders(), timeout: 8000 });
       res.json({ ok: true });
     } catch (error) {
@@ -102,7 +102,7 @@ const campaignSuggestionController = {
   approveSuggestion: async (req, res) => {
     try {
       const { type, id } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
 
       const {
         tenant_id, tenant_name, title, summary, suggested_message, target_platforms,

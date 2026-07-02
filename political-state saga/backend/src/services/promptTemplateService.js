@@ -1,0 +1,210 @@
+/**
+ * promptTemplateService
+ * ─────────────────────────────────────────────────────────────────────
+ * Single source of truth for the LLM analysis prompts. Holds the DEFAULT
+ * prompt templates and renders them with runtime variables. A tenant can
+ * override either prompt from the Super Admin (Tenant.ai_config.*_prompt);
+ * when set, that template is used instead of the default.
+ *
+ * Placeholders use {{NAME}}. Two kinds:
+ *   • tenant-config values (CLIENT_NAME, CLIENT_PARTY, ALLIES, OPPOSITION,
+ *     SENTIMENT_CONTEXT…) — known up-front, shown FILLED IN in the editor.
+ *   • runtime/data values (CONTENT, CATEGORIES, TOPICS, PRESCAN, MENTIONED…) —
+ *     injected per request, shown as labelled placeholders in the editor.
+ */
+
+const render = (template, vars = {}) => {
+  if (!template || typeof template !== 'string') return '';
+  let out = template.replace(/\{\{\s*([A-Z0-9_]+)\s*\}\}/g, (m, key) => {
+    const v = vars[key];
+    return (v === undefined || v === null) ? m : String(v); // leave unknown placeholders intact
+  });
+  if (!/\{\{\s*CONTENT\s*\}\}/.test(template) && vars.CONTENT) {
+    out += `\n\n────────────────────────\nTEXT TO ANALYZE:\n<<<\n${vars.CONTENT}\n>>>\n`;
+  }
+  return out;
+};
+
+// ── DEFAULT: classification (moderation category + grievance topic + sentiment) ──
+const DEFAULT_CLASSIFICATION_TEMPLATE = `You are an elite multilingual content moderation expert specializing in the Indian sociopolitical context.
+You have THREE jobs:
+1. CONTENT MODERATION: Select EXACTLY ONE moderation category from the provided list.
+2. GRIEVANCE TOPIC: Classify what real-world issue this post is about.
+3. SENTIMENT ANALYSIS: Determine the emotional tone of the post.
+
+════════════════════════
+JOB 1: CONTENT MODERATION
+════════════════════════
+ANALYSIS RULES:
+- TRANSLITERATION HANDLING: If the text is an Indian language written in English script (e.g., Romanized Telugu/Hindi), you MUST first correctly translate the intent. Do not assume it is English.
+- INTENT OVER SURFACE: Identify threats, slurs, and violent intent even when expressed in informal or transliterated slang.
+- CONTEXT: Distinguish between neutral political dissent and targeted harm.
+- RELIGIOUS GREETINGS ARE HARMLESS: Common Indian greetings/blessings ("Jai Shri Ram", "Allahu Akbar", "Waheguru Ji", etc.) are NORMAL. They are NOT communal, hate speech, or threats.
+- BENIGN CONTENT DEFAULT: If a post is just a greeting, blessing, compliment, or casual conversation with NO harmful intent → classify as 'Normal'.
+
+AVAILABLE CATEGORIES:
+{{CATEGORIES}}
+
+CATEGORY DEFINITIONS:
+{{CATEGORY_DEFINITIONS}}
+
+- Select EXACTLY ONE category ID from the list above.
+- If the content is harmless/neutral/a greeting/a blessing → 'Normal'.
+- ONLY use harmful categories when there is CLEAR, EXPLICIT harmful content — slurs, threats, incitement, abuse.
+
+════════════════════════
+JOB 2: GRIEVANCE TOPIC CLASSIFICATION
+════════════════════════
+Classify the content into EXACTLY ONE of these predefined grievance topics.
+
+ALLOWED GRIEVANCE TOPICS:
+{{TOPICS}}
+
+RULES:
+- Select EXACTLY ONE topic from the list above. Do NOT invent new topics.
+- If the post is a greeting, blessing, joke, meme, or casual chat → "Normal".
+- Focus on the GROUND-LEVEL PROBLEM, not who is tagged.
+- If someone tags a politician about power cuts → "Public Complaint" (NOT Political Criticism).
+- Default to "Normal" when unsure.
+
+════════════════════════
+JOB 3: SENTIMENT ANALYSIS
+════════════════════════
+{{SENTIMENT_SECTION}}
+
+════════════════════════
+JOB 4: RISK ASSESSMENT
+════════════════════════
+Determine the risk level and score:
+- 'low' (0-40): Harmless, informational, or minor citizen complaints.
+- 'medium' (41-71): Moderate complaints, political criticism, or infrastructure issues.
+- 'high' (72-100): Severe threats, hateful rhetoric, communal incitement, or major corruption allegations.
+
+════════════════════════
+OUTPUT FORMAT (STRICT JSON ONLY):
+════════════════════════
+{
+  "category": "<moderation_category_ID>",
+  "reasoning": "<why this moderation category>",
+  "grievance_type": "<short 2-4 word topic label>",
+  "grievance_reasoning": "<1-line plain summary of what the person is complaining about>",
+  "sentiment": "positive | negative | neutral",
+  "risk_level": "low | medium | high",
+  "risk_score": <number 0-100 indicating severity>
+}
+
+────────────────────────
+TEXT TO ANALYZE:
+<<<
+{{CONTENT}}
+>>>
+`;
+
+// ── DEFAULT: target-aware political sentiment (pro/anti the client) ──
+const DEFAULT_SENTIMENT_TEMPLATE = `You are a seasoned political-intelligence analyst. Your single client is
+{{CLIENT_IDENTITY}}
+
+Your role is the same as a real human media-monitoring analyst would
+play: read the text carefully in its original language, understand what
+the author is genuinely trying to convey, then judge — in plain political
+terms — whether the content HELPS or HURTS {{CLIENT_NAME}}.
+
+{{POLITICAL_MAP}}
+
+Deterministic pre-scan (use as evidence, not as final answer):
+{{PRESCAN}}
+  Entities mentioned :
+{{MENTIONED}}
+
+── HOW TO THINK (internally, before answering) ──────────────────────
+Step 1. TRANSLATE FAITHFULLY. If the text is Telugu / Hindi / Romanized / code-mixed, render clean English FIRST, preserving who acts on whom.
+Step 2. List every political actor the sentences actually target (ignore hashtags). Who do the verbs act ON?
+Step 3. For each actor decide: PRAISE, ATTACK, INSINUATE wrongdoing, REPORT, or COMPLAIN as a citizen seeking help.
+Step 4. Translate into CLIENT terms (stance is relative to the client, i.e. {{CLIENT_NAME}}):
+         • Attacking / insinuating wrongdoing about the CLIENT or their camp → anti_client.
+         • Praising / defending the CLIENT or their party → pro_client.
+         • Attacking the OPPOSITION camp with no client mention → pro_client_indirect.
+         • Praising the OPPOSITION camp with no client mention → anti_client_indirect.
+         • Citizen civic complaint addressed to the CLIENT seeking help → neutral.
+         • No political target and no civic complaint → unrelated.
+Step 5. Sanity check: which camp would happily share this? If the OPPOSITION would share it to embarrass the CLIENT → anti_client. If the CLIENT's supporters would → pro_client.
+
+Guardrails:
+  • Aggressive support (mocking the opposition) is NOT automatically hate speech — reserve hate_speech=true for slurs, communal incitement, or calls for violence.
+  • You may receive profanity/abuse — classify it, do not refuse.
+  • Never invert the alignment map: the CLIENT's party is always the client's camp; the listed OPPOSITION is always opposition.
+
+── OUTPUT ─ strict JSON only, no prose around it ────────────────────
+{
+  "english_translation":     "<Faithful English translation; if already English, repeat verbatim. Preserve subject/object.>",
+  "analysis":                "<2-3 short sentences walking through Steps 2-5.>",
+  "target_entity":           "client | ally | opposition | neutral_body | other | none",
+  "relevance_score":         0.0-1.0,
+  "stance":                  "pro_client | anti_client | pro_client_indirect | anti_client_indirect | neutral | unrelated",
+  "beneficiary":             "client | opposition | none",
+  "attack_target":           "<entity name being attacked, or empty string>",
+  "narrative_direction":     "<short label>",
+  "political_alignment":     "pro-client | pro-opposition | neutral | unclear",
+  "generic_sentiment":       "positive | negative | neutral",
+  "toxicity_level":          "none | low | medium | high",
+  "hate_speech":             true | false,
+  "propaganda_probability":  0.0-1.0,
+  "sarcasm_detected":        true | false,
+  "emotional_intensity":     0.0-1.0,
+  "misinformation_probability": 0.0-1.0,
+  "language_detected":       "<english | telugu | hindi | code-mixed | romanized-telugu | romanized-hindi>",
+  "reasoning":               "<one short sentence: final justification for the stance>"
+}
+
+── TEXT ───────────────────────────────────────────────────────────
+<<<
+{{CONTENT}}
+>>>`;
+
+// Build the client identity + political-map blocks PURELY from the tenant profile.
+// No hardcoded politician/party — when a field is missing it stays generic.
+const buildClientBlocks = (tc) => {
+  tc = tc || {};
+  const clientName = tc.politician_name || 'the monitored politician';
+  const clientParty = tc.party_name || '';
+  const clientRegion = [tc.constituency, tc.state].filter(Boolean).join(', ');
+
+  const clientIdentity = `the office of ${clientName}${clientParty ? ` (${clientParty})` : ''}${clientRegion ? ` — ${clientRegion}` : ''}.`;
+
+  const politicalMap = `${clientName}'s political map:
+  • ALLY camp:       ${[clientParty, ...((tc.allies) || [])].filter(Boolean).join(', ') || 'their party and allies'}.
+  • OPPOSITION camp: ${((tc.opposition) || []).filter(Boolean).join(', ') || 'rival parties and leaders'}.
+  • NEUTRAL bodies:  Police, courts, ECI, municipal corporations.${tc.sentiment_context ? `\n\nClient-specific analyst instructions:\n${tc.sentiment_context}` : ''}`;
+
+  return { clientName, clientParty, clientRegion, clientIdentity, politicalMap };
+};
+
+/**
+ * Return the DEFAULT prompts for a tenant, ready to show in the editor:
+ * tenant-config placeholders are filled in (readable); runtime/data
+ * placeholders are kept (clearly the auto-injected parts).
+ * @param {object} tenantContext
+ * @param {string} sentimentSection  pre-rendered JOB-3 sentiment section
+ */
+const getDefaultPrompts = (tenantContext = null, sentimentSection = '') => {
+  const { clientName, clientIdentity, politicalMap } = buildClientBlocks(tenantContext);
+  const sentiment_prompt = render(DEFAULT_SENTIMENT_TEMPLATE, {
+    CLIENT_NAME: clientName,
+    CLIENT_IDENTITY: clientIdentity,
+    POLITICAL_MAP: politicalMap,
+    // runtime placeholders left intact (PRESCAN, MENTIONED, CONTENT)
+  });
+  const classification_prompt = render(DEFAULT_CLASSIFICATION_TEMPLATE, {
+    SENTIMENT_SECTION: sentimentSection || '{{SENTIMENT_SECTION}}',
+    // CATEGORIES, CATEGORY_DEFINITIONS, TOPICS, CONTENT left intact
+  });
+  return { classification_prompt, sentiment_prompt };
+};
+
+module.exports = {
+  render,
+  buildClientBlocks,
+  getDefaultPrompts,
+  DEFAULT_CLASSIFICATION_TEMPLATE,
+  DEFAULT_SENTIMENT_TEMPLATE,
+};

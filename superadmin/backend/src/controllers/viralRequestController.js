@@ -4,9 +4,10 @@ const { notifyAllApproved } = require('../services/notificationService');
 
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000';
 const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
+const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
 const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
 
-const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : POLICE_SAGA_API);
+const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
 
 // Map a saga content_type → the InfluencerCampaign mediaType vocabulary.
@@ -33,8 +34,8 @@ const viralRequestController = {
           return [];
         }
       };
-      const [political, police] = await Promise.all([fetchFrom('political'), fetchFrom('police')]);
-      const requests = [...political, ...police].sort(
+      const [political, police, state] = await Promise.all([fetchFrom('political'), fetchFrom('police'), fetchFrom('state')]);
+      const requests = [...political, ...police, ...state].sort(
         (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
       );
       res.json({ ok: true, requests });
@@ -49,7 +50,7 @@ const viralRequestController = {
   updateViralRequest: async (req, res) => {
     try {
       const { type, id } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
       const r = await axios.put(`${apiFor(type)}/api/super-admin/viral-campaigns/${id}`, req.body, {
         headers: svcHeaders(), timeout: 8000,
       });
@@ -66,7 +67,7 @@ const viralRequestController = {
   approveViralRequest: async (req, res) => {
     try {
       const { type, id } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
 
       const {
         tenant_id, tenant_name, title, description, content_type, target_platforms,
@@ -133,7 +134,7 @@ const viralRequestController = {
   rejectViralRequest: async (req, res) => {
     try {
       const { type, id } = req.params;
-      if (!['political', 'police'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
       const r = await axios.put(`${apiFor(type)}/api/super-admin/viral-campaigns/${id}`, {
         status: 'rejected', rejection_reason: req.body.reason || '',
       }, { headers: svcHeaders(), timeout: 8000 });

@@ -1,0 +1,113 @@
+const express = require('express');
+const router = express.Router();
+const superAdminController = require('../controllers/superAdminController');
+
+// Service-to-service guard: the Super Admin orchestrator calls these endpoints
+// with a shared service key. No tenant/user JWT is involved here.
+const serviceKeyAuth = (req, res, next) => {
+  const provided = req.headers['x-service-key'];
+  const expected = process.env.SUPER_ADMIN_SERVICE_KEY;
+  if (!expected) {
+    return res.status(500).json({ message: 'SUPER_ADMIN_SERVICE_KEY not configured on this server' });
+  }
+  if (!provided || provided !== expected) {
+    return res.status(403).json({ message: 'Invalid or missing service key' });
+  }
+  next();
+};
+
+router.use(serviceKeyAuth);
+
+// Tenant Management
+router.get('/tenants', superAdminController.getAllTenants);
+router.get('/tenants/:tenantId', superAdminController.getTenantDetail);
+router.get('/tenants/:tenantId/stats', superAdminController.getTenantStats);
+router.get('/tenants/:tenantId/activity', superAdminController.getTenantActivity);
+router.put('/tenants/:tenantId', superAdminController.updateTenant);
+router.put('/tenants/:tenantId/account', superAdminController.updateTenantPrimaryAccount);
+router.put('/tenants/:tenantId/location', superAdminController.updateTenantLocation);
+router.get('/tenants/:tenantId/default-prompts', superAdminController.getTenantDefaultPrompts);
+router.post('/tenants/:tenantId/branding-upload', superAdminController.uploadTenantBranding);
+router.put('/tenants/:tenantId/branding', superAdminController.updateTenantBranding);
+router.put('/tenants/:tenantId/status', superAdminController.updateTenantStatus);
+router.delete('/tenants/:tenantId', superAdminController.deleteTenant);
+
+// Onboarding (single-shot create)
+router.post('/onboarding/complete', superAdminController.completeOnboarding);
+
+// Tenant Profile Management (monitoring profiles / sources + linked POI).
+// Delegates to the same controllers the tenant app uses, scoped to :tenantId.
+router.get('/tenants/:tenantId/profiles', superAdminController.listTenantProfiles);
+router.get('/tenants/:tenantId/profiles/:id/poi', superAdminController.getTenantProfilePOI);
+router.post('/tenants/:tenantId/profiles', superAdminController.createTenantProfile);
+router.put('/tenants/:tenantId/profiles/:id', superAdminController.updateTenantProfile);
+router.delete('/tenants/:tenantId/profiles/:id', superAdminController.deleteTenantProfile);
+router.put('/tenants/:tenantId/profiles/:id/toggle', superAdminController.toggleTenantProfile);
+router.post('/tenants/:tenantId/profiles/:id/scan', superAdminController.scanTenantProfile);
+
+// Tenant Keyword Management. Delegates to the same controllers the tenant app
+// uses, scoped to :tenantId.
+router.get('/tenants/:tenantId/keywords', superAdminController.listTenantKeywords);
+router.post('/tenants/:tenantId/keywords', superAdminController.createTenantKeyword);
+router.post('/tenants/:tenantId/keywords/scan', superAdminController.scanTenantKeywords);
+router.delete('/tenants/:tenantId/keywords/:id', superAdminController.deleteTenantKeyword);
+
+// Tenant Event Management. Delegates to the same eventController the tenant app
+// uses, scoped to :tenantId. (eventController reads the event id from :id.)
+router.get('/tenants/:tenantId/events', superAdminController.listTenantEvents);
+router.post('/tenants/:tenantId/events', superAdminController.createTenantEvent);
+router.put('/tenants/:tenantId/events/:id', superAdminController.updateTenantEvent);
+router.delete('/tenants/:tenantId/events/:id', superAdminController.deleteTenantEvent);
+router.post('/tenants/:tenantId/events/:id/pause', superAdminController.pauseTenantEvent);
+router.post('/tenants/:tenantId/events/:id/resume', superAdminController.resumeTenantEvent);
+router.post('/tenants/:tenantId/events/:id/archive', superAdminController.archiveTenantEvent);
+router.post('/tenants/:tenantId/events/:id/scan', superAdminController.scanTenantEvent);
+
+// Candidate management (STATE product). Delegates to candidateController scoped to :tenantId.
+router.get('/tenants/:tenantId/candidates', superAdminController.listTenantCandidates);
+router.post('/tenants/:tenantId/candidates', superAdminController.createTenantCandidate);
+router.put('/tenants/:tenantId/candidates/:candidateId', superAdminController.updateTenantCandidate);
+router.put('/tenants/:tenantId/candidates/:candidateId/constituency', superAdminController.setTenantCandidateConstituency);
+router.delete('/tenants/:tenantId/candidates/:candidateId', superAdminController.deleteTenantCandidate);
+
+// Tenant Grievance Management (POLITICAL). Config = monitored "mention handles"
+// (GrievanceSource); the rest are read-only analytics for the grievance visuals.
+// Delegates to the same grievanceController the tenant app uses (id read from :id).
+router.get('/tenants/:tenantId/grievance-sources', superAdminController.listTenantGrievanceSources);
+router.post('/tenants/:tenantId/grievance-sources', superAdminController.createTenantGrievanceSource);
+router.put('/tenants/:tenantId/grievance-sources/:id', superAdminController.updateTenantGrievanceSource);
+router.delete('/tenants/:tenantId/grievance-sources/:id', superAdminController.deleteTenantGrievanceSource);
+router.get('/tenants/:tenantId/grievance-stats', superAdminController.getTenantGrievanceStats);
+router.get('/tenants/:tenantId/grievance-dashboard', superAdminController.getTenantGrievanceDashboard);
+router.get('/tenants/:tenantId/grievance-sentiment', superAdminController.getTenantGrievanceSentiment);
+router.get('/tenants/:tenantId/grievance-categories', superAdminController.getTenantGrievanceCategories);
+
+// Tenant Threshold / Configuration Management. Delegates to the same settings &
+// alert-threshold controllers the tenant app uses (api_config + viral thresholds).
+router.get('/tenants/:tenantId/settings', superAdminController.getTenantSettings);
+router.put('/tenants/:tenantId/settings', superAdminController.updateTenantSettings);
+router.get('/tenants/:tenantId/alert-thresholds', superAdminController.getTenantAlertThresholds);
+router.put('/tenants/:tenantId/alert-thresholds/bulk', superAdminController.updateTenantAlertThresholds);
+
+// Tenant Access Management. Delegates to the same rbac/auth controllers the tenant
+// app uses (users + page/feature permissions), scoped to :tenantId.
+router.get('/tenants/:tenantId/access-pages', superAdminController.getTenantAccessPages);
+router.get('/tenants/:tenantId/users', superAdminController.listTenantUsers);
+router.post('/tenants/:tenantId/users', superAdminController.createTenantUser);
+router.put('/tenants/:tenantId/users/:userId', superAdminController.updateTenantUser);
+router.delete('/tenants/:tenantId/users/:userId', superAdminController.deleteTenantUser);
+router.get('/tenants/:tenantId/users/:userId/permissions', superAdminController.getTenantUserPermissions);
+router.put('/tenants/:tenantId/users/:userId/permissions', superAdminController.updateTenantUserPermissions);
+
+// Viral Campaign requests (cross-tenant). The orchestrator lists all tenants' requests
+// to validate them, and updates review fields (status / money / offer type / link).
+router.get('/viral-campaigns', superAdminController.listAllViralCampaigns);
+router.put('/viral-campaigns/:id', superAdminController.updateViralCampaignAdmin);
+
+// AI Campaign Suggestions (cross-tenant). Generated on demand from a tenant's own
+// grievances + alerts; the orchestrator lists, triggers generation, and updates status.
+router.get('/campaign-suggestions', superAdminController.listAllCampaignSuggestions);
+router.post('/tenants/:tenantId/campaign-suggestions/generate', superAdminController.generateCampaignSuggestions);
+router.put('/campaign-suggestions/:id', superAdminController.updateCampaignSuggestion);
+
+module.exports = router;

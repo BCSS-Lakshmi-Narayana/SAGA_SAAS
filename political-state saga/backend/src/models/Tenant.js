@@ -1,0 +1,174 @@
+const mongoose = require('mongoose');
+const { v4: uuidv4 } = require('uuid');
+
+const tenantSchema = new mongoose.Schema(
+  {
+    id: { type: String, default: uuidv4, unique: true, required: true, index: true },
+    slug: { type: String, unique: true, required: true, index: true },
+    type: { type: String, enum: ['political', 'police', 'state'], required: true },
+    name: { type: String, required: true },
+    status: { type: String, enum: ['trial', 'active', 'suspended', 'terminated'], default: 'trial' },
+    plan: { type: String, enum: ['starter', 'professional', 'enterprise'], default: 'starter' },
+
+    client_name: String,
+    client_email: String,
+    client_phone: String,
+    admin_user_id: String,
+
+    branding: {
+      app_name: String,
+      tagline: String,
+      logo_url: String,
+      politician_photo_url: String,
+      favicon_url: String,
+      primary_color: { type: String, default: '#FF6B00' },
+      secondary_color: String,
+      accent_color: String,
+      dark_mode_default: { type: Boolean, default: false }
+    },
+
+    political_config: {
+      politician_name: String,
+      politician_aliases: [String],
+      party_name: String,
+      party_logo_url: String,
+      party_aliases: [String],
+      constituency: String,
+      state: String,
+      monitoring_languages: [String],
+      default_keywords: [String],
+      location_keywords: [String],
+      ai_context: String,
+      focus_topics: [String],
+      biography: String,
+      position_title: String
+    },
+
+    police_config: {
+      department_name: String,
+      department_aliases: [String],
+      state: String,
+      districts: [String],
+      commandant_name: String,
+      ai_context: String,
+      jurisdiction_type: String
+    },
+
+    // State‑party tenant identity (type: 'state'). The party monitored across ONE state;
+    // per‑candidate constituency/geo lives on the Candidate model, not here.
+    state_config: {
+      party_name: String,
+      party_aliases: [String],
+      party_logo_url: String,
+      state: String,
+      // Slug of the bundled state map (data/maps/states/<slug>.geojson) all candidates use.
+      state_slug: String,
+      monitoring_languages: [String],
+      default_keywords: [String],
+      ai_context: String,
+      allies: [String],
+      opposition: [String]
+    },
+
+    location_config: {
+      region_type: { type: String, enum: ['state', 'district', 'constituency', 'custom'] },
+      region_name: String,
+      country: { type: String, default: 'India' },
+      state_name: String,
+      state_code: String,
+      // Slug of the bundled state map (data/maps/states/<slug>.geojson) the tenant uses
+      state_slug: String,
+      // 'pc' = MP (Lok Sabha, multiple ACs) | 'ac' = MLA (single AC)
+      constituency_level: { type: String, enum: ['pc', 'ac'] },
+      selected_constituency: String,
+      geojson_url: String,
+      geojson_local_file: String,
+      city_to_district_map: mongoose.Schema.Types.Mixed,
+      districts: [String],
+      constituencies: [String],
+      assembly_segments: [{
+        name: String,
+        district: String,
+        aliases: [String],
+        // Villages/towns inside this AC (from SHRUG) — the tagging detection vocabulary
+        villages: [String]
+      }],
+      generic_location_terms: [String],
+      primary_locations: [String],
+      secondary_locations: [String],
+      landmarks: [{
+        name: String,
+        type: String,
+        description: String,
+        image_url: String
+      }]
+    },
+
+    // Per-tenant letterhead/seed values for the takedown/complaint report
+    // generator (GenerateReport). Every field is optional; the frontend falls
+    // back to tenant state / generic placeholders when a value is not set, so a
+    // new tenant never inherits another tenant's jurisdiction.
+    report_config: {
+      govt_name: String,          // e.g. "Government of <State>"
+      department_name: String,    // e.g. "(POLICE DEPARTMENT)"
+      office_name: String,        // e.g. "IT Cell, <City>"
+      jurisdiction_city: String,  // e.g. "<City>"
+      office_address: String,     // multi-line address block
+      contact_mobile: String,
+      contact_email: String,
+      case_number_prefix: String  // e.g. "Cr.No 11/2026"
+    },
+
+    ai_config: {
+      model: { type: String, default: 'gpt-4' },
+      temperature: { type: Number, default: 0.7 },
+      max_tokens: { type: Number, default: 2000 },
+      system_prompt: String,
+      // Free-text analyst instructions injected into the sentiment/relevance prompts
+      sentiment_context: String,
+      // Full per-tenant LLM prompt templates (configured in Super Admin). When set,
+      // they REPLACE the built-in default prompts. Support {{PLACEHOLDERS}} that the
+      // engine fills at runtime (see promptTemplateService). Empty = use default.
+      classification_prompt: String,  // moderation category + grievance topic + sentiment
+      sentiment_prompt: String,       // target-aware political sentiment (pro/anti)
+      // The politician's political map, configured per tenant from Super Admin
+      allies: [String],        // allied parties / leaders
+      opposition: [String],    // rival parties / leaders
+      analysis_focus_areas: [String],
+      entity_recognition_context: String
+    },
+
+    feature_flags: {
+      enable_location_tagging: { type: Boolean, default: true },
+      enable_ai_analysis: { type: Boolean, default: true },
+      enable_sentiment_analysis: { type: Boolean, default: true },
+      enable_map_visualization: { type: Boolean, default: true },
+      enable_grievance_workflow: { type: Boolean, default: true },
+      enable_real_time_alerts: { type: Boolean, default: true },
+      enable_report_generation: { type: Boolean, default: true }
+    },
+
+    onboarding: {
+      wizard_completed: { type: Boolean, default: false },
+      branding_set: { type: Boolean, default: false },
+      location_set: { type: Boolean, default: false },
+      ai_set: { type: Boolean, default: false },
+      first_login_done: { type: Boolean, default: false },
+      tutorials_dismissed: [String],
+      wizard_step: { type: Number, default: 0 },
+      wizard_data: mongoose.Schema.Types.Mixed
+    },
+
+    created_at: { type: Date, default: Date.now },
+    updated_at: { type: Date, default: Date.now },
+    trial_ends_at: Date
+  },
+  { collection: 'tenants' }
+);
+
+tenantSchema.pre('save', function (next) {
+  this.updated_at = Date.now();
+  next();
+});
+
+module.exports = mongoose.model('Tenant', tenantSchema);

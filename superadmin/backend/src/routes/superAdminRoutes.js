@@ -11,7 +11,7 @@ router.get('/health', superAdminController.getSystemHealth);
 router.use(protect);
 
 // Tenant management
-const canManage = authorize('manage_political_tenants', 'manage_police_tenants');
+const canManage = authorize('manage_political_tenants', 'manage_police_tenants', 'manage_state_tenants');
 
 // Map reference (India geographic library, proxied to political saga) — for the onboarding map picker
 router.get('/map-reference/states', superAdminController.getMapStates);
@@ -32,6 +32,13 @@ router.post('/tenants/:tenantId/:type/branding-upload', canManage, superAdminCon
 router.put('/tenants/:tenantId/:type/branding', canManage, superAdminController.updateTenantBranding);
 router.put('/tenants/:tenantId/:type/status', canManage, superAdminController.updateTenantStatus);
 router.delete('/tenants/:tenantId/:type', canManage, superAdminController.deleteTenant);
+
+// Tenant Candidate Management (STATE product — proxied to the state saga backend)
+router.get('/tenants/:tenantId/:type/candidates', superAdminController.getTenantCandidates);
+router.post('/tenants/:tenantId/:type/candidates', canManage, superAdminController.createTenantCandidate);
+router.put('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superAdminController.updateTenantCandidate);
+router.put('/tenants/:tenantId/:type/candidates/:candidateId/constituency', canManage, superAdminController.setTenantCandidateConstituency);
+router.delete('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superAdminController.deleteTenantCandidate);
 
 // Tenant Profile Management (proxied to the tenant's Saga backend)
 router.get('/tenants/:tenantId/:type/profiles', superAdminController.getTenantProfiles);

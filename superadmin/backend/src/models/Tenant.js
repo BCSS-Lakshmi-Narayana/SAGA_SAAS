@@ -15,7 +15,7 @@ const tenantMirrorSchema = new mongoose.Schema(
     // Tenant UUID as assigned by the Saga backend (the link between both DBs).
     id: { type: String, required: true, unique: true, index: true },
     slug: { type: String, index: true },
-    type: { type: String, enum: ['political', 'police'], required: true, index: true },
+    type: { type: String, enum: ['political', 'police', 'state'], required: true, index: true },
     name: { type: String },
     status: { type: String },
     plan: { type: String },
@@ -28,6 +28,7 @@ const tenantMirrorSchema = new mongoose.Schema(
     branding: { type: mongoose.Schema.Types.Mixed, default: {} },
     political_config: { type: mongoose.Schema.Types.Mixed, default: {} },
     police_config: { type: mongoose.Schema.Types.Mixed, default: {} },
+    state_config: { type: mongoose.Schema.Types.Mixed, default: {} },
     location_config: { type: mongoose.Schema.Types.Mixed, default: {} },
     ai_config: { type: mongoose.Schema.Types.Mixed, default: {} },
 

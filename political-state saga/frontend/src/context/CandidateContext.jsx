@@ -1,0 +1,68 @@
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import api from '../lib/api';
+
+const CandidateContext = createContext();
+
+// Persisted key the api layer reads to attach `candidate_id` to GET requests, so
+// selecting a candidate filters every page without each call passing it explicitly.
+const SELECTED_KEY = 'selectedCandidateId';
+
+export const CandidateProvider = ({ children }) => {
+  const [candidates, setCandidates] = useState([]);
+  const [selectedId, setSelectedId] = useState(localStorage.getItem(SELECTED_KEY) || '');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    const token = localStorage.getItem('token');
+    if (!token) { setCandidates([]); setLoading(false); return; }
+    setLoading(true);
+    try {
+      const res = await api.get('/candidates');
+      const list = Array.isArray(res.data) ? res.data : [];
+      setCandidates(list);
+      // Drop a stale selection if the candidate no longer exists.
+      if (selectedId && !list.some((c) => c.id === selectedId)) {
+        setSelectedId('');
+        localStorage.removeItem(SELECTED_KEY);
+      }
+    } catch (_) {
+      setCandidates([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedId]);
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    const onTokenChange = () => load();
+    window.addEventListener('tokenChanged', onTokenChange);
+    return () => window.removeEventListener('tokenChanged', onTokenChange);
+  }, [load]);
+
+  const selectCandidate = useCallback((id) => {
+    setSelectedId(id || '');
+    if (id) localStorage.setItem(SELECTED_KEY, id);
+    else localStorage.removeItem(SELECTED_KEY);
+    // Let pages know the filter changed so they can refetch.
+    window.dispatchEvent(new Event('candidateChanged'));
+  }, []);
+
+  const selectedCandidate = candidates.find((c) => c.id === selectedId) || null;
+
+  const value = {
+    candidates,
+    loading,
+    selectedId,
+    selectedCandidate,
+    selectCandidate,
+    refreshCandidates: load,
+  };
+
+  return <CandidateContext.Provider value={value}>{children}</CandidateContext.Provider>;
+};
+
+export const useCandidate = () => {
+  const ctx = useContext(CandidateContext);
+  if (!ctx) throw new Error('useCandidate must be used within CandidateProvider');
+  return ctx;
+};
