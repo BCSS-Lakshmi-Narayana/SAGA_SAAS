@@ -15,15 +15,19 @@ const LIGHT_BLUE = '#C5E7F7';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+const PRODUCT_META = {
+  political: { label: 'Political', cardLabel: 'Political Saga', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
+  state: { label: 'Political-State', cardLabel: 'Political-State Saga', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
+  police: { label: 'Police', cardLabel: 'Police Saga', icon: ShieldCheck, color: ORANGE, domain: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in' },
+};
+const PRODUCT_TYPES = ['political', 'state', 'police'];
+
 // Base domain each app's tenant subdomains live under (per deployment env).
-const baseDomainFor = (system) =>
-  (system === 'police'
-    ? import.meta.env.VITE_POLICE_BASE_DOMAIN
-    : import.meta.env.VITE_POLITICAL_BASE_DOMAIN) || 'saga.in';
+const baseDomainFor = (system) => PRODUCT_META[system]?.domain || 'saga.in';
 
 const Dashboard = () => {
   const navigate = useNavigate();
-  const [tenants, setTenants] = useState({ political: [], police: [] });
+  const [tenants, setTenants] = useState({ political: [], state: [], police: [] });
   const [summary, setSummary] = useState(null);
   const [health, setHealth] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -51,10 +55,9 @@ const Dashboard = () => {
 
   useEffect(() => { load(); }, []);
 
-  const recent = [
-    ...tenants.political.map((x) => ({ ...x, system: 'political' })),
-    ...tenants.police.map((x) => ({ ...x, system: 'police' })),
-  ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 8);
+  const recent = PRODUCT_TYPES
+    .flatMap((type) => (tenants[type] || []).map((x) => ({ ...x, system: type })))
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 8);
 
   const statusBadge = (s) => {
     const map = {
@@ -130,12 +133,13 @@ const Dashboard = () => {
           <div>
             <h2 className="text-lg font-bold">Welcome, Super Admin</h2>
             <p className="text-xs text-white/60 mt-1 font-bold">
-              You have {summary?.total_tenants ?? 0} tenants across {summary?.political_tenants ?? 0} Political and {summary?.police_tenants ?? 0} Police Saga products.
+              You have {summary?.total_tenants ?? 0} tenants across {summary?.political_tenants ?? 0} Political, {summary?.state_tenants ?? 0} Political-State and {summary?.police_tenants ?? 0} Police Saga products.
             </p>
           </div>
           <div className="hidden sm:flex items-center gap-3">
             {[
               { key: 'political', label: 'Political', up: health?.systems?.political?.status === 'up' },
+              { key: 'state', label: 'State', up: health?.systems?.state?.status === 'up' },
               { key: 'police', label: 'Police', up: health?.systems?.police?.status === 'up' },
               { key: 'super_admin', label: 'API', up: health?.systems?.super_admin?.status === 'up' },
             ].map(({ label, up }) => (
@@ -149,7 +153,7 @@ const Dashboard = () => {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-5">
         <StatCard
           icon={Building2} label="Total Tenants" value={summary?.total_tenants ?? 0}
           color={DEEP_BLUE} trend={summary?.total_tenants > 0 ? '+' + summary?.total_tenants : '0'}
@@ -157,6 +161,10 @@ const Dashboard = () => {
         <StatCard
           icon={Landmark} label="Political Saga" value={summary?.political_tenants ?? 0}
           color={MED_BLUE} trend="Active"
+        />
+        <StatCard
+          icon={Landmark} label="Political-State Saga" value={summary?.state_tenants ?? 0}
+          color={DEEP_BLUE} trend="Active"
         />
         <StatCard
           icon={ShieldCheck} label="Police Saga" value={summary?.police_tenants ?? 0}
@@ -216,10 +224,11 @@ const Dashboard = () => {
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-3">
                           <div className="h-9 w-9 rounded-xl flex items-center justify-center flex-shrink-0"
-                            style={{ background: t.system === 'political' ? `${MED_BLUE}15` : `${ORANGE}15` }}>
-                            {t.system === 'political'
-                              ? <Landmark className="h-4 w-4" style={{ color: MED_BLUE }} />
-                              : <ShieldCheck className="h-4 w-4" style={{ color: ORANGE }} />}
+                            style={{ background: `${PRODUCT_META[t.system]?.color || DEEP_BLUE}15` }}>
+                            {(() => {
+                              const Icon = PRODUCT_META[t.system]?.icon || Building2;
+                              return <Icon className="h-4 w-4" style={{ color: PRODUCT_META[t.system]?.color || DEEP_BLUE }} />;
+                            })()}
                           </div>
                           <div>
                             <p className="font-bold text-gray-800 text-sm group-hover:text-[#033A66] transition">{t.name}</p>
@@ -228,7 +237,7 @@ const Dashboard = () => {
                         </div>
                       </td>
                       <td className="px-5 py-3 hidden sm:table-cell">
-                        <span className="text-[10px] font-bold capitalize text-gray-400">{t.system}</span>
+                        <span className="text-[10px] font-bold text-gray-400">{PRODUCT_META[t.system]?.label || t.system}</span>
                       </td>
                       <td className="px-5 py-3">
                         {statusBadge(t.status)}
@@ -259,6 +268,7 @@ const Dashboard = () => {
             <div className="p-5 space-y-3">
               {[
                 { key: 'political', label: 'Political Saga', icon: Landmark },
+                { key: 'state', label: 'Political-State Saga', icon: Landmark },
                 { key: 'police', label: 'Police Saga', icon: ShieldCheck },
                 { key: 'super_admin', label: 'Super Admin API', icon: Shield },
               ].map(({ key, label, icon: Icon }) => {

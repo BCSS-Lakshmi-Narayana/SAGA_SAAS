@@ -20,7 +20,7 @@ const campaignSchema = new mongoose.Schema(
   {
     // Client tenant this campaign belongs to (the saga tenant id + its type).
     tenantId: { type: String, required: true, index: true },
-    tenantType: { type: String, enum: ['political', 'police'], required: true, index: true },
+    tenantType: { type: String, enum: ['political', 'state', 'police'], required: true, index: true },
     tenantName: { type: String, default: '' }, // denormalized for display
 
     title: { type: String, required: true },
@@ -51,7 +51,7 @@ const campaignSchema = new mongoose.Schema(
     offerType: { type: String, enum: ['auction', 'fixed'], default: 'auction' },
     fixedAmount: { type: Number, default: 0 }, // payout when offerType === 'fixed'
     targetReach: { type: Number, default: 0 },
-    sourceType: { type: String, enum: ['political', 'police'] }, // which saga the request came from
+    sourceType: { type: String, enum: ['political', 'state', 'police'] }, // which saga the request came from
     sourceRequestId: { type: String }, // the saga ViralCampaign.id (back-link)
   },
   { timestamps: true, collection: 'influencer_campaigns' }

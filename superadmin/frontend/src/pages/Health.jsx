@@ -14,6 +14,7 @@ const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('
 
 const SYSTEMS = [
   { key: 'political', label: 'Political Saga', icon: Landmark, color: DEEP_BLUE, desc: 'Social media monitoring for political clients' },
+  { key: 'state', label: 'Political-State Saga', icon: Landmark, color: DEEP_BLUE, desc: 'State party monitoring for all candidates' },
   { key: 'police', label: 'Police Saga', icon: ShieldCheck, color: MED_BLUE, desc: 'Intelligence monitoring for law enforcement' },
   { key: 'super_admin', label: 'Super Admin API', icon: Server, color: ORANGE, desc: 'This control center backend' },
 ];
@@ -95,13 +96,13 @@ const Health = () => {
 
       {/* System cards */}
       {loading ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {[...Array(3)].map((_, i) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+          {[...Array(4)].map((_, i) => (
             <div key={i} className="h-44 bg-[#FFFAFA] rounded-2xl animate-pulse" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
           {SYSTEMS.map(({ key, label, icon: Icon, color, desc }) => {
             const sys = health?.systems?.[key];
             const up = sys?.status === 'up';

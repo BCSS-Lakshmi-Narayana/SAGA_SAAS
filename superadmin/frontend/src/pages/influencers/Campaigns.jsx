@@ -10,6 +10,7 @@ const STATUS_CLS = {
   Completed: 'bg-purple-50 text-purple-700',
   Cancelled: 'bg-red-50 text-red-600',
 };
+const TENANT_TYPES = ['political', 'state', 'police'];
 
 const Campaigns = () => {
   const [campaigns, setCampaigns] = useState([]);
@@ -25,8 +26,7 @@ const Campaigns = () => {
   const loadTenants = async () => {
     const res = await axios.get(`${API_URL}/api/tenants`, auth());
     const t = res.data.tenants || {};
-    const flat = [...(t.political || []).map((x) => ({ ...x, type: 'political' })),
-                  ...(t.police || []).map((x) => ({ ...x, type: 'police' }))];
+    const flat = TENANT_TYPES.flatMap((type) => (t[type] || []).map((x) => ({ ...x, type })));
     setTenants(flat);
   };
 

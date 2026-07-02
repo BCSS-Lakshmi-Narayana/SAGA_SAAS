@@ -198,7 +198,7 @@ const influencerAdminController = {
         referenceUrls, budgetMax, deadline, biddingStart, biddingEnd,
         offerType, fixedAmount, targetReach } = req.body;
 
-      if (!tenantId || !['political', 'police'].includes(tenantType)) {
+      if (!tenantId || !['political', 'state', 'police'].includes(tenantType)) {
         return res.status(400).json({ message: 'A valid client tenant (tenantId + tenantType) is required' });
       }
       if (!title) return res.status(400).json({ message: 'Title is required' });

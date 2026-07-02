@@ -142,17 +142,17 @@ const superAdminController = {
     }
   },
 
-  // Create tenant in specified system (political or police)
+  // Create tenant in specified system (political, state or police)
   createTenant: async (req, res) => {
     try {
       const { type, ...tenantData } = req.body;
 
       if (!['political', 'police', 'state'].includes(type)) {
-        return res.status(400).json({ message: 'Invalid tenant type. Must be political or police.' });
+        return res.status(400).json({ message: 'Invalid tenant type. Must be political, state or police.' });
       }
 
       // Check permission
-      const permissionKey = type === 'political' ? 'manage_political_tenants' : 'manage_police_tenants';
+      const permissionKey = permKeyFor(type);
       if (!req.superAdmin.permissions?.[permissionKey]) {
         return res.status(403).json({ message: `No permission to create ${type} tenants` });
       }
@@ -1469,51 +1469,32 @@ const superAdminController = {
     }
   },
 
-  // Get system health (check both Political and Police Saga backends)
+  // Get system health (check all Saga backends)
   getSystemHealth: async (req, res) => {
     try {
       const health = {
         ok: true,
         systems: {
           political: { status: 'checking' },
+          state: { status: 'checking' },
           police: { status: 'checking' },
           super_admin: { status: 'up', message: 'Super Admin API responding' }
         }
       };
 
-      // Check Political Saga
-      try {
-        const response = await axios.get(`${POLITICAL_SAGA_API}/api/health`, {
-          timeout: 5000
-        });
-        health.systems.political = {
-          status: 'up',
-          message: 'Political Saga API responding'
-        };
-      } catch (err) {
-        health.systems.political = {
-          status: 'down',
-          message: `Political Saga API unavailable: ${err.message}`
-        };
-        health.ok = false;
-      }
-
-      // Check Police Saga
-      try {
-        const response = await axios.get(`${POLICE_SAGA_API}/api/health`, {
-          timeout: 5000
-        });
-        health.systems.police = {
-          status: 'up',
-          message: 'Police Saga API responding'
-        };
-      } catch (err) {
-        health.systems.police = {
-          status: 'down',
-          message: `Police Saga API unavailable: ${err.message}`
-        };
-        health.ok = false;
-      }
+      await Promise.all([
+        ['political', 'Political Saga', POLITICAL_SAGA_API],
+        ['state', 'Political-State Saga', STATE_SAGA_API],
+        ['police', 'Police Saga', POLICE_SAGA_API],
+      ].map(async ([key, label, base]) => {
+        try {
+          await axios.get(`${base}/api/health`, { timeout: 5000 });
+          health.systems[key] = { status: 'up', message: `${label} API responding` };
+        } catch (err) {
+          health.systems[key] = { status: 'down', message: `${label} API unavailable: ${err.message}` };
+          health.ok = false;
+        }
+      }));
 
       res.status(200).json(health);
     } catch (error) {

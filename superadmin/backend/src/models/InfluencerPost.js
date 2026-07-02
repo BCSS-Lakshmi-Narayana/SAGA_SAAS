@@ -13,7 +13,7 @@ const postSchema = new mongoose.Schema(
     influencerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Influencer', required: true, index: true },
 
     tenantId: { type: String, index: true },
-    tenantType: { type: String, enum: ['political', 'police'] },
+    tenantType: { type: String, enum: ['political', 'state', 'police'] },
 
     platform: { type: String, default: '' },
     postUrl: { type: String, default: '' },
