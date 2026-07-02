@@ -42,6 +42,7 @@ const Influencers = lazy(() => import('./pages/influencers/Influencers'));
 const InfluencerCampaigns = lazy(() => import('./pages/influencers/Campaigns'));
 const InfluencerPerformance = lazy(() => import('./pages/influencers/Performance'));
 const ViralRequests = lazy(() => import('./pages/influencers/ViralRequests'));
+const AiSuggestions = lazy(() => import('./pages/influencers/Suggestions'));
 
 // Influencer module — self-service portal (separate auth principal)
 const InfluencerAuth = lazy(() => import('./pages/influencer/InfluencerAuth'));
@@ -85,6 +86,7 @@ function App() {
             <Route path="onboarding" element={<TenantOnboarding />} />
             <Route path="tenant/:tenantId/:type" element={<TenantDetail />} />
             <Route path="influencers" element={<Influencers />} />
+            <Route path="suggestions" element={<AiSuggestions />} />
             <Route path="viral-requests" element={<ViralRequests />} />
             <Route path="influencer-campaigns" element={<InfluencerCampaigns />} />
             <Route path="influencer-performance" element={<InfluencerPerformance />} />
