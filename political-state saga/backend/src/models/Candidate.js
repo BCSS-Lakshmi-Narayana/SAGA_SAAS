@@ -60,6 +60,8 @@ const candidateSchema = new mongoose.Schema(
 );
 
 candidateSchema.index({ tenant_id: 1, is_active: 1 });
+candidateSchema.index({ tenant_id: 1, party_name: 1 });
+candidateSchema.index({ tenant_id: 1, position: 1 });
 candidateSchema.pre('save', function (next) { this.updated_at = new Date(); next(); });
 
 module.exports = mongoose.model('Candidate', candidateSchema);

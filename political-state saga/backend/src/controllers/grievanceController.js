@@ -6,7 +6,10 @@ const { extractAndSaveLocation } = require('../services/grievanceService');
 const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
 const { withTenant } = require('../utils/tenantFilter');
-const { withCandidate } = require('../utils/candidateFilter');
+const Candidate = require('../models/Candidate');
+// Location-first candidate scope (same relevance the candidate dashboard uses). Only
+// applied when ?candidate_id is present; otherwise the grievance pool stays party-wide.
+const { candidateRelevanceOr } = require('../utils/candidateRelevance');
 const {
     applyWorkflowTransition,
     inferWorkflowStatusFromLegacy,
@@ -690,6 +693,26 @@ const fetchKeywordGrievances = async (req, res) => {
  * @route   GET /api/grievances
  * @access  Private
  */
+// Narrow a tenant-scoped grievance filter to a single candidate's relevance
+// (location + handles + keywords) when ?candidate_id is present. Mutates + returns
+// `filter`. The candidate is resolved tenant-scoped, so a cross-tenant id resolves to
+// nothing. Unknown candidate or a candidate with no signal → match nothing (never the
+// whole pool). No-op when candidate_id is absent (pool stays party-wide).
+const applyCandidateScope = async (req, filter) => {
+    const cid = req.query?.candidate_id;
+    if (!cid) return filter;
+    const candidate = await Candidate.findOne(withTenant(req, { id: cid })).lean();
+    const or = candidate ? candidateRelevanceOr(candidate) : null;
+    if (!or) { filter._id = null; return filter; }   // no such candidate / no signal → empty
+    if (filter.$or) {
+        filter.$and = [...(filter.$and || []), { $or: filter.$or }, { $or: or }];
+        delete filter.$or;
+    } else {
+        filter.$and = [...(filter.$and || []), { $or: or }];
+    }
+    return filter;
+};
+
 const getGrievances = async (req, res) => {
     try {
         const {
@@ -717,18 +740,31 @@ const getGrievances = async (req, res) => {
         const limitNum = Math.min(parseInt(limit, 10) || 50, 200); // cap at 200
         const pageNum = parseInt(page, 10);
         const skip = (pageNum - 1) * limitNum;
-        const findQuery = { ...withCandidate(req), ...query };
+        const findQuery = { ...withTenant(req), ...query };
+
+        // Optional candidate scope: when ?candidate_id is set, narrow the party-wide
+        // pool to that candidate's area (location) / handles / keywords — tenant-scoped
+        // lookup, so it can never widen access. Unknown/no-signal candidate → match none.
+        await applyCandidateScope(req, findQuery);
+
         console.log(`[getGrievances] tenantId=${req.tenantId} query=${JSON.stringify(findQuery).slice(0, 200)}`);
 
-        // Cursor format: "<post_date_iso>|<id>"
+        // Cursor format: "<post_date_iso>|<id>". AND the keyset predicate in (via $and)
+        // so it never clobbers an existing $or from the filters above.
         if (cursor) {
             const [cursorDateRaw, cursorId] = String(cursor).split('|');
             const cursorDate = new Date(cursorDateRaw);
             if (!isNaN(cursorDate.getTime()) && cursorId) {
-                findQuery.$or = [
+                const cursorOr = [
                     { post_date: { $lt: cursorDate } },
                     { post_date: cursorDate, id: { $lt: cursorId } }
                 ];
+                if (findQuery.$or) {
+                    findQuery.$and = [...(findQuery.$and || []), { $or: findQuery.$or }, { $or: cursorOr }];
+                    delete findQuery.$or;
+                } else {
+                    findQuery.$or = cursorOr;
+                }
             }
         }
 
@@ -1498,9 +1534,10 @@ const getDashboardStats = async (req, res) => {
  */
 const getSettings = async (req, res) => {
     try {
-        let settings = await GrievanceSettings.findOne({ id: 'grievance_settings' });
+        // Per-tenant settings: each tenant owns its own grievance_settings document.
+        let settings = await GrievanceSettings.findOne(withTenant(req));
         if (!settings) {
-            settings = await GrievanceSettings.create({ id: 'grievance_settings' });
+            settings = await GrievanceSettings.create(withTenant(req, { id: `grievance_settings_${req.tenantId}` }));
         }
         res.status(200).json(settings);
     } catch (error) {
@@ -1515,12 +1552,13 @@ const getSettings = async (req, res) => {
  */
 const updateSettings = async (req, res) => {
     try {
-        const updates = req.body;
-        updates.updated_by = req.user?.id;
+        const updates = { ...req.body, updated_by: req.user?.id };
+        delete updates.tenant_id; delete updates.id; // never let the client move the doc across tenants
 
+        // Per-tenant upsert: scope by tenant_id; seed tenant_id + a per-tenant id on insert.
         let settings = await GrievanceSettings.findOneAndUpdate(
-            { id: 'grievance_settings' },
-            updates,
+            withTenant(req),
+            { $set: updates, $setOnInsert: { tenant_id: req.tenantId, id: `grievance_settings_${req.tenantId}` } },
             { new: true, upsert: true }
         );
 

@@ -66,6 +66,8 @@ router.post('/tenants/:tenantId/events/:id/scan', superAdminController.scanTenan
 // Candidate management (STATE product). Delegates to candidateController scoped to :tenantId.
 router.get('/tenants/:tenantId/candidates', superAdminController.listTenantCandidates);
 router.post('/tenants/:tenantId/candidates', superAdminController.createTenantCandidate);
+router.post('/tenants/:tenantId/candidate-photo-upload', superAdminController.uploadTenantCandidatePhoto);
+router.post('/tenants/:tenantId/retag-grievances', superAdminController.retagTenantGrievances);
 router.put('/tenants/:tenantId/candidates/:candidateId', superAdminController.updateTenantCandidate);
 router.put('/tenants/:tenantId/candidates/:candidateId/constituency', superAdminController.setTenantCandidateConstituency);
 router.delete('/tenants/:tenantId/candidates/:candidateId', superAdminController.deleteTenantCandidate);

@@ -410,6 +410,10 @@ grievanceSchema.index({ 'posted_by.handle': 1 });
 grievanceSchema.index({ 'complaint.report_number': 1 });
 grievanceSchema.index({ is_active: 1, workflow_status: 1, post_date: -1, id: -1 });
 grievanceSchema.index({ is_active: 1, platform: 1, workflow_status: 1, post_date: -1, id: -1 });
+// State-party candidate dashboard: per-constituency / per-district sentiment rollups, tenant-scoped.
+grievanceSchema.index({ tenant_id: 1, 'detected_location.constituency': 1 });
+grievanceSchema.index({ tenant_id: 1, 'detected_location.district': 1 });
+grievanceSchema.index({ tenant_id: 1, 'posted_by.handle': 1 });
 grievanceSchema.index({ is_active: 1, grievance_source_id: 1, workflow_status: 1, post_date: -1, id: -1 });
 grievanceSchema.index({ is_active: 1, classification: 1, 'complaint.status': 1, post_date: -1 });
 grievanceSchema.index({ is_active: 1, tagged_account_normalized: 1, post_date: -1 });

@@ -27,7 +27,6 @@ const { initTrendsQueue } = require('./queues/trendsQueue');
 const tenantMiddleware = require('./middleware/tenantMiddleware');
 const jwtMiddleware = require('./middleware/jwtMiddleware');
 const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
-const queryScopingMiddleware = require('./middleware/queryScopingMiddleware');
 
 const app = express();
 

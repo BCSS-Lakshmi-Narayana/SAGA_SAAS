@@ -190,7 +190,7 @@ router.post('/engager-analysis', async (req, res) => {
         const { handle, period_days: periodDays = 30, source_id: sourceId } = req.body;
         if (!handle) return res.status(400).json({ error: 'handle is required' });
         const safePeriod = Math.max(1, Math.min(Number(periodDays) || 30, 90));
-        const prepResult = await prepareAnalysisRecord(handle, { periodDays: safePeriod, sourceId });
+        const prepResult = await prepareAnalysisRecord(handle, { periodDays: safePeriod, sourceId, tenantId: req.tenantId });
         if (prepResult.status === 'already_processing') return res.json({ status: 'already_processing', handle: prepResult.handle });
         if (prepResult.status === 'blocked') return res.json({ status: 'blocked', handle: prepResult.handle, blocked_by: prepResult.blocked_by });
         const cleanHandle = String(handle).replace(/^@/, '').trim().toLowerCase();

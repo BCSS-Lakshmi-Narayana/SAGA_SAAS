@@ -63,6 +63,43 @@ function buildLocationConfigFromSelection(sel) {
     city_to_district_map,
   };
 }
+
+/**
+ * Build a WHOLE‑STATE location_config for a STATE‑party tenant from its state_slug.
+ * The tenant monitors the entire state (party‑wide), so its location matcher must
+ * carry EVERY AC + villages of the state — that way any post statewide tags to the
+ * right constituency, and per‑candidate / CM filtering happens later at query time.
+ * Returns null for an unknown slug so the caller can fall back.
+ */
+function buildStatewideLocationConfig(stateSlug) {
+  if (!stateSlug) return null;
+  const resolved = mapReference.resolveStatewide(stateSlug);
+  if (!resolved) return null;
+
+  const villagesByAc = resolved.villages_by_ac || {};
+  const city_to_district_map = {};
+  const assembly_segments = resolved.assembly_segments.map((seg) => {
+    const key = mapReference.normAC(seg.name);
+    const villages = villagesByAc[key] || [];
+    for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
+    return { name: seg.name, district: seg.district || '', aliases: [seg.name], villages };
+  });
+
+  return {
+    region_type: 'state',
+    region_name: resolved.state,
+    country: 'India',
+    state_name: resolved.state,
+    state_slug: resolved.state_slug,
+    constituency_level: 'state',
+    selected_constituency: resolved.state,
+    geojson_local_file: resolved.state_slug,
+    districts: resolved.districts,
+    constituencies: assembly_segments.map((s) => s.name),
+    assembly_segments,
+    city_to_district_map,
+  };
+}
 const eventController = require('./eventController');
 const candidateController = require('./candidateController');
 const grievanceController = require('./grievanceController');
@@ -580,9 +617,14 @@ const superAdminController = {
           ai_context: tenantData.state_config?.ai_context || tenantData.ai_context || ''
         } : undefined,
         // location_config: prefer the resolved map-picker selection (authoritative
-        // AC segments + villages from the bundled library); else fall back to any
-        // flat fields a legacy caller may have sent.
-        location_config: buildLocationConfigFromSelection(tenantData.location_selection) || {
+        // AC segments + villages from the bundled library). STATE tenants get the
+        // WHOLE STATE (every AC + villages) so party-wide posts tag statewide; else
+        // fall back to any flat fields a legacy caller may have sent.
+        location_config: buildLocationConfigFromSelection(tenantData.location_selection)
+          || (tenantData.type === 'state'
+              ? buildStatewideLocationConfig(tenantData.state_config?.state_slug || tenantData.state_slug)
+              : null)
+          || {
           region_type: tenantData.region_type || 'state',
           region_name: tenantData.region_name || tenantData.state_name || '',
           state_name: tenantData.state_name || '',
@@ -733,10 +775,24 @@ const superAdminController = {
     try {
       const { tenantId } = req.params;
       const allowed = ['name', 'plan', 'client_name', 'client_email', 'client_phone',
-        'branding', 'political_config', 'police_config', 'location_config', 'report_config', 'ai_config', 'feature_flags'];
+        'branding', 'political_config', 'police_config', 'state_config', 'location_config', 'report_config', 'ai_config', 'feature_flags'];
       const update = {};
       for (const key of allowed) {
         if (req.body[key] !== undefined) update[key] = req.body[key];
+      }
+
+      // STATE product: when the tenant's state is set/changed via state_config, rebuild
+      // its WHOLE-STATE location_config (every AC + villages) so party-wide tagging
+      // covers the new state. Only when the slug actually changes and the caller didn't
+      // pass an explicit location_config — this then triggers the re-tag path below.
+      if (update.state_config?.state_slug && update.location_config === undefined) {
+        const current = await Tenant.findOne({ id: tenantId }).select('state_config location_config').lean();
+        const slugChanged = (current?.state_config?.state_slug || '') !== update.state_config.state_slug;
+        const missingSegments = !(current?.location_config?.assembly_segments?.length);
+        if (slugChanged || missingSegments) {
+          const statewide = buildStatewideLocationConfig(update.state_config.state_slug);
+          if (statewide) update.location_config = statewide;
+        }
       }
 
       // Subdomain (slug) edit — validate format + enforce global uniqueness
@@ -1814,6 +1870,18 @@ const superAdminController = {
       return candidateController.update(req, res);
     } catch (error) { console.error('[updateTenantCandidate]', error); res.status(500).json({ message: error.message }); }
   },
+  // POST /api/super-admin/tenants/:tenantId/retag-grievances
+  // Re-run location tagging over the tenant's EXISTING grievances against the current
+  // (whole-state) location_config. Needed after the state is (re)configured so grievances
+  // ingested earlier get a constituency and start populating the per-candidate views.
+  retagTenantGrievances: async (req, res) => {
+    try {
+      const tenant = await Tenant.findOne({ id: req.params.tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      const result = await require('../services/grievanceService').retagTenantGrievances(tenant.id);
+      res.json({ ok: true, ...result });
+    } catch (error) { console.error('[retagTenantGrievances]', error); res.status(500).json({ message: error.message }); }
+  },
   setTenantCandidateConstituency: async (req, res) => {
     try {
       const tenant = await actAsTenant(req, req.params.tenantId);
@@ -1829,6 +1897,40 @@ const superAdminController = {
       req.params.id = req.params.candidateId;
       return candidateController.delete(req, res);
     } catch (error) { console.error('[deleteTenantCandidate]', error); res.status(500).json({ message: error.message }); }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/candidate-photo-upload
+  // Accepts a base64 data-URL image and stores it on THIS saga's public folder
+  // under /uploads/candidates (same disk-storage approach as branding), so the
+  // tenant app + party dashboard load the candidate photo directly, same-origin.
+  // Body: { image: 'data:image/...;base64,...' }
+  uploadTenantCandidatePhoto: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const { image } = req.body;
+      const m = /^data:(image\/(png|jpe?g|webp|gif|avif|svg\+xml));base64,(.+)$/i.exec(image || '');
+      if (!m) return res.status(400).json({ message: 'Invalid image data' });
+
+      const ext = m[2].toLowerCase() === 'jpeg' ? 'jpg' : (m[2].toLowerCase() === 'svg+xml' ? 'svg' : m[2].toLowerCase());
+      const buf = Buffer.from(m[3], 'base64');
+      if (buf.length > 5 * 1024 * 1024) return res.status(400).json({ message: 'Image too large (max 5MB)' });
+
+      const fs = require('fs');
+      const path = require('path');
+      const dir = path.join(__dirname, '../../public/uploads/candidates');
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `${tenantId}-cand-${Date.now()}.${ext}`;
+      fs.writeFileSync(path.join(dir, filename), buf);
+
+      // Relative URL — resolves against whatever tenant subdomain the browser is on.
+      res.json({ ok: true, url: `/uploads/candidates/${filename}` });
+    } catch (error) {
+      console.error('[uploadTenantCandidatePhoto]', error);
+      res.status(500).json({ message: error.message });
+    }
   }
 };
 

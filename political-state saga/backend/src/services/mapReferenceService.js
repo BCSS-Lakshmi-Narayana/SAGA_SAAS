@@ -185,6 +185,49 @@ function resolveConstituency(slug, level, value) {
   };
 }
 
+/**
+ * Resolve the WHOLE STATE as one location slice — every AC in the state with its
+ * villages. Used to populate a STATE‑party tenant's location_config so posts from
+ * anywhere in the state get tagged to the correct AC (per‑candidate/CM filtering
+ * then happens at query time). Same shape as resolveConstituency.
+ */
+function resolveStatewide(slug) {
+  slug = safeSlug(slug);
+  const index = getStateIndex(slug);
+  if (!index) return null;
+  const villages = getStateVillages(slug);
+
+  const acs = [];
+  for (const pc of index.pcs) for (const ac of pc.acs) acs.push(ac);
+  if (!acs.length) return null;
+
+  const assembly_segments = acs.map((ac) => ({
+    name: ac.ac_name,
+    district: ac.district,
+    ac_no: ac.ac_no,
+    aliases: [ac.ac_name],
+  }));
+
+  const villages_by_ac = {};
+  if (villages && villages.acs) {
+    for (const ac of acs) {
+      const entry = villages.acs[ac.ac_key];
+      villages_by_ac[ac.ac_key] = entry ? entry.villages : [];
+    }
+  }
+
+  return {
+    state: index.state,
+    state_slug: slug,
+    level: 'state',
+    label: index.state,
+    assembly_segments,
+    ac_keys: acs.map((a) => a.ac_key),
+    districts: index.districts,
+    villages_by_ac,
+  };
+}
+
 module.exports = {
   getStates,
   stateExists,
@@ -192,5 +235,6 @@ module.exports = {
   getStateIndex,
   getStateVillages,
   resolveConstituency,
+  resolveStatewide,
   normAC,
 };

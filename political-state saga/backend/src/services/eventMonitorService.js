@@ -374,10 +374,11 @@ const scanEventOnce = async ({ event, settings }) => {
           try {
             const comments = await youtubeService.getVideoComments(v.id, 50);
             for (const c of comments) {
-              const existing = await Comment.findOne({ comment_id: c.id });
+              const existing = await Comment.findOne({ tenant_id: event.tenant_id, comment_id: c.id });
               if (existing) continue;
 
               await Comment.create({
+                tenant_id: event.tenant_id,
                 content_id: content.id,
                 video_id: v.id,
                 comment_id: c.id,
@@ -445,10 +446,11 @@ const scanEventOnce = async ({ event, settings }) => {
             if (p.metrics?.comments > 0) {
               const comments = await rapidApiFacebookService.fetchPostComments(p.id, 30);
               for (const c of comments) {
-                const existing = await Comment.findOne({ comment_id: c.id });
+                const existing = await Comment.findOne({ tenant_id: event.tenant_id, comment_id: c.id });
                 if (existing) continue;
 
                 await Comment.create({
+                  tenant_id: event.tenant_id,
                   content_id: content.id,
                   video_id: p.id,
                   comment_id: c.id,

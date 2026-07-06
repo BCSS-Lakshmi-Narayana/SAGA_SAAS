@@ -1,7 +1,6 @@
 const Content = require('../models/Content');
 const Analysis = require('../models/Analysis');
 const { withTenant } = require('../utils/tenantFilter');
-const { withCandidate } = require('../utils/candidateFilter');
 
 // @desc    Get content feed with alerts (Paginated)
 // @route   GET /api/content/feed
@@ -24,7 +23,7 @@ const getContentFeed = async (req, res) => {
       category // Added support for category filtering
     } = req.query;
 
-    const matchStage = withCandidate(req);
+    const matchStage = withTenant(req);
     if (platform && platform !== 'all') matchStage.platform = platform;
 
     const mongoose = require('mongoose');
@@ -374,7 +373,7 @@ const getContent = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const basePipeline = [];
-    const matchStage = withCandidate(req);
+    const matchStage = withTenant(req);
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -385,7 +384,7 @@ const getContent = async (req, res) => {
     if (category && category !== 'all') {
       const mongoose = require('mongoose');
       const Source = mongoose.model('Source');
-      const categoryQuery = { category: category.toLowerCase() };
+      const categoryQuery = withTenant(req, { category: category.toLowerCase() });
       if (platform && platform !== 'all') categoryQuery.platform = platform;
       const sourcesInCategory = await Source.find(categoryQuery).select('id').lean();
       const categorySourceIds = sourcesInCategory.map(s => s.id);

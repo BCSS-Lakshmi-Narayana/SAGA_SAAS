@@ -1,9 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clock } from 'lucide-react';
-import api from '../lib/api';
+import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clock, Pencil, Upload, Loader2, User2 } from 'lucide-react';
+import api, { resolveMediaUrl } from '../lib/api';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import MapPicker from '../components/MapPicker';
+
+// Read a File as a base64 data-URL for the disk-storage upload endpoint.
+const readAsDataURL = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = reject;
+  r.readAsDataURL(file);
+});
 
 const POSITIONS = [
   { value: 'cm', label: 'Chief Minister', level: 'state', group: 'Leadership' },
@@ -27,6 +36,7 @@ const Candidates = () => {
   const { tenant } = useTenant();
   const { candidates, refreshCandidates, selectCandidate, selectedId } = useCandidate();
   const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null); // candidate being edited (null = add)
   const [groupBy, setGroupBy] = useState('party'); // 'party' | 'position'
 
   const stateSlug = tenant?.state_config?.state_slug || '';
@@ -60,7 +70,7 @@ const Candidates = () => {
       <div key={c.id} className={`bg-white rounded-xl border p-4 ${selectedId === c.id ? 'border-orange-400 ring-1 ring-orange-200' : 'border-gray-100'}`}>
         <div className="flex items-start gap-3">
           <div className="h-11 w-11 rounded-full bg-gray-100 overflow-hidden flex items-center justify-center flex-shrink-0">
-            {c.photo_url ? <img src={c.photo_url} alt={c.name} className="h-full w-full object-cover" /> : <Users className="h-5 w-5 text-gray-400" />}
+            {c.photo_url ? <img src={resolveMediaUrl(c.photo_url)} alt={c.name} className="h-full w-full object-cover" /> : <Users className="h-5 w-5 text-gray-400" />}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
@@ -76,7 +86,8 @@ const Candidates = () => {
             className="flex-1 h-9 rounded-lg text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 flex items-center justify-center gap-1">
             <CheckCircle2 className="h-4 w-4" /> {selectedId === c.id ? 'Selected' : 'View data'}
           </button>
-          <button onClick={() => remove(c.id)} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-red-500 flex items-center justify-center"><Trash2 className="h-4 w-4" /></button>
+          <button title="Edit" onClick={() => { setEditing(c); setShowForm(true); }} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-orange-600 flex items-center justify-center"><Pencil className="h-4 w-4" /></button>
+          <button title="Delete" onClick={() => remove(c.id)} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-red-500 flex items-center justify-center"><Trash2 className="h-4 w-4" /></button>
         </div>
       </div>
     );
@@ -101,7 +112,7 @@ const Candidates = () => {
               </button>
             ))}
           </div>
-          <button onClick={() => setShowForm(true)}
+          <button onClick={() => { setEditing(null); setShowForm(true); }}
             className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 flex items-center gap-2">
             <Plus className="h-4 w-4" /> Add candidate
           </button>
@@ -135,49 +146,77 @@ const Candidates = () => {
       )}
 
       {showForm && (
-        <CandidateForm stateSlug={stateSlug} stateName={stateName} defaultParty={tenant?.state_config?.party_name || ''}
-          onClose={() => setShowForm(false)} onDone={() => { setShowForm(false); refreshCandidates(); }} />
+        <CandidateForm stateSlug={stateSlug} stateName={stateName} defaultParty={tenant?.state_config?.party_name || ''} candidate={editing}
+          onClose={() => { setShowForm(false); setEditing(null); }} onDone={() => { setShowForm(false); setEditing(null); refreshCandidates(); }} />
       )}
     </div>
   );
 };
 
-const CandidateForm = ({ stateSlug, stateName, defaultParty, onClose, onDone }) => {
-  const [form, setForm] = useState({ name: '', position: 'mla', party_name: defaultParty, result: 'won', photo_url: '', keywords: '' });
-  const [stateIndex, setStateIndex] = useState(null);
-  const [constValue, setConstValue] = useState('');
+const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose, onDone }) => {
+  const isEdit = !!candidate;
+  const [form, setForm] = useState({
+    name: candidate?.name || '',
+    position: candidate?.position || 'mla',
+    party_name: candidate?.party_name || defaultParty,
+    result: candidate?.result || 'won',
+    photo_url: candidate?.photo_url || '',
+    keywords: (candidate?.monitoring?.default_keywords || []).join(', '),
+  });
+  const originalConst = candidate?.constituency?.selected_constituency || '';
+  const [constValue, setConstValue] = useState(originalConst);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const level = posMeta(form.position).level;
 
-  useEffect(() => {
-    if (!stateSlug) return;
-    api.get(`/map-reference/states/${stateSlug}`, { skipCandidateScope: true })
-      .then((r) => setStateIndex(r.data)).catch(() => setStateIndex(null));
-  }, [stateSlug]);
-
-  const options = useMemo(() => {
-    if (!stateIndex || level === 'state') return [];
-    if (level === 'pc') return (stateIndex.pcs || []).map((p) => p.pc_name);
-    const acs = [];
-    (stateIndex.pcs || []).forEach((p) => (p.acs || []).forEach((a) => acs.push(a.ac_name)));
-    return [...new Set(acs)].sort();
-  }, [stateIndex, level]);
+  // Photo upload → disk storage on the saga backend (same as super-admin / branding).
+  const photoInput = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [preview, setPreview] = useState('');
+  const handlePhoto = async (file) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { setErr('Please select an image file.'); return; }
+    if (file.size > 5 * 1024 * 1024) { setErr('Image too large (max 5MB).'); return; }
+    setUploading(true); setErr('');
+    try {
+      const dataUrl = await readAsDataURL(file);
+      setPreview(dataUrl);
+      const r = await api.post('/candidates/photo-upload', { image: dataUrl });
+      setForm((f) => ({ ...f, photo_url: r.data.url || f.photo_url }));
+    } catch (e) {
+      setErr(e.response?.data?.message || 'Photo upload failed.');
+      setPreview('');
+    } finally { setUploading(false); }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
     if (!stateSlug) { setErr('This tenant has no state configured. Set it in Super Admin first.'); return; }
-    if (level !== 'state' && !constValue) { setErr('Please select a constituency.'); return; }
+    if (level !== 'state' && !constValue) { setErr('Please select a constituency on the map.'); return; }
     setSaving(true); setErr('');
+    const monitoring = { default_keywords: form.keywords.split(',').map((s) => s.trim()).filter(Boolean) };
     try {
-      await api.post('/candidates', {
-        name: form.name, position: form.position, party_name: form.party_name, result: form.result, photo_url: form.photo_url,
-        monitoring: { default_keywords: form.keywords.split(',').map((s) => s.trim()).filter(Boolean) },
-        constituency: { level, value: constValue, state_slug: stateSlug },
-      });
+      if (isEdit) {
+        await api.put(`/candidates/${candidate.id}`, {
+          name: form.name, position: form.position, party_name: form.party_name,
+          result: form.result, photo_url: form.photo_url, monitoring,
+        });
+        const levelChanged = (candidate?.constituency?.constituency_level || 'ac') !== level;
+        if (level !== 'state' && (constValue !== originalConst || levelChanged)) {
+          await api.put(`/candidates/${candidate.id}/constituency`, { level, value: constValue, state_slug: stateSlug });
+        } else if (level === 'state' && candidate?.constituency?.constituency_level !== 'state') {
+          await api.put(`/candidates/${candidate.id}/constituency`, { level: 'state', value: '', state_slug: stateSlug });
+        }
+      } else {
+        await api.post('/candidates', {
+          name: form.name, position: form.position, party_name: form.party_name, result: form.result,
+          photo_url: form.photo_url, monitoring,
+          constituency: { level, value: constValue, state_slug: stateSlug },
+        });
+      }
       onDone();
     } catch (e2) {
-      setErr(e2.response?.data?.message || 'Failed to add candidate.');
+      setErr(e2.response?.data?.message || `Failed to ${isEdit ? 'update' : 'add'} candidate.`);
       setSaving(false);
     }
   };
@@ -185,13 +224,32 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, onClose, onDone }) 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
       <form onClick={(e) => e.stopPropagation()} onSubmit={submit}
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
-          <h3 className="font-bold text-gray-800">Add candidate</h3>
+          <h3 className="font-bold text-gray-800">{isEdit ? 'Edit' : 'Add'} candidate <span className="text-gray-400 font-normal">· {stateName || 'state'}</span></h3>
           <button type="button" onClick={onClose} className="text-gray-300 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
 
         <Field label="Name"><input className={inp} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+
+        {/* Candidate photo — direct upload to disk storage. */}
+        <div className="flex items-center gap-3">
+          <div className="h-16 w-16 rounded-xl bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center shrink-0">
+            {(preview || form.photo_url)
+              ? <img src={preview || resolveMediaUrl(form.photo_url)} alt="" className="h-full w-full object-cover" />
+              : <User2 className="h-6 w-6 text-gray-300" />}
+          </div>
+          <div className="flex-1">
+            <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => handlePhoto(e.target.files?.[0])} />
+            <button type="button" onClick={() => photoInput.current?.click()} disabled={uploading}
+              className="h-9 px-3 rounded-lg text-xs font-bold text-orange-700 border border-orange-300 bg-orange-50 hover:bg-orange-100 disabled:opacity-60 flex items-center gap-2">
+              {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              {uploading ? 'Uploading…' : (form.photo_url ? 'Change photo' : 'Upload photo')}
+            </button>
+            <p className="text-[11px] text-gray-400 mt-1.5">JPG / PNG / WebP · max 5MB.</p>
+          </div>
+        </div>
+
         <div className="grid grid-cols-3 gap-3">
           <Field label="Position">
             <select className={inp} value={form.position} onChange={(e) => { setForm({ ...form, position: e.target.value }); setConstValue(''); }}>
@@ -206,23 +264,33 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, onClose, onDone }) 
           </Field>
         </div>
 
+        {/* Constituency — real map picker (state fixed to tenant; seat type driven by position). */}
         <Field label={`Constituency (${stateName || 'state'})`}>
           {level === 'state'
-            ? <input className={inp} value="Statewide (CM)" disabled />
-            : <select className={inp} value={constValue} onChange={(e) => setConstValue(e.target.value)} required>
-                <option value="">{options.length ? `Select ${level === 'pc' ? 'Lok Sabha PC' : 'Assembly (AC)'}…` : 'Loading constituencies…'}</option>
-                {options.map((o) => <option key={o} value={o}>{o}</option>)}
-              </select>}
+            ? <input className={inp} value={`Statewide — ${stateName || ''}`} disabled />
+            : (
+              <div className="rounded-2xl border border-gray-200 overflow-hidden">
+                <MapPicker
+                  value={{ state_slug: stateSlug, level, constituency: constValue }}
+                  lockState lockLevel height="340px"
+                  onSelect={(sel) => setConstValue(sel.constituency)}
+                />
+              </div>
+            )}
         </Field>
+        {level !== 'state' && (
+          <p className="text-[11px] text-gray-400">
+            Selected {level === 'pc' ? 'parliamentary' : 'assembly'} constituency: <span className="font-semibold text-gray-700">{constValue || '— pick on the map —'}</span>
+          </p>
+        )}
 
-        <Field label="Photo URL (optional)"><input className={inp} value={form.photo_url} onChange={(e) => setForm({ ...form, photo_url: e.target.value })} /></Field>
         <Field label="Monitoring keywords (comma separated)">
           <input className={inp} placeholder="candidate name, aliases…" value={form.keywords} onChange={(e) => setForm({ ...form, keywords: e.target.value })} />
         </Field>
 
         {err && <p className="text-sm text-red-500">{err}</p>}
         <button type="submit" disabled={saving} className="w-full h-10 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-60">
-          {saving ? 'Saving…' : 'Add candidate'}
+          {saving ? 'Saving…' : (isEdit ? 'Save changes' : 'Add candidate')}
         </button>
       </form>
     </div>

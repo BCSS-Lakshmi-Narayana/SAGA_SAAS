@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { geoMercator, geoPath, geoCentroid, geoArea } from 'd3-geo';
 import { useNavigate } from 'react-router-dom';
-import api from '../lib/api';
+import api, { resolveMediaUrl } from '../lib/api';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
-import { Loader2, TrendingUp, TrendingDown, Minus, BarChart3, Tag } from 'lucide-react';
+import { Loader2, TrendingUp, TrendingDown, Minus, BarChart3, Tag, MapPin } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
@@ -138,8 +138,22 @@ const ConstituencyMap = ({ embedded = false }) => {
   // State‑party product: when a candidate is selected, the map follows THAT candidate's
   // constituency; otherwise it falls back to the tenant's own location_config (legacy
   // single‑leader tenants) or the party's whole‑state view (state_config.state_slug).
-  const { selectedCandidate } = useCandidate() || {};
-  const effectiveLocCfg = selectedCandidate?.constituency || tenant?.location_config || {};
+  const { candidates, selectedCandidate } = useCandidate() || {};
+  // A CM / state‑wide candidate carries no assembly_segments (their "area" is the whole
+  // state), so fall back to the tenant's whole‑state location_config for them and for the
+  // no‑selection overview. MLA/MP candidates use their own constituency segments.
+  const candCfg = selectedCandidate?.constituency;
+  const candIsStatewide = !candCfg || candCfg.constituency_level === 'state' || !(candCfg.assembly_segments?.length);
+  const effectiveLocCfg = (candCfg && !candIsStatewide) ? candCfg : (tenant?.location_config || {});
+
+  // Main-dashboard "leader" for the photo card: the selected candidate, else the
+  // party's CM from the directory, else the tenant's branding (single-leader tenants).
+  const cmCandidate = useMemo(() => (candidates || []).find((c) => c.position === 'cm') || null, [candidates]);
+  const leader = selectedCandidate || cmCandidate;
+  const leaderName = leader?.name || politicianName || tenant?.state_config?.party_name || '';
+  const leaderParty = leader?.party_name || partyName || tenant?.state_config?.party_name || '';
+  const leaderConstituency = leader?.constituency?.selected_constituency
+    || constituency || tenant?.state_config?.state || '';
   const [geojson, setGeojson] = useState(null);
   const [loading, setLoading] = useState(true);
   const [hoveredDistrict, setHoveredDistrict] = useState(null);
@@ -149,6 +163,11 @@ const ConstituencyMap = ({ embedded = false }) => {
   const [grievanceStats, setGrievanceStats] = useState(null);
   const [hoverTweets, setHoverTweets] = useState([]);
   const [hoverTweetsLoading, setHoverTweetsLoading] = useState(false);
+  // Embedded map pan/zoom (saga-intelligence style) — lets the user zoom into a
+  // selected candidate's constituency and drag to pan.
+  const [mapZoom, setMapZoom] = useState(1);
+  const [mapPan, setMapPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef({ active: false, pointerId: null, x: 0, y: 0 });
   const svgRef = useRef(null);
   const containerRef = useRef(null);
   const hoverHideTimerRef = useRef(null);
@@ -437,6 +456,40 @@ const ConstituencyMap = ({ embedded = false }) => {
     try { return projection(geoCentroid(constituencyFC)); } catch (_) { return null; }
   }, [constituencyFC, projection]);
 
+  // ── Embedded pan/zoom + "fill" projection ───────────────────────────────────
+  // When a specific (non-statewide) candidate is selected, the embedded map shows
+  // ONLY their constituency, fitted to fill the frame (like the proven app). No
+  // selection / CM → the whole state.
+  const embHasSelection = !!selectedCandidate && !candIsStatewide;
+  const embFC = (embHasSelection && constituencyFC) ? constituencyFC : geojson;
+  const embPath = useMemo(() => {
+    if (!embFC) return null;
+    const proj = geoMercator().fitExtent([[24, 24], [dims.w - 24, dims.h - 24]], embFC);
+    return geoPath().projection(proj);
+  }, [embFC, dims.w, dims.h]);
+  const updateZoom = useCallback((delta) => {
+    setMapZoom((c) => Math.min(2.8, Math.max(0.75, Number((c + delta).toFixed(2)))));
+  }, []);
+  const beginMapDrag = useCallback((e) => {
+    dragRef.current = { active: true, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }, []);
+  const moveMapDrag = useCallback((e) => {
+    const d = dragRef.current;
+    if (!d.active || d.pointerId !== e.pointerId) return;
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const dx = (e.clientX - d.x) * (dims.w / rect.width);
+    const dy = (e.clientY - d.y) * (dims.h / rect.height);
+    dragRef.current = { ...d, x: e.clientX, y: e.clientY };
+    setMapPan((c) => ({ x: c.x + dx, y: c.y + dy }));
+  }, [dims.w, dims.h]);
+  const endMapDrag = useCallback((e) => {
+    if (dragRef.current.pointerId === e.pointerId) dragRef.current = { active: false, pointerId: null, x: 0, y: 0 };
+  }, []);
+  // Reset the view whenever the selected candidate changes.
+  useEffect(() => { setMapZoom(1); setMapPan({ x: 0, y: 0 }); }, [selectedCandidate?.id]);
+
   const districtCentroids = useMemo(() => {
     if (!geojson || !projection) return {};
     const groups = {};
@@ -536,37 +589,52 @@ const ConstituencyMap = ({ embedded = false }) => {
       <div className="relative w-full h-full" ref={containerRef}>
         {loading && <div className="absolute top-2 right-2 z-10"><Loader2 className="h-4 w-4 animate-spin text-green-500" /></div>}
         <div className="relative bg-white h-full overflow-hidden">
-          <svg ref={svgRef} viewBox={`0 0 ${dims.w} ${dims.h}`} className="w-full h-full">
-            <defs>
-              <filter id="tg-extrude-emb" x="-10%" y="-10%" width="125%" height="125%">
-                <feOffset dx="3" dy="5" in="SourceAlpha" result="off" />
-                <feGaussianBlur stdDeviation="2" in="off" result="blr" />
-                <feColorMatrix in="blr" type="matrix"
-                  values="0 0 0 0 0   0 0 0 0 0   0 0 0 0 0   0 0 0 0.5 0" result="shd" />
-                <feMerge>
-                  <feMergeNode in="shd" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            {/* LEFT — Full state with the tenant's constituency highlighted */}
-            <g filter="url(#tg-extrude-emb)">
-              {geojson.features.map((f, i) => {
+          {/* Zoom controls */}
+          <div className="absolute top-2 left-2 z-10 flex overflow-hidden rounded-md border border-slate-200 bg-white/90 shadow-sm backdrop-blur-sm">
+            <button type="button" onClick={() => updateZoom(-0.15)} disabled={mapZoom <= 0.75} aria-label="Zoom out"
+              className="h-7 w-7 text-base font-semibold leading-none text-slate-700 hover:bg-slate-100 disabled:text-slate-300">-</button>
+            <button type="button" onClick={() => updateZoom(0.15)} disabled={mapZoom >= 2.8} aria-label="Zoom in"
+              className="h-7 w-7 border-l border-slate-200 text-base font-semibold leading-none text-slate-700 hover:bg-slate-100 disabled:text-slate-300">+</button>
+          </div>
+          {embHasSelection && (
+            <div className="absolute bottom-2 left-2 z-10 rounded-md border border-slate-200 bg-white/90 px-2 py-1 text-[10px] font-semibold text-slate-600 shadow-sm backdrop-blur-sm">Drag map after zoom</div>
+          )}
+          {/* Sentiment legend */}
+          <div className="absolute bottom-2 right-2 z-10 flex max-w-[240px] flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-slate-200 bg-white/90 px-2 py-1.5 text-[9px] text-slate-600 shadow-sm backdrop-blur-sm">
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded border border-slate-300" style={{ background: SENTIMENT_TIERS.none.fill }} /> No Data</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded" style={{ background: SENTIMENT_TIERS.low.fill }} /> Low Positive</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded" style={{ background: SENTIMENT_TIERS.medium.fill }} /> Medium Positive</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded" style={{ background: SENTIMENT_TIERS.high.fill }} /> High Positive</span>
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-green-500" /> Positive</span>
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-500" /> Negative</span>
+          </div>
+          {/* Constituency pin (only when a specific constituency is focused) */}
+          {embHasSelection && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-10" style={{ transform: 'translate(-50%,-50%)' }}>
+              <div className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[10px] font-semibold text-slate-700 shadow-md backdrop-blur-sm">
+                <MapPin className="h-3 w-3 text-emerald-600" />
+                <span>{effectiveLocCfg?.selected_constituency || constituency || 'Constituency'}</span>
+              </div>
+            </div>
+          )}
+          <svg ref={svgRef} viewBox={`0 0 ${dims.w} ${dims.h}`}
+            className={cn('w-full h-full touch-none select-none', mapZoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-default')}
+            onPointerDown={beginMapDrag} onPointerMove={moveMapDrag} onPointerUp={endMapDrag} onPointerCancel={endMapDrag}
+            onWheel={(e) => { if (!embHasSelection) return; e.preventDefault(); updateZoom(e.deltaY > 0 ? -0.12 : 0.12); }}>
+            <g transform={`translate(${mapPan.x} ${mapPan.y}) translate(${dims.w / 2} ${dims.h / 2}) scale(${mapZoom}) translate(${-dims.w / 2} ${-dims.h / 2})`}>
+              {(embFC?.features || geojson.features).map((f, i) => {
                 const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
                 const isSel = isInConstituency(f);
                 const isHov = hoveredDistrict === acName;
-                const st = isSel ? statsForFeature(f) : null;
-                const fill = isSel
-                  ? (st && st.negative > 0 ? '#b91c1c' : (isHov ? '#b91c1c' : '#dc2626'))
-                  : (isHov ? '#fef3c7' : '#ffffff');
+                // Every AC coloured by its real per-constituency sentiment (heatmap).
+                const tier = getSentimentColors(statsForFeature(f));
                 return (
                   <path
                     key={i}
-                    d={pathGenerator(f.geometry)}
-                    fill={fill}
-                    stroke="#1f2937"
-                    strokeWidth={isSel ? 1.4 : 0.7}
+                    d={embPath(f.geometry)}
+                    fill={isHov ? tier.hover : tier.fill}
+                    stroke={isSel && !embHasSelection ? '#dc2626' : tier.stroke}
+                    strokeWidth={isSel && !embHasSelection ? 2 : (embHasSelection ? 1.1 : 0.6)}
                     strokeLinejoin="round"
                     className="cursor-pointer transition-all duration-150"
                     onMouseEnter={(e) => handleMouseMove(e, acName)}
@@ -577,44 +645,6 @@ const ConstituencyMap = ({ embedded = false }) => {
                 );
               })}
             </g>
-
-            {/* Leader line from the constituency centroid → blown-up rect on the right */}
-            {(() => {
-              const k = constituencyCentroid;
-              if (!k || !karimPath) return null;
-              const x1 = k[0], y1 = k[1];
-              const x2 = layout.karimBox.x + 8;
-              const y2 = layout.karimBox.y + layout.karimBox.h / 2;
-              return (
-                <g pointerEvents="none">
-                  <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#dc2626" strokeWidth={2} strokeLinecap="round" />
-                  <circle cx={x1} cy={y1} r={3.5} fill="#dc2626" stroke="#fff" strokeWidth={1} />
-                  <circle cx={x2} cy={y2} r={5}   fill="#dc2626" stroke="#fff" strokeWidth={1.5} />
-                </g>
-              );
-            })()}
-
-            {/* RIGHT — Blown-up constituency (all its ACs) */}
-            {constituencyFC && karimPath && (
-              <g pointerEvents="none">
-                {constituencyFC.features.map((f, i) => (
-                  <path key={`emb-blow-${i}`} d={karimPath(f.geometry)} transform="translate(2,4)" fill="#1a1a1a" opacity={0.85} />
-                ))}
-                {constituencyFC.features.map((f, i) => (
-                  <path key={`emb-blow-f-${i}`} d={karimPath(f.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={1.6} strokeLinejoin="round" />
-                ))}
-              </g>
-            )}
-
-            {/* Label for the blown-up region */}
-            <text x={layout.labelX} y={layout.labelY}
-              style={{ fontSize: '20px', fontWeight: 900, fill: '#0f172a', letterSpacing: '0.04em' }}>
-              {(constituency || 'Constituency').toUpperCase()}
-            </text>
-            <text x={layout.labelX} y={layout.labelY + 18}
-              style={{ fontSize: '10px', fontWeight: 600, fill: '#475569', letterSpacing: '0.22em' }}>
-              CONSTITUENCY
-            </text>
           </svg>
           {hovAcName && (
             <div
@@ -705,8 +735,8 @@ const ConstituencyMap = ({ embedded = false }) => {
       {/* Header */}
       <div className="mb-5 flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">{constituency || 'Constituency'} Overview Dashboard</h1>
-          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">{politicianName} · {partyName}</p>
+          <h1 className="text-2xl font-bold text-gray-900">{leaderConstituency || 'Constituency'} Overview Dashboard</h1>
+          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">{leaderName} · {leaderParty}</p>
         </div>
         <div className="flex items-center gap-3">
           {loading && <Loader2 className="h-5 w-5 animate-spin text-gray-400" />}
@@ -726,8 +756,8 @@ const ConstituencyMap = ({ embedded = false }) => {
           <Card className="overflow-hidden border-0 shadow-lg">
             <div className="relative">
               <img
-                src={tenant?.branding?.politician_photo_url || LOCAL_FALLBACK}
-                alt={politicianName}
+                src={(leader?.photo_url ? resolveMediaUrl(leader.photo_url) : resolveMediaUrl(tenant?.branding?.politician_photo_url)) || LOCAL_FALLBACK}
+                alt={leaderName}
                 referrerPolicy="no-referrer"
                 className="w-full object-cover object-top"
                 style={{ height: '320px' }}
@@ -740,9 +770,9 @@ const ConstituencyMap = ({ embedded = false }) => {
               {/* saffron gradient overlay at bottom */}
               <div className="absolute inset-0 bg-gradient-to-t from-orange-900/90 via-orange-900/20 to-transparent" />
               <div className="absolute bottom-0 left-0 right-0 p-4">
-                <h3 className="text-xl font-extrabold text-white leading-tight drop-shadow">{politicianName}</h3>
-                <p className="text-amber-200 text-sm font-medium mt-0.5">{partyName}</p>
-                <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">{constituency}</span>
+                <h3 className="text-xl font-extrabold text-white leading-tight drop-shadow">{leaderName}</h3>
+                <p className="text-amber-200 text-sm font-medium mt-0.5">{leaderParty}</p>
+                <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">{leaderConstituency}</span>
               </div>
             </div>
           </Card>

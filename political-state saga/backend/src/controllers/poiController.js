@@ -153,7 +153,7 @@ const updatePOI = async (req, res) => {
                     if (Object.keys(updateData).length > 0) {
                         // Update by UUID (id) OR ObjectId (_id)
                         const mongoose = require('mongoose');
-                        const query = { $or: [{ id: sm.sourceId }] };
+                        const query = withTenant(req, { $or: [{ id: sm.sourceId }] });
                         if (mongoose.Types.ObjectId.isValid(sm.sourceId)) {
                             query.$or.push({ _id: sm.sourceId });
                         }

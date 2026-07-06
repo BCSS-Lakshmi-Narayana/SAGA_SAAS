@@ -4,7 +4,6 @@ const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
-const { withCandidate } = require('../utils/candidateFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
 const { fetchInstagramPostDetail } = require('../services/rapidApiInstagramService');
@@ -223,8 +222,8 @@ const getAlerts = async (req, res) => {
       limit = 20
     } = req.query;
 
-    const query = withCandidate(req);
-    console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, candidate_id: query.candidate_id, req_tenantId: req.tenantId });
+    const query = withTenant(req);
+    console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
     const allowedStatuses = getAllowedAlertStatuses(req);
 
@@ -309,8 +308,8 @@ const getAlerts = async (req, res) => {
 
     // ---------- Pre-resolve category → content IDs ----------
     if (hasCategory) {
-      // 1. Find sources matching the category
-      const catSources = await Source.find({ category }).select('id').lean();
+      // 1. Find sources matching the category (tenant-scoped)
+      const catSources = await Source.find(withTenant(req, { category })).select('id').lean();
       const catSourceIds = catSources.map(s => s.id);
 
       if (catSourceIds.length === 0) {
@@ -1513,7 +1512,7 @@ const getSimilarEscalatedAlerts = async (req, res) => {
       if (is_similar && matched_text) {
         // Find the Alert in DB that corresponds to this matched text (Optional Best Effort)
         const Content = require('../models/Content');
-        const matchingContent = await Content.findOne({ text: matched_text }).select('content_id');
+        const matchingContent = await Content.findOne(withTenant(req, { text: matched_text })).select('content_id');
 
         if (matchingContent) {
           const foundAlert = await Alert.findOne({

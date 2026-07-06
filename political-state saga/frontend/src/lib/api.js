@@ -37,6 +37,21 @@ const getDefaultBackendUrl = () => {
 export const BACKEND_URL = getDefaultBackendUrl();
 const API_URL = `${BACKEND_URL}/api`;
 
+/**
+ * Resolve an image/media path for <img src>. Uploaded assets are stored on the
+ * backend disk and served from `/uploads/...` as ROOT-RELATIVE urls. In dev the
+ * frontend (:3002) and backend (:8002) are different origins, so a bare
+ * `/uploads/...` would 404 against the frontend — prefix it with BACKEND_URL.
+ * In production BACKEND_URL is '' (same-origin behind nginx), so it stays relative.
+ * Absolute (http/https), protocol-relative and data: urls are returned untouched.
+ */
+export const resolveMediaUrl = (path) => {
+  if (!path) return '';
+  if (/^(https?:)?\/\//i.test(path) || path.startsWith('data:') || path.startsWith('blob:')) return path;
+  if (path.startsWith('/')) return `${BACKEND_URL}${path}`;
+  return `${BACKEND_URL}/${path}`;
+};
+
 const api = axios.create({
   baseURL: API_URL,
   headers: {
@@ -56,17 +71,11 @@ api.interceptors.request.use(
     if (tenantSlug) {
       config.headers['X-Tenant-Slug'] = tenantSlug;
     }
-    // State‑party product: when a candidate is selected, scope GET reads to it by
-    // attaching candidate_id (unless the caller already set one, or opted out via
-    // config.skipCandidateScope). Backend read controllers honor it via withCandidate().
-    const method = (config.method || 'get').toLowerCase();
-    if (method === 'get' && !config.skipCandidateScope) {
-      const candidateId = localStorage.getItem('selectedCandidateId');
-      if (candidateId) {
-        config.params = { ...(config.params || {}) };
-        if (config.params.candidate_id === undefined) config.params.candidate_id = candidateId;
-      }
-    }
+    // NOTE: candidate scoping is LOCATION-based, not tag-based. Monitoring is party-wide
+    // (one set of sources/keywords per tenant); a candidate's data is resolved by their
+    // constituency/handle/keywords via the /candidates/:id/summary|grievances and
+    // /candidates/dashboard endpoints. We deliberately DO NOT inject candidate_id into
+    // every request — that would filter module pages by an (unused) tag and return nothing.
     return config;
   },
   (error) => {

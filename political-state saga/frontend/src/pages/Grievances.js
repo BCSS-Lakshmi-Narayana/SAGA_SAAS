@@ -1006,7 +1006,7 @@ const Grievances = () => {
         if (!navbarStatus) return;
         fetchDashboardStats();
         fetchGrievances();
-    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter]);
+    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
 
     // ── RSS fetch ─────────────────────────────────────────────────
     const fetchNewsArticles = useCallback(async (page = 1, append = false) => {
@@ -1187,6 +1187,11 @@ const Grievances = () => {
             if (dateRange.from) params.from = dateRange.from.toISOString();
             if (dateRange.to) params.to = dateRange.to.toISOString();
             if (cursor) params.cursor = cursor;
+            // State-party product: when arriving from the dashboard's "View Grievances"
+            // (?candidate_id=…), scope the list to that candidate's area (backend applies
+            // location + handle + keyword relevance, tenant-scoped).
+            const candidateId = searchParams.get('candidate_id');
+            if (candidateId) params.candidate_id = candidateId;
 
             const res = await api.get('/grievances', { params, signal: abortController.signal });
             const data = res.data;

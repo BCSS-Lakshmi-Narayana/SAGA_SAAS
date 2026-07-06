@@ -1,5 +1,6 @@
 const ALL_PAGES = [
-  { path: '/dashboard', name: 'Dashboard', icon: 'LayoutDashboard' },
+  { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
+  { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
   { path: '/alerts', name: 'Alerts', icon: 'AlertTriangle' },
   { path: '/monitors', name: 'Profiles Live Monitor', icon: 'Monitor' },
