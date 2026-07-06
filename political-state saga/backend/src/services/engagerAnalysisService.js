@@ -39,37 +39,40 @@ const cleanupEngagerAnalysisState = async () => {
  * Returns { status, handle, analysisId, analysis, blocked_by? }
  *   status: 'already_processing' | 'blocked' | 'started'
  */
-const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null } = {}) => {
+const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null, tenantId = null } = {}) => {
   const cleanHandle = normalizeHandle(handle);
   if (!cleanHandle) throw new Error('handle is required');
   if (!isValidXHandle(cleanHandle)) throw new Error(`Invalid X handle: ${cleanHandle}`);
+  if (!tenantId) throw new Error('tenantId is required');
 
   await cleanupEngagerAnalysisState();
 
-  // Check if THIS handle already has a processing record
-  const sameHandleProcessing = await EngagerAnalysis.findOne({ handle_lower: cleanHandle, status: 'processing' });
+  // All lookups/locks are TENANT-SCOPED: two tenants analysing the same public handle
+  // must never share, block, overwrite, or delete each other's analysis records.
+  // Check if THIS handle already has a processing record (this tenant)
+  const sameHandleProcessing = await EngagerAnalysis.findOne({ tenant_id: tenantId, handle_lower: cleanHandle, status: 'processing' });
   if (sameHandleProcessing) {
     console.log(`[EngagerAnalysis] Already processing @${cleanHandle}, skipping`);
     return { status: 'already_processing', handle: cleanHandle };
   }
 
-  // Check if ANY other analysis is currently processing
-  const anyProcessing = await EngagerAnalysis.findOne({ status: 'processing' });
+  // Check if ANY other analysis is currently processing FOR THIS TENANT (per-tenant lock)
+  const anyProcessing = await EngagerAnalysis.findOne({ tenant_id: tenantId, status: 'processing' });
   if (anyProcessing) {
     console.log(`[EngagerAnalysis] Blocked — @${anyProcessing.handle} is already processing`);
     return { status: 'blocked', handle: cleanHandle, blocked_by: anyProcessing.handle };
   }
 
-  // Find the best existing record to reuse (prefer completed, then any)
-  // Also clean up duplicates — keep only one record per handle
-  const allRecords = await EngagerAnalysis.find({ handle_lower: cleanHandle }).sort({ analyzed_at: -1 });
+  // Find the best existing record to reuse (prefer completed, then any) — this tenant only.
+  // Also clean up duplicates — keep only one record per handle per tenant.
+  const allRecords = await EngagerAnalysis.find({ tenant_id: tenantId, handle_lower: cleanHandle }).sort({ analyzed_at: -1 });
   let analysis;
   if (allRecords.length > 0) {
     const completed = allRecords.find(r => r.status === 'completed');
     analysis = completed || allRecords[0];
     const toDelete = allRecords.filter(r => r._id.toString() !== analysis._id.toString());
     if (toDelete.length > 0) {
-      await EngagerAnalysis.deleteMany({ _id: { $in: toDelete.map(r => r._id) } });
+      await EngagerAnalysis.deleteMany({ tenant_id: tenantId, _id: { $in: toDelete.map(r => r._id) } });
       console.log(`[EngagerAnalysis] Cleaned up ${toDelete.length} duplicate records for @${cleanHandle}`);
     }
     analysis.status = 'processing';
@@ -81,6 +84,7 @@ const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null 
   } else {
     analysis = await EngagerAnalysis.create({
       id: uuidv4(),
+      tenant_id: tenantId,
       handle: cleanHandle,
       handle_lower: cleanHandle,
       source_id: sourceId,
@@ -101,8 +105,8 @@ const prepareAnalysisRecord = async (handle, { periodDays = 30, sourceId = null 
  * 4. Build frequency hierarchy across all tweets
  * 5. Store the analysis persistently
  */
-const runEngagerAnalysis = async (handle, { periodDays = 30, sourceId = null } = {}) => {
-  const prepResult = await prepareAnalysisRecord(handle, { periodDays, sourceId });
+const runEngagerAnalysis = async (handle, { periodDays = 30, sourceId = null, tenantId = null } = {}) => {
+  const prepResult = await prepareAnalysisRecord(handle, { periodDays, sourceId, tenantId });
   if (prepResult.status !== 'started') return prepResult;
   return executeAnalysisWork(prepResult.analysisId, normalizeHandle(handle), periodDays, prepResult.analysis);
 };

@@ -5,6 +5,7 @@ import { useNotification } from '../context/NotificationContext';
 import { useRbac } from '../contexts/RbacContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import { resolveMediaUrl } from '../lib/api';
 import AccessDenied from './AccessDenied';
 import {
   LayoutDashboard,
@@ -155,7 +156,7 @@ const Layout = () => {
               <div className="relative h-10 w-10 lg:h-14 lg:w-14 rounded-full ring-2 ring-amber-200/80 shadow-lg overflow-hidden bg-white/10 flex items-center justify-center">
                 {tenant?.branding?.logo_url ? (
                   <img
-                    src={tenant.branding.logo_url}
+                    src={resolveMediaUrl(tenant.branding.logo_url)}
                     alt={appName || 'Logo'}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"

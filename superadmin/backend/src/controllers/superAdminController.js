@@ -491,6 +491,34 @@ const superAdminController = {
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
     }
   },
+  // POST /api/tenants/:tenantId/:type/retag-grievances  (re-run location tagging over existing grievances)
+  retagTenantGrievances: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (type !== 'state') return res.status(400).json({ message: 'Re-tagging is only for state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/retag-grievances`;
+      const r = await axios.post(endpoint, {}, { headers: svcHeaders(), timeout: 120000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[retagTenantGrievances]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // POST /api/tenants/:tenantId/:type/candidate-photo-upload  (base64 image → saga disk storage)
+  uploadTenantCandidatePhoto: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (type !== 'state') return res.status(400).json({ message: 'Candidates are only for state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const endpoint = `${apiFor(type)}/api/super-admin/tenants/${tenantId}/candidate-photo-upload`;
+      const r = await axios.post(endpoint, req.body, { headers: svcHeaders(), timeout: 30000, maxBodyLength: Infinity, maxContentLength: Infinity });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[uploadTenantCandidatePhoto]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
   // PUT /api/tenants/:tenantId/:type/candidates/:candidateId
   updateTenantCandidate: async (req, res) => {
     try {

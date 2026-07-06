@@ -3,8 +3,10 @@ import api from '../lib/api';
 
 const CandidateContext = createContext();
 
-// Persisted key the api layer reads to attach `candidate_id` to GET requests, so
-// selecting a candidate filters every page without each call passing it explicitly.
+// Persisted selection. Consumers read `selectedCandidate` directly (the Overview
+// dashboard and the Constituency Map follow it — location-based, no per-request tag).
+// Pages that want a candidate-scoped fetch pass ?candidate_id explicitly to endpoints
+// that support it (e.g. /grievances), and refetch on the `candidateChanged` event.
 const SELECTED_KEY = 'selectedCandidateId';
 
 export const CandidateProvider = ({ children }) => {

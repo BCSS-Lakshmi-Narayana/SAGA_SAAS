@@ -180,7 +180,14 @@ async function upsertContent(item, source) {
     event_ids: item.event_id ? [item.event_id] : []
   };
 
-  const existing = await Content.findOne({ platform: item.platform, content_id: normalized.content_id });
+  // Tenant-scoped dedup: the same public post monitored by two tenants must produce a
+  // SEPARATE Content row per tenant. Keying on {platform, content_id} alone would let
+  // one tenant's post hide from another and cross-write event_ids across tenants.
+  const existing = await Content.findOne({
+    tenant_id: baseFields.tenant_id,
+    platform: item.platform,
+    content_id: normalized.content_id
+  });
   if (!existing) {
     const created = await Content.create(baseFields);
     return { content: created, shouldAnalyze: true };

@@ -9,7 +9,7 @@ import Layout from './components/Layout';
 import Login from './pages/Login';
 
 // Lazy load heavy pages
-const Dashboard = lazy(() => import('./pages/DashboardNew'));
+const Dashboard = lazy(() => import('./pages/PartyDashboard'));
 const Sources = lazy(() => import('./pages/Sources'));
 const ContentFeed = lazy(() => import('./pages/ContentFeed'));
 const YouTubeMonitor = lazy(() => import('./pages/YouTubeMonitor'));

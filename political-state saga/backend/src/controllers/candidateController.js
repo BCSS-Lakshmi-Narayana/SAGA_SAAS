@@ -1,8 +1,18 @@
 const Candidate = require('../models/Candidate');
 const Tenant = require('../models/Tenant');
+const Grievance = require('../models/Grievance');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
 const mapRef = require('../services/mapReferenceService');
+// Location-first candidate↔data relevance (shared with the grievance module so the
+// candidate dashboard and the grievance list/analytics scope data identically).
+const { buildCandidateMatch } = require('../utils/candidateRelevance');
+
+const summarizeSentimentRows = (rows) => {
+  const s = { positive: 0, negative: 0, neutral: 0 };
+  rows.forEach((r) => { if (Object.prototype.hasOwnProperty.call(s, r._id)) s[r._id] = r.count; });
+  return { total: s.positive + s.negative + s.neutral, ...s };
+};
 
 // Resolve a chosen constituency (via the national map layer) into the Candidate
 // `constituency` sub‑doc shape (assembly_segments WITH villages). CM/state‑wide needs
@@ -105,6 +115,32 @@ const candidateController = {
     }
   },
 
+  // POST /api/candidates/photo-upload — base64 data-URL → disk storage on this saga's
+  // public folder (same approach as branding / the super-admin uploader). Returns a
+  // relative /uploads/candidates/... URL. File is prefixed with the tenant id.
+  // Body: { image: 'data:image/...;base64,...' }
+  uploadPhoto: async (req, res) => {
+    try {
+      const { image } = req.body;
+      const m = /^data:(image\/(png|jpe?g|webp|gif|avif|svg\+xml));base64,(.+)$/i.exec(image || '');
+      if (!m) return res.status(400).json({ message: 'Invalid image data' });
+      const ext = m[2].toLowerCase() === 'jpeg' ? 'jpg' : (m[2].toLowerCase() === 'svg+xml' ? 'svg' : m[2].toLowerCase());
+      const buf = Buffer.from(m[3], 'base64');
+      if (buf.length > 5 * 1024 * 1024) return res.status(400).json({ message: 'Image too large (max 5MB)' });
+
+      const fs = require('fs');
+      const path = require('path');
+      const dir = path.join(__dirname, '../../public/uploads/candidates');
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `${req.tenantId}-cand-${Date.now()}.${ext}`;
+      fs.writeFileSync(path.join(dir, filename), buf);
+      res.json({ ok: true, url: `/uploads/candidates/${filename}` });
+    } catch (error) {
+      console.error('[candidate uploadPhoto]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   // PUT /api/candidates/:id
   update: async (req, res) => {
     try {
@@ -153,6 +189,86 @@ const candidateController = {
       await candidate.deleteOne();
       await createAuditLog(req.user, 'delete', 'candidate', candidate.id, null, req.tenantId);
       res.status(200).json({ ok: true });
+    } catch (error) {
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/candidates/:id/summary — sentiment summary for this candidate's area/relevance.
+  summary: async (req, res) => {
+    try {
+      const candidate = await Candidate.findOne(withTenant(req, { id: req.params.id })).lean();
+      if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
+      const match = buildCandidateMatch(req, candidate);
+      const rows = await Grievance.aggregate([
+        { $match: match },
+        { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
+      ]);
+      res.status(200).json({ candidate_id: candidate.id, ...summarizeSentimentRows(rows) });
+    } catch (error) {
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/candidates/:id/grievances?page=&limit= — the candidate's matched grievances.
+  grievances: async (req, res) => {
+    try {
+      const candidate = await Candidate.findOne(withTenant(req, { id: req.params.id })).lean();
+      if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+      const match = buildCandidateMatch(req, candidate);
+      const [items, total] = await Promise.all([
+        Grievance.find(match).sort({ detected_date: -1, created_at: -1 })
+          .skip((page - 1) * limit).limit(limit).lean(),
+        Grievance.countDocuments(match)
+      ]);
+      res.status(200).json({ candidate_id: candidate.id, page, limit, total, grievances: items });
+    } catch (error) {
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/candidates/dashboard — party-grouped directory + a per-constituency sentiment
+  // map (ONE aggregation) so every candidate card reads its area sentiment client-side, plus
+  // a whole-tenant sentiment total for the state overview. Party-wide, tenant-scoped.
+  dashboard: async (req, res) => {
+    try {
+      const candidates = await Candidate.find(withTenant(req)).sort({ created_at: -1 }).lean();
+
+      const [byConstituency, byDistrict, totalRows] = await Promise.all([
+        Grievance.aggregate([
+          { $match: withTenant(req, { 'detected_location.constituency': { $nin: [null, ''] } }) },
+          { $group: { _id: { c: '$detected_location.constituency', s: '$analysis.sentiment' }, count: { $sum: 1 } } }
+        ]),
+        Grievance.aggregate([
+          { $match: withTenant(req, { 'detected_location.district': { $nin: [null, ''] } }) },
+          { $group: { _id: { d: '$detected_location.district', s: '$analysis.sentiment' }, count: { $sum: 1 } } }
+        ]),
+        Grievance.aggregate([
+          { $match: withTenant(req) },
+          { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
+        ])
+      ]);
+
+      const rollup = (rows, key) => {
+        const map = {};
+        rows.forEach((r) => {
+          const name = r._id[key];
+          if (!name) return;
+          const bucket = (map[name] = map[name] || { total: 0, positive: 0, negative: 0, neutral: 0 });
+          if (Object.prototype.hasOwnProperty.call(bucket, r._id.s)) bucket[r._id.s] += r.count;
+          bucket.total += r.count;
+        });
+        return map;
+      };
+
+      res.status(200).json({
+        candidates,
+        sentiment_by_constituency: rollup(byConstituency, 'c'),
+        sentiment_by_district: rollup(byDistrict, 'd'),
+        state_totals: summarizeSentimentRows(totalRows)
+      });
     } catch (error) {
       res.status(500).json({ message: error.message });
     }

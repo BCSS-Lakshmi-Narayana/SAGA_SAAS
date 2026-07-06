@@ -36,6 +36,8 @@ router.delete('/tenants/:tenantId/:type', canManage, superAdminController.delete
 // Tenant Candidate Management (STATE product — proxied to the state saga backend)
 router.get('/tenants/:tenantId/:type/candidates', superAdminController.getTenantCandidates);
 router.post('/tenants/:tenantId/:type/candidates', canManage, superAdminController.createTenantCandidate);
+router.post('/tenants/:tenantId/:type/candidate-photo-upload', canManage, superAdminController.uploadTenantCandidatePhoto);
+router.post('/tenants/:tenantId/:type/retag-grievances', canManage, superAdminController.retagTenantGrievances);
 router.put('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superAdminController.updateTenantCandidate);
 router.put('/tenants/:tenantId/:type/candidates/:candidateId/constituency', canManage, superAdminController.setTenantCandidateConstituency);
 router.delete('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superAdminController.deleteTenantCandidate);

@@ -38,7 +38,7 @@ const normAC = (s) => String(s || '').toLowerCase().replace(/\s*\(.*?\)\s*/g, ' 
  *   value     : { state_slug, level, constituency } (controlled initial selection)
  *   onSelect  : (selection) => void   selection = resolve() payload + {state_slug, level, constituency}
  */
-export default function MapPicker({ value, onSelect }) {
+export default function MapPicker({ value, onSelect, lockState = false, lockLevel = false, height }) {
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -50,6 +50,18 @@ export default function MapPicker({ value, onSelect }) {
   const [constituency, setConstituency] = useState(value?.constituency || '');
   const [loading, setLoading] = useState(false);
   const [hovered, setHovered] = useState(null);
+
+  // When the parent controls state/seat-type (e.g. the candidate form: state is the
+  // tenant's fixed state and the seat type comes from the candidate's position),
+  // keep our internal selection in sync with `value`.
+  useEffect(() => {
+    if (lockLevel && value?.level && value.level !== level) { setLevel(value.level); setConstituency(''); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockLevel, value?.level]);
+  useEffect(() => {
+    if (lockState && value?.state_slug && value.state_slug !== stateSlug) setStateSlug(value.state_slug);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockState, value?.state_slug]);
 
   // init leaflet map
   useEffect(() => {
@@ -210,6 +222,7 @@ export default function MapPicker({ value, onSelect }) {
       <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr]">
         {/* Controls */}
         <div className="p-5 space-y-4 border-r border-gray-100">
+          {!lockState && (
           <div>
             <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Layers className="h-3 w-3" /> State</label>
             <select value={stateSlug} onChange={(e) => setStateSlug(e.target.value)}
@@ -218,7 +231,9 @@ export default function MapPicker({ value, onSelect }) {
               {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs){s.pre_delimitation ? ' ⚠' : ''}</option>)}
             </select>
           </div>
+          )}
 
+          {!lockLevel && (
           <div>
             <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Seat type</label>
             <div className="mt-1 grid grid-cols-2 gap-2">
@@ -232,6 +247,7 @@ export default function MapPicker({ value, onSelect }) {
               </button>
             </div>
           </div>
+          )}
 
           <div>
             <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">
@@ -264,7 +280,7 @@ export default function MapPicker({ value, onSelect }) {
 
         {/* Map */}
         <div className="relative">
-          <div ref={mapEl} className="h-[600px] lg:h-[720px] w-full bg-gray-50" />
+          <div ref={mapEl} className={height ? 'w-full bg-gray-50' : 'h-[600px] lg:h-[720px] w-full bg-gray-50'} style={height ? { height } : undefined} />
           {loading && (
             <div className="absolute inset-0 flex items-center justify-center bg-white/60">
               <Loader2 className="h-6 w-6 animate-spin text-[#033A66]" />
