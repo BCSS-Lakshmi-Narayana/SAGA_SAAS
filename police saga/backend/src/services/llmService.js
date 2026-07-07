@@ -1,6 +1,7 @@
 const axios = require("axios");
 const mappingService = require("./mappingService");
 const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const ollamaQueueClient = require("./pipeline/ollamaQueueClient");
 const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
 
 /**
@@ -130,7 +131,7 @@ async function categorizeText(text, options = {}) {
     result = await ollamaSemaphore.run(async () => {
       for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
         try {
-          const response = await axios.post(`${config.baseURL}/api/generate`, {
+          const response = await ollamaQueueClient.post(`${config.baseURL}/api/generate`, {
             model: config.model,
             prompt,
             stream: false,

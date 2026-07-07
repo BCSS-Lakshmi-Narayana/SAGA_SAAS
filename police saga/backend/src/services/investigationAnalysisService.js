@@ -11,6 +11,7 @@
 const axios = require('axios');
 const { buildClassificationPrompt, extractJSON } = require('./llmService');
 const ollamaSemaphore = require('./pipeline/ollamaSemaphore');
+const ollamaQueueClient = require('./pipeline/ollamaQueueClient');
 const mappingService = require('./mappingService');
 const tenantContextService = require('./pipeline/tenantContextService');
 const Keyword = require('../models/Keyword');
@@ -50,7 +51,7 @@ const classifyDirect = async (text, tenantId = null) => {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await axios.post(`${baseURL}/api/generate`, {
+      const response = await ollamaQueueClient.post(`${baseURL}/api/generate`, {
         model,
         prompt,
         stream: false,

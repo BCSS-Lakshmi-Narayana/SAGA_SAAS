@@ -24,6 +24,8 @@ const Report = require('./models/Report');
 const cacheService = require('./services/cacheService');
 const { registerWorker } = require('./workers/trendsWorker');
 const { initTrendsQueue } = require('./queues/trendsQueue');
+const { registerWorker: registerOllamaWorker } = require('./workers/ollamaWorker');
+const { initOllamaQueue } = require('./queues/ollamaQueue');
 const tenantMiddleware = require('./middleware/tenantMiddleware');
 const jwtMiddleware = require('./middleware/jwtMiddleware');
 const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
@@ -794,6 +796,10 @@ const startServer = async () => {
   // Probe Redis and initialise the Bull queue (no-op when Redis is unreachable)
   await initTrendsQueue();
   registerWorker();
+
+  // Same pattern for the shared Ollama inference queue (no-op when Redis is unreachable)
+  await initOllamaQueue();
+  registerOllamaWorker();
 
   const PORT = process.env.PORT || 8000;
 

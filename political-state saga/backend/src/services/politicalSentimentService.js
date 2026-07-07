@@ -44,6 +44,7 @@
 
 const axios = require('axios');
 const OpenAI = require('openai');
+const ollamaQueueClient = require('./pipeline/ollamaQueueClient');
 
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL    = process.env.OLLAMA_MODEL    || 'qwen2.5:14b-instruct-q4_K_M';
@@ -129,7 +130,7 @@ const buildPrompt = (text, ctx, tenantContext = null) => {
 /* ─── provider calls ───────────────────────────────────────────────── */
 
 const callOllama = async (prompt) => {
-    const res = await axios.post(
+    const res = await ollamaQueueClient.post(
         `${OLLAMA_BASE_URL}/api/chat`,
         {
             model: OLLAMA_MODEL,

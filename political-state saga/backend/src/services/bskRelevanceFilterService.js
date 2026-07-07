@@ -24,6 +24,7 @@
  * heuristic — so the pipeline keeps producing data even if Ollama is down.
  */
 const axios = require('axios');
+const ollamaQueueClient = require('./pipeline/ollamaQueueClient');
 
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL    = process.env.OLLAMA_MODEL    || 'llama3.1:latest';
@@ -96,7 +97,7 @@ Reply with EXACTLY one JSON object on a single line, no prose, no markdown:
 {"is_bsk": true|false, "confidence": 0.0-1.0, "stance": "positive"|"negative"|"neutral"|"unknown", "target": "bsk"|"bsk_son"|"bjp_telangana"|"unrelated", "topic": "short label", "reason": "one short sentence"}`;
 
   try {
-    const res = await axios.post(
+    const res = await ollamaQueueClient.post(
       `${OLLAMA_BASE_URL}/api/chat`,
       {
         model: OLLAMA_MODEL,

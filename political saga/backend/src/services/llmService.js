@@ -2,7 +2,7 @@
 const OpenAI = require("openai");
 const axios = require("axios");
 const mappingService = require("./mappingService");
-const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const ollamaQueueClient = require("./pipeline/ollamaQueueClient");
 const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
 
 /**
@@ -125,37 +125,37 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
   }
 
   try {
-    // The actual LLM network call is bounded by a shared concurrency semaphore so
-    // many tenants' analysis requests saturate Ollama without overloading it.
-    const result = await ollamaSemaphore.run(async () => {
-      if (currentProvider === 'ollama') {
-        // Use direct axios for Ollama as it's often more reliable for local setup than SDK
-        const ollamaTimeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10); // 5 min default for remote/cold-load
-        console.log(`[LLM] Calling Ollama at ${config.baseURL} model=${config.model} timeout=${ollamaTimeout}ms (sem ${JSON.stringify(ollamaSemaphore.stats())})`);
-        const response = await axios.post(`${config.baseURL}/api/chat`, {
-          model: config.model,
-          messages: [{ role: "user", content: prompt }],
-          stream: false,
-          format: "json",
-          options: {
-            temperature: 0
-          }
-        }, { timeout: ollamaTimeout });
-
-        const content = response.data?.message?.content;
-        return JSON.parse(content);
-      } else {
-        // Use OpenAI SDK for GitHub
-        const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
-        const response = await client.chat.completions.create({
-          messages: [{ role: "user", content: prompt }],
-          model: config.model,
-          response_format: { type: "json_object" },
+    // The actual LLM network call is routed through a shared, durable queue so
+    // many tenants' analysis requests saturate Ollama without overloading it
+    // (see services/pipeline/ollamaQueueClient.js).
+    let result;
+    if (currentProvider === 'ollama') {
+      // Use direct axios for Ollama as it's often more reliable for local setup than SDK
+      const ollamaTimeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10); // 5 min default for remote/cold-load
+      console.log(`[LLM] Calling Ollama at ${config.baseURL} model=${config.model} timeout=${ollamaTimeout}ms`);
+      const response = await ollamaQueueClient.post(`${config.baseURL}/api/chat`, {
+        model: config.model,
+        messages: [{ role: "user", content: prompt }],
+        stream: false,
+        format: "json",
+        options: {
           temperature: 0
-        });
-        return JSON.parse(response.choices[0].message.content);
-      }
-    });
+        }
+      }, { timeout: ollamaTimeout });
+
+      const content = response.data?.message?.content;
+      result = JSON.parse(content);
+    } else {
+      // Use OpenAI SDK for GitHub
+      const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+      const response = await client.chat.completions.create({
+        messages: [{ role: "user", content: prompt }],
+        model: config.model,
+        response_format: { type: "json_object" },
+        temperature: 0
+      });
+      result = JSON.parse(response.choices[0].message.content);
+    }
 
     // --- CATEGORY VALIDATION ---
     const availableCategories = (mappingService.mappingData.category_mappings || []).map(c => c.category_id);

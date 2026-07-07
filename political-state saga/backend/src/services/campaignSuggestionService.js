@@ -3,6 +3,7 @@ const Alert = require('../models/Alert');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 
 const axios = require('axios');
+const ollamaQueueClient = require('./pipeline/ollamaQueueClient');
 
 const SAGA_TYPE = 'state';
 
@@ -16,7 +17,7 @@ async function callLLM(systemPrompt, userPrompt) {
     const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
     const model = process.env.OLLAMA_MODEL || 'llama3.1:latest';
     const timeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10);
-    const res = await axios.post(`${baseURL}/api/chat`, {
+    const res = await ollamaQueueClient.post(`${baseURL}/api/chat`, {
       model,
       stream: false,
       options: { temperature: 0.4 },
