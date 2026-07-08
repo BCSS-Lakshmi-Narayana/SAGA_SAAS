@@ -2,7 +2,7 @@
  * Video Transcription Service - Whisper Only (No Sarvam)
  *
  * Downloads a media URL → converts to 16kHz mono WAV via ffmpeg →
- * transcribes via OpenAI Whisper (API or local @xenova/transformers).
+ * transcribes via local @xenova/transformers Whisper Large V3 Turbo.
  * Returns the transcript string or null on failure.
  * 
  * Tenant isolation is handled at mediaTranscriptUtils layer via feature flags.
@@ -17,14 +17,6 @@ const axios = require('axios');
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024; // 200 MB safety cap
 const CHUNK_SECS = 25;
-
-function getOpenAIKey() {
-    return (process.env.OPENAI_API_KEY || '').trim();
-}
-
-function getHuggingFaceKey() {
-    return (process.env.HUGGINGFACE_API_KEY || process.env.HF_TOKEN || '').trim();
-}
 
 function downloadHeaders(url) {
     const h = { 'User-Agent': 'Mozilla/5.0 (compatible; SagaBot/1.0)' };
@@ -91,44 +83,8 @@ async function transcribeChunkLocal(wavPath) {
     }
 }
 
-async function transcribeChunkOpenAI(wavPath) {
-    // Use OpenAI Whisper API
-    const key = getOpenAIKey();
-    if (!key) return null;
-
-    try {
-        const fileBuffer = fs.readFileSync(wavPath);
-        const formData = new FormData();
-        formData.append('file', new Blob([fileBuffer], { type: 'audio/wav' }), path.basename(wavPath));
-        formData.append('model', 'whisper-1');
-        formData.append('language', 'en');
-
-        const response = await axios.post('https://api.openai.com/v1/audio/transcriptions', formData, {
-            headers: {
-                ...formData.getHeaders?.(),
-                'Authorization': `Bearer ${key}`,
-            },
-            timeout: 120000,
-        });
-
-        return response.data.text || '';
-    } catch (err) {
-        console.warn(`[Whisper] OpenAI API transcription failed: ${err.message}`);
-        return null;
-    }
-}
-
 async function transcribeChunk(wavPath) {
     const log = (msg) => console.log(`[Whisper] ${msg}`);
-
-    // Try OpenAI API first if key available, then fall back to local
-    if (getOpenAIKey()) {
-        log(`Transcribing ${path.basename(wavPath)} with OpenAI API...`);
-        const text = await transcribeChunkOpenAI(wavPath);
-        if (text) return text;
-        log('OpenAI API failed, falling back to local Whisper...');
-    }
-
     log(`Transcribing ${path.basename(wavPath)} with local Whisper...`);
     return await transcribeChunkLocal(wavPath);
 }
@@ -141,11 +97,6 @@ function cleanup(...paths) {
 
 async function transcribeVideoUrl(videoUrl, language = 'en') {
     const log = (msg) => console.log(`[VideoTranscribe] ${msg}`);
-
-    if (!getOpenAIKey() && !getHuggingFaceKey()) {
-        log('No transcription keys (OPENAI_API_KEY, HF_TOKEN) configured — skipping');
-        return null;
-    }
 
     // Skip unsupported URL types
     if (videoUrl.includes('youtube.com') || videoUrl.includes('youtu.be') || videoUrl.includes('.m3u8')) {
