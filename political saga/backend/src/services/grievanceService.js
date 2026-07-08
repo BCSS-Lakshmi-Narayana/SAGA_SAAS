@@ -15,6 +15,7 @@ const { generateComplaintCode } = require('./complaintCodeService');
 const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
 const { analyzeContent } = require('./analysisService');
 const { transcribeVideoUrl } = require('./videoTranscriptionService');
+const { buildTextWithTranscript } = require('./mediaTranscriptUtils');
 const translationService = require('./translationService');
 
 // ═══════════════════════════════════════════════════════════════
@@ -460,22 +461,15 @@ const runGrievanceAnalysis = async (text, platform, ctx = {}) => {
     let videoTranscriptSaved = null;
 
     try {
-        const videoItems = (ctx.media || [])
-            .filter(m => m.type === 'video' || m.type === 'animated_gif')
-            .slice(0, 3);
-        if (videoItems.length > 0) {
-            const parts = [];
-            for (const item of videoItems) {
-                const url = item.s3_url || item.video_url || item.url;
-                if (!url) continue;
-                const t = await transcribeVideoUrl(url);
-                if (t) parts.push(t);
-            }
-            if (parts.length > 0) {
-                videoTranscriptSaved = parts.join('\n');
-                analysisText = `${text}\n\n[VIDEO TRANSCRIPT]:\n${videoTranscriptSaved}`;
-            }
-        }
+        const transcriptResult = await buildTextWithTranscript({
+            text,
+            media: ctx.media || [],
+            transcribeFn: async (url) => transcribeVideoUrl(url),
+            tenantId: ctx.tenantId || null,
+            returnTranscript: true
+        });
+        analysisText = transcriptResult.text;
+        videoTranscriptSaved = transcriptResult.transcript || null;
     } catch (transcribeErr) {
         console.warn(`[AnalyzeContent] Video transcription skipped: ${transcribeErr.message}`);
     }
@@ -1922,7 +1916,7 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
     });
 
     syncLegacyFieldsFromWorkflow(grievance, 'received');
-    
+
     if (forceLocation) {
         grievance.detected_location = {
             ...forceLocation,
@@ -2016,219 +2010,219 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
 
         for (const kw of keywords) {
             await (async (kw) => {
-            const rawKeyword = (kw.keyword || '').trim();
-            if (!rawKeyword) return;
-            keywordsSearched++;
+                const rawKeyword = (kw.keyword || '').trim();
+                if (!rawKeyword) return;
+                keywordsSearched++;
 
-            const variants = generateKeywordVariants(rawKeyword);
-            const baseKeyword = rawKeyword.replace(/^[@#]+/, '').trim();
-            console.log(`[KeywordFetch] Keyword: "${rawKeyword}" → variants: ${variants.join(', ')}`);
+                const variants = generateKeywordVariants(rawKeyword);
+                const baseKeyword = rawKeyword.replace(/^[@#]+/, '').trim();
+                console.log(`[KeywordFetch] Keyword: "${rawKeyword}" → variants: ${variants.join(', ')}`);
 
-            // Run selected platforms in parallel for speed
-            const platformResults = await Promise.allSettled([
-                // ── Facebook (all 3 variants) ──
-                (async () => {
-                    if (!runFB) return 0;
-                    let count = 0;
-                    for (const variant of variants) {
+                // Run selected platforms in parallel for speed
+                const platformResults = await Promise.allSettled([
+                    // ── Facebook (all 3 variants) ──
+                    (async () => {
+                        if (!runFB) return 0;
+                        let count = 0;
+                        for (const variant of variants) {
+                            try {
+                                console.log(`[KeywordFetch][FB] Searching: "${variant}"`);
+                                const fbPosts = await rapidApiFacebookService.searchPosts(variant, 20);
+                                console.log(`[KeywordFetch][FB] Found ${fbPosts.length} for "${variant}"`);
+
+                                for (const fbPost of fbPosts) {
+                                    const postId = String(fbPost.id || '').trim();
+                                    if (!postId) continue;
+                                    const canonicalId = `facebook:keyword:${postId}`;
+                                    if (seenTweetIds.has(canonicalId)) continue;
+                                    seenTweetIds.add(canonicalId);
+
+                                    if (!textMatchesAnyKeyword(fbPost.text, keywords)) {
+                                        console.log(`[KeywordFetch][FB] Skipping post ${postId}: no keyword match in returned text`);
+                                        continue;
+                                    }
+
+                                    const fbMedia = (fbPost.media || []).map(m => {
+                                        if (typeof m === 'string') {
+                                            const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(m);
+                                            return { type: isVideo ? 'video' : 'photo', url: m, video_url: isVideo ? m : undefined, preview_url: !isVideo ? m : undefined };
+                                        }
+                                        // Handle FB objects like {uri, height, width, id}
+                                        const url = typeof m.url === 'string' ? m.url : (m.uri || m.src || '');
+                                        const isVideo = m.type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(String(url));
+                                        return { type: isVideo ? 'video' : 'photo', url: String(url), preview_url: String(m.preview || m.thumbnail || url), ...(isVideo ? { video_url: String(url) } : {}) };
+                                    }).filter(m => m.url);
+
+                                    const post = {
+                                        tweet_id: canonicalId,
+                                        text: fbPost.text || '',
+                                        url: fbPost.url || `https://facebook.com/${postId}`,
+                                        created_at: fbPost.created_at,
+                                        author: { handle: fbPost.author_handle || fbPost.author || 'facebook_user', display_name: fbPost.author || 'Facebook User', profile_image_url: fbPost.author_avatar || '', is_verified: false, follower_count: 0 },
+                                        media: fbMedia,
+                                        engagement: { likes: fbPost.metrics?.likes || 0, retweets: fbPost.metrics?.shares || 0, replies: fbPost.metrics?.comments || 0, views: fbPost.metrics?.views || 0, quotes: 0 }
+                                    };
+                                    const created = await createGrievanceFromPost(post, 'facebook', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
+                                    if (created) count++;
+                                }
+                            } catch (err) {
+                                console.error(`[KeywordFetch][FB] Error for "${variant}": ${err.message}`);
+                            }
+                        }
+                        return count;
+                    })(),
+
+                    // ── X / Twitter (all 3 variants) ──
+                    (async () => {
+                        if (!runX) return 0;
+                        let count = 0;
+                        for (const variant of variants) {
+                            try {
+                                console.log(`[KeywordFetch][X] Searching: "${variant}"`);
+                                const xTweets = await rapidApiXService.searchTweets(variant);
+                                console.log(`[KeywordFetch][X] Found ${xTweets.length} for "${variant}"`);
+
+                                for (const tweet of xTweets) {
+                                    const canonicalId = `x:keyword:${tweet.id}`;
+                                    if (seenTweetIds.has(canonicalId)) continue;
+                                    seenTweetIds.add(canonicalId);
+
+                                    if (!textMatchesAnyKeyword(tweet.text, keywords)) {
+                                        console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: no keyword match in returned text`);
+                                        continue;
+                                    }
+
+                                    const post = {
+                                        tweet_id: canonicalId,
+                                        text: tweet.text || '',
+                                        url: tweet.url || `https://x.com/${tweet.author_handle}/status/${tweet.id}`,
+                                        created_at: tweet.created_at,
+                                        author: {
+                                            handle: tweet.author_handle || 'x_user',
+                                            display_name: tweet.author || tweet.author_handle || 'X User',
+                                            profile_image_url: tweet.author_avatar || '',
+                                            is_verified: tweet.verified || false,
+                                            follower_count: 0
+                                        },
+                                        media: tweet.media || [],
+                                        engagement: {
+                                            likes: parseInt(tweet.metrics?.like) || 0,
+                                            retweets: parseInt(tweet.metrics?.retweet) || 0,
+                                            replies: parseInt(tweet.metrics?.reply) || 0,
+                                            views: parseInt(tweet.metrics?.views) || 0,
+                                            quotes: parseInt(tweet.metrics?.quote) || 0
+                                        }
+                                    };
+                                    const created = await createGrievanceFromPost(post, 'x', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
+                                    if (created) count++;
+                                }
+                            } catch (err) {
+                                console.error(`[KeywordFetch][X] Error for "${variant}": ${err.message}`);
+                            }
+                        }
+                        return count;
+                    })(),
+
+                    // ── Instagram (username-based — API only fetches by exact IG username) ──
+                    (async () => {
+                        if (!runIG) return 0;
+                        // Instagram API only works with exact usernames, not general text queries.
+                        // Only attempt if the keyword looks like a handle (@username or single word, no spaces)
+                        const igUsername = baseKeyword.replace(/\s+/g, '');
+                        if (baseKeyword.includes(' ') && !rawKeyword.startsWith('@')) {
+                            console.log(`[KeywordFetch][IG] Skipping "${baseKeyword}"(not a username)`);
+                            return 0;
+                        }
+                        let count = 0;
                         try {
-                            console.log(`[KeywordFetch][FB] Searching: "${variant}"`);
-                            const fbPosts = await rapidApiFacebookService.searchPosts(variant, 20);
-                            console.log(`[KeywordFetch][FB] Found ${fbPosts.length} for "${variant}"`);
+                            console.log(`[KeywordFetch][IG] Fetching posts for user: "${igUsername}"`);
+                            const igPosts = await rapidApiInstagramService.searchPosts(igUsername, 20);
+                            console.log(`[KeywordFetch][IG] Found ${igPosts.length} for "${igUsername}"`);
 
-                            for (const fbPost of fbPosts) {
-                                const postId = String(fbPost.id || '').trim();
+                            for (const igPost of igPosts) {
+                                const postId = String(igPost.id || '').trim();
                                 if (!postId) continue;
-                                const canonicalId = `facebook:keyword:${postId}`;
+                                const canonicalId = `instagram: keyword:${postId} `;
                                 if (seenTweetIds.has(canonicalId)) continue;
                                 seenTweetIds.add(canonicalId);
 
-                                if (!textMatchesAnyKeyword(fbPost.text, keywords)) {
-                                    console.log(`[KeywordFetch][FB] Skipping post ${postId}: no keyword match in returned text`);
+                                if (!textMatchesAnyKeyword(igPost.text, keywords)) {
+                                    console.log(`[KeywordFetch][IG] Skipping post ${postId}: no keyword match in returned text`);
                                     continue;
                                 }
 
-                                const fbMedia = (fbPost.media || []).map(m => {
-                                    if (typeof m === 'string') {
-                                        const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(m);
-                                        return { type: isVideo ? 'video' : 'photo', url: m, video_url: isVideo ? m : undefined, preview_url: !isVideo ? m : undefined };
+                                const igMedia = (igPost.media || []).map(m => ({
+                                    type: m.type || 'photo', url: m.url, preview_url: m.url
+                                }));
+
+                                const post = {
+                                    tweet_id: canonicalId,
+                                    text: igPost.text || '',
+                                    url: igPost.url || '',
+                                    created_at: igPost.created_at,
+                                    author: { handle: igPost.author_handle || igUsername, display_name: igPost.author || igUsername, profile_image_url: igPost.author_avatar || '', is_verified: false, follower_count: 0 },
+                                    media: igMedia,
+                                    engagement: { likes: igPost.metrics?.likes || 0, retweets: 0, replies: igPost.metrics?.comments || 0, views: igPost.metrics?.views || 0, quotes: 0 }
+                                };
+                                const created = await createGrievanceFromPost(post, 'instagram', rawKeyword, null, kw.tenant_id, true);
+                                if (created) count++;
+                            }
+                        } catch (err) {
+                            console.error(`[KeywordFetch][IG] Error for "${igUsername}": ${err.message} `);
+                        }
+                        return count;
+                    })(),
+
+                    // ── YouTube (all 3 variants) ──
+                    (async () => {
+                        if (!runYT) return 0;
+                        let count = 0;
+                        for (const variant of variants) {
+                            try {
+                                console.log(`[KeywordFetch][YT] Searching: "${variant}"`);
+                                const ytVideos = await youtubeService.searchVideos(variant);
+                                console.log(`[KeywordFetch][YT] Found ${(ytVideos || []).length} for "${variant}"`);
+
+                                for (const video of (ytVideos || [])) {
+                                    const videoId = video.id;
+                                    if (!videoId) continue;
+                                    const canonicalId = `youtube: keyword:${videoId} `;
+                                    if (seenTweetIds.has(canonicalId)) continue;
+                                    seenTweetIds.add(canonicalId);
+
+                                    const text = `${video.title || ''} \n\n${video.description || ''} `.trim();
+                                    if (!textMatchesAnyKeyword(text, keywords)) {
+                                        console.log(`[KeywordFetch][YT] Skipping video ${videoId}: no keyword match in title/description`);
+                                        continue;
                                     }
-                                    // Handle FB objects like {uri, height, width, id}
-                                    const url = typeof m.url === 'string' ? m.url : (m.uri || m.src || '');
-                                    const isVideo = m.type === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(String(url));
-                                    return { type: isVideo ? 'video' : 'photo', url: String(url), preview_url: String(m.preview || m.thumbnail || url), ...(isVideo ? { video_url: String(url) } : {}) };
-                                }).filter(m => m.url);
 
-                                const post = {
-                                    tweet_id: canonicalId,
-                                    text: fbPost.text || '',
-                                    url: fbPost.url || `https://facebook.com/${postId}`,
-                                    created_at: fbPost.created_at,
-                                    author: { handle: fbPost.author_handle || fbPost.author || 'facebook_user', display_name: fbPost.author || 'Facebook User', profile_image_url: fbPost.author_avatar || '', is_verified: false, follower_count: 0 },
-                                    media: fbMedia,
-                                    engagement: { likes: fbPost.metrics?.likes || 0, retweets: fbPost.metrics?.shares || 0, replies: fbPost.metrics?.comments || 0, views: fbPost.metrics?.views || 0, quotes: 0 }
-                                };
-                                const created = await createGrievanceFromPost(post, 'facebook', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
-                                if (created) count++;
-                            }
-                        } catch (err) {
-                            console.error(`[KeywordFetch][FB] Error for "${variant}": ${err.message}`);
-                        }
-                    }
-                    return count;
-                })(),
+                                    const thumbnail = video.thumbnails?.high?.url || video.thumbnails?.medium?.url || video.thumbnails?.default?.url || '';
 
-                // ── X / Twitter (all 3 variants) ──
-                (async () => {
-                    if (!runX) return 0;
-                    let count = 0;
-                    for (const variant of variants) {
-                        try {
-                            console.log(`[KeywordFetch][X] Searching: "${variant}"`);
-                            const xTweets = await rapidApiXService.searchTweets(variant);
-                            console.log(`[KeywordFetch][X] Found ${xTweets.length} for "${variant}"`);
-
-                            for (const tweet of xTweets) {
-                                const canonicalId = `x:keyword:${tweet.id}`;
-                                if (seenTweetIds.has(canonicalId)) continue;
-                                seenTweetIds.add(canonicalId);
-
-                                if (!textMatchesAnyKeyword(tweet.text, keywords)) {
-                                    console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: no keyword match in returned text`);
-                                    continue;
+                                    const post = {
+                                        tweet_id: canonicalId,
+                                        text,
+                                        url: `https://www.youtube.com/watch?v=${videoId}`,
+                                        created_at: video.publishedAt,
+                                        author: { handle: video.channelId || 'youtube_channel', display_name: video.channelTitle || 'YouTube Channel', profile_image_url: '', is_verified: false, follower_count: 0 },
+                                        media: thumbnail ? [{ type: 'photo', url: thumbnail, preview_url: thumbnail }] : [],
+                                        engagement: { likes: video.statistics?.likeCount || 0, retweets: 0, replies: video.statistics?.commentCount || 0, views: video.statistics?.viewCount || 0, quotes: 0 }
+                                    };
+                                    const created = await createGrievanceFromPost(post, 'youtube', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
+                                    if (created) count++;
                                 }
-
-                                const post = {
-                                    tweet_id: canonicalId,
-                                    text: tweet.text || '',
-                                    url: tweet.url || `https://x.com/${tweet.author_handle}/status/${tweet.id}`,
-                                    created_at: tweet.created_at,
-                                    author: {
-                                        handle: tweet.author_handle || 'x_user',
-                                        display_name: tweet.author || tweet.author_handle || 'X User',
-                                        profile_image_url: tweet.author_avatar || '',
-                                        is_verified: tweet.verified || false,
-                                        follower_count: 0
-                                    },
-                                    media: tweet.media || [],
-                                    engagement: {
-                                        likes: parseInt(tweet.metrics?.like) || 0,
-                                        retweets: parseInt(tweet.metrics?.retweet) || 0,
-                                        replies: parseInt(tweet.metrics?.reply) || 0,
-                                        views: parseInt(tweet.metrics?.views) || 0,
-                                        quotes: parseInt(tweet.metrics?.quote) || 0
-                                    }
-                                };
-                                const created = await createGrievanceFromPost(post, 'x', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
-                                if (created) count++;
+                            } catch (err) {
+                                console.error(`[KeywordFetch][YT] Error for "${variant}": ${err.message}`);
                             }
-                        } catch (err) {
-                            console.error(`[KeywordFetch][X] Error for "${variant}": ${err.message}`);
                         }
-                    }
-                    return count;
-                })(),
+                        return count;
+                    })()
+                ]);
 
-                // ── Instagram (username-based — API only fetches by exact IG username) ──
-                (async () => {
-                    if (!runIG) return 0;
-                    // Instagram API only works with exact usernames, not general text queries.
-                    // Only attempt if the keyword looks like a handle (@username or single word, no spaces)
-                    const igUsername = baseKeyword.replace(/\s+/g, '');
-                    if (baseKeyword.includes(' ') && !rawKeyword.startsWith('@')) {
-                        console.log(`[KeywordFetch][IG] Skipping "${baseKeyword}"(not a username)`);
-                        return 0;
-                    }
-                    let count = 0;
-                    try {
-                        console.log(`[KeywordFetch][IG] Fetching posts for user: "${igUsername}"`);
-                        const igPosts = await rapidApiInstagramService.searchPosts(igUsername, 20);
-                        console.log(`[KeywordFetch][IG] Found ${igPosts.length} for "${igUsername}"`);
-
-                        for (const igPost of igPosts) {
-                            const postId = String(igPost.id || '').trim();
-                            if (!postId) continue;
-                            const canonicalId = `instagram: keyword:${postId} `;
-                            if (seenTweetIds.has(canonicalId)) continue;
-                            seenTweetIds.add(canonicalId);
-
-                            if (!textMatchesAnyKeyword(igPost.text, keywords)) {
-                                console.log(`[KeywordFetch][IG] Skipping post ${postId}: no keyword match in returned text`);
-                                continue;
-                            }
-
-                            const igMedia = (igPost.media || []).map(m => ({
-                                type: m.type || 'photo', url: m.url, preview_url: m.url
-                            }));
-
-                            const post = {
-                                tweet_id: canonicalId,
-                                text: igPost.text || '',
-                                url: igPost.url || '',
-                                created_at: igPost.created_at,
-                                author: { handle: igPost.author_handle || igUsername, display_name: igPost.author || igUsername, profile_image_url: igPost.author_avatar || '', is_verified: false, follower_count: 0 },
-                                media: igMedia,
-                                engagement: { likes: igPost.metrics?.likes || 0, retweets: 0, replies: igPost.metrics?.comments || 0, views: igPost.metrics?.views || 0, quotes: 0 }
-                            };
-                            const created = await createGrievanceFromPost(post, 'instagram', rawKeyword, null, kw.tenant_id, true);
-                            if (created) count++;
-                        }
-                    } catch (err) {
-                        console.error(`[KeywordFetch][IG] Error for "${igUsername}": ${err.message} `);
-                    }
-                    return count;
-                })(),
-
-                // ── YouTube (all 3 variants) ──
-                (async () => {
-                    if (!runYT) return 0;
-                    let count = 0;
-                    for (const variant of variants) {
-                        try {
-                            console.log(`[KeywordFetch][YT] Searching: "${variant}"`);
-                            const ytVideos = await youtubeService.searchVideos(variant);
-                            console.log(`[KeywordFetch][YT] Found ${(ytVideos || []).length} for "${variant}"`);
-
-                            for (const video of (ytVideos || [])) {
-                                const videoId = video.id;
-                                if (!videoId) continue;
-                                const canonicalId = `youtube: keyword:${videoId} `;
-                                if (seenTweetIds.has(canonicalId)) continue;
-                                seenTweetIds.add(canonicalId);
-
-                                const text = `${video.title || ''} \n\n${video.description || ''} `.trim();
-                                if (!textMatchesAnyKeyword(text, keywords)) {
-                                    console.log(`[KeywordFetch][YT] Skipping video ${videoId}: no keyword match in title/description`);
-                                    continue;
-                                }
-
-                                const thumbnail = video.thumbnails?.high?.url || video.thumbnails?.medium?.url || video.thumbnails?.default?.url || '';
-
-                                const post = {
-                                    tweet_id: canonicalId,
-                                    text,
-                                    url: `https://www.youtube.com/watch?v=${videoId}`,
-                                    created_at: video.publishedAt,
-                                    author: { handle: video.channelId || 'youtube_channel', display_name: video.channelTitle || 'YouTube Channel', profile_image_url: '', is_verified: false, follower_count: 0 },
-                                    media: thumbnail ? [{ type: 'photo', url: thumbnail, preview_url: thumbnail }] : [],
-                                    engagement: { likes: video.statistics?.likeCount || 0, retweets: 0, replies: video.statistics?.commentCount || 0, views: video.statistics?.viewCount || 0, quotes: 0 }
-                                };
-                                const created = await createGrievanceFromPost(post, 'youtube', rawKeyword, null, kw.tenant_id, true); // trusted: already validated above
-                                if (created) count++;
-                            }
-                        } catch (err) {
-                            console.error(`[KeywordFetch][YT] Error for "${variant}": ${err.message}`);
-                        }
-                    }
-                    return count;
-                })()
-            ]);
-
-            // Sum results from all platforms
-            for (const result of platformResults) {
-                if (result.status === 'fulfilled') totalNew += result.value;
-            }
-        })(kw);
+                // Sum results from all platforms
+                for (const result of platformResults) {
+                    if (result.status === 'fulfilled') totalNew += result.value;
+                }
+            })(kw);
         }
 
         console.log(`[KeywordFetch] Complete: ${totalNew} new posts from ${keywordsSearched} keywords`);

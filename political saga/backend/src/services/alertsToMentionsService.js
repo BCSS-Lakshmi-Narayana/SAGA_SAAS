@@ -36,9 +36,11 @@ const Source = require('../models/Source');
 const Grievance = require('../models/Grievance');
 const { checkRelevance } = require('./bskRelevanceFilterService');
 const { createGrievanceFromPost } = require('./grievanceService');
+const { transcribeVideoUrl } = require('./videoTranscriptionService');
+const { buildTextWithTranscript } = require('./mediaTranscriptUtils');
 
 const MIN_CONFIDENCE = Number(process.env.BSK_ALERT_PROMOTE_MIN_CONF || 0.4);
-const DEFAULT_BATCH  = Number(process.env.BSK_ALERT_PROMOTE_BATCH    || 50);
+const DEFAULT_BATCH = Number(process.env.BSK_ALERT_PROMOTE_BATCH || 50);
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
 
@@ -56,7 +58,7 @@ const canonicalIdForAlert = (alert) => `alert:${alert.id || alert._id}`;
  * document text, then the alert's own description (set on creation when no
  * Content row exists), then any cached llm_analysis.summary as a last resort.
  */
-const resolveCandidateText = (alert, content) => {
+const resolveCandidateText = async (alert, content) => {
     const candidates = [
         content?.text,
         content?.scraped_content,
@@ -65,11 +67,25 @@ const resolveCandidateText = (alert, content) => {
         alert?.llm_analysis?.summary,
         alert?.llm_analysis?.text
     ];
+
+    let baseText = '';
     for (const c of candidates) {
         const s = norm(c).trim();
-        if (s.length >= 5) return s;
+        if (s.length >= 5) {
+            baseText = s;
+            break;
+        }
     }
-    return '';
+
+    const mediaItems = Array.isArray(content?.media) ? content.media : (Array.isArray(alert?.media) ? alert.media : []);
+    const transcriptText = await buildTextWithTranscript({
+        text: baseText,
+        media: mediaItems,
+        transcribeFn: async (url) => transcribeVideoUrl(url),
+        tenantId: content?.tenant_id || alert?.tenant_id || null
+    });
+
+    return transcriptText || baseText;
 };
 
 /**
@@ -78,7 +94,7 @@ const resolveCandidateText = (alert, content) => {
  * same contract means downstream analysis, media archival, complaint-code
  * generation, etc. all light up automatically.
  */
-const buildPostFromAlert = (alert, content, source, relevance) => {
+const buildPostFromAlert = (alert, content, source, relevance, resolvedText = '') => {
     const platform = alert.platform || content?.platform || 'x';
     const handle = alert.author_handle
         || content?.author_handle
@@ -92,7 +108,7 @@ const buildPostFromAlert = (alert, content, source, relevance) => {
 
     return {
         tweet_id: canonicalIdForAlert(alert),
-        text: resolveCandidateText(alert, content) || norm(alert.title),
+        text: resolvedText || norm(alert.title),
         url: alert.content_url || content?.content_url || '',
         created_at: alert.created_at || content?.published_at || new Date(),
         author: {
@@ -104,11 +120,11 @@ const buildPostFromAlert = (alert, content, source, relevance) => {
         },
         media: Array.isArray(content?.media) ? content.media : [],
         engagement: {
-            likes:    content?.engagement?.likes    || 0,
+            likes: content?.engagement?.likes || 0,
             retweets: content?.engagement?.retweets || 0,
-            replies:  content?.engagement?.replies  || 0,
-            views:    content?.engagement?.views    || 0,
-            quotes:   content?.engagement?.quotes   || 0
+            replies: content?.engagement?.replies || 0,
+            views: content?.engagement?.views || 0,
+            quotes: content?.engagement?.quotes || 0
         },
         bsk_pipeline: {
             source: 'alerts_to_mentions',
@@ -166,7 +182,7 @@ const processAlert = async (alert, { dryRun = false, allowOllama = true } = {}) 
         }
     } catch (_) { /* keep going with whatever we have */ }
 
-    const candidateText = resolveCandidateText(alert, content);
+    const candidateText = await resolveCandidateText(alert, content);
     if (!candidateText) {
         if (!dryRun) {
             await stampAlert(alert.id, {
@@ -192,11 +208,11 @@ const processAlert = async (alert, { dryRun = false, allowOllama = true } = {}) 
             await stampAlert(alert.id, {
                 decision: 'rejected',
                 confidence: relevance?.confidence ?? null,
-                stance:     relevance?.stance     ?? null,
-                target:     relevance?.target     ?? null,
-                topic:      relevance?.topic      ?? null,
-                reason:     relevance?.reason     ?? 'below confidence threshold',
-                heuristic:  !!relevance?.heuristic
+                stance: relevance?.stance ?? null,
+                target: relevance?.target ?? null,
+                topic: relevance?.topic ?? null,
+                reason: relevance?.reason ?? 'below confidence threshold',
+                heuristic: !!relevance?.heuristic
             });
         }
         return { decision: 'rejected', relevance };
@@ -224,7 +240,7 @@ const processAlert = async (alert, { dryRun = false, allowOllama = true } = {}) 
     }
 
     // Promote.
-    const post = buildPostFromAlert(alert, content, source, relevance);
+    const post = buildPostFromAlert(alert, content, source, relevance, candidateText);
     let created;
     try {
         created = await createGrievanceFromPost(post, post.author?.handle ? (alert.platform || 'x') : 'x', `alert:${alert.id}`);
@@ -263,18 +279,18 @@ const processAlert = async (alert, { dryRun = false, allowOllama = true } = {}) 
  */
 const runBatch = async (opts = {}) => {
     const {
-        limit       = DEFAULT_BATCH,
-        since       = null,
-        status      = null,
-        platform    = null,
-        dryRun      = false,
+        limit = DEFAULT_BATCH,
+        since = null,
+        status = null,
+        platform = null,
+        dryRun = false,
         allowOllama = true
     } = opts;
 
     const query = { 'bsk_pipeline.processed': { $ne: true } };
-    if (status)   query.status = status;
+    if (status) query.status = status;
     if (platform) query.platform = platform;
-    if (since)    query.created_at = { $gte: new Date(since) };
+    if (since) query.created_at = { $gte: new Date(since) };
 
     const alerts = await Alert.find(query)
         .sort({ created_at: -1, id: -1 })
@@ -282,14 +298,14 @@ const runBatch = async (opts = {}) => {
         .lean();
 
     const stats = {
-        scanned:    alerts.length,
-        promoted:   0,
-        rejected:   0,
-        skipped:    0,
-        errors:     0,
-        by_target:  { bsk: 0, bsk_son: 0, bjp_telangana: 0, unrelated: 0 },
-        by_stance:  { positive: 0, negative: 0, neutral: 0, unknown: 0 },
-        sample:     []
+        scanned: alerts.length,
+        promoted: 0,
+        rejected: 0,
+        skipped: 0,
+        errors: 0,
+        by_target: { bsk: 0, bsk_son: 0, bjp_telangana: 0, unrelated: 0 },
+        by_stance: { positive: 0, negative: 0, neutral: 0, unknown: 0 },
+        sample: []
     };
 
     for (const a of alerts) {

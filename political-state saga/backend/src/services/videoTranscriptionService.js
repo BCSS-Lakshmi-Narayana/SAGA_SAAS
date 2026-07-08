@@ -1,9 +1,11 @@
 /**
- * Video Transcription Service
+ * Video Transcription Service - Whisper Only (No Sarvam)
  *
- * Downloads a video/audio URL → converts to 16kHz mono WAV via ffmpeg →
- * transcribes via Sarvam batch API (same logic as transcribeController.js).
+ * Downloads a media URL → converts to 16kHz mono WAV via ffmpeg →
+ * transcribes via OpenAI Whisper (API or local @xenova/transformers).
  * Returns the transcript string or null on failure.
+ * 
+ * Tenant isolation is handled at mediaTranscriptUtils layer via feature flags.
  */
 
 const fs = require('fs');
@@ -12,22 +14,16 @@ const os = require('os');
 const { execSync } = require('child_process');
 const axios = require('axios');
 
-const SARVAM_BASE = 'https://api.sarvam.ai/speech-to-text/job/v1';
-const CHUNK_SECS = 25;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024; // 200 MB safety cap
+const CHUNK_SECS = 25;
 
-function getSarvamKey() {
-  return (
-    process.env.SARVAM_API_KEY ||
-    process.env.SARVAM_API_SUBSCRIPTION_KEY ||
-    process.env.SARVAM_SUBSCRIPTION_KEY ||
-    ''
-  ).trim();
+function getOpenAIKey() {
+  return (process.env.OPENAI_API_KEY || '').trim();
 }
 
-function sarvamHeaders() {
-  return { 'api-subscription-key': getSarvamKey(), 'Content-Type': 'application/json' };
+function getHuggingFaceKey() {
+  return (process.env.HUGGINGFACE_API_KEY || process.env.HF_TOKEN || '').trim();
 }
 
 // Pick headers that let us download from social CDNs
@@ -92,76 +88,76 @@ function splitWav(wavPath, maxSecs) {
   return chunks;
 }
 
-async function batchTranscribeChunk(wavPath, language = 'unknown') {
-  const filename = path.basename(wavPath);
-  const h = sarvamHeaders();
-
-  // 1. Create job
-  const { data: jobData } = await axios.post(
-    SARVAM_BASE,
-    { job_parameters: { language_code: language, model: 'saarika:v2.5', with_timestamps: false } },
-    { headers: h, timeout: 30000 }
-  );
-  const jobId = jobData.job_id;
-
-  // 2. Get presigned upload URL
-  const { data: upData } = await axios.post(
-    `${SARVAM_BASE}/upload-files`,
-    { job_id: jobId, files: [filename] },
-    { headers: h, timeout: 30000 }
-  );
-  const presignedUrl = upData.upload_urls[filename].file_url;
-
-  // 3. Upload WAV
-  const buf = fs.readFileSync(wavPath);
-  await axios.put(presignedUrl, buf, {
-    headers: { 'Content-Type': 'audio/wav' },
-    maxBodyLength: Infinity,
-    timeout: 120000,
-  });
-
-  // 4. Start job
-  await axios.post(`${SARVAM_BASE}/start`, { job_id: jobId }, { headers: h, timeout: 30000 });
-
-  // 5. Poll (max 8 min)
-  const deadline = Date.now() + 480_000;
-  let state = '';
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 5000));
-    const { data: st } = await axios.get(`${SARVAM_BASE}/${jobId}`, { headers: h, timeout: 30000 });
-    state = st.job_state;
-    if (state === 'Completed') break;
-    if (state === 'Failed') throw new Error(`Sarvam job failed: ${st.error_message || 'unknown'}`);
+async function transcribeChunkLocal(wavPath) {
+  // Use @xenova/transformers for local Whisper inference
+  try {
+    const { pipeline } = await import('@xenova/transformers');
+    const transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-large-v3-turbo');
+    const result = await transcriber(wavPath, { language: 'en' });
+    return result.text || '';
+  } catch (err) {
+    console.warn(`[Whisper] Local transcription failed: ${err.message}`);
+    return null;
   }
-  if (state !== 'Completed') throw new Error('Sarvam transcription timed out');
+}
 
-  // 6. Download result
-  const { data: dlData } = await axios.get(`${SARVAM_BASE}/${jobId}/download`, { headers: h, timeout: 30000 });
-  const dlUrl = dlData.download_urls[filename].file_url;
-  const { data: result } = await axios.get(dlUrl, { timeout: 60000 });
-  return result.transcript || '';
+async function transcribeChunkOpenAI(wavPath) {
+  // Use OpenAI Whisper API
+  const key = getOpenAIKey();
+  if (!key) return null;
+
+  try {
+    const fileBuffer = fs.readFileSync(wavPath);
+    const formData = new FormData();
+    formData.append('file', new Blob([fileBuffer], { type: 'audio/wav' }), path.basename(wavPath));
+    formData.append('model', 'whisper-1');
+    formData.append('language', 'en');
+
+    const response = await axios.post('https://api.openai.com/v1/audio/transcriptions', formData, {
+      headers: {
+        ...formData.getHeaders?.(),
+        'Authorization': `Bearer ${key}`,
+      },
+      timeout: 120000,
+    });
+
+    return response.data.text || '';
+  } catch (err) {
+    console.warn(`[Whisper] OpenAI API transcription failed: ${err.message}`);
+    return null;
+  }
+}
+
+async function transcribeChunk(wavPath) {
+  const log = (msg) => console.log(`[Whisper] ${msg}`);
+
+  // Try OpenAI API first if key available, then fall back to local
+  if (getOpenAIKey()) {
+    log(`Transcribing ${path.basename(wavPath)} with OpenAI API...`);
+    const text = await transcribeChunkOpenAI(wavPath);
+    if (text) return text;
+    log('OpenAI API failed, falling back to local Whisper...');
+  }
+
+  log(`Transcribing ${path.basename(wavPath)} with local Whisper...`);
+  return await transcribeChunkLocal(wavPath);
 }
 
 function cleanup(...paths) {
   for (const p of paths) {
-    try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (_) {}
+    try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (_) { }
   }
 }
 
-/**
- * Main entry point. Returns transcript string or null.
- * @param {string} videoUrl - Direct MP4/video URL
- * @param {string} [language] - ISO language hint (default: 'unknown' = auto)
- */
-async function transcribeVideoUrl(videoUrl, language = 'unknown') {
+async function transcribeVideoUrl(videoUrl, language = 'en') {
   const log = (msg) => console.log(`[VideoTranscribe] ${msg}`);
 
-  if (!getSarvamKey()) {
-    log('SARVAM_API_KEY not set — skipping video transcription');
+  if (!getOpenAIKey() && !getHuggingFaceKey()) {
+    log('No transcription keys (OPENAI_API_KEY, HF_TOKEN) configured — skipping');
     return null;
   }
 
-  // Skip URLs we can't directly download (YouTube, HLS streams)
+  // Skip unsupported URL types
   if (videoUrl.includes('youtube.com') || videoUrl.includes('youtu.be') || videoUrl.includes('.m3u8')) {
     log(`Skipping unsupported URL type: ${videoUrl.substring(0, 60)}`);
     return null;
@@ -169,14 +165,15 @@ async function transcribeVideoUrl(videoUrl, language = 'unknown') {
 
   const ts = Date.now();
   const tmpDir = os.tmpdir();
-  const ext = videoUrl.match(/\.(mp4|webm|mov|mkv)(\?|$)/i)?.[1] || 'mp4';
-  const rawPath = path.join(tmpDir, `saga_vt_${ts}.${ext}`);
-  const wavPath = path.join(tmpDir, `saga_vt_${ts}.wav`);
+  const ext = videoUrl.match(/\.(mp4|webm|mov|mkv|mp3|m4a|wav)(\?|$)/i)?.[1] || 'mp4';
+  const rawPath = path.join(tmpDir, `saga_whisper_${ts}.${ext}`);
+  const wavPath = path.join(tmpDir, `saga_whisper_${ts}.wav`);
   let chunkPaths = [];
 
   try {
-    log(`Downloading: ${videoUrl.substring(0, 80)}`);
+    log(`Downloading media: ${videoUrl.substring(0, 80)}`);
     await downloadToFile(videoUrl, rawPath);
+
     log('Converting to WAV...');
     convertToWav(rawPath, wavPath);
 
@@ -186,15 +183,15 @@ async function transcribeVideoUrl(videoUrl, language = 'unknown') {
     const parts = [];
     for (let i = 0; i < chunks.length; i++) {
       log(`Transcribing chunk ${i + 1}/${chunks.length}...`);
-      const text = await batchTranscribeChunk(chunks[i], language);
+      const text = await transcribeChunk(chunks[i]);
       if (text) parts.push(text.trim());
     }
 
     const transcript = parts.join(' ').trim();
-    log(`Transcript (${transcript.length} chars): "${transcript.substring(0, 80)}..."`);
+    log(`Transcript complete (${transcript.length} chars): "${transcript.substring(0, 80)}..."`);
     return transcript || null;
   } catch (err) {
-    log(`Failed: ${err.message}`);
+    log(`Transcription failed: ${err.message}`);
     return null;
   } finally {
     cleanup(rawPath, wavPath, ...chunkPaths);
