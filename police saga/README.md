@@ -1,9 +1,6 @@
-# Here are your Instructions
+# BluraSaga (Police Saga) — Local Setup
 
-
-# BluraSaga — Local Setup
-
-Full-stack social-media intelligence platform: **Node.js/Express** backend + **React** frontend.
+Full-stack social-media intelligence platform: **Node.js/Express** backend + **React** frontend, plus optional Python/Node microservices for ML risk scoring, RAG-based case assistance, deepfake detection, and RSS ingestion.
 
 ---
 
@@ -109,7 +106,7 @@ npm start          # CRA → http://localhost:3000
 
 ---
 
-## Quick Start
+## Quick Start (core app only)
 
 ```bash
 # Terminal 1 — Backend
@@ -123,11 +120,74 @@ Open **http://localhost:3000** in your browser.
 
 ---
 
+## Optional Microservices
+
+These extend the core app with ML risk scoring, RAG-based case assistance, deepfake detection, a scraping engine, and RSS ingestion. Each is independent — start only what you need.
+
+### ML Risk Service (Python/FastAPI)
+```bash
+cd backend_ml
+pip install -r requirements.txt
+python api/risk_service.py       # → http://localhost:8006
+```
+
+### RAG Pipeline / Case Assistant (Python/FastAPI)
+```bash
+cd rag_pipeline
+pip install -r requirements.txt
+uvicorn api_server:app --host 0.0.0.0 --port 8100 --reload
+```
+Requires MongoDB and the same Ollama instance as the backend (`OLLAMA_MODEL=llama3.1:latest`).
+
+### Deepfake Detection (Python)
+```bash
+cd deepfake_detection_py
+pip install -r requirements.txt
+```
+Run the relevant inference script directly (e.g. image/video detector) — see in-folder scripts for usage; ships with a pretrained checkpoint (`image_detector_v4_realworld.pth`).
+
+### Scraping Engine (Node.js)
+```bash
+cd engine
+npm install
+npm run dev          # node --watch src/index.js
+```
+
+### Media Download / Analysis (Python/FastAPI)
+```bash
+cd media-download
+pip install -r requirements.txt
+uvicorn app:app --host 0.0.0.0 --port 8500 --reload
+```
+
+### RSS News Engine (Python)
+```bash
+cd Blura-Engine-master
+pip install -r requirements.txt
+```
+Create `.env.police` with `MONGODB_URI` (same DB as the Node.js backend) and optional `COHERE_API_KEY` for translation, then run:
+```bash
+python police_main.py --once   # one-shot scrape
+python police_main.py          # continuous, every 15 min
+```
+
+---
+
 ## Port Map
 
 | Port | Service |
 |------|---------|
 | **3000** | Frontend (React) |
 | **8000** | Backend (Express) |
+| **8006** | ML Risk Service (FastAPI) |
+| **8100** | RAG Pipeline / Case Assistant (FastAPI) |
+| **8500** | Media Download/Analysis (FastAPI, suggested) |
+| **11434** | Ollama (LLM) |
+
+---
+
+## Notes
+
+- Ollama is shared with the `political saga` / `political-state saga` apps on the same machine — keep `OLLAMA_MODEL` identical across sagas to avoid model-swap reload thrashing.
 
 ---
