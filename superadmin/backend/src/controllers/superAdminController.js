@@ -14,6 +14,11 @@ const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
 const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
 
 const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
+// Map reference (India geo data) is owned by each product separately — the political
+// saga and the political-state saga each ship their own copy. The onboarding UI sends
+// ?product=state|political so we proxy the map picker to that product's own backend
+// instead of always hitting the political saga.
+const mapApiFor = (req) => (req.query.product === 'state' ? STATE_SAGA_API : POLITICAL_SAGA_API);
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
 const permKeyFor = (type) => (type === 'political' ? 'manage_political_tenants' : type === 'state' ? 'manage_state_tenants' : 'manage_police_tenants');
 
@@ -1448,13 +1453,14 @@ const superAdminController = {
   },
 
   // ───────────────────────────────────────────────────────────────
-  //  MAP REFERENCE (proxied to the Political Saga's public map library)
-  //  Used by the onboarding / config map picker. India geographic data
-  //  is hosted only by the political saga (police has no constituency maps).
+  //  MAP REFERENCE (proxied to the owning product's map library)
+  //  Used by the onboarding / config map picker. Each product ships its own
+  //  India geographic data, so we proxy to the backend named by ?product=
+  //  (state -> state saga, political -> political saga). Police has no maps.
   // ───────────────────────────────────────────────────────────────
   getMapStates: async (req, res) => {
     try {
-      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states`, { timeout: 10000 });
+      const r = await axios.get(`${mapApiFor(req)}/api/map-reference/states`, { timeout: 10000 });
       res.json(r.data);
     } catch (error) {
       console.error('[getMapStates]', error.response?.data || error.message);
@@ -1464,7 +1470,7 @@ const superAdminController = {
 
   getMapState: async (req, res) => {
     try {
-      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(req.params.slug)}`, { timeout: 10000 });
+      const r = await axios.get(`${mapApiFor(req)}/api/map-reference/states/${encodeURIComponent(req.params.slug)}`, { timeout: 10000 });
       res.json(r.data);
     } catch (error) {
       console.error('[getMapState]', error.response?.data || error.message);
@@ -1474,7 +1480,7 @@ const superAdminController = {
 
   getMapStateGeojson: async (req, res) => {
     try {
-      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(req.params.slug)}/geojson`, { timeout: 20000, maxContentLength: Infinity });
+      const r = await axios.get(`${mapApiFor(req)}/api/map-reference/states/${encodeURIComponent(req.params.slug)}/geojson`, { timeout: 20000, maxContentLength: Infinity });
       res.set('Cache-Control', 'public, max-age=86400');
       res.json(r.data);
     } catch (error) {
@@ -1487,7 +1493,7 @@ const superAdminController = {
     try {
       const { slug } = req.params;
       const { level = 'pc', value } = req.query;
-      const r = await axios.get(`${POLITICAL_SAGA_API}/api/map-reference/states/${encodeURIComponent(slug)}/resolve`, {
+      const r = await axios.get(`${mapApiFor(req)}/api/map-reference/states/${encodeURIComponent(slug)}/resolve`, {
         params: { level, value }, timeout: 10000,
       });
       res.json(r.data);

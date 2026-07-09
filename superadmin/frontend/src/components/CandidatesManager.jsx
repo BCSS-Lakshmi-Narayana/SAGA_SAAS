@@ -110,14 +110,14 @@ const CandidatesManager = ({ tenantId, type, stateSlug, stateName }) => {
         )}
 
       {showForm && (
-        <CandidateForm apiBase={apiBase} auth={auth} stateSlug={stateSlug} stateName={stateName} candidate={editing}
+        <CandidateForm apiBase={apiBase} auth={auth} type={type} stateSlug={stateSlug} stateName={stateName} candidate={editing}
           onClose={() => { setShowForm(false); setEditing(null); }} onDone={() => { setShowForm(false); setEditing(null); load(); }} />
       )}
     </div>
   );
 };
 
-const CandidateForm = ({ apiBase, auth, stateSlug, stateName, candidate, onClose, onDone }) => {
+const CandidateForm = ({ apiBase, auth, type, stateSlug, stateName, candidate, onClose, onDone }) => {
   const isEdit = !!candidate;
   const [form, setForm] = useState({
     name: candidate?.name || '',
@@ -236,6 +236,7 @@ const CandidateForm = ({ apiBase, auth, stateSlug, stateName, candidate, onClose
             <div className="rounded-2xl border border-gray-200 overflow-hidden">
               <MapPicker
                 value={{ state_slug: stateSlug, level, constituency: constValue }}
+                product={type}
                 lockState lockLevel height="360px"
                 onSelect={(sel) => setConstValue(sel.constituency)}
               />

@@ -38,7 +38,7 @@ const normAC = (s) => String(s || '').toLowerCase().replace(/\s*\(.*?\)\s*/g, ' 
  *   value     : { state_slug, level, constituency } (controlled initial selection)
  *   onSelect  : (selection) => void   selection = resolve() payload + {state_slug, level, constituency}
  */
-export default function MapPicker({ value, onSelect, lockState = false, lockLevel = false, height }) {
+export default function MapPicker({ value, onSelect, lockState = false, lockLevel = false, height, product = 'political' }) {
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -77,10 +77,10 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
 
   // load states list
   useEffect(() => {
-    axios.get(`${API_URL}/api/map-reference/states`, { headers: authHeaders() })
+    axios.get(`${API_URL}/api/map-reference/states`, { headers: authHeaders(), params: { product } })
       .then((r) => setStates(r.data.states || []))
       .catch(() => setStates([]));
-  }, []);
+  }, [product]);
 
   const selectedConstituencyKey = useCallback(() => {
     if (!constituency) return null;
@@ -118,8 +118,8 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
     setLoading(true);
     try {
       const [{ data: fc }, { data: idx }] = await Promise.all([
-        axios.get(`${API_URL}/api/map-reference/states/${slug}/geojson`, { headers: authHeaders() }),
-        axios.get(`${API_URL}/api/map-reference/states/${slug}`, { headers: authHeaders() }),
+        axios.get(`${API_URL}/api/map-reference/states/${slug}/geojson`, { headers: authHeaders(), params: { product } }),
+        axios.get(`${API_URL}/api/map-reference/states/${slug}`, { headers: authHeaders(), params: { product } }),
       ]);
       setIndex(idx);
       if (layerRef.current) { layerRef.current.remove(); layerRef.current = null; }
@@ -183,7 +183,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
     if (!slug || !val) return;
     try {
       const r = await axios.get(`${API_URL}/api/map-reference/states/${slug}/resolve`, {
-        headers: authHeaders(), params: { level: lvl, value: val },
+        headers: authHeaders(), params: { level: lvl, value: val, product },
       });
       onSelect && onSelect({ state_slug: slug, level: lvl, constituency: val, ...r.data });
     } catch (e) {

@@ -13,7 +13,8 @@ router.use(protect);
 // Tenant management
 const canManage = authorize('manage_political_tenants', 'manage_police_tenants', 'manage_state_tenants');
 
-// Map reference (India geographic library, proxied to political saga) — for the onboarding map picker
+// Map reference (India geographic library, proxied to the owning product's backend
+// per ?product=state|political) — for the onboarding / config map picker
 router.get('/map-reference/states', superAdminController.getMapStates);
 router.get('/map-reference/states/:slug', superAdminController.getMapState);
 router.get('/map-reference/states/:slug/geojson', superAdminController.getMapStateGeojson);
