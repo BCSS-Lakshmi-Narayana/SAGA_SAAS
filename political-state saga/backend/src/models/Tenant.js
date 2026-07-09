@@ -78,8 +78,8 @@ const tenantSchema = new mongoose.Schema(
       state_code: String,
       // Slug of the bundled state map (data/maps/states/<slug>.geojson) the tenant uses
       state_slug: String,
-      // 'pc' = MP (Lok Sabha, multiple ACs) | 'ac' = MLA (single AC)
-      constituency_level: { type: String, enum: ['pc', 'ac'] },
+      // 'state' = whole-state (all ACs) | 'pc' = MP (Lok Sabha, multiple ACs) | 'ac' = MLA (single AC)
+      constituency_level: { type: String, enum: ['state', 'pc', 'ac'] },
       selected_constituency: String,
       geojson_url: String,
       geojson_local_file: String,
