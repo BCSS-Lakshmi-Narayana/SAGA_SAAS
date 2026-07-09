@@ -145,7 +145,8 @@ const tenantSchema = new mongoose.Schema(
       enable_map_visualization: { type: Boolean, default: true },
       enable_grievance_workflow: { type: Boolean, default: true },
       enable_real_time_alerts: { type: Boolean, default: true },
-      enable_report_generation: { type: Boolean, default: true }
+      enable_report_generation: { type: Boolean, default: true },
+      enable_media_transcription: { type: Boolean, default: true }
     },
 
     onboarding: {

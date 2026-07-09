@@ -9,6 +9,7 @@ const Settings = require('../models/Settings');
 const Keyword = require('../models/Keyword');
 const Comment = require('../models/Comment');
 const { analyzeContent } = require('./analysisService');
+const { buildTextWithTranscript } = require('./mediaTranscriptUtils');
 const { sendAlertEmail } = require('./emailService');
 const { getActiveEvents, autoArchiveEndedEvents, scanEventOnce, shouldPollEvent } = require('./eventMonitorService');
 const { checkAndCreateVelocityAlerts, createNewPostAlert, updateEngagementHistory, checkVelocity } = require('./velocityAlertService');
@@ -568,7 +569,7 @@ const monitorXSource = async (source) => {
     // Log the tweet IDs and dates for audit trail
     if (tweets.length > 0) {
       const sorted = [...tweets].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      console.log(`[Monitor:X] 📋 Tweet dates for ${source.display_name}: newest=${sorted[0]?.created_at?.toISOString?.() || 'N/A'}, oldest=${sorted[sorted.length-1]?.created_at?.toISOString?.() || 'N/A'}, IDs: ${sorted.slice(0, 5).map(t => t.id).join(', ')}${sorted.length > 5 ? `... +${sorted.length - 5} more` : ''}`);
+      console.log(`[Monitor:X] 📋 Tweet dates for ${source.display_name}: newest=${sorted[0]?.created_at?.toISOString?.() || 'N/A'}, oldest=${sorted[sorted.length - 1]?.created_at?.toISOString?.() || 'N/A'}, IDs: ${sorted.slice(0, 5).map(t => t.id).join(', ')}${sorted.length > 5 ? `... +${sorted.length - 5} more` : ''}`);
     }
 
     // Check if this source has any existing content (first scan detection) —
@@ -2072,126 +2073,126 @@ const scanSourceOnce = async (source, options = {}) => {
           // 2. Velocity Check (Returns Data if viral)
           const velocity = await checkVelocity(content, settings);
 
-    // 3. Consolidated Alert Creation
-    // We always create ONE alert per post (User Requirement).
-    // Priority: Critical Risk > Viral High > High Risk > Viral Medium > Medium Risk > Low Risk
+          // 3. Consolidated Alert Creation
+          // We always create ONE alert per post (User Requirement).
+          // Priority: Critical Risk > Viral High > High Risk > Viral Medium > Medium Risk > Low Risk
 
-    let alertType = 'ai_risk'; // Default
-    let finalRiskLevel = analysis?.content_risk_level || 'low';
-    let titlePrefix = '';
-    let description = '';
-    let viralPriority = null;
+          let alertType = 'ai_risk'; // Default
+          let finalRiskLevel = analysis?.content_risk_level || 'low';
+          let titlePrefix = '';
+          let description = '';
+          let viralPriority = null;
 
-    // Determine Alert Type & Level
-    if (velocity) {
-      alertType = 'velocity';
-      viralPriority = velocity.highestPriority.priority;
-      titlePrefix = `🔥 VIRAL: `;
+          // Determine Alert Type & Level
+          if (velocity) {
+            alertType = 'velocity';
+            viralPriority = velocity.highestPriority.priority;
+            titlePrefix = `🔥 VIRAL: `;
 
-      // Logic: Viral High overrides Low/Medium Risk. Critical Risk overrides Viral.
-      if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
-      if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
-    } else if (analysis?.is_keyword_match) {
-      alertType = 'keyword_risk';
-    }
+            // Logic: Viral High overrides Low/Medium Risk. Critical Risk overrides Viral.
+            if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
+            if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
+          } else if (analysis?.is_keyword_match) {
+            alertType = 'keyword_risk';
+          }
 
-    // Build Title
-    const intent = analysis?.intent || 'Unknown';
-    const intentStr = (intent !== 'Neutral' && intent !== 'Unknown' && intent !== 'Normal' && intent !== 'Monitor') ? intent + ' - ' : '';
-    let title = `${titlePrefix}${finalRiskLevel.toUpperCase()} Risk: ${intentStr}${content.author}`;
+          // Build Title
+          const intent = analysis?.intent || 'Unknown';
+          const intentStr = (intent !== 'Neutral' && intent !== 'Unknown' && intent !== 'Normal' && intent !== 'Monitor') ? intent + ' - ' : '';
+          let title = `${titlePrefix}${finalRiskLevel.toUpperCase()} Risk: ${intentStr}${content.author}`;
 
-    // Build Description
-    const parts = [];
-    if (velocity) {
-      parts.push(`**Viral Status:** ${velocity.highestPriority.priority} (${velocity.triggeredMetrics.map(m => m.metric).join(', ')})`);
-    }
+          // Build Description
+          const parts = [];
+          if (velocity) {
+            parts.push(`**Viral Status:** ${velocity.highestPriority.priority} (${velocity.triggeredMetrics.map(m => m.metric).join(', ')})`);
+          }
 
-    if (analysis?.detailedDescription) {
-      parts.push(analysis.detailedDescription);
-    } else if (analysis?.reasons?.length > 0) {
-      parts.push(`**Analysis:**\n${analysis.reasons.map(r => `• ${r}`).join('\n')}`);
-    } else {
-      parts.push(`**Analysis:** ${analysis?.explanation || 'Routine content analysis complete.'}`);
-    }
-    description = parts.join('\n\n');
+          if (analysis?.detailedDescription) {
+            parts.push(analysis.detailedDescription);
+          } else if (analysis?.reasons?.length > 0) {
+            parts.push(`**Analysis:**\n${analysis.reasons.map(r => `• ${r}`).join('\n')}`);
+          } else {
+            parts.push(`**Analysis:** ${analysis?.explanation || 'Routine content analysis complete.'}`);
+          }
+          description = parts.join('\n\n');
 
-    // Create Final Alert Object
-    const alertData = {
-      content_id: content.id,
-      tenant_id: content.tenant_id || source?.tenant_id,
-      content_published_at: content.published_at || new Date(),
-      analysis_id: analysis?.analysis_id, // Link to Analysis Doc
-      alert_type: alertType,
-      risk_level: finalRiskLevel,
-      priority: viralPriority || 'LOW',
-      title: title,
-      description: description,
-      classification_explanation: analysis?.explanation || '',
-      threat_details: {
-        intent: analysis?.intent || 'Monitor',
-        reasons: analysis?.reasons || [],
-        highlights: analysis?.highlights || [],
-        risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (velocity.highestPriority.priority === 'HIGH' ? 80 : 45) : 0),
-        violated_policies: analysis?.violated_policies || [],
-        legal_sections: analysis?.legal_sections || []
-      },
-      velocity_data: velocity ? {
-        metric: velocity.triggeredMetrics.map(m => m.metric).join(', '),
-        current_value: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
-        previous_value: 0,
-        velocity: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
-        time_window_minutes: velocity.threshold.time_window_minutes,
-        threshold_triggered: velocity.highestPriority.thresholdTriggered,
-        post_age_minutes: Math.round(velocity.postAgeMinutes),
-        triggered_metrics: velocity.triggeredMetrics
-      } : undefined,
-      violated_policies: analysis?.violated_policies || [],
-      legal_sections: analysis?.legal_sections || [],
-      llm_analysis: analysis?.llm_analysis || null,
-      content_url: content.content_url,
-      platform: content.platform,
-      author: content.author,
-      author_handle: content.author_handle,
-      content_ref_id: content.id,
-      source_id: source?.id || null,
-      source_category: source?.category || null,
-      matched_keywords_normalized: (analysis?.triggered_keywords || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-    };
+          // Create Final Alert Object
+          const alertData = {
+            content_id: content.id,
+            tenant_id: content.tenant_id || source?.tenant_id,
+            content_published_at: content.published_at || new Date(),
+            analysis_id: analysis?.analysis_id, // Link to Analysis Doc
+            alert_type: alertType,
+            risk_level: finalRiskLevel,
+            priority: viralPriority || 'LOW',
+            title: title,
+            description: description,
+            classification_explanation: analysis?.explanation || '',
+            threat_details: {
+              intent: analysis?.intent || 'Monitor',
+              reasons: analysis?.reasons || [],
+              highlights: analysis?.highlights || [],
+              risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (velocity.highestPriority.priority === 'HIGH' ? 80 : 45) : 0),
+              violated_policies: analysis?.violated_policies || [],
+              legal_sections: analysis?.legal_sections || []
+            },
+            velocity_data: velocity ? {
+              metric: velocity.triggeredMetrics.map(m => m.metric).join(', '),
+              current_value: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
+              previous_value: 0,
+              velocity: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
+              time_window_minutes: velocity.threshold.time_window_minutes,
+              threshold_triggered: velocity.highestPriority.thresholdTriggered,
+              post_age_minutes: Math.round(velocity.postAgeMinutes),
+              triggered_metrics: velocity.triggeredMetrics
+            } : undefined,
+            violated_policies: analysis?.violated_policies || [],
+            legal_sections: analysis?.legal_sections || [],
+            llm_analysis: analysis?.llm_analysis || null,
+            content_url: content.content_url,
+            platform: content.platform,
+            author: content.author,
+            author_handle: content.author_handle,
+            content_ref_id: content.id,
+            source_id: source?.id || null,
+            source_category: source?.category || null,
+            matched_keywords_normalized: (analysis?.triggered_keywords || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean)
+          };
 
-    // Check for existing alert to avoid duplicates
-    // Actually user wants "no need to raise again new alert", implies updating or just created once.
-    // Since this is "New Content" loop, it's usually the first time we see it.
-    // But scan might run multiple times.
-    let existingAlert = await Alert.findOne({ tenant_id: content.tenant_id, content_id: content.id });
+          // Check for existing alert to avoid duplicates
+          // Actually user wants "no need to raise again new alert", implies updating or just created once.
+          // Since this is "New Content" loop, it's usually the first time we see it.
+          // But scan might run multiple times.
+          let existingAlert = await Alert.findOne({ tenant_id: content.tenant_id, content_id: content.id });
 
-    if (existingAlert) {
-      // Update if upgrading to Viral or Higher Risk
-      /* Skipping update logic for simplicity as requested "new post fetched... analyzed... alert" flow usually implies fresh content */
-      //console.log(`[Monitor] Alert already exists for ${content.id}, skipping duplicate creation.`);
-    } else {
-      const newAlert = new Alert(alertData);
-      await newAlert.save();
-      //console.log(`[Monitor] Unified Alert Created: ${newAlert.id} | ${title}`);
+          if (existingAlert) {
+            // Update if upgrading to Viral or Higher Risk
+            /* Skipping update logic for simplicity as requested "new post fetched... analyzed... alert" flow usually implies fresh content */
+            //console.log(`[Monitor] Alert already exists for ${content.id}, skipping duplicate creation.`);
+          } else {
+            const newAlert = new Alert(alertData);
+            await newAlert.save();
+            //console.log(`[Monitor] Unified Alert Created: ${newAlert.id} | ${title}`);
 
-      // Send Email
-      if (settings.enable_email_alerts && settings.alert_emails?.length > 0) {
-        const emailData = {
-          risk_level: finalRiskLevel,
-          platform: content.platform,
-          author: content.author,
-          content_url: content.content_url,
-          description: description,
-          triggered_keywords: analysis?.triggered_keywords || [],
-          created_at: newAlert.created_at
-        };
-        await sendAlertEmail(settings.smtp_config, settings.alert_emails, emailData);
-      }
-    }
+            // Send Email
+            if (settings.enable_email_alerts && settings.alert_emails?.length > 0) {
+              const emailData = {
+                risk_level: finalRiskLevel,
+                platform: content.platform,
+                author: content.author,
+                content_url: content.content_url,
+                description: description,
+                triggered_keywords: analysis?.triggered_keywords || [],
+                created_at: newAlert.created_at
+              };
+              await sendAlertEmail(settings.smtp_config, settings.alert_emails, emailData);
+            }
+          }
 
-    // Update engagement history
-    if (content.engagement) {
-      await updateEngagementHistory(content.id, content.engagement);
-    }
+          // Update engagement history
+          if (content.engagement) {
+            await updateEngagementHistory(content.id, content.engagement);
+          }
         } catch (bgErr) {
           console.warn(`[Analysis:BG] Error analyzing content ${content.content_id || content.id}: ${bgErr.message}`);
         }
@@ -2227,7 +2228,18 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     console.log(`[Analysis] Thresholds from settings: medium=${medium}, high=${high}`);
 
     //console.log(`[Analysis] Analyzing content ${content.content_id}...`);
-    const textToAnalyze = (content.text || '') + ' ' + (content.scraped_content || '');
+    const baseText = ((content.text || '') + ' ' + (content.scraped_content || '')).trim();
+    const transcriptResult = await buildTextWithTranscript({
+      text: baseText,
+      media: Array.isArray(content.media) ? content.media : [],
+      transcribeFn: async (url) => {
+        const { transcribeVideoUrl } = require('./videoTranscriptionService');
+        return transcribeVideoUrl(url);
+      },
+      tenantId: content.tenant_id || null,
+      returnTranscript: false
+    });
+    const textToAnalyze = transcriptResult;
     //console.log(`[Analysis] Text sample: ${textToAnalyze.substring(0, 50)}...`);
     //console.log(`[Analysis] Active Keywords for matching: ${keywords.length}`);
 
@@ -2702,10 +2714,10 @@ const retryPendingAnalyses = async () => {
       // Event content (keyword-search hits) is fetch-only and must NOT be analyzed — it has no
       // source_id, so we restrict analysis to monitored-source content only.
       const recent = await Content.find({
-          tenant_id: tenantId,
-          source_id: { $exists: true, $nin: [null, ''] },
-          created_at: { $gte: since }
-        })
+        tenant_id: tenantId,
+        source_id: { $exists: true, $nin: [null, ''] },
+        created_at: { $gte: since }
+      })
         .sort({ created_at: -1 })
         .limit(retryLimit * 3)
         .select('id content_id platform author published_at created_at risk_level')
