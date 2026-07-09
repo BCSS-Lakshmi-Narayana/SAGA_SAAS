@@ -96,19 +96,22 @@ class YouTubeService {
         }
     }
 
-    async searchVideos(query, limit = 50) {
+    async searchVideos(query, limit = 50, customApiKey = null) {
         try {
             const maxResults = Math.max(1, Math.min(50, Number(limit) || 50));
+            const auth = customApiKey || process.env.YOUTUBE_API_KEY;
             const response = await this.youtube.search.list({
                 part: ['snippet'],
                 q: query,
                 type: 'video',
                 maxResults,
-                order: 'date'
+                order: 'date',
+                auth
             });
 
-            const videoIds = response.data.items.map(item => item.id.videoId);
-            return await this.getVideoDetails(videoIds);
+            const videoIds = response.data.items.map(item => item.id.videoId).filter(Boolean);
+            if (videoIds.length === 0) return [];
+            return await this.getVideoDetails(videoIds, customApiKey);
         } catch (error) {
             if (error?.status === 403 || error?.code === 403 || error?.errors?.[0]?.reason === 'quotaExceeded') {
                 console.warn('[YouTube] API quota exceeded, returning empty results');
@@ -121,16 +124,18 @@ class YouTubeService {
 
     // --- Video Methods ---
 
-    async getVideosFromPlaylist(playlistId, maxResults = 50) {
+    async getVideosFromPlaylist(playlistId, maxResults = 50, customApiKey = null) {
         try {
+            const auth = customApiKey || process.env.YOUTUBE_API_KEY;
             const response = await this.youtube.playlistItems.list({
                 part: ['snippet', 'contentDetails'],
                 playlistId: playlistId,
-                maxResults: maxResults
+                maxResults: maxResults,
+                auth
             });
 
             const videoIds = response.data.items.map(item => item.contentDetails.videoId);
-            return await this.getVideoDetails(videoIds);
+            return await this.getVideoDetails(videoIds, customApiKey);
         } catch (error) {
             console.error('Error fetching playlist videos:', error);
             throw error;
@@ -138,7 +143,7 @@ class YouTubeService {
     }
 
 
-    async getVideoDetails(videoIds) {
+    async getVideoDetails(videoIds, customApiKey = null) {
         // Process in chunks of 50
         const chunks = [];
         for (let i = 0; i < videoIds.length; i += 50) {
@@ -146,11 +151,13 @@ class YouTubeService {
         }
 
         let allVideos = [];
+        const auth = customApiKey || process.env.YOUTUBE_API_KEY;
         for (const chunk of chunks) {
             try {
                 const response = await this.youtube.videos.list({
                     part: ['snippet', 'contentDetails', 'statistics'],
-                    id: chunk
+                    id: chunk,
+                    auth
                 });
                 allVideos = allVideos.concat(response.data.items);
             } catch (error) {

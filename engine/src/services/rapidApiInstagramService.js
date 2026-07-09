@@ -44,16 +44,16 @@ const getKeyHealthStatus = () => {
 };
 
 // ─── Core POST Request (subscribed key — simple retry on errors) ────────────
-const rapidPost = async (path, data, _retryCount = 0) => {
+const rapidPost = async (path, data, _retryCount = 0, customApiKey = null) => {
     const keys = getInstagramRapidApiKeys();
-    if (keys.length === 0) throw new Error('No RapidAPI Instagram keys configured');
+    const key = customApiKey || keys[0];
+    if (!key) throw new Error('No RapidAPI Instagram key configured');
 
     const MAX_RETRIES = 2;
     if (_retryCount >= MAX_RETRIES) {
         throw new Error(`[Instagram] Request failed after ${_retryCount} retries for ${path}`);
     }
 
-    const key = keys[0];
     const host = getInstagramRapidApiHost();
 
     // Global rate-limit pause check — wait it out instead of skipping
@@ -105,7 +105,7 @@ const rapidPost = async (path, data, _retryCount = 0) => {
                 err.isRateLimit = true;
                 throw err;
             }
-            return rapidPost(path, data, _retryCount + 1);
+            return rapidPost(path, data, _retryCount + 1, customApiKey);
         }
 
         if (status === 404) throw error;
@@ -116,16 +116,16 @@ const rapidPost = async (path, data, _retryCount = 0) => {
 };
 
 // ─── Core GET Request (subscribed key — simple retry on errors) ─────────────
-const rapidGet = async (path, params = {}, _retryCount = 0) => {
+const rapidGet = async (path, params = {}, _retryCount = 0, customApiKey = null) => {
     const keys = getInstagramRapidApiKeys();
-    if (keys.length === 0) throw new Error('No RapidAPI Instagram keys configured');
+    const key = customApiKey || keys[0];
+    if (!key) throw new Error('No RapidAPI Instagram key configured');
 
     const MAX_RETRIES = 2;
     if (_retryCount >= MAX_RETRIES) {
         throw new Error(`[Instagram] GET request failed after ${_retryCount} retries for ${path}`);
     }
 
-    const key = keys[0];
     const host = getInstagramRapidApiHost();
 
     // Global rate-limit pause check — wait it out instead of skipping
@@ -175,7 +175,7 @@ const rapidGet = async (path, params = {}, _retryCount = 0) => {
                 err.isRateLimit = true;
                 throw err;
             }
-            return rapidGet(path, params, _retryCount + 1);
+            return rapidGet(path, params, _retryCount + 1, customApiKey);
         }
 
         if (status === 404) throw error;
@@ -189,7 +189,7 @@ const rapidGet = async (path, params = {}, _retryCount = 0) => {
  * Fetch latest posts for a given username.
  * Includes fallback: if POST /api/instagram/posts fails, tries alternative endpoints.
  */
-const fetchUserPosts = async (username, maxId = "") => {
+const fetchUserPosts = async (username, customApiKey = null, maxId = "") => {
     const legacyEndpoints = [
         { method: 'POST', path: '/posts', data: { username, maxId } },
         { method: 'GET', path: '/posts', data: { username, maxId } }
@@ -205,8 +205,8 @@ const fetchUserPosts = async (username, maxId = "") => {
         try {
             console.log(`[Instagram] Fetching posts for ${username} via ${ep.method} ${ep.path}`);
             const response = ep.method === 'POST'
-                ? await rapidPost(ep.path, ep.data)
-                : await rapidGet(ep.path, ep.data);
+                ? await rapidPost(ep.path, ep.data, 0, customApiKey)
+                : await rapidGet(ep.path, ep.data, 0, customApiKey);
 
             if (response?.data) {
                 console.log(`[Instagram] ✅ Posts fetched for ${username} via ${ep.path}`);
@@ -232,7 +232,7 @@ const fetchUserPosts = async (username, maxId = "") => {
  * Fetch profile information for a given username.
  * Multiple endpoint fallbacks.
  */
-const fetchUserProfile = async (username) => {
+const fetchUserProfile = async (username, customApiKey = null) => {
     const legacyEndpoints = [
         { method: 'POST', path: '/userInfo', data: { username } },
         { method: 'GET', path: '/userInfo', data: { username } },
@@ -250,8 +250,8 @@ const fetchUserProfile = async (username) => {
         try {
             //console.log(`[Instagram] Fetching profile for ${username} via ${ep.method} ${ep.path}`);
             const response = ep.method === 'POST'
-                ? await rapidPost(ep.path, ep.data)
-                : await rapidGet(ep.path, ep.data);
+                ? await rapidPost(ep.path, ep.data, 0, customApiKey)
+                : await rapidGet(ep.path, ep.data, 0, customApiKey);
 
             if (response?.data) {
                 console.log(`[Instagram] ✅ Profile fetched for ${username} via ${ep.path}`);

@@ -139,7 +139,7 @@ const superAdminController = {
   // Get all tenants with stats
   getAllTenants: async (req, res) => {
     try {
-      const tenants = await Tenant.find()
+      const tenants = await Tenant.find({ type: 'political' })
         .select('id slug type name status plan client_name client_email created_at')
         .sort({ created_at: -1 });
 

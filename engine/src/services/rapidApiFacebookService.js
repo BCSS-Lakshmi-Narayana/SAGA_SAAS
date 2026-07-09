@@ -168,8 +168,8 @@ const markKeyRateLimited = (key, retryAfterSeconds) => {
     console.warn(`[Facebook] RapidAPI 429. Cooling down key for ${seconds}s.`);
 };
 
-const rapidGet = async (path, params, _attempt = 0) => {
-    const key = await pickUsableKey();
+const rapidGet = async (path, params, _attempt = 0, customApiKey = null) => {
+    const key = customApiKey || await pickUsableKey();
     const host = getFacebookRapidApiHost();
     try {
         return await axios.get(`https://${host}${path}`, {
@@ -186,19 +186,21 @@ const rapidGet = async (path, params, _attempt = 0) => {
 
         if (status === 429) {
             const ra = error?.response?.headers?.['retry-after'];
-            markKeyRateLimited(key, ra);
+            if (!customApiKey) {
+                markKeyRateLimited(key, ra);
+            }
             // Retry with next key (pickUsableKey will wait if all are cooling)
-            if (_attempt < 3) {
+            if (_attempt < 3 && !customApiKey) {
                 console.warn(`[Facebook] 429 on ${path} — rotating key and retrying (attempt ${_attempt + 1}/3)`);
-                return rapidGet(path, params, _attempt + 1);
+                return rapidGet(path, params, _attempt + 1, customApiKey);
             }
         }
 
         // 403 "not subscribed" — permanently skip this key and retry with next
-        if (status === 403 && msg.includes('not subscribed') && _attempt < 3) {
+        if (status === 403 && msg.includes('not subscribed') && _attempt < 3 && !customApiKey) {
             console.warn(`[Facebook] Key ${key.substring(0, 8)}... not subscribed. Trying next key.`);
             markKeyRateLimited(key, 86400); // cooldown for 24h
-            return rapidGet(path, params, _attempt + 1);
+            return rapidGet(path, params, _attempt + 1, customApiKey);
         }
 
         throw error;
@@ -207,7 +209,7 @@ const rapidGet = async (path, params, _attempt = 0) => {
 
 // NOTE: headers are now handled in rapidGet(), so we can rotate keys and cooldown on 429.
 
-const resolveUsablePageId = async (pageIdOrUrl) => {
+const resolveUsablePageId = async (pageIdOrUrl, options = {}) => {
     const input = String(pageIdOrUrl || '').trim();
     if (!input) return null;
     if (isNumericId(input)) return input;
@@ -229,7 +231,7 @@ const resolveUsablePageId = async (pageIdOrUrl) => {
     }
 
     // Search by slug/token and pick the first match that has an id.
-    const results = await searchPages(token);
+    const results = await searchPages(token, options);
     let best = null;
     if (isProbablyFacebookUrl(input)) {
         const wanted = normalizeFacebookUrlForMatch(input);
@@ -298,14 +300,14 @@ const fetchPagePosts = async (pageIdOrUrl, limit = 10, pageName = null, options 
 
         const fetchRaw = async (params) => {
             // Provider requires `page_id` (numeric Facebook ID). `page_url` is not supported.
-            const response = await rapidGet('/page/posts', { ...params, depth: 1, limit });
+            const response = await rapidGet('/page/posts', { ...params, depth: 1, limit }, 0, options.customApiKey);
             return response.data?.results || response.data?.posts || [];
         };
 
         // Always attempt with a numeric page_id.
         // - If input is numeric: use directly.
         // - Else: resolve via /search/pages -> facebook_id.
-        const resolvedId = isNumericId(input) ? input : await resolveUsablePageId(input);
+        const resolvedId = isNumericId(input) ? input : await resolveUsablePageId(input, options);
         if (!resolvedId) {
             console.warn(`[Facebook] fetchPagePosts: Could not resolve page ID for "${input}" — returning empty`);
             return [];
@@ -412,7 +414,7 @@ const fetchPostComments = async (postId, limit = 20, options = {}) => {
 // Search for Facebook pages
 const searchPages = async (query, options = {}) => {
     try {
-        const response = await rapidGet('/search/pages', { query, limit: 20 });
+        const response = await rapidGet('/search/pages', { query, limit: 20 }, 0, options.customApiKey);
 
         const rawResults = response.data?.results || response.data?.pages || response.data || [];
         

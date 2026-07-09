@@ -86,6 +86,22 @@ const normalizeCategory = (value) => {
 
 const normalizeHandle = (value) => String(value || '').trim().replace(/^@/, '').toLowerCase();
 
+const getTenantPlatformKey = (settings, platform) => {
+  if (platform === 'x') {
+    return settings.rapidapi_key || settings.x_bearer_token || null;
+  }
+  if (platform === 'instagram') {
+    return settings.rapidapi_instagram_key || settings.rapidapi_key || null;
+  }
+  if (platform === 'facebook') {
+    return settings.rapidapi_key || settings.facebook_access_token || null;
+  }
+  if (platform === 'youtube') {
+    return settings.youtube_api_key || null;
+  }
+  return null;
+};
+
 function buildGroups(tenants, platform) {
   const groups = new Map();
 
@@ -106,7 +122,11 @@ function buildGroups(tenants, platform) {
 
       const category = normalizeCategory(source.category);
       const intervalMinutes = Number(frequencies[category] || defaultInterval);
-      const groupKey = `${platform}:${identifier}`;
+
+      const tenantKey = getTenantPlatformKey(settings, platform);
+      const groupKey = tenantKey
+        ? `${platform}:${identifier}:${tenant.name}`
+        : `${platform}:${identifier}`;
 
       if (!groups.has(groupKey)) {
         groups.set(groupKey, {
@@ -131,24 +151,24 @@ function buildGroups(tenants, platform) {
   return Array.from(groups.values());
 }
 
-async function fetchByPlatform(platform, identifier) {
+async function fetchByPlatform(platform, identifier, apiKeys = {}) {
   if (platform === 'x') {
-    const result = await rapidApiXService.fetchUserTweets(identifier, 25);
+    const result = await rapidApiXService.fetchUserTweets(identifier, 25, apiKeys.rapidapi_key);
     if (Array.isArray(result)) return result;
     return result?.tweets || [];
   }
 
   if (platform === 'instagram') {
-    return await rapidApiInstagramService.fetchUserPosts(identifier);
+    return await rapidApiInstagramService.fetchUserPosts(identifier, apiKeys.rapidapi_instagram_key || apiKeys.rapidapi_key);
   }
 
   if (platform === 'facebook') {
-    return await rapidApiFacebookService.fetchPagePosts(identifier, 25);
+    return await rapidApiFacebookService.fetchPagePosts(identifier, 25, null, { customApiKey: apiKeys.rapidapi_key || apiKeys.facebook_access_token });
   }
 
   if (platform === 'youtube') {
     // Identifier can be channel id, handle, or free text. searchVideos handles broad lookup.
-    return await youtubeService.searchVideos(identifier);
+    return await youtubeService.searchVideos(identifier, 10, apiKeys.youtube_api_key);
   }
 
   return [];
@@ -170,7 +190,18 @@ async function runPlatformCycle(platform, tenantManager) {
     if (dueMembers.length === 0) continue;
 
     try {
-      const rawItems = normalizeItems(platform, await fetchByPlatform(platform, group.identifier));
+      const firstMember = dueMembers[0];
+      const memberTenant = tenants.find((t) => t.name === firstMember.tenantName);
+      const memberSettings = memberTenant?.settings || {};
+      const apiKeys = {
+        rapidapi_key: memberSettings.rapidapi_key,
+        rapidapi_instagram_key: memberSettings.rapidapi_instagram_key,
+        facebook_access_token: memberSettings.facebook_access_token,
+        youtube_api_key: memberSettings.youtube_api_key,
+        x_bearer_token: memberSettings.x_bearer_token
+      };
+
+      const rawItems = normalizeItems(platform, await fetchByPlatform(platform, group.identifier, apiKeys));
       const filteredItems = filterRecentProfileItems(platform, rawItems);
       const throttledItems = limitProfileItemsPerTarget(platform, filteredItems);
       fetchedTargets += 1;

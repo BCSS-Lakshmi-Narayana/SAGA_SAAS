@@ -110,8 +110,21 @@ class TenantManager {
         const Keyword = connection.model('Keyword', keywordSchema);
         const TempContent = getTempContentModel(connection);
 
+        // Resolve the real UUID id from the tenants collection if it exists
+        let realId = config.name;
+        try {
+          const tenantDoc = await connection.db.collection('tenants').findOne({ slug: config.name });
+          if (tenantDoc && tenantDoc.id) {
+            realId = tenantDoc.id;
+            console.log(`[TenantManager] Resolved real UUID for ${config.name} -> ${realId}`);
+          }
+        } catch (e) {
+          console.warn(`[TenantManager] Could not resolve real UUID for ${config.name}, falling back to slug:`, e.message);
+        }
+
         this.tenants.set(config.name, {
           name: config.name,
+          id: realId,
           dbUri: config.dbUri,
           connection,
           models: { Settings, Source, Event, TelegramGroup, GrievanceSource, Keyword, TempContent },
@@ -151,10 +164,13 @@ class TenantManager {
   }
 
   async refreshTenant(tenant) {
-    const { models } = tenant;
+    const { name, id, models } = tenant;
 
     // Load settings
-    const settings = await models.Settings.findOne({ id: 'global_settings' }).lean();
+    let settings = await models.Settings.findOne({ tenant_id: id }).lean();
+    if (!settings) {
+      settings = await models.Settings.findOne({ id: 'global_settings' }).lean();
+    }
     if (!settings) {
       console.warn(`[TenantManager] ⚠️ No settings found for ${tenant.name}. Using default engine settings.`);
       tenant.settings = buildDefaultSettings();
@@ -163,25 +179,45 @@ class TenantManager {
     }
 
     // Load active sources; fallback to all sources for legacy tenants where is_active is missing.
-    tenant.sources = await models.Source.find({ is_active: true }).lean();
-    if (tenant.sources.length === 0) {
-      tenant.sources = await models.Source.find({}).lean();
-      if (tenant.sources.length > 0) {
-        console.warn(`[TenantManager] ⚠️ No is_active=true sources for ${tenant.name}. Falling back to all ${tenant.sources.length} sources.`);
-      }
+    let sources = await models.Source.find({ tenant_id: id, is_active: true }).lean();
+    if (sources.length === 0) {
+      sources = await models.Source.find({ is_active: true }).lean();
     }
+    if (sources.length === 0) {
+      sources = await models.Source.find({ tenant_id: id }).lean();
+    }
+    if (sources.length === 0) {
+      sources = await models.Source.find({}).lean();
+    }
+    tenant.sources = sources;
 
     // Load all events; module-level tenant strategy decides inclusion rules.
-    tenant.events = await models.Event.find({}).lean();
+    let events = await models.Event.find({ tenant_id: id }).lean();
+    if (events.length === 0) {
+      events = await models.Event.find({}).lean();
+    }
+    tenant.events = events;
 
     // Load telegram groups
-    tenant.telegramGroups = await models.TelegramGroup.find({ is_active: true, status: 'joined' }).lean();
+    let telegramGroups = await models.TelegramGroup.find({ tenant_id: id, is_active: true, status: 'joined' }).lean();
+    if (telegramGroups.length === 0) {
+      telegramGroups = await models.TelegramGroup.find({ is_active: true, status: 'joined' }).lean();
+    }
+    tenant.telegramGroups = telegramGroups;
 
     // Load active grievance sources (Punjab-compatible dedicated source model)
-    tenant.grievanceSources = await models.GrievanceSource.find({ is_active: true }).lean();
+    let grievanceSources = await models.GrievanceSource.find({ tenant_id: id, is_active: true }).lean();
+    if (grievanceSources.length === 0) {
+      grievanceSources = await models.GrievanceSource.find({ is_active: true }).lean();
+    }
+    tenant.grievanceSources = grievanceSources;
 
     // Load active keywords (used by tenant-specific keyword grievance strategies)
-    tenant.keywords = await models.Keyword.find({ is_active: true }).lean();
+    let keywords = await models.Keyword.find({ tenant_id: id, is_active: true }).lean();
+    if (keywords.length === 0) {
+      keywords = await models.Keyword.find({ is_active: true }).lean();
+    }
+    tenant.keywords = keywords;
 
     console.log(`[TenantManager] 🔄 ${tenant.name}: ${tenant.sources.length} sources, ${tenant.events.length} events, ${tenant.grievanceSources.length} grievance sources, ${tenant.keywords.length} keywords`);
   }
@@ -223,6 +259,7 @@ class TenantManager {
 
     try {
       const docs = items.map(item => ({
+        tenant_id: tenant.id || tenantName,
         tenant_name: tenantName,
         module: item.module,
         platform: item.platform,

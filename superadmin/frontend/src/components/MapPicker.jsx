@@ -226,7 +226,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
           <div>
             <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Layers className="h-3 w-3" /> State</label>
             <select value={stateSlug} onChange={(e) => setStateSlug(e.target.value)}
-              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893]">
+              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] select-none">
               <option value="">— select state —</option>
               {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs){s.pre_delimitation ? ' ⚠' : ''}</option>)}
             </select>
@@ -254,7 +254,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
               {level === 'pc' ? 'Parliamentary constituency' : 'Assembly constituency'}
             </label>
             <select value={constituency} onChange={(e) => onConstituencyChange(e.target.value)} disabled={!index}
-              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] disabled:bg-gray-50 disabled:text-gray-400">
+              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] disabled:bg-gray-50 disabled:text-gray-400 select-none">
               <option value="">{index ? '— select —' : 'select a state first'}</option>
               {acOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>

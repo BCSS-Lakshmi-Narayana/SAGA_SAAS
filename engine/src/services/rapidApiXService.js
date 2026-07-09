@@ -20,7 +20,7 @@ const rapidRequestX = async (config, retryCount = 0) => {
     const baseDelay = Math.max(1000, parseInt(process.env.RAPIDAPI_X_RETRY_DELAY_MS || '4000', 10));
     const requestTimeout = Math.max(15000, parseInt(process.env.RAPIDAPI_X_TIMEOUT_MS || '45000', 10));
 
-    let apiKey = (process.env.RAPIDAPI_KEY || '').trim();
+    let apiKey = (config.headers?.['x-rapidapi-key'] || process.env.RAPIDAPI_KEY || '').trim();
     let apiHost = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
     const rapidApiDebugLogs = String(process.env.RAPIDAPI_DEBUG_LOGS || '').toLowerCase() === 'true';
 
@@ -46,9 +46,9 @@ const rapidRequestX = async (config, retryCount = 0) => {
         const response = await axios({
             ...config,
             headers: {
-                ...config.headers,
                 'x-rapidapi-key': apiKey,
-                'x-rapidapi-host': apiHost
+                'x-rapidapi-host': apiHost,
+                ...config.headers
             },
             timeout: requestTimeout
         });
@@ -402,7 +402,7 @@ const fetchUserProfileById = async (userId) => {
     }
 };
 
-const fetchUserTweets = async (handle, limit = 20) => {
+const fetchUserTweets = async (handle, limit = 20, customApiKey = null) => {
     try {
         let cleanHandle = String(handle || '').trim();
         
@@ -453,8 +453,9 @@ const fetchUserTweets = async (handle, limit = 20) => {
         if (!userId) {
             const userResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/user`,
-                params: { username: cleanHandle }
+                url: `https://${process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com'}/user`,
+                params: { username: cleanHandle },
+                headers: customApiKey ? { 'x-rapidapi-key': customApiKey } : {}
             });
 
             if (userResponse.data?.errors || userResponse.data?.error) {
@@ -525,7 +526,8 @@ const fetchUserTweets = async (handle, limit = 20) => {
                     const tweetsResponse = await rapidRequestX({
                         method: 'get',
                         url: `https://${host}/${attempt.path}`,
-                        params
+                        params,
+                        headers: customApiKey ? { 'x-rapidapi-key': customApiKey } : {}
                     });
 
                     const instructions =

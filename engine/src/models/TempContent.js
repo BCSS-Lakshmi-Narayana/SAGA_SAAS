@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 
 const tempContentSchema = new mongoose.Schema({
+  tenant_id: { type: String, required: true, index: true },
   tenant_name: { type: String, required: true, index: true },
   module: { type: String, enum: ['profile', 'event', 'grievance', 'telegram', 'media_backfill'], required: true },
   platform: { type: String, enum: ['x', 'instagram', 'facebook', 'youtube', 'telegram'], required: true },

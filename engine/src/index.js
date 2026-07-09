@@ -1,5 +1,11 @@
 require('dotenv').config();
 
+try {
+  require('dns').setServers(['8.8.8.8', '8.8.4.4']);
+} catch (e) {
+  // Ignore DNS config failure
+}
+
 const orchestrator = require('./orchestrator');
 
 async function main() {
