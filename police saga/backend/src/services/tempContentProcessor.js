@@ -90,7 +90,9 @@ function normalizeIncoming(item, source) {
       content_id: asString(raw.id || raw.tweet_id),
       content_url: asString(raw.url || (raw.id ? `https://x.com/i/status/${raw.id}` : '')),
       text: asString(raw.text || raw.full_text),
-      media: Array.isArray(raw.media) ? raw.media : [],
+      media: Array.isArray(raw.media)
+        ? raw.media.map(m => typeof m === 'string' ? { type: 'photo', url: m } : m)
+        : [],
       quoted_content: raw.quoted_content || null,
       url_cards: Array.isArray(raw.url_cards) ? raw.url_cards : [],
       author: asString(raw.author_name || source?.display_name || item.source_display_name, source?.display_name || 'Unknown'),
@@ -113,7 +115,11 @@ function normalizeIncoming(item, source) {
       content_id: asString(ig.id || ig.pk || ig.code || ig.shortcode || raw.id || raw.pk || raw.code || raw.shortcode),
       content_url: asString(ig.url || ig.post_url || ig.permalink || raw.url || raw.post_url || raw.permalink || (ig.code ? `https://www.instagram.com/p/${ig.code}/` : '')),
       text: asString(igCaption || ig.text || raw.caption || raw.text),
-      media: Array.isArray(ig.media) ? ig.media : (Array.isArray(raw.media) ? raw.media : []),
+      media: Array.isArray(ig.media)
+        ? ig.media.map(m => typeof m === 'string' ? { type: 'photo', url: m } : m)
+        : (Array.isArray(raw.media)
+          ? raw.media.map(m => typeof m === 'string' ? { type: 'photo', url: m } : m)
+          : []),
       author: asString(ig.author_name || ig.username || raw.author_name || raw.username || source?.display_name || item.source_display_name, source?.display_name || 'Unknown'),
       author_handle: asString(ig.author_handle || ig.username || raw.author_handle || raw.username || source?.identifier || item.source_identifier, source?.identifier || 'unknown'),
       published_at: toDate(typeof igTakenAt === 'number' ? igTakenAt * 1000 : igTakenAt),
@@ -130,7 +136,9 @@ function normalizeIncoming(item, source) {
       content_id: asString(raw.id || raw.post_id),
       content_url: asString(raw.url || raw.post_url || raw.permalink || ''),
       text: asString(raw.text || raw.message),
-      media: Array.isArray(raw.media) ? raw.media : [],
+      media: Array.isArray(raw.media)
+        ? raw.media.map(m => typeof m === 'string' ? { type: 'photo', url: m } : m)
+        : [],
       author: asString(raw.author_name || raw.page_name || source?.display_name || item.source_display_name, source?.display_name || 'Unknown'),
       author_handle: asString(raw.author_handle || source?.identifier || item.source_identifier, source?.identifier || 'unknown'),
       published_at: toDate(raw.created_at || raw.timestamp || raw.time),
@@ -171,7 +179,7 @@ async function upsertContent(item, source) {
     platform: item.platform,
     content_id: normalized.content_id,
     content_url: normalized.content_url || `https://${item.platform}.com`,
-    text: normalized.text || '',
+    text: normalized.text || ' ',
     media: normalized.media || [],
     quoted_content: normalized.quoted_content || null,
     url_cards: normalized.url_cards || [],

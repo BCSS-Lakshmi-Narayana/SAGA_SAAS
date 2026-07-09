@@ -1,4 +1,4 @@
-﻿const mongoose = require('mongoose');
+const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const sourceSchema = new mongoose.Schema({
@@ -108,8 +108,8 @@ const sourceSchema = new mongoose.Schema({
   }]
 });
 
-// Compound index to prevent duplicates
-sourceSchema.index({ platform: 1, identifier: 1 }, { unique: true });
+// Compound index to prevent duplicates within a tenant
+sourceSchema.index({ tenant_id: 1, platform: 1, identifier: 1 }, { unique: true });
 sourceSchema.index({ platform: 1, platform_user_id: 1 });
 sourceSchema.index({ category: 1 }); // Used by source category filter
 sourceSchema.index({ category: 1, id: 1 }); // category -> source ids pre-resolution
