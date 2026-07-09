@@ -87,6 +87,7 @@ export default function TenantMapCard({ tenant, type, onSaved, showToast }) {
         <MapPicker
           key={tenant.id}
           value={hasCurrent ? current : undefined}
+          product={type}
           onSelect={(s) => setSel(s)}
         />
       </div>

@@ -63,7 +63,7 @@ const TenantOnboarding = () => {
   const [states, setStates] = useState([]);
   useEffect(() => {
     if (form.type !== 'state' || states.length) return;
-    axios.get(`${API_URL}/api/map-reference/states`, auth())
+    axios.get(`${API_URL}/api/map-reference/states`, { ...auth(), params: { product: 'state' } })
       .then((r) => setStates(r.data?.states || []))
       .catch(() => setStates([]));
   }, [form.type, states.length]);
