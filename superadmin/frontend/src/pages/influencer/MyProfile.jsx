@@ -1,0 +1,715 @@
+import React, { useEffect, useState } from 'react';
+import { 
+  Plus, Trash2, Save, Edit3, Globe, Users, MapPin, User, Phone, Tag, 
+  AlertCircle, X, FileText, CheckCircle, Clock, XCircle, Upload, 
+  ShieldCheck, Instagram, Youtube, Twitter, Facebook, Linkedin, 
+  Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail
+} from 'lucide-react';
+import inf, { setInfluencerSession, getInfluencerUser } from './api';
+import { useTheme } from './ThemeContext';
+
+const ORANGE = '#F97316';
+const ORANGE_HOVER = '#EA580C';
+
+const PLATFORM_ICONS = {
+  instagram: Instagram,
+  youtube: Youtube,
+  twitter: Twitter,
+  x: Twitter,
+  facebook: Facebook,
+  linkedin: Linkedin
+};
+
+const DOC_ICONS = {
+  'id-card': Shield,
+  'file-text': FileText,
+  'landmark': Landmark,
+  'map-pin': MapPin,
+  'default': FileText
+};
+
+const emptyHandle = () => ({ platform: '', url: '', followerCount: 0, screenshotUrl: '' });
+
+const MyProfile = () => {
+  const { theme } = useTheme();
+  const [profile, setProfile] = useState(null);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [form, setForm] = useState({ name: '', phone: '', niche: '', location: '', bio: '', socialHandles: [] });
+  const [saving, setSaving] = useState(false);
+  
+  // Alert Notifications
+  const [msg, setMsg] = useState('');
+  const [showToast, setShowToast] = useState(false);
+  
+  // Document verification states
+  const [documents, setDocuments] = useState([]);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadDocType, setUploadDocType] = useState('Government ID');
+  const [uploadDocCustomName, setUploadDocCustomName] = useState('');
+  const [selectedFile, setSelectedFile] = useState(null);
+
+  const loadDocs = (profileId, status) => {
+    const saved = localStorage.getItem(`inf_docs_${profileId}`);
+    if (saved) {
+      setDocuments(JSON.parse(saved));
+    } else {
+      let docStatus = 'Missing';
+      if (status === 'approved') docStatus = 'Verified';
+      else if (status === 'pending') docStatus = 'Pending Review';
+      else if (status === 'rejected') docStatus = 'Missing';
+
+      const initialDocs = [
+        { name: 'Government ID', type: 'id-card', date: '2026-07-01', status: docStatus },
+        { name: 'PAN Card', type: 'file-text', date: '2026-07-01', status: docStatus },
+        { name: 'Bank Account Proof', type: 'landmark', date: '2026-07-02', status: docStatus },
+        { name: 'Address Proof', type: 'map-pin', date: '2026-07-02', status: docStatus === 'Verified' ? 'Verified' : 'Missing' }
+      ];
+      setDocuments(initialDocs);
+      localStorage.setItem(`inf_docs_${profileId}`, JSON.stringify(initialDocs));
+    }
+  };
+
+  const load = async () => {
+    try {
+      const res = await inf.get('/me');
+      const p = res.data.influencer;
+      setProfile(p);
+      setForm({
+        name: p.name || '', phone: p.phone || '', niche: p.niche || '',
+        location: p.location || '', bio: p.bio || '',
+        socialHandles: (p.socialHandles || []).length ? p.socialHandles : [emptyHandle()],
+      });
+      loadDocs(p.id, p.status);
+      if (p.status === 'incomplete' || !p.name) {
+        setIsEditMode(true);
+      }
+    } catch (err) {
+      console.error('Failed to load profile', err);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const updateHandle = (i, key, val) => {
+    setForm((f) => {
+      const h = [...f.socialHandles];
+      h[i] = { ...h[i], [key]: key === 'followerCount' ? Number(val) || 0 : val };
+      return { ...f, socialHandles: h };
+    });
+  };
+
+  const cancelEdit = () => {
+    if (profile) {
+      setForm({
+        name: profile.name || '', phone: profile.phone || '', niche: profile.niche || '',
+        location: profile.location || '', bio: profile.bio || '',
+        socialHandles: (profile.socialHandles || []).length ? profile.socialHandles : [emptyHandle()],
+      });
+    }
+    setIsEditMode(false);
+    setMsg('');
+  };
+
+  const save = async (e) => {
+    if (e) e.preventDefault();
+    setSaving(true);
+    setMsg('');
+    try {
+      const handles = form.socialHandles.filter((h) => h.platform && h.url);
+      const res = await inf.put('/profile', { ...form, socialHandles: handles });
+      const p = res.data.influencer;
+      setProfile(p);
+      
+      const u = getInfluencerUser();
+      setInfluencerSession(localStorage.getItem('influencer_token'), { ...u, status: p.status, name: p.name });
+      
+      // Trigger temporary success notification
+      setMsg('Profile updated successfully.');
+      setShowToast(true);
+      setTimeout(() => setShowToast(false), 5000);
+      
+      setIsEditMode(false);
+    } catch (err) {
+      setMsg(err.response?.data?.message || 'Failed to save profile.');
+      setShowToast(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSimulatedUpload = (e) => {
+    e.preventDefault();
+    const docName = uploadDocType === 'Other' ? (uploadDocCustomName.trim() || 'Custom Document') : uploadDocType;
+    let iconType = 'file-text';
+    if (docName.includes('ID') || docName.includes('Identity')) iconType = 'id-card';
+    else if (docName.includes('Bank') || docName.includes('Passbook')) iconType = 'landmark';
+    else if (docName.includes('Address') || docName.includes('Bill')) iconType = 'map-pin';
+
+    const newDoc = {
+      name: docName,
+      type: iconType,
+      date: new Date().toISOString().split('T')[0],
+      status: 'Pending Review'
+    };
+
+    const updatedDocs = [newDoc, ...documents.filter(d => d.name !== docName)];
+    setDocuments(updatedDocs);
+    if (profile) {
+      localStorage.setItem(`inf_docs_${profile.id}`, JSON.stringify(updatedDocs));
+    }
+
+    setUploadDocCustomName('');
+    setSelectedFile(null);
+    setShowUploadModal(false);
+  };
+
+  const calculateCompletion = (p) => {
+    let pct = 0;
+    if (p.name) pct += 20;
+    if (p.phone) pct += 20;
+    if (p.niche) pct += 20;
+    if (p.location) pct += 20;
+    if (p.bio) pct += 20;
+    return Math.min(pct, 100);
+  };
+  const getNicheTags = (nicheStr) => {
+    if (!nicheStr) return [];
+    return nicheStr.split(',').map(tag => tag.trim()).filter(Boolean);
+  };
+
+  if (!profile) return <div className="text-gray-400 text-sm">Loading workspace…</div>;
+
+  // Checklist items based on real profile values
+  const checklist = [
+    { label: 'Basic Information', completed: !!profile.name },
+    { label: 'Contact Information', completed: !!profile.phone },
+    { label: 'Verification', completed: documents.some(d => d.status === 'Verified') },
+    { label: 'Biography', completed: !!profile.bio },
+    { label: 'Social Accounts', completed: profile.socialHandles && profile.socialHandles.length > 0 },
+  ];
+  
+  const completedChecklistCount = checklist.filter(c => c.completed).length;
+  const completionPct = Math.round((completedChecklistCount / checklist.length) * 100);
+
+  const initials = profile.name ? profile.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
+  const username = `@${profile.name ? profile.name.toLowerCase().replace(/\s+/g, '') : profile.email.split('@')[0]}`;
+
+  return (
+    <div className="space-y-8 max-w-6xl mx-auto text-slate-800 dark:text-slate-100 pb-16 text-left">
+      
+      {/* Toast Alert Success notification */}
+      {showToast && msg && (
+        <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/30 p-4 rounded-xl flex items-center gap-3 animate-fade-in shadow-xs">
+          <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+          <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">{msg}</span>
+          <button onClick={() => setShowToast(false)} className="ml-auto text-emerald-500 hover:text-emerald-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 1. Low-Intensity Refined Hero Section */}
+      <div 
+        className="rounded-[20px] p-8 shadow-xs relative overflow-hidden flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 border border-[#E8ECF2] dark:border-slate-800"
+        style={{
+          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.01)',
+          background: theme === 'dark' 
+            ? 'radial-gradient(circle at 10% 20%, #172033 0%, transparent 40%), radial-gradient(circle at 50% 50%, #0F172A 0%, #0B1220 100%)'
+            : 'radial-gradient(circle at 10% 20%, #F8FAFC 0%, transparent 50%), radial-gradient(circle at 90% 80%, #FFFDFB 0%, transparent 50%), radial-gradient(circle at 50% 50%, #FAFCFF 0%, #FFFFFF 100%)'
+        }}
+      >
+        {/* Left Side: Avatar & Details */}
+        <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6 text-center sm:text-left z-10">
+          <div className="relative">
+            {/* Reduced avatar size to 80px (h-20 w-20) and removed heavy shadows */}
+            <div className="h-20 w-20 rounded-full bg-orange-100 dark:bg-orange-950/20 text-[#F97316] flex items-center justify-center text-2xl font-bold border border-[#F97316]/10 select-none">
+              {profile.profilePicture ? (
+                <img src={profile.profilePicture} alt={profile.name} className="h-full w-full object-cover rounded-full" />
+              ) : (
+                initials
+              )}
+            </div>
+            {profile.status === 'approved' && (
+              <span className="absolute -bottom-0.5 -right-0.5 h-5 w-5 rounded-full bg-blue-500/10 text-blue-600 border border-blue-500/20 flex items-center justify-center" title="Verified Creator">
+                <ShieldCheck className="h-3 w-3" />
+              </span>
+            )}
+          </div>
+          
+          <div className="space-y-1.5 mt-0.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 tracking-tight leading-none">{profile.name || 'Creator Name'}</h2>
+              <span className="inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-orange-500/10 text-[#F97316] border border-[#F97316]/10 align-middle">
+                {profile.role || (profile.status === 'approved' ? 'Verified Creator' : 'Creator')}
+              </span>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">{username} · {profile.email}</p>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3.5 text-xs text-gray-400 dark:text-slate-450 mt-1 font-medium">
+              <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" /> {profile.location || 'Location not added'}</span>
+              <span>•</span>
+              <span className="flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> GMT+5:30</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Side: Onboarding Strength Card Widget */}
+        <div className="w-full lg:w-72 flex flex-col gap-4.5 z-10 bg-white/40 dark:bg-[#162033]/40 p-4.5 rounded-xl">
+          <div className="w-full space-y-1.5 text-left">
+            <div className="flex items-center justify-between text-[10px] font-bold text-gray-400 uppercase tracking-wide">
+              <span>Profile Strength</span>
+              <span className="text-gray-900 dark:text-slate-100">{completionPct}%</span>
+            </div>
+            <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div 
+                className="h-full bg-[#F97316] rounded-full transition-all duration-300" 
+                style={{ width: `${completionPct}%` }} 
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center mt-3">
+            {isEditMode ? (
+              <div className="flex gap-2 w-full">
+                <button 
+                  onClick={cancelEdit}
+                  className="flex-1 h-8 rounded-lg border border-gray-200 text-xs font-bold text-gray-550 bg-white hover:bg-gray-50 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button 
+                  onClick={save}
+                  disabled={saving}
+                  className="flex-1 h-8 rounded-lg font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] transition shadow-xs disabled:opacity-60 cursor-pointer flex items-center justify-center gap-1"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>Save</span>
+                </button>
+              </div>
+            ) : (
+              <button 
+                onClick={() => setIsEditMode(true)}
+                className="w-full flex items-center justify-center gap-1.5 h-8 rounded-lg border border-gray-205 text-xs font-semibold text-gray-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-gray-400" />
+                <span>Edit Profile</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Grid Content Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
+        
+        {/* Left Column (2/3) - Basic Info & Social Handles */}
+        <div className="lg:col-span-2 space-y-8">
+          
+          {/* Basic Information Card */}
+          <div className="bg-white dark:bg-[#162033] rounded-[20px] border border-[#E8ECF2] dark:border-slate-800 p-8 shadow-xs text-left space-y-6 transition-all duration-300 hover:-translate-y-0.5">
+            {/* Typography Header without colored backgrounds */}
+            <div className="flex items-center gap-2 pb-4 border-b border-[#E8ECF2] dark:border-slate-800">
+              <span className="text-[#64748B] dark:text-[#94A3B8]"><User className="h-4.5 w-4.5" /></span>
+              <div>
+                <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider">Basic Information</h3>
+                <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Manage your personal identification coordinates</p>
+              </div>
+            </div>
+
+            {isEditMode ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
+                <Input label="Full Name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
+                <Input label="Phone Number" value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} />
+                <Input label="Niche" value={form.niche} onChange={(v) => setForm({ ...form, niche: v })} placeholder="e.g. Politics, Lifestyle, Travel" />
+                <Input label="Location" value={form.location} onChange={(v) => setForm({ ...form, location: v })} placeholder="e.g. Mumbai, India" />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-6 gap-x-8 pt-2">
+                <DetailRow label="Full Name" value={profile.name || 'Not set'} icon={User} />
+                <DetailRow label="Email Address" value={profile.email} icon={Globe} />
+                <DetailRow label="Phone Number" value={profile.phone || 'Not set'} icon={Phone} />
+                <DetailRow label="Location" value={profile.location || 'Not set'} icon={MapPin} />
+                <DetailRow label="Niche / Focus" value={profile.niche || 'Not set'} icon={Tag} />
+              </div>
+            )}
+          </div>
+
+          {/* Social Accounts Card */}
+          <div className="bg-white dark:bg-[#162033] rounded-[20px] border border-[#E8ECF2] dark:border-slate-800 p-8 shadow-xs text-left space-y-6 transition-all duration-300 hover:-translate-y-0.5">
+            {/* Typography Header without colored backgrounds */}
+            <div className="flex items-center justify-between pb-4 border-b border-[#E8ECF2] dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="text-[#64748B] dark:text-[#94A3B8]"><Instagram className="h-4.5 w-4.5" /></span>
+                <div>
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider">Social Accounts</h3>
+                  <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Connect your social network reach channels</p>
+                </div>
+              </div>
+              {isEditMode && (
+                <button 
+                  type="button" 
+                  onClick={() => setForm((f) => ({ ...f, socialHandles: [...f.socialHandles, emptyHandle()] }))}
+                  className="flex items-center gap-1 h-8 px-3 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-gray-50 transition cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Channel</span>
+                </button>
+              )}
+            </div>
+
+            {isEditMode ? (
+              <div className="space-y-4 pt-2">
+                {form.socialHandles.map((h, i) => (
+                  <div key={i} className="flex flex-col sm:flex-row gap-3 items-center w-full bg-slate-50/50 dark:bg-slate-900/10 p-3.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                    <input 
+                      className="w-full sm:w-3/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
+                      placeholder="Platform"
+                      value={h.platform} 
+                      onChange={(e) => updateHandle(i, 'platform', e.target.value)} 
+                    />
+                    <input 
+                      className="w-full sm:w-4/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
+                      placeholder="Handle URL"
+                      value={h.url} 
+                      onChange={(e) => updateHandle(i, 'url', e.target.value)} 
+                    />
+                    <input 
+                      type="number" 
+                      className="w-full sm:w-2/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
+                      placeholder="Followers"
+                      value={h.followerCount || ''} 
+                      onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
+                    />
+                    <input 
+                      className="w-full sm:w-3/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
+                      placeholder="Screenshot Link"
+                      value={h.screenshotUrl} 
+                      onChange={(e) => updateHandle(i, 'screenshotUrl', e.target.value)} 
+                    />
+                    <button 
+                      type="button" 
+                      onClick={() => setForm((f) => ({ ...f, socialHandles: f.socialHandles.filter((_, j) => j !== i) }))}
+                      className="flex justify-center text-gray-400 hover:text-red-500 p-2 rounded-lg hover:bg-gray-150 transition cursor-pointer"
+                    >
+                      <Trash2 className="h-4.5 w-4.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4 pt-2">
+                {(!profile.socialHandles || profile.socialHandles.length === 0) ? (
+                  <p className="text-xs text-gray-400 py-2">No social channels connected yet. Click Edit Profile to add handles.</p>
+                ) : (
+                  profile.socialHandles.map((h, i) => {
+                    const IconComp = PLATFORM_ICONS[h.platform?.toLowerCase()] || Globe;
+                    const isVerifiedChannel = h.followerCount >= 5000;
+                    
+                    return (
+                      <div key={i} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-slate-50/10 dark:bg-slate-900/10 rounded-xl border border-slate-100 dark:border-slate-800 gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {/* Replaced bulky container with clean aligned icon */}
+                          <IconComp className="h-4.5 w-4.5 text-[#F97316] flex-shrink-0" />
+                          <div className="min-w-0 text-left">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-xs text-gray-800 dark:text-slate-200 uppercase tracking-wider">{h.platform}</span>
+                              {isVerifiedChannel && (
+                                <span className="inline-flex items-center gap-0.5 text-[8px] font-bold uppercase bg-blue-500/10 text-blue-600 border border-blue-500/20 px-1.5 py-0.5 rounded">
+                                  <ShieldCheck className="h-2.5 w-2.5" />
+                                  <span>Verified</span>
+                                </span>
+                              )}
+                            </div>
+                            <a 
+                              href={h.url} 
+                              target="_blank" 
+                              rel="noreferrer" 
+                              className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline block truncate mt-0.5 font-medium"
+                            >
+                              {h.url}
+                            </a>
+                          </div>
+                        </div>
+                        
+                        <div className="flex items-center justify-between sm:justify-end gap-6 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
+                          <div className="text-left sm:text-right">
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Reach</p>
+                            <p className="text-sm font-extrabold text-gray-805 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                              <Users className="h-3.5 w-3.5 text-gray-450" />
+                              <span>{h.followerCount?.toLocaleString() || 0}</span>
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+        </div>
+
+        {/* Right Column (1/3) - Bio, Completion & Documents */}
+        <div className="space-y-8">
+          
+          {/* Biography Card */}
+          <div className="bg-white dark:bg-[#162033] rounded-[20px] border border-[#E8ECF2] dark:border-slate-800 p-8 shadow-xs text-left space-y-5 transition-all duration-300 hover:-translate-y-0.5">
+            {/* Typography Header without colored backgrounds */}
+            <div className="flex items-center gap-2 pb-4 border-b border-[#E8ECF2] dark:border-slate-800">
+              <span className="text-[#64748B] dark:text-[#94A3B8]"><Edit3 className="h-4.5 w-4.5" /></span>
+              <div>
+                <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider">Biography</h3>
+                <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Creator bio pitch coordinates</p>
+              </div>
+            </div>
+
+            {isEditMode ? (
+              <textarea 
+                value={form.bio} 
+                onChange={(e) => setForm({ ...form, bio: e.target.value })} 
+                rows={5}
+                placeholder="Write a brief biography introducing yourself to brands..."
+                className="w-full text-xs border border-gray-200 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] placeholder-gray-400" 
+              />
+            ) : (
+              <div className="space-y-4 pt-2">
+                <p className="text-xs text-gray-600 dark:text-slate-350 leading-relaxed font-normal whitespace-pre-line">
+                  {profile.bio || 'No biography written yet.'}
+                </p>
+                
+                {profile.niche && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider mb-2">Creator Focus</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {getNicheTags(profile.niche).map((tag, i) => (
+                        <span key={i} className="text-[10px] font-bold px-2 py-0.5 rounded bg-orange-500/10 text-[#F97316] border border-[#F97316]/10">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Profile Setup Checklist Widget */}
+          <div className="bg-white dark:bg-[#162033] rounded-[20px] border border-[#E8ECF2] dark:border-slate-800 p-8 shadow-xs text-left space-y-4 transition-all duration-300 hover:-translate-y-0.5">
+            <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider pb-2 border-b border-[#E8ECF2] dark:border-slate-800">Profile Setup</h3>
+            <div className="space-y-3.5">
+              <div className="space-y-1">
+                <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-[#F97316] rounded-full" style={{ width: `${(completedChecklistCount / checklist.length) * 100}%` }} />
+                </div>
+                <span className="text-[9px] font-bold text-gray-400 block mt-1 uppercase">
+                  {completedChecklistCount} of {checklist.length} completed
+                </span>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                {checklist.map((item, idx) => (
+                  <div key={idx} className="flex items-center gap-2.5 text-xs font-semibold text-gray-650 dark:text-slate-350">
+                    {item.completed ? (
+                      <Check className="h-3.5 w-3.5 text-green-500 flex-shrink-0" />
+                    ) : (
+                      <span className="h-3.5 w-3.5 rounded-full border border-gray-300 dark:border-slate-700 flex-shrink-0" />
+                    )}
+                    <span className={item.completed ? 'text-gray-800 dark:text-slate-305' : 'text-gray-400 dark:text-slate-500'}>{item.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Verification Documents Card */}
+          <div className="bg-white dark:bg-[#162033] rounded-[20px] border border-[#E8ECF2] dark:border-slate-800 p-8 shadow-xs text-left space-y-5 transition-all duration-300 hover:-translate-y-0.5">
+            {/* Typography Header without colored backgrounds */}
+            <div className="flex items-center justify-between pb-4 border-b border-[#E8ECF2] dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="text-[#64748B] dark:text-[#94A3B8]"><Shield className="h-4.5 w-4.5" /></span>
+                <div>
+                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider">Verification</h3>
+                  <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Government audit credential documents</p>
+                </div>
+              </div>
+              <button 
+                type="button"
+                onClick={() => setShowUploadModal(true)}
+                className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-gray-400 hover:text-gray-700 transition cursor-pointer"
+                title="Upload Verification Document"
+              >
+                <Upload className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              {documents.map((doc, idx) => {
+                const DocIcon = DOC_ICONS[doc.type] || DOC_ICONS.default;
+                let badgeClass = 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800';
+                if (doc.status === 'Verified') badgeClass = 'bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20';
+                else if (doc.status === 'Pending Review') badgeClass = 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20';
+                else if (doc.status === 'Rejected') badgeClass = 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20';
+
+                return (
+                  <div key={idx} className="flex items-center justify-between p-3.5 bg-slate-50/10 dark:bg-slate-900/10 border border-slate-100 dark:border-slate-800 rounded-xl gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <DocIcon className="h-4 w-4 text-slate-400 flex-shrink-0" />
+                      <div className="min-w-0 text-left">
+                        <p className="text-xs font-bold text-gray-800 dark:text-slate-205 truncate leading-none">{doc.name}</p>
+                        <p className="text-[9px] text-gray-400 mt-1 font-semibold">Uploaded {doc.date}</p>
+                      </div>
+                    </div>
+                    
+                    <span className={`inline-flex px-1.5 py-0.5 rounded text-[8px] font-bold uppercase border ${badgeClass} flex-shrink-0`}>
+                      {doc.status}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+
+      {/* Upload Document Modal Dialog */}
+      {showUploadModal && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
+          <div className="absolute inset-0 cursor-default" onClick={() => setShowUploadModal(false)} />
+          
+          <form 
+            onSubmit={handleSimulatedUpload}
+            className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-100 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col z-10 text-left animate-fade-in"
+          >
+            <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Upload Document</h3>
+                <p className="text-[10px] text-gray-450 mt-0.5">Submit credentials for platform audit</p>
+              </div>
+              <button 
+                type="button"
+                onClick={() => setShowUploadModal(false)}
+                className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Document Type</label>
+                <select 
+                  value={uploadDocType}
+                  onChange={(e) => setUploadDocType(e.target.value)}
+                  className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none"
+                >
+                  <option value="Government ID">Government ID</option>
+                  <option value="PAN Card">PAN Card</option>
+                  <option value="Bank Account Proof">Bank Account Proof</option>
+                  <option value="Address Proof">Address Proof</option>
+                  <option value="Other">Other Document</option>
+                </select>
+              </div>
+
+              {uploadDocType === 'Other' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Document Name</label>
+                  <input 
+                    type="text"
+                    value={uploadDocCustomName}
+                    onChange={(e) => setUploadDocCustomName(e.target.value)}
+                    placeholder="Enter document title"
+                    className="w-full h-11 px-3.5 text-sm border border-gray-205 dark:border-slate-800 rounded-xl focus:outline-none"
+                    required
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Choose File</label>
+                <div className="border border-dashed border-gray-300 dark:border-slate-800 hover:border-gray-450 dark:hover:border-slate-700 rounded-xl p-6 text-center transition cursor-pointer relative bg-slate-50/20">
+                  <input 
+                    type="file" 
+                    onChange={(e) => setSelectedFile(e.target.files[0])}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    required
+                  />
+                  <Upload className="h-8 w-8 text-gray-400 mx-auto mb-2" />
+                  <p className="text-xs text-gray-500 font-semibold">
+                    {selectedFile ? selectedFile.name : 'Click to select or drag document files here'}
+                  </p>
+                  <p className="text-[10px] text-gray-400 mt-1">PDF, PNG, JPG up to 10MB</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
+              <button 
+                type="button"
+                onClick={() => setShowUploadModal(false)}
+                className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button 
+                type="submit"
+                className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer"
+              >
+                Upload
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      
+      {/* Floating Save/Cancel bar in edit mode */}
+      {isEditMode && (
+        <div className="fixed bottom-6 right-6 z-40 bg-white dark:bg-[#162033] border border-gray-150 dark:border-slate-800 px-6 py-3.5 rounded-2xl shadow-xl flex items-center gap-3 animate-fade-in">
+          <span className="text-xs font-bold text-gray-405 uppercase tracking-wide mr-2">Unsaved changes</span>
+          <button 
+            onClick={cancelEdit}
+            className="h-9 px-4 rounded-xl border border-gray-200 dark:border-slate-700 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-750 transition active:scale-[0.98] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button 
+            onClick={save}
+            disabled={saving}
+            className="h-9 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-sm disabled:opacity-60 active:scale-[0.98] cursor-pointer flex items-center gap-1.5"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{saving ? 'Saving...' : 'Save'}</span>
+          </button>
+        </div>
+      )}
+
+    </div>
+  );
+};
+
+const Input = ({ label, value, onChange, placeholder }) => (
+  <div className="space-y-2 text-left">
+    <label className="text-[10px] font-bold text-gray-450 dark:text-slate-400 uppercase tracking-wide">{label}</label>
+    <input 
+      value={value} 
+      onChange={(e) => onChange(e.target.value)} 
+      placeholder={placeholder}
+      className="w-full h-10 px-3 text-xs border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none transition" 
+    />
+  </div>
+);
+
+const DetailRow = ({ label, value, icon: Icon }) => (
+  <div className="flex gap-3 items-center text-left">
+    <Icon className="h-4.5 w-4.5 text-[#F97316] flex-shrink-0" />
+    <div className="min-w-0 space-y-0.5">
+      <p className="text-[9px] font-bold text-gray-400 dark:text-slate-400 uppercase tracking-wider leading-none">{label}</p>
+      <p className="text-xs font-bold text-gray-800 dark:text-slate-100 truncate leading-none mt-1">{value}</p>
+    </div>
+  </div>
+);
+
+export default MyProfile;

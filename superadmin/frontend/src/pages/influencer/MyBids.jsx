@@ -1,66 +1,681 @@
 import React, { useEffect, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { 
+  Trash2, Search, Filter, ArrowUpDown, X, Eye, Edit3, 
+  Gavel, Calendar, DollarSign, Clock, CheckCircle, XCircle, 
+  AlertCircle, Users, MessageSquare, Megaphone, Sparkles, Send,
+  ArrowRight, Landmark, FileText, Check, Info, ShieldCheck, MapPin,
+  Plus
+} from 'lucide-react';
 import inf from './api';
+import { useTheme } from './ThemeContext';
+
+const ORANGE = '#F97316';
+const ORANGE_HOVER = '#EA580C';
 
 const STATUS_CLS = {
-  Active: 'bg-blue-50 text-blue-700',
-  Awarded: 'bg-green-50 text-green-700',
-  Lost: 'bg-gray-100 text-gray-500',
-  Withdrawn: 'bg-gray-100 text-gray-400',
+  Active: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-800/30',
+  Awarded: 'bg-green-50 text-green-800 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30',
+  Lost: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/20 dark:text-red-400 dark:border-red-800/30',
+  Withdrawn: 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800',
+};
+
+const getStatusLabel = (status) => {
+  if (status === 'Active') return 'Pending';
+  if (status === 'Awarded') return 'Accepted';
+  if (status === 'Lost') return 'Rejected';
+  return status; // Withdrawn, etc.
+};
+
+const formatDate = (isoString) => {
+  if (!isoString) return '—';
+  try {
+    const d = new Date(isoString);
+    const day = d.getDate();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const month = months[d.getMonth()];
+    const year = d.getFullYear();
+    const hours = d.getHours().toString().padStart(2, '0');
+    const minutes = d.getMinutes().toString().padStart(2, '0');
+    return `${day} ${month} ${year} · ${hours}:${minutes}`;
+  } catch {
+    return '—';
+  }
 };
 
 const MyBids = () => {
+  const { theme } = useTheme();
+  const navigate = useNavigate();
   const [bids, setBids] = useState([]);
   const [loading, setLoading] = useState(true);
+  
+  // Toolbar states
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [sortBy, setSortBy] = useState('Latest');
+
+  // Modal states
+  const [selectedBid, setSelectedBid] = useState(null);
+  const [showDetailsModal, setShowDetailsModal] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
+
+  // Edit bid modal form states
+  const [editAmount, setEditAmount] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editFollowers, setEditFollowers] = useState('');
+  const [editLikes, setEditLikes] = useState('');
+  const [editComments, setEditComments] = useState('');
+  const [savingBid, setSavingBid] = useState(false);
+  const [editError, setEditError] = useState('');
 
   const load = async () => {
     setLoading(true);
-    const res = await inf.get('/bids');
-    setBids(res.data.bids || []);
-    setLoading(false);
+    try {
+      const res = await inf.get('/bids');
+      setBids(res.data.bids || []);
+    } catch (err) {
+      console.error('Failed to load bids', err);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
 
   const withdraw = async (id) => {
     if (!window.confirm('Withdraw this bid?')) return;
-    await inf.delete(`/bids/${id}`);
-    load();
+    try {
+      await inf.delete(`/bids/${id}`);
+      load();
+    } catch (err) {
+      console.error('Failed to withdraw bid', err);
+    }
   };
 
-  if (loading) return <div className="text-gray-400 text-sm">Loading…</div>;
-  if (!bids.length) return <div className="text-gray-400 text-sm">You haven’t placed any bids yet.</div>;
+  const handleViewDetails = (bid) => {
+    setSelectedBid(bid);
+    setShowDetailsModal(true);
+  };
+
+  const handleEditBid = (bid) => {
+    setSelectedBid(bid);
+    setEditAmount(bid.amount || '');
+    setEditNote(bid.note || '');
+    setEditFollowers(bid.declaredFollowers || '');
+    setEditLikes(bid.declaredLikes || '');
+    setEditComments(bid.declaredComments || '');
+    setEditError('');
+    setShowEditModal(true);
+  };
+
+  const submitEdit = async (e) => {
+    e.preventDefault();
+    if (!editAmount || Number(editAmount) <= 0) {
+      setEditError('Please enter a valid bid amount.');
+      return;
+    }
+    setSavingBid(true);
+    setEditError('');
+    try {
+      await inf.put(`/bids/${selectedBid._id}`, {
+        amount: Number(editAmount),
+        note: editNote,
+        declaredFollowers: Number(editFollowers) || 0,
+        declaredLikes: Number(editLikes) || 0,
+        declaredComments: Number(editComments) || 0,
+      });
+      setShowEditModal(false);
+      load();
+    } catch (err) {
+      setEditError(err.response?.data?.message || 'Failed to update bid details.');
+    } finally {
+      setSavingBid(false);
+    }
+  };
+
+  const getFilteredBids = () => {
+    let list = [...bids];
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      list = list.filter(b => 
+        (b.campaign?.title || '').toLowerCase().includes(q) ||
+        (b.campaign?.tenantName || '').toLowerCase().includes(q) ||
+        (b.note || '').toLowerCase().includes(q)
+      );
+    }
+    if (statusFilter !== 'All') {
+      list = list.filter(b => {
+        const lbl = getStatusLabel(b.status).toLowerCase();
+        return lbl === statusFilter.toLowerCase();
+      });
+    }
+    list.sort((x, y) => {
+      if (sortBy === 'Latest') return new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime();
+      if (sortBy === 'Oldest') return new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime();
+      if (sortBy === 'Highest Bid') return (y.amount || 0) - (x.amount || 0);
+      if (sortBy === 'Lowest Bid') return (x.amount || 0) - (y.amount || 0);
+      return 0;
+    });
+    return list;
+  };
+
+  const filteredBids = getFilteredBids();
+
+  // Statistics calculation from live data
+  const statSubmitted = bids.length;
+  const statPending = bids.filter(b => b.status === 'Active').length;
+  const statAccepted = bids.filter(b => b.status === 'Awarded').length;
+  const statRejected = bids.filter(b => b.status === 'Lost').length;
 
   return (
-    <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
-      <table className="w-full text-sm">
-        <thead className="bg-gray-50 text-gray-400 text-xs uppercase tracking-wider">
-          <tr>
-            <th className="text-left px-4 py-3 font-bold">Campaign</th>
-            <th className="text-right px-4 py-3 font-bold">Amount</th>
-            <th className="text-center px-4 py-3 font-bold">Status</th>
-            <th className="px-4 py-3" />
-          </tr>
-        </thead>
-        <tbody>
-          {bids.map((b) => (
-            <tr key={b._id} className="border-t border-gray-50">
-              <td className="px-4 py-3 font-medium text-gray-700">{b.campaignId?.title || '—'}</td>
-              <td className="px-4 py-3 text-right font-semibold text-gray-800">₹{Number(b.amount).toLocaleString()}</td>
-              <td className="px-4 py-3 text-center">
-                <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded-full ${STATUS_CLS[b.status] || ''}`}>{b.status}</span>
-              </td>
-              <td className="px-4 py-3 text-right">
-                {(b.status === 'Active') && (
-                  <button onClick={() => withdraw(b._id)} className="text-gray-300 hover:text-red-500"><Trash2 className="h-4 w-4" /></button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="space-y-6 max-w-6xl mx-auto animate-fade-in text-slate-800 dark:text-slate-100 pb-16 text-left relative">
+      
+      {/* 1. Subtle White Hero Container Section */}
+      <div 
+        className="rounded-2xl p-6 md:p-8 shadow-xs relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-6 border border-[#E8ECF2] dark:border-slate-800"
+        style={{
+          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.01)',
+          background: theme === 'dark' 
+            ? 'radial-gradient(circle at 10% 20%, #152033 0%, transparent 40%), radial-gradient(circle at 50% 50%, #0F172A 0%, #0B1220 100%)'
+            : '#FFFFFF'
+        }}
+      >
+        <div className="space-y-2 text-left z-10 max-w-3xl">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase bg-slate-500/10 text-slate-500 tracking-wider">
+            <span>Proposals</span>
+          </div>
+          <h1 className="text-2xl font-extrabold text-[#0F172A] dark:text-slate-100 tracking-tight leading-tight">
+            Campaign Proposals
+          </h1>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-medium leading-relaxed">
+            Track every proposal you've submitted and monitor approvals, negotiations and results.
+          </p>
+        </div>
+      </div>
+
+      {/* 2. Redesigned Stats Cards - Height 90-100px, Left Icon Circle, Muted Colors */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard 
+          label="Submitted" 
+          value={statSubmitted} 
+          subtitle="Bids submitted" 
+          icon={Send} 
+          iconBgClass="bg-blue-500/10" 
+          iconTextClass="text-blue-500" 
+        />
+        <StatCard 
+          label="Under Review" 
+          value={statPending} 
+          subtitle="Awaiting review" 
+          icon={Clock} 
+          iconBgClass="bg-amber-500/10" 
+          iconTextClass="text-amber-500" 
+        />
+        <StatCard 
+          label="Accepted" 
+          value={statAccepted} 
+          subtitle="Proposals approved" 
+          icon={CheckCircle} 
+          iconBgClass="bg-green-500/10" 
+          iconTextClass="text-green-500" 
+        />
+        <StatCard 
+          label="Rejected" 
+          value={statRejected} 
+          subtitle="Proposals declined" 
+          icon={XCircle} 
+          iconBgClass="bg-red-500/10" 
+          iconTextClass="text-red-500" 
+        />
+      </div>
+
+      {/* 5. Cohesive Filters Container */}
+      <div className="bg-[#F8FAFC] dark:bg-[#162033] p-4 rounded-2xl border border-[#EAECEF] dark:border-slate-800 flex flex-col lg:flex-row gap-5 items-center shadow-xs">
+        {/* Search */}
+        <div className="relative flex-1 w-full lg:max-w-md">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-450 pointer-events-none" />
+          <input 
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search proposals..."
+            className="w-full h-10 pl-10 pr-4 text-xs bg-white dark:bg-slate-900 border border-slate-205 dark:border-slate-800 rounded-xl focus:outline-none text-gray-700 dark:text-slate-200 transition"
+          />
+        </div>
+
+        {/* Dropdowns */}
+        <div className="flex flex-wrap items-center gap-5 w-full lg:w-auto justify-start text-[10px] font-bold text-[#64748B] dark:text-[#94A3B8] tracking-wider uppercase">
+          <div className="flex items-center gap-2">
+            <span>Status:</span>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="portal-select h-10 text-xs border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none cursor-pointer font-semibold text-gray-700 dark:text-slate-200"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Pending">Pending</option>
+              <option value="Accepted">Accepted</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Withdrawn">Withdrawn</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span>Sort:</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="portal-select h-10 text-xs border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none cursor-pointer font-semibold text-gray-700 dark:text-slate-200"
+            >
+              <option value="Latest">Latest</option>
+              <option value="Oldest">Oldest</option>
+              <option value="Highest Bid">Highest Bid</option>
+              <option value="Lowest Bid">Lowest Bid</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Layout / Loading / Empty State */}
+      {loading ? (
+        <div className="flex items-center justify-center py-16">
+          <div className="h-8 w-8 rounded-full border-4 border-gray-200 border-t-orange-500 animate-spin" />
+        </div>
+      ) : !filteredBids.length ? (
+        /* Redesigned Empty State - Centered, badge removed, larger button */
+        <div className="space-y-6">
+          <div 
+            className="rounded-2xl p-8 md:p-10 shadow-xs flex flex-col lg:flex-row items-center justify-between gap-8 border text-left"
+            style={{
+              border: '1px solid rgba(148, 163, 184, 0.12)',
+              boxShadow: '0 4px 16px rgba(15, 23, 42, 0.01)',
+              background: theme === 'dark'
+                ? 'linear-gradient(135deg, #162033 0%, #0F172A 100%)'
+                : 'linear-gradient(135deg, #FFFFFF 0%, #FFFDFB 50%, #FAFCFF 100%)'
+            }}
+          >
+            {/* Left Column: Modern illustration icon container (reduced size) */}
+            <div className="w-full lg:w-1/4 flex justify-center">
+              <div className="h-20 w-20 bg-[#FFF7ED] dark:bg-orange-950/20 border border-orange-100 dark:border-orange-900/30 rounded-2xl flex items-center justify-center text-[#F97316] shadow-xs relative">
+                <Gavel className="h-9 w-9" />
+              </div>
+            </div>
+
+            {/* Right Column: Copywriting details & Actions */}
+            <div className="flex-1 space-y-4">
+              <div>
+                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">No Campaign Proposals Yet</h3>
+                <p className="text-xs text-gray-450 dark:text-slate-400 font-semibold leading-relaxed mt-2 max-w-xl">
+                  You haven't submitted any proposals yet. Explore available opportunities and submit your first proposal.
+                </p>
+              </div>
+              
+              <div className="flex items-center gap-4.5 pt-1">
+                <button 
+                  onClick={() => navigate('/influencer/auctions')}
+                  className="h-11 px-6 rounded-xl font-semibold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Find Campaigns</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Workflow Timeline Illustration */}
+          <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-6 text-left">
+            <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">Proposal Pipeline Journey</h4>
+            <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative">
+              <WorkflowStep num="1" title="Campaign Found" desc="Explore brand collaboration requests" />
+              <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
+              <WorkflowStep num="2" title="Bid Submitted" desc="Valuation pitch proposed" />
+              <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
+              <WorkflowStep num="3" title="Under Review" desc="Sponsor audits profiles reach" />
+              <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
+              <WorkflowStep num="4" title="Accepted" desc="Valuation proposal accepted" />
+              <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
+              <WorkflowStep num="5" title="Assignment" desc="Workspace contract released" />
+            </div>
+          </div>
+
+          {/* Helpful Tips Card */}
+          <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-4 text-left">
+            <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+              <Sparkles className="h-4.5 w-4.5 text-[#F97316]" />
+              <span>Valuation Guidelines Tips</span>
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Complete Profile</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Fully complete basic details to increase brand match scores.</p>
+              </div>
+              <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Add Portfolio</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reference past campaign live links in proposal pitches.</p>
+              </div>
+              <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Verify Socials</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Connect platform handles to confirm real-time reach levels.</p>
+              </div>
+              <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Respond Quickly</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reply immediately to brand chat messages and inquiries.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* ── Premium Proposals Table ── */
+        <div className="bg-white dark:bg-[#162033] rounded-2xl border border-[#EAECEF] dark:border-slate-800 shadow-xs overflow-hidden">
+
+          {/* Table header row — count + quick action */}
+          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+            <p className="text-xs font-bold text-gray-500 dark:text-slate-400">
+              {filteredBids.length} proposal{filteredBids.length !== 1 ? 's' : ''} found
+            </p>
+            <button
+              onClick={() => navigate('/influencer/auctions')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[#F97316] hover:bg-[#EA580C] text-white transition cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> New Proposal
+            </button>
+          </div>
+
+          {/* Scrollable table */}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left border-collapse">
+              <thead>
+                <tr className="bg-[#F8FAFC] dark:bg-slate-900/40">
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Campaign</th>
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap text-right">Bid Amount</th>
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Submitted</th>
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Status</th>
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Admin Response</th>
+                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredBids.map((b, idx) => {
+                  const campaignTitle = b.campaign?.title || 'Unknown Campaign';
+                  const brandName    = b.campaign?.tenantName || 'Brand Sponsor';
+                  const statusLabel  = getStatusLabel(b.status);
+                  const statusClass  = STATUS_CLS[b.status] || STATUS_CLS.Active;
+                  const bidId        = `BID-${String(b._id).slice(-4).toUpperCase()}`;
+
+                  /* Derive admin response from bid status */
+                  const adminResponse = (() => {
+                    if (b.status === 'Active')    return 'Under Review';
+                    if (b.status === 'Awarded')   return 'Approved — Contract Sent';
+                    if (b.status === 'Lost')      return 'Budget Exceeded';
+                    if (b.status === 'Withdrawn') return 'Withdrawn by Creator';
+                    return b.note?.split('\n')[0]?.slice(0, 48) || '—';
+                  })();
+
+                  /* Submitted date — short readable */
+                  const submittedDate = (() => {
+                    if (!b.createdAt) return '—';
+                    const d = new Date(b.createdAt);
+                    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                  })();
+
+                  return (
+                    <tr
+                      key={b._id}
+                      className="group hover:bg-slate-50/60 dark:hover:bg-slate-900/30 transition-colors duration-150"
+                    >
+                      {/* Campaign column */}
+                      <td className="px-6 py-4">
+                        <p className="text-sm font-semibold text-gray-900 dark:text-slate-100 leading-tight max-w-[240px] truncate">
+                          {campaignTitle}
+                        </p>
+                        <p className="text-[10px] font-bold text-gray-400 dark:text-slate-500 mt-0.5 tracking-wide">
+                          {bidId} · {brandName}
+                        </p>
+                      </td>
+
+                      {/* Bid Amount */}
+                      <td className="px-6 py-4 text-right">
+                        <span className="text-sm font-bold text-gray-900 dark:text-slate-100 tabular-nums">
+                          ₹{Number(b.amount || 0).toLocaleString('en-IN')}
+                        </span>
+                      </td>
+
+                      {/* Submitted date */}
+                      <td className="px-6 py-4">
+                        <span className="text-xs font-semibold text-gray-600 dark:text-slate-400 whitespace-nowrap">
+                          {submittedDate}
+                        </span>
+                      </td>
+
+                      {/* Status badge */}
+                      <td className="px-6 py-4">
+                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide border ${statusClass}`}>
+                          {statusLabel}
+                        </span>
+                      </td>
+
+                      {/* Admin Response */}
+                      <td className="px-6 py-4 max-w-[200px]">
+                        <span className="text-xs font-medium text-gray-500 dark:text-slate-400 truncate block" title={adminResponse}>
+                          {adminResponse}
+                        </span>
+                      </td>
+
+                      {/* Actions */}
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-1.5 justify-end">
+                          <button
+                            onClick={() => handleViewDetails(b)}
+                            className="h-8 px-2.5 rounded-lg border border-gray-200 dark:border-slate-700 text-[11px] font-semibold text-gray-600 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer flex items-center gap-1"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-gray-400" /> Details
+                          </button>
+                          {b.status === 'Active' && (
+                            <>
+                              <button
+                                onClick={() => handleEditBid(b)}
+                                className="h-8 px-2.5 rounded-lg border border-gray-200 dark:border-slate-700 text-[11px] font-semibold text-gray-600 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer flex items-center gap-1"
+                              >
+                                <Edit3 className="h-3.5 w-3.5 text-gray-400" /> Edit
+                              </button>
+                              <button
+                                onClick={() => withdraw(b._id)}
+                                className="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800/40 text-[11px] font-semibold text-red-600 dark:text-red-400 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/20 transition cursor-pointer flex items-center gap-1"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Table footer */}
+          <div className="px-6 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <p className="text-[10px] font-medium text-gray-400 dark:text-slate-500">
+              Showing {filteredBids.length} of {bids.length} proposals
+            </p>
+            <p className="text-[10px] font-medium text-gray-400 dark:text-slate-500">
+              Blura Saga · Creator Portal
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Details Dialog Modal */}
+      {showDetailsModal && selectedBid && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
+          <div className="absolute inset-0 cursor-default" onClick={() => setShowDetailsModal(false)} />
+          
+          <div className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-100 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col z-10 text-left animate-fade-in">
+            <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Proposal Details</h3>
+                <p className="text-[10px] text-gray-450 mt-0.5">{selectedBid.campaign?.title || 'Campaign'}</p>
+              </div>
+              <button onClick={() => setShowDetailsModal(false)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="p-3.5 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800">
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Submitted Valuation</span>
+                  <span className="text-base font-bold text-gray-900 dark:text-slate-100 mt-1 block">₹{Number(selectedBid.amount || 0).toLocaleString()}</span>
+                </div>
+                <div className="p-3.5 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800">
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Status Review</span>
+                  <span className="text-xs font-bold text-gray-800 dark:text-slate-200 mt-1.5 block">{getStatusLabel(selectedBid.status)}</span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Valuation Pitch Note</span>
+                <p className="text-xs text-gray-600 dark:text-slate-350 bg-slate-50/50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-100 dark:border-slate-800 whitespace-pre-line leading-relaxed font-normal">
+                  {selectedBid.note || 'No custom proposal pitch note written.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 border-t border-slate-100 dark:border-slate-800 pt-4">
+                <div>
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Followers</span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredFollowers?.toLocaleString() || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Avg Likes</span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredLikes?.toLocaleString() || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Avg Comments</span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredComments?.toLocaleString() || '—'}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end bg-slate-50 dark:bg-slate-900/10">
+              <button onClick={() => setShowDetailsModal(false)} className="h-9 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white hover:bg-gray-50 dark:hover:bg-slate-800 transition cursor-pointer">
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Proposal Modal */}
+      {showEditModal && selectedBid && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
+          <div className="absolute inset-0 cursor-default" onClick={() => setShowEditModal(false)} />
+          
+          <form 
+            onSubmit={submitEdit}
+            className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-100 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col z-10 text-left animate-fade-in"
+          >
+            <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Update Proposal Valuation</h3>
+                <p className="text-[10px] text-gray-450 mt-0.5">{selectedBid.campaign?.title}</p>
+              </div>
+              <button type="button" onClick={() => setShowEditModal(false)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Bid Amount (₹)</label>
+                <input 
+                  type="number" 
+                  min={1} 
+                  required 
+                  value={editAmount}
+                  onChange={(e) => setEditAmount(e.target.value)}
+                  className="w-full h-11 px-3.5 text-sm border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold text-gray-500 uppercase">Followers</label>
+                  <input type="number" min={0} value={editFollowers} onChange={(e) => setEditFollowers(e.target.value)}
+                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold text-gray-500 uppercase">Avg Likes</label>
+                  <input type="number" min={0} value={editLikes} onChange={(e) => setEditLikes(e.target.value)}
+                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold text-gray-500 uppercase">Avg Comments</label>
+                  <input type="number" min={0} value={editComments} onChange={(e) => setEditComments(e.target.value)}
+                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Proposal Note</label>
+                <textarea 
+                  rows={4} 
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Explain why your profile matches this brand sponsor campaign..."
+                  className="w-full text-xs border border-gray-202 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
+                />
+              </div>
+
+              {editError && (
+                <div className="text-xs font-semibold text-red-505 dark:text-red-400 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
+                  <AlertCircle className="h-4 w-4" /> <span>{editError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
+              <button type="button" onClick={() => setShowEditModal(false)} className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white hover:bg-gray-50 dark:hover:bg-slate-800 transition cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" disabled={savingBid} className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
+                <Send className="h-4 w-4" /> <span>{savingBid ? 'Updating...' : 'Update Bid'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
     </div>
   );
 };
+
+const StatCard = ({ label, value, subtitle, icon: Icon, iconBgClass, iconTextClass }) => (
+  <div className="bg-white dark:bg-[#162033] pl-7 pr-4.5 py-4.5 rounded-2xl border border-[#EAECEF] dark:border-slate-800 shadow-xs flex items-center gap-[18px] text-left transition-all duration-300 hover:-translate-y-0.5 min-h-[96px]">
+    <div className={`h-11 w-11 rounded-full ${iconBgClass} ${iconTextClass} flex items-center justify-center flex-shrink-0`}>
+      <Icon className="h-5 w-5" />
+    </div>
+    <div className="space-y-0.5 min-w-0">
+      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block truncate">{label}</span>
+      <span className="text-xl font-bold text-gray-905 dark:text-slate-100 block leading-none">{value}</span>
+      <span className="text-[10px] text-gray-400 dark:text-slate-500 block truncate font-medium mt-1">{subtitle}</span>
+    </div>
+  </div>
+);
+
+const WorkflowStep = ({ num, title, desc }) => (
+  <div className="flex flex-col items-center text-center max-w-[150px] space-y-2 opacity-50 dark:opacity-40">
+    <div className="h-9 w-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xs font-bold text-gray-500 dark:text-slate-400">
+      {num}
+    </div>
+    <div className="space-y-0.5">
+      <p className="text-[11px] font-bold text-gray-800 dark:text-slate-200">{title}</p>
+      <p className="text-[9px] text-gray-400 dark:text-slate-500 leading-tight">{desc}</p>
+    </div>
+  </div>
+);
 
 export default MyBids;

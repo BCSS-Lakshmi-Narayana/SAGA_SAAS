@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import axios from 'axios';
+import { ThemeProvider } from './pages/influencer/ThemeContext';
 
 // Redirect to /login on any 401 (no token / expired token) so we never render
 // authed pages that immediately fail their API calls with 401 spam.
@@ -48,9 +49,12 @@ const AiSuggestions = lazy(() => import('./pages/influencers/Suggestions'));
 const InfluencerAuth = lazy(() => import('./pages/influencer/InfluencerAuth'));
 const PortalLayout = lazy(() => import('./pages/influencer/PortalLayout'));
 const PortalDashboard = lazy(() => import('./pages/influencer/Dashboard'));
+const PortalMyProfile = lazy(() => import('./pages/influencer/MyProfile'));
 const PortalAuctions = lazy(() => import('./pages/influencer/Auctions'));
 const PortalMyBids = lazy(() => import('./pages/influencer/MyBids'));
 const PortalAssignments = lazy(() => import('./pages/influencer/Assignments'));
+const PortalSettings = lazy(() => import('./pages/influencer/Settings'));
+const PortalHelp = lazy(() => import('./pages/influencer/Help'));
 
 const PageLoader = () => (
   <div className="flex items-center justify-center min-h-screen bg-gray-50">
@@ -71,12 +75,15 @@ function App() {
           {/* Influencer self-service portal (separate auth principal) */}
           <Route path="/influencer/login" element={<InfluencerAuth mode="login" />} />
           <Route path="/influencer/register" element={<InfluencerAuth mode="register" />} />
-          <Route path="/influencer" element={<RequireInfluencerAuth><PortalLayout /></RequireInfluencerAuth>}>
+          <Route path="/influencer" element={<RequireInfluencerAuth><ThemeProvider><PortalLayout /></ThemeProvider></RequireInfluencerAuth>}>
             <Route index element={<Navigate to="/influencer/dashboard" replace />} />
             <Route path="dashboard" element={<PortalDashboard />} />
+            <Route path="profile" element={<PortalMyProfile />} />
             <Route path="auctions" element={<PortalAuctions />} />
             <Route path="bids" element={<PortalMyBids />} />
             <Route path="assignments" element={<PortalAssignments />} />
+            <Route path="settings" element={<PortalSettings />} />
+            <Route path="help" element={<PortalHelp />} />
           </Route>
 
           <Route path="/" element={<RequireAuth><SuperAdminLayout /></RequireAuth>}>

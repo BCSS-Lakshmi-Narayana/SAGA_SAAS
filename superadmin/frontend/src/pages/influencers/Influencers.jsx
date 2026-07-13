@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle, XCircle, Users, ExternalLink, Plus, Pencil, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState, useRef } from 'react';
+import { CheckCircle, XCircle, Users, ExternalLink, Plus, Pencil, Trash2, X, MessageSquare, Send } from 'lucide-react';
 import { axios, auth, ADMIN_BASE } from './adminApi';
 
 const ORANGE = '#E05F27';
@@ -16,13 +16,24 @@ const Influencers = () => {
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // null = closed, {} = create, {...} = edit
+  const [unreadCounts, setUnreadCounts] = useState({});
+  const [activeChat, setActiveChat] = useState(null); // null = closed, {...} = active influencer
 
   const load = async () => {
     setLoading(true);
     const q = filter === 'all' ? '' : `?status=${filter}`;
-    const res = await axios.get(`${ADMIN_BASE}/influencers${q}`, auth());
-    setList(res.data.influencers || []);
-    setLoading(false);
+    try {
+      const [infRes, unreadRes] = await Promise.all([
+        axios.get(`${ADMIN_BASE}/influencers${q}`, auth()),
+        axios.get(`${ADMIN_BASE}/chat/unread`, auth()).catch(() => ({ data: { counts: {} } }))
+      ]);
+      setList(infRes.data.influencers || []);
+      setUnreadCounts(unreadRes.data.counts || {});
+    } catch (err) {
+      console.error('Failed to load data', err);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter]);
@@ -109,8 +120,17 @@ const Influencers = () => {
                     </button>
                   )}
                   <button onClick={() => setEditing(inf)}
-                    className="flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-50">
+                    className="flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-55">
                     <Pencil className="h-4 w-4" /> Edit
+                  </button>
+                  <button onClick={() => setActiveChat(inf)}
+                    className="relative flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-55">
+                    <MessageSquare className="h-4 w-4" /> Chat
+                    {unreadCounts[inf._id] > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 h-5 min-w-[20px] px-1.5 bg-red-500 text-white text-[9px] font-extrabold rounded-full flex items-center justify-center animate-pulse">
+                        {unreadCounts[inf._id]}
+                      </span>
+                    )}
                   </button>
                   <button onClick={() => remove(inf._id)}
                     className="flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-red-600 border border-red-200 hover:bg-red-50">
@@ -124,6 +144,9 @@ const Influencers = () => {
 
       {editing !== null && (
         <EditModal influencer={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); load(); }} />
+      )}
+      {activeChat !== null && (
+        <ChatModal influencer={activeChat} onClose={() => setActiveChat(null)} onDone={() => { setActiveChat(null); load(); }} />
       )}
     </div>
   );
@@ -228,5 +251,142 @@ const Field = ({ label, children }) => (
     {children}
   </div>
 );
+
+const ChatModal = ({ influencer, onClose, onDone }) => {
+  const [messages, setMessages] = useState([]);
+  const [inputValue, setInputValue] = useState('');
+  const [loading, setLoading] = useState(true);
+  const messagesEndRef = useRef();
+
+  const load = async () => {
+    try {
+      const res = await axios.get(`${ADMIN_BASE}/chat/${influencer._id}?markRead=true`, auth());
+      setMessages(res.data.messages || []);
+    } catch (err) {
+      console.error('Failed to load chat messages', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 3000);
+    return () => {
+      clearInterval(t);
+      onDone();
+    };
+  }, [influencer._id]);
+
+  useEffect(() => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages]);
+
+  const handleSend = async (e) => {
+    e.preventDefault();
+    if (!inputValue.trim()) return;
+    const textToSend = inputValue.trim();
+    setInputValue('');
+
+    try {
+      const res = await axios.post(`${ADMIN_BASE}/chat/${influencer._id}`, { text: textToSend }, auth());
+      if (res.data.ok) {
+        setMessages(prev => [...prev, res.data.message]);
+      }
+    } catch (err) {
+      console.error('Failed to send admin message', err);
+    }
+  };
+
+  const formatTime = (isoString) => {
+    if (!isoString) return 'Just now';
+    try {
+      const d = new Date(isoString);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return 'Just now';
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} 
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-lg h-[500px] flex flex-col overflow-hidden">
+        
+        {/* Header */}
+        <div className="flex items-center justify-between p-4 border-b border-gray-100 flex-shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-full bg-[#FFF7ED] text-[#F97316] border border-[#F97316]/10 flex items-center justify-center text-sm font-extrabold flex-shrink-0">
+              {influencer.name ? influencer.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP'}
+            </div>
+            <div>
+              <h3 className="font-bold text-gray-800 text-sm">{influencer.name || 'Influencer'}</h3>
+              <p className="text-xs text-gray-400">{influencer.email}</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-gray-300 hover:text-gray-600">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Message Area */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50">
+          {loading ? (
+            <div className="text-center py-8 text-gray-450 text-xs">Loading chat history...</div>
+          ) : messages.length === 0 ? (
+            <div className="text-center py-12 text-gray-400 text-xs">No messages yet. Send a message to start chatting!</div>
+          ) : (
+            messages.map((m) => (
+              <div 
+                key={m._id} 
+                className={`flex gap-2 max-w-[85%] ${m.sender === 'admin' ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
+              >
+                {m.sender !== 'admin' && (
+                  <div className="h-7 w-7 rounded-full bg-[#F97316]/10 text-[#F97316] border border-[#F97316]/20 flex items-center justify-center text-[10px] font-extrabold flex-shrink-0 mt-0.5">
+                    {influencer.name ? influencer.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP'}
+                  </div>
+                )}
+                <div>
+                  <div 
+                    className={`rounded-2xl px-3 py-2 text-xs leading-relaxed shadow-sm ${
+                      m.sender === 'admin' 
+                        ? 'bg-[#033A66] text-white rounded-tr-none' 
+                        : 'bg-white text-gray-800 rounded-tl-none border border-gray-200/60'
+                    }`}
+                  >
+                    <p>{m.text}</p>
+                  </div>
+                  <p className={`text-[9px] text-gray-400 mt-1 ${m.sender === 'admin' ? 'text-right' : 'text-left'}`}>
+                    {formatTime(m.createdAt)}
+                  </p>
+                </div>
+              </div>
+            ))
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input Box */}
+        <form onSubmit={handleSend} className="p-4 border-t border-gray-100 flex items-center gap-2 flex-shrink-0 bg-white">
+          <input 
+            type="text" 
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            placeholder="Type your response..."
+            className="flex-1 px-4 py-2.5 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#033A66] text-gray-700 font-medium"
+          />
+          <button 
+            type="submit"
+            className="p-2.5 bg-[#033A66] hover:bg-[#022A4C] text-white rounded-xl transition-colors flex-shrink-0 flex items-center justify-center"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};
 
 export default Influencers;
