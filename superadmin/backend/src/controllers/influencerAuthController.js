@@ -114,6 +114,32 @@ const influencerAuthController = {
       res.status(500).json({ message: error.message });
     }
   },
+
+  // PUT /api/influencer-portal/profile/password
+  changePassword: async (req, res) => {
+    try {
+      const { currentPassword, newPassword } = req.body;
+      if (!currentPassword || !newPassword) {
+        return res.status(400).json({ message: 'Current password and new password are required' });
+      }
+
+      // Check current password
+      const match = await bcrypt.compare(currentPassword, req.influencer.passwordHash);
+      if (!match) {
+        return res.status(401).json({ message: 'Incorrect current password' });
+      }
+
+      // Hash new password
+      const passwordHash = await bcrypt.hash(newPassword, 10);
+      req.influencer.passwordHash = passwordHash;
+      await req.influencer.save();
+
+      res.json({ ok: true, message: 'Password updated successfully' });
+    } catch (error) {
+      console.error('[influencer:changePassword]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
 };
 
 module.exports = { influencerAuthController, publicInfluencer };
