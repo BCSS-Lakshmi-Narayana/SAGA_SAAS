@@ -402,7 +402,7 @@ const TenantDetail = () => {
           )}
 
           {configTab === 'access' && (
-            <AccessManager tenantId={tenant.id} type={type} />
+            <AccessManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'templates' && type === 'police' && (

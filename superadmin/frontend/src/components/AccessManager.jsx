@@ -4,18 +4,17 @@ import {
   Users, UserPlus, ShieldCheck, Check, Save, X, Pencil, Trash2,
   Loader2, AlertTriangle, CheckCircle2, Crown
 } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 const ROLES = [
   { value: 'admin', label: 'Admin' },
-  { value: 'level-1', label: 'Level 1' },
-  { value: 'level-2', label: 'Level 2' }
+  { value: 'level-1', label: 'Officer' }
 ];
 const roleLabel = (r) => ROLES.find((x) => x.value === r)?.label || (r === 'superadmin' ? 'Admin' : r);
 const roleBadge = (r) => {
   if (r === 'admin' || r === 'superadmin') return 'bg-purple-100 text-purple-700 border-purple-200';
-  if (r === 'level-2') return 'bg-blue-100 text-blue-700 border-blue-200';
   return 'bg-gray-100 text-gray-600 border-gray-200';
 };
 const initials = (name, email) => {
@@ -24,14 +23,19 @@ const initials = (name, email) => {
   return ((parts[0]?.[0] || '') + (parts[1]?.[0] || '')).toUpperCase() || s[0]?.toUpperCase() || '?';
 };
 
-const emptyUserForm = { full_name: '', email: '', password: '', role: 'level-1' };
+const emptyUserForm = { full_name: '', email: '', password: '', role: 'level-1', districts: [] };
 
-const AccessManager = ({ tenantId, type }) => {
+const AccessManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
+
+  // Police tenants are scoped to one state + a set of assigned districts (from
+  // onboarding) — officers pick from those districts; state is fixed, not chosen.
+  const tenantState = type === 'police' ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = type === 'police' ? (tenant?.police_config?.districts || []) : [];
 
   const [users, setUsers] = useState([]);
   const [pages, setPages] = useState([]);
@@ -139,9 +143,14 @@ const AccessManager = ({ tenantId, type }) => {
     if (!createForm.full_name.trim() || !createForm.email.trim() || !createForm.password) {
       showToast('Name, email and password are required', 'error'); return;
     }
+    if (type === 'police' && createForm.role !== 'admin' && createForm.districts.length === 0) {
+      showToast('Select at least one district for this role', 'error'); return;
+    }
     setCreating(true);
     try {
-      await axios.post(`${apiBase}/users`, createForm, { headers: authHeaders });
+      const payload = { ...createForm };
+      if (type === 'police') payload.state = tenantState;
+      await axios.post(`${apiBase}/users`, payload, { headers: authHeaders });
       showToast('Officer created');
       setCreateOpen(false);
       setCreateForm(emptyUserForm);
@@ -155,16 +164,29 @@ const AccessManager = ({ tenantId, type }) => {
 
   const openEdit = () => {
     if (!selectedUser) return;
-    setEditForm({ full_name: selectedUser.full_name || '', email: selectedUser.email || '', password: '', role: selectedUser.role || 'level-1' });
+    setEditForm({
+      full_name: selectedUser.full_name || '',
+      email: selectedUser.email || '',
+      password: '',
+      role: selectedUser.role || 'level-1',
+      districts: selectedUser.districts || []
+    });
     setEditOpen(true);
   };
 
   const handleEdit = async (e) => {
     e.preventDefault();
+    if (type === 'police' && editForm.role !== 'admin' && editForm.districts.length === 0) {
+      showToast('Select at least one district for this role', 'error'); return;
+    }
     setSavingUser(true);
     try {
       const payload = { full_name: editForm.full_name, email: editForm.email, role: editForm.role };
       if (editForm.password && editForm.password.trim()) payload.password = editForm.password;
+      if (type === 'police') {
+        payload.state = tenantState;
+        payload.districts = editForm.districts;
+      }
       await axios.put(`${apiBase}/users/${selectedUserId}`, payload, { headers: authHeaders });
       showToast('Officer updated');
       setEditOpen(false);
@@ -343,10 +365,22 @@ const AccessManager = ({ tenantId, type }) => {
               <Field label="Email"><input type="email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} className={inputCls} /></Field>
               <Field label="Password"><input type="text" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} className={inputCls} /></Field>
               <Field label="Role">
-                <select value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value })} className={inputCls}>
+                <select value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value, districts: e.target.value === 'admin' ? [] : createForm.districts })} className={inputCls}>
                   {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                 </select>
               </Field>
+              {type === 'police' && (
+                <>
+                  <Field label="State">
+                    <input disabled value={tenantState || 'No state assigned'} className={`${inputCls} bg-gray-50 text-gray-500`} />
+                  </Field>
+                  {createForm.role !== 'admin' && (
+                    <Field label="Districts">
+                      <DistrictMultiSelect options={tenantDistricts} value={createForm.districts} onChange={(v) => setCreateForm({ ...createForm, districts: v })} />
+                    </Field>
+                  )}
+                </>
+              )}
               <button type="submit" disabled={creating} className="w-full px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-[#033A66] hover:bg-[#022a4b] transition disabled:opacity-60 flex items-center justify-center gap-2">
                 {creating ? <><Loader2 className="w-4 h-4 animate-spin" /> Creating…</> : <><CheckCircle2 className="w-4 h-4" /> Create Officer</>}
               </button>
@@ -368,10 +402,22 @@ const AccessManager = ({ tenantId, type }) => {
               <Field label="Email"><input type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className={inputCls} /></Field>
               <Field label="New Password (leave blank to keep)"><input type="text" value={editForm.password} onChange={(e) => setEditForm({ ...editForm, password: e.target.value })} className={inputCls} /></Field>
               <Field label="Role">
-                <select value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value })} className={inputCls}>
+                <select value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value, districts: e.target.value === 'admin' ? [] : editForm.districts })} className={inputCls}>
                   {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                 </select>
               </Field>
+              {type === 'police' && (
+                <>
+                  <Field label="State">
+                    <input disabled value={tenantState || 'No state assigned'} className={`${inputCls} bg-gray-50 text-gray-500`} />
+                  </Field>
+                  {editForm.role !== 'admin' && (
+                    <Field label="Districts">
+                      <DistrictMultiSelect options={tenantDistricts} value={editForm.districts} onChange={(v) => setEditForm({ ...editForm, districts: v })} />
+                    </Field>
+                  )}
+                </>
+              )}
               <button type="submit" disabled={savingUser} className="w-full px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-[#033A66] hover:bg-[#022a4b] transition disabled:opacity-60 flex items-center justify-center gap-2">
                 {savingUser ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : <><Save className="w-4 h-4" /> Save Changes</>}
               </button>

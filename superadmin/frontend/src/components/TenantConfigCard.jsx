@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { Pencil, Save, X, Loader2 } from 'lucide-react';
-import { SearchableSelect, DistrictMultiSelect } from './StatePickers';
+import { DistrictMultiSelect } from './StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -126,7 +126,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
       : [
         { key: 'department_name', label: 'Department' },
         { key: 'commandant_name', label: 'Commandant' },
-        { key: 'state', label: 'State', picker: 'state' },
+        { key: 'state', label: 'State', picker: 'state', hint: 'Set at onboarding — not editable here' },
         { key: 'districts', label: 'Districts', picker: 'districts' }
         // AI Context removed — the per-tenant analysis prompt is configured in the
         // dedicated "AI Prompts" tab (Tenant.ai_config.classification_prompt).
@@ -174,12 +174,8 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
             <div key={f.key} className="space-y-1">
               <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider">{f.label}</label>
               {f.picker === 'state' ? (
-                <SearchableSelect
-                  options={statesDistricts.map((s) => s.state)}
-                  value={form.state}
-                  onChange={(v) => setForm((prev) => ({ ...prev, state: v, districts: [] }))}
-                  placeholder={statesDistricts.length ? 'Select the state…' : 'Loading states…'}
-                />
+                <input disabled value={form.state || 'No state assigned'}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
               ) : f.picker === 'districts' ? (
                 <DistrictMultiSelect
                   options={districtOptions}
