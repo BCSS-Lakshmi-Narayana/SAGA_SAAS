@@ -165,33 +165,38 @@ const MyProfile = () => {
     setShowUploadModal(false);
   };
 
+  // Completion calculation matched with Dashboard.jsx
   const calculateCompletion = (p) => {
+    if (!p) return 0;
     let pct = 0;
     if (p.name) pct += 20;
-    if (p.phone) pct += 20;
-    if (p.niche) pct += 20;
-    if (p.location) pct += 20;
-    if (p.bio) pct += 20;
+    if (p.phone) pct += 15;
+    if (p.niche) pct += 15;
+    if (p.location) pct += 15;
+    if (p.bio) pct += 15;
+    if (p.socialHandles && p.socialHandles.length > 0) pct += 20;
     return Math.min(pct, 100);
   };
+  const completionPct = calculateCompletion(profile);
+
   const getNicheTags = (nicheStr) => {
     if (!nicheStr) return [];
     return nicheStr.split(',').map(tag => tag.trim()).filter(Boolean);
   };
 
-  if (!profile) return <div className="text-gray-400 text-sm">Loading workspace…</div>;
-
   // Checklist items based on real profile values
-  const checklist = [
+  const checklist = profile ? [
     { label: 'Basic Information', completed: !!profile.name },
     { label: 'Contact Information', completed: !!profile.phone },
-    { label: 'Verification', completed: documents.some(d => d.status === 'Verified') },
+    { label: 'Verification', completed: (documents || []).some(d => d.status === 'Verified') },
     { label: 'Biography', completed: !!profile.bio },
     { label: 'Social Accounts', completed: profile.socialHandles && profile.socialHandles.length > 0 },
-  ];
-  
+  ] : [];
+
   const completedChecklistCount = checklist.filter(c => c.completed).length;
-  const completionPct = Math.round((completedChecklistCount / checklist.length) * 100);
+
+  if (!profile) return <div className="text-gray-400 text-sm">Loading workspace…</div>;
+
 
   const initials = profile.name ? profile.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
   const username = `@${profile.name ? profile.name.toLowerCase().replace(/\s+/g, '') : profile.email.split('@')[0]}`;
