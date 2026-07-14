@@ -87,7 +87,7 @@ export const DistrictMultiSelect = ({ options, value, onChange, disabled, classN
       </button>
 
       {open && !disabled && (
-        <div className="absolute z-20 mt-1.5 w-full bg-white border border-gray-100 rounded-xl shadow-lg overflow-hidden">
+        <div className="absolute z-20 bottom-full mb-1.5 w-full bg-white border border-gray-100 rounded-xl shadow-lg overflow-hidden">
           <div className="p-2 border-b border-gray-50">
             <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)}
               placeholder="Search…" className={`${className} py-1.5`} />
