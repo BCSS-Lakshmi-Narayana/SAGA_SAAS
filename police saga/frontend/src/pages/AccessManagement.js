@@ -4,9 +4,18 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck, Check, Users, Crown, Plus, X, Save, UserPlus, ChevronDown, Edit2, Trash2, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
+import { useTenant } from '../context/TenantContext';
+import DistrictMultiSelect from '../components/DistrictMultiSelect';
+
+// role value -> display label. 'level-1' stays as the underlying role value
+// (route-level authorize() checks elsewhere still key off it) — only the label
+// shown to admins changed to "Officer".
+const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
+const roleLabel = (role) => ROLE_LABELS[role] || role;
 
 const AccessManagement = () => {
     const { user } = useAuth();
+    const { districts: tenantDistricts, state: tenantState } = useTenant();
     const location = useLocation();
     const navigate = useNavigate();
 
@@ -28,7 +37,8 @@ const AccessManagement = () => {
         full_name: '',
         email: '',
         password: '',
-        role: 'level-1'
+        role: 'level-1',
+        districts: []
     });
     const [creatingUser, setCreatingUser] = useState(false);
 
@@ -38,7 +48,8 @@ const AccessManagement = () => {
         full_name: '',
         email: '',
         password: '',
-        role: 'level-1'
+        role: 'level-1',
+        districts: []
     });
     const [updatingUser, setUpdatingUser] = useState(false);
     const [deletingUser, setDeletingUser] = useState(false);
@@ -189,9 +200,14 @@ const AccessManagement = () => {
 
     const handleCreateUser = async (e) => {
         e.preventDefault();
+        if (newUserForm.role !== 'admin' && newUserForm.districts.length === 0) {
+            toast.error('Select at least one district for this role.');
+            return;
+        }
         try {
             setCreatingUser(true);
-            await api.post('/rbac/users', newUserForm);
+            const payload = { ...newUserForm, state: tenantState };
+            await api.post('/rbac/users', payload);
 
             toast.success(`User ${newUserForm.full_name} created successfully!`);
 
@@ -203,7 +219,8 @@ const AccessManagement = () => {
                 full_name: '',
                 email: '',
                 password: '',
-                role: 'level-1'
+                role: 'level-1',
+                districts: []
             });
         } catch (error) {
             const msg = error.response?.data?.message || 'Failed to create user. Email may already exist.';
@@ -219,7 +236,8 @@ const AccessManagement = () => {
             full_name: selectedUser.full_name,
             email: selectedUser.email,
             password: '', // Blank password means don't change it
-            role: selectedUser.role
+            role: selectedUser.role,
+            districts: selectedUser.districts || []
         });
         setShowEditModal(true);
     };
@@ -227,10 +245,14 @@ const AccessManagement = () => {
     const handleUpdateUser = async (e) => {
         e.preventDefault();
         if (!selectedUser) return;
+        if (editUserForm.role !== 'admin' && editUserForm.districts.length === 0) {
+            toast.error('Select at least one district for this role.');
+            return;
+        }
 
         try {
             setUpdatingUser(true);
-            const payload = { ...editUserForm };
+            const payload = { ...editUserForm, state: tenantState };
             // If password is empty, remove it from the payload
             if (!payload.password) {
                 delete payload.password;
@@ -298,7 +320,6 @@ const AccessManagement = () => {
     const getRoleColor = (role) => {
         switch (role) {
             case 'admin': return 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800';
-            case 'level-2': return 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800';
             default: return 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-slate-800 dark:text-gray-300 dark:border-slate-600';
         }
     };
@@ -365,7 +386,7 @@ const AccessManagement = () => {
                                     <option value="">Select an officer...</option>
                                     {users.map(u => (
                                         <option key={u.id} value={u.id}>
-                                            {u.full_name} ({u.role})
+                                            {u.full_name} ({roleLabel(u.role)})
                                         </option>
                                     ))}
                                 </select>
@@ -388,8 +409,13 @@ const AccessManagement = () => {
                                 <div className="flex items-center gap-2 mt-3">
                                     <span className={`px-2 py-1 text-xs font-medium rounded-md border ${getRoleColor(selectedUser.role)}`}>
                                         {selectedUser.role === 'admin' && <Crown size={12} className="inline mr-1" />}
-                                        {selectedUser.role.toUpperCase()}
+                                        {roleLabel(selectedUser.role).toUpperCase()}
                                     </span>
+                                    {selectedUser.districts?.length > 0 && (
+                                        <span className="px-2 py-1 text-xs font-medium rounded-md bg-gray-100 text-gray-600 border border-gray-200 dark:bg-slate-800 dark:text-gray-300 dark:border-slate-600">
+                                            {selectedUser.districts.join(', ')}
+                                        </span>
+                                    )}
                                     {hasCustomPermissions && (
                                         <span className="px-2 py-1 text-xs font-medium rounded-md bg-amber-50 text-amber-700 border border-amber-200">
                                             Custom
@@ -668,13 +694,30 @@ const AccessManagement = () => {
                                     <select
                                         className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm dark:bg-slate-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                                         value={newUserForm.role}
-                                        onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                                        onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value, districts: e.target.value === 'admin' ? [] : newUserForm.districts })}
                                     >
                                         <option value="admin">Admin</option>
-                                        <option value="level-1">Level 1</option>
-                                        <option value="level-2">Level 2</option>
+                                        <option value="level-1">Officer</option>
                                     </select>
                                 </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">State</label>
+                                    <input
+                                        disabled
+                                        value={tenantState || 'No state assigned'}
+                                        className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-gray-400"
+                                    />
+                                </div>
+                                {newUserForm.role !== 'admin' && (
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Districts</label>
+                                        <DistrictMultiSelect
+                                            options={tenantDistricts}
+                                            value={newUserForm.districts}
+                                            onChange={(v) => setNewUserForm({ ...newUserForm, districts: v })}
+                                        />
+                                    </div>
+                                )}
                                 <div className="flex gap-3 pt-4">
                                     <button
                                         type="button"
@@ -759,13 +802,30 @@ const AccessManagement = () => {
                                         <select
                                             className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm dark:bg-slate-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                                             value={editUserForm.role}
-                                            onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
+                                            onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value, districts: e.target.value === 'admin' ? [] : editUserForm.districts })}
                                         >
                                             <option value="admin">Admin</option>
-                                            <option value="level-1">Level 1</option>
-                                            <option value="level-2">Level 2</option>
+                                            <option value="level-1">Officer</option>
                                         </select>
                                     </div>
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">State</label>
+                                        <input
+                                            disabled
+                                            value={tenantState || 'No state assigned'}
+                                            className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-gray-400"
+                                        />
+                                    </div>
+                                    {editUserForm.role !== 'admin' && (
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Districts</label>
+                                            <DistrictMultiSelect
+                                                options={tenantDistricts}
+                                                value={editUserForm.districts}
+                                                onChange={(v) => setEditUserForm({ ...editUserForm, districts: v })}
+                                            />
+                                        </div>
+                                    )}
                                     <div className="flex gap-3 pt-4">
                                         <button
                                             type="button"
