@@ -76,4 +76,10 @@ router.post('/suggestions/:type/:tenantId/generate', campaignSuggestionControlle
 router.post('/suggestions/:type/:id/approve', campaignSuggestionController.approveSuggestion);
 router.put('/suggestions/:type/:id/dismiss', campaignSuggestionController.dismissSuggestion);
 
+// Chat / Messages (direct with Influencers)
+const chatController = require('../controllers/chatController');
+router.get('/chat/unread', chatController.getUnreadCounts);
+router.get('/chat/:influencerId', chatController.listAdminMessages);
+router.post('/chat/:influencerId', chatController.sendAdminMessage);
+
 module.exports = router;

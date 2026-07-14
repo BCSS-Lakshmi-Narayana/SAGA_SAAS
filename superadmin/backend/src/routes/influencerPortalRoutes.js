@@ -13,6 +13,7 @@ router.use(protectInfluencer);
 
 router.get('/me', influencerAuthController.getMe);
 router.put('/profile', influencerAuthController.updateProfile);
+router.put('/profile/password', influencerAuthController.changePassword);
 
 // Notifications feed (available to any logged-in influencer, incl. pending/rejected).
 router.get('/notifications', influencerPortalController.listNotifications);
@@ -30,5 +31,10 @@ router.get('/bids', requireApproved, influencerPortalController.myBids);
 router.get('/assignments', requireApproved, influencerPortalController.myAssignments);
 router.post('/assignments/:id/posts', requireApproved, influencerPortalController.submitPost);
 router.get('/posts', requireApproved, influencerPortalController.listMyPosts);
+
+// Chat / Messages (direct with Super Admin)
+const chatController = require('../controllers/chatController');
+router.get('/chat', chatController.listPortalMessages);
+router.post('/chat', chatController.sendPortalMessage);
 
 module.exports = router;

@@ -26,3 +26,321 @@ code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
 }
+
+/* ==========================================
+   GLOBAL TRANSITIONS FOR THEME SWITCHING
+   ========================================== */
+body, header, aside, main, div, input, select, button, a {
+  transition: background-color 250ms cubic-bezier(0.4, 0, 0.2, 1), border-color 250ms cubic-bezier(0.4, 0, 0.2, 1), color 200ms ease-in-out, transform 250ms cubic-bezier(0.4, 0, 0.2, 1), box-shadow 250ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ==========================================
+   PREMIUM ENTERPRISE DARK MODE
+   ========================================== */
+.dark body {
+  background-color: #0B1220; /* Page Background: #0B1220 */
+  color: #F8FAFC;
+}
+
+/* Custom Sleek Dark Mode Scrollbar */
+.dark ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.dark ::-webkit-scrollbar-track {
+  background: #0B1220;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 9999px;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Glassmorphic Cards background override */
+.dark .bg-white {
+  background-color: rgba(22, 32, 51, 0.65) !important; /* Cards background: #162033 with opacity */
+  backdrop-filter: blur(16px) saturate(120%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(120%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 0 rgba(255, 255, 255, 0.05) !important;
+  border-radius: 20px !important;
+}
+
+/* Hover elevation lift with orange accent border glow */
+.dark .bg-white:hover {
+  transform: translateY(-3px) scale(1.002);
+  border-color: rgba(249, 115, 22, 0.25) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 0 20px rgba(249, 115, 22, 0.06), inset 0 1px 0 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Dark mode inputs and detail cards */
+.dark .bg-slate-50,
+.dark .bg-[#F8FAFC],
+.dark .bg-gray-50/50,
+.dark .bg-gray-50,
+.dark .bg-slate-50/50,
+.dark .bg-slate-50/20 {
+  background-color: rgba(22, 32, 51, 0.4) !important;
+  backdrop-filter: blur(12px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+.dark .min-h-screen {
+  background-color: #0B1220 !important; /* Page Background: #0B1220 */
+}
+
+/* Sidebar and Header layout wrappers */
+.dark header {
+  background-color: rgba(17, 24, 39, 0.8) !important; /* Top navbar: #111827 with transparency */
+  backdrop-filter: blur(12px) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+.dark aside {
+  background-color: #0F172A !important; /* Sidebar: #0F172A */
+  border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Navigation items inside sidebar */
+.dark aside nav a {
+  color: #94A3B8 !important; /* Inactive Items Text: #94A3B8 */
+  transition: all 200ms ease;
+}
+
+.dark aside nav a svg {
+  color: #64748B !important; /* Inactive Items Icons: #64748B */
+  transition: all 200ms ease;
+}
+
+.dark aside nav a.active {
+  color: #FFFFFF !important; /* Active text: #FFFFFF */
+  background-color: rgba(30, 41, 59, 0.85) !important; /* Active Background: #1A2740 with transparency */
+  border: 1px solid rgba(59, 130, 246, 0.25) !important; /* Blue active outline */
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 0 rgba(255, 255, 255, 0.05) !important;
+  border-radius: 14px !important; /* Border Radius: 14px */
+}
+
+.dark aside nav a.active svg {
+  color: #F97316 !important; /* Active Icon: #F97316 */
+}
+
+.dark aside nav a.active:hover {
+  background-color: #22304D !important; /* Hover Active Background: #22304D */
+  color: #FFFFFF !important;
+}
+
+.dark aside nav a.active:hover svg {
+  color: #FFFFFF !important; /* Hover Active Icon: #FFFFFF */
+}
+
+.dark aside nav a:hover:not(.active) {
+  background-color: rgba(255, 255, 255, 0.05) !important; /* Hover Background: rgba(255,255,255,0.05) */
+  color: #FFFFFF !important;
+}
+
+.dark aside nav a:hover:not(.active) svg {
+  color: #FFFFFF !important;
+}
+
+/* Text Element Colors */
+.dark h1,
+.dark h2,
+.dark h3,
+.dark h4,
+.dark h5,
+.dark h6,
+.dark label {
+  color: #F8FAFC !important; /* Primary text: #F8FAFC */
+}
+
+.dark p,
+.dark span,
+.dark td,
+.dark th {
+  color: #94A3B8 !important; /* Secondary text: #94A3B8 */
+}
+
+/* High contrast text elements */
+.dark .text-slate-800,
+.dark .text-gray-900,
+.dark .text-gray-805,
+.dark .text-gray-850,
+.dark .text-gray-800,
+.dark .text-gray-755,
+.dark .text-gray-705,
+.dark .text-gray-700,
+.dark .text-[#0F172A] {
+  color: #F8FAFC !important; /* Primary text: #F8FAFC */
+}
+
+/* Secondary muted text */
+.dark .text-gray-450,
+.dark .text-gray-400,
+.dark .text-gray-505,
+.dark .text-gray-500,
+.dark .text-gray-605,
+.dark .text-gray-550,
+.dark .text-gray-600,
+.dark .text-[#64748B] {
+  color: #64748B !important; /* Muted text: #64748B */
+}
+
+/* Global Border overrides */
+.dark .border-slate-200,
+.dark .border-slate-150,
+.dark .border-slate-100,
+.dark .border-gray-200,
+.dark .border-gray-150,
+.dark .border-gray-100,
+.dark .border-[#CBD5E1],
+.dark .border-[#E2E8F0],
+.dark .border-[#EAECEF],
+.dark .border-[#E8ECF2] {
+  border-color: rgba(255, 255, 255, 0.05) !important; /* 1px border rgba(255,255,255,0.05) */
+}
+
+/* Profile and Support panel controls */
+.dark .profile-trigger:hover {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+/* Popovers, absolute dropdowns, and modal views */
+.dark .absolute.bg-white,
+.dark .fixed.bg-white {
+  background-color: #111827 !important;
+  backdrop-filter: blur(12px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+.dark .absolute.bg-white button:hover,
+.dark .absolute.bg-white a:hover {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+.dark .absolute.bg-white .border-b,
+.dark .fixed.bg-white .border-b {
+  border-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Header hover effects */
+.dark header button:hover {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+/* Form Fields (inputs, select, textarea) */
+.dark input,
+.dark select,
+.dark textarea {
+  background-color: rgba(15, 23, 42, 0.4) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #F8FAFC !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2) !important;
+  border-radius: 12px !important;
+}
+
+.dark input:focus,
+.dark select:focus,
+.dark textarea:focus {
+  border-color: rgba(59, 130, 246, 0.4) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15) !important;
+}
+
+.dark input::placeholder {
+  color: #64748B !important;
+}
+
+/* Search Box specific */
+.dark header input {
+  background-color: rgba(15, 23, 42, 0.4) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+/* Modal Backdrops */
+.dark .fixed.inset-0.bg-slate-900/60,
+.dark .fixed.inset-0.bg-slate-900/40,
+.dark .fixed.inset-0.bg-black/40 {
+  background-color: rgba(8, 13, 24, 0.8) !important;
+  backdrop-filter: blur(4px) !important;
+}
+
+/* Primary Button Overrides: Supporting blue accent */
+.dark button.bg-\[\#F97316\]:not(.logo-btn),
+.dark button.bg-orange-500 {
+  background-color: #2563EB !important; /* Primary button: #2563EB */
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2), inset 0 1px 0 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+.dark button.bg-\[\#F97316\]:not(.logo-btn):hover,
+.dark button.bg-orange-500:hover {
+  background-color: #3b82f6 !important; /* Hover slightly brighter */
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.3), inset 0 1px 0 0 rgba(255, 255, 255, 0.15) !important;
+}
+
+/* Secondary Button Overrides: Transparent with border */
+.dark button.border-gray-200,
+.dark button.bg-white.text-gray-700 {
+  background-color: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #F8FAFC !important;
+  box-shadow: none !important;
+}
+
+.dark button.border-gray-200:hover,
+.dark button.bg-white.text-gray-700:hover {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* ==========================================
+   DASHBOARD HERO DARK PREMIUM GRADIENT
+   ========================================== */
+.dark .rounded-3xl[style*="radial-gradient"] {
+  background: radial-gradient(ellipse at center, #182338 0%, #0F172A 70%, #0B1220 100%) !important; /* Hero Background: #182338 */
+  border-color: rgba(255, 255, 255, 0.05) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25) !important;
+}
+
+/* Accent highlight tweaks under dark mode for hero banner */
+.dark .rounded-3xl[style*="radial-gradient"] div[style*="#FDE68A"] {
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.05) 0%, transparent 70%) !important;
+}
+
+.dark .rounded-3xl[style*="radial-gradient"] div[style*="#7DD3FC"] {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.04) 0%, transparent 70%) !important;
+}
+
+.dark .rounded-3xl[style*="radial-gradient"] div[style*="#FFFFFF"] {
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, transparent 75%) !important;
+}
+
+.dark .rounded-3xl[style*="radial-gradient"] h1 {
+  color: #F8FAFC !important;
+}
+
+.dark .rounded-3xl[style*="radial-gradient"] p {
+  color: #94A3B8 !important;
+}
+
+/* ==========================================
+   PORTAL SELECT — Premium Dropdown Styling
+   Removes native arrow, injects tight SVG
+   chevron that sits close to the text.
+   ========================================== */
+.portal-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-left: 12px;
+  padding-right: 28px;
+}
+
+.dark .portal-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-position: right 10px center;
+}
