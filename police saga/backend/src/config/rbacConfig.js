@@ -47,18 +47,16 @@ const GRIEVANCE_FEATURE_ALIASES = {
 // Role-Based Access Control (for multi-tenant)
 // SUPERADMIN = Platform owner (main dashboard, manage all tenants)
 // ADMIN = Default admin created during tenant onboarding (full access to their tenant, can create users)
-// LEVEL-1, LEVEL-2 = Users created by admin (page-level permissions via Access Management)
+// LEVEL-1 = "Officer" — users created by admin (page-level permissions via Access Management)
 const ROLES = {
   SUPERADMIN: 'superadmin',
   ADMIN: 'admin',
-  LEVEL_2: 'level-2',
   LEVEL_1: 'level-1'
 };
 
 const ROLE_HIERARCHY = {
-  [ROLES.SUPERADMIN]: 4,
-  [ROLES.ADMIN]: 3,
-  [ROLES.LEVEL_2]: 2,
+  [ROLES.SUPERADMIN]: 3,
+  [ROLES.ADMIN]: 2,
   [ROLES.LEVEL_1]: 1
 };
 
@@ -97,14 +95,6 @@ const PERMISSIONS = {
     'view:events',
     'export:data',
     'view:audit-logs'
-  ],
-  [ROLES.LEVEL_2]: [
-    'view:sources',
-    'view:alerts',
-    'view:content',
-    'view:grievances',
-    'view:events',
-    'export:data'
   ],
   [ROLES.LEVEL_1]: [
     'view:sources',
