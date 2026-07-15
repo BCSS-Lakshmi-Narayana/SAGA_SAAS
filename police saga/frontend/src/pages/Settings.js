@@ -116,6 +116,15 @@ let _settingsCache = null;
 let _settingsCacheTime = 0;
 const SETTINGS_CACHE_TTL = 60_000; // 1 minute
 const VALID_TABS = ['general', 'sources', 'keywords', 'templates', 'access', 'policies'];
+// tab key -> the feature id that grants its TabsTrigger (see rbacConfig.js "Tabs Settings" group)
+const TAB_FEATURE_MAP = {
+  general: 'configuration_tab_access',
+  sources: 'profile_tab_access',
+  keywords: 'Keywords_tab_access',
+  templates: 'report_templates_tab_access',
+  access: 'access_management_tab_access',
+  policies: 'policy_manager_tab_access',
+};
 
 const Settings = () => {
   const { hasFeatureAccess } = useRbac();
@@ -208,6 +217,21 @@ const Settings = () => {
       setActiveTab(tabFromUrl);
     }
   }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // If the active tab isn't one this officer is granted (e.g. the default
+  // "Configuration" landing tab), redirect to the first tab they do have —
+  // otherwise they land on a hidden tab with no visible trigger and a blank pane.
+  const visibleTabs = VALID_TABS.filter((t) => hasFeatureAccess('/settings', TAB_FEATURE_MAP[t]));
+  useEffect(() => {
+    if (visibleTabs.length && !visibleTabs.includes(activeTab)) {
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        next.set('tab', visibleTabs[0]);
+        return next;
+      }, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleTabs.join(','), activeTab]);
 
   // Warn on browser/tab close
   useEffect(() => {
