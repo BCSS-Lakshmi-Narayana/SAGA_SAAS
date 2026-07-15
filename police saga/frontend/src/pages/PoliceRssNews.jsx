@@ -180,7 +180,7 @@ const HYDERABAD_ZONES = [
 
 const PoliceRssNews = () => {
   const { hasFeatureAccess } = useRbac();
-  const canAddKeywords = hasFeatureAccess('/police-rss-news', 'add_keywords');
+  const canAddKeywords = hasFeatureAccess('/police-rss-news', 'view_keywords');
   const canDeleteKeywords = hasFeatureAccess('/police-rss-news', 'delete_keywords');
   const [articles,    setArticles]    = useState([]);
   const [loading,     setLoading]     = useState(false);
@@ -443,7 +443,7 @@ const PoliceRssNews = () => {
               </div>
               <button onClick={() => setKwOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="h-4 w-4" /></button>
             </div>
-            {canAddKeywords && (
+             {hasFeatureAccess('/police-rss-news', 'add_keywords') && (   
             <div className="px-5 py-3 border-b border-slate-100 flex gap-2">
               <input
                 type="text" value={kwInput}
@@ -453,6 +453,7 @@ const PoliceRssNews = () => {
                 disabled={kwSaving}
                 className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-400/30 focus:border-blue-400"
               />
+             
               <Button size="sm" onClick={handleAddKw} disabled={kwSaving || !kwInput.trim()} className="bg-blue-600 hover:bg-blue-700 text-white gap-1">
                 {kwSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />} Add
               </Button>
@@ -548,11 +549,13 @@ const PoliceRssNews = () => {
               <span className="font-semibold text-slate-700">{pagination.total}</span> articles
             </span>
           )}
+         {hasFeatureAccess('/police-rss-news', 'view_keywords') && (
           <Button variant="outline" size="sm"
             onClick={() => { setKwOpen(true); fetchKeywords(); }}
             className="h-7 gap-1.5 text-xs text-blue-600 border-blue-200 hover:bg-blue-50">
             <Key className="h-3 w-3" /> Keywords
-          </Button>
+          </Button>)}
+          
           {canDelete && (
             <Button variant="outline" size="sm" onClick={() => setClearConfirm(true)}
               className="h-7 gap-1.5 text-xs text-red-600 border-red-200 hover:bg-red-50">

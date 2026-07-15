@@ -611,12 +611,24 @@ const Settings = () => {
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="h-10 p-1 bg-muted/50 rounded-lg">
+          {hasFeatureAccess('/settings', 'configuration_tab_access') && (
           <TabsTrigger value="general" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Configuration</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'profile_tab_access') && (
           <TabsTrigger value="sources" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Profiles</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'Keywords_tab_access') && (
           <TabsTrigger value="keywords" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Keywords</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'report_templates_tab_access') && (  
           <TabsTrigger value="templates" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Report Templates</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'access_management_tab_access') && (
           <TabsTrigger value="access" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Access Management</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'policy_manager_tab_access') && (
           <TabsTrigger value="policies" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Policy Manager</TabsTrigger>
+          )}
         </TabsList>
 
       {/* Unsaved changes dialog */}
@@ -657,6 +669,7 @@ const Settings = () => {
       </Dialog>
 
         {/* ═══ Configuration Tab ═══ */}
+        {hasFeatureAccess('/settings', 'configuration_tab_access') && (
         <TabsContent value="general" className="space-y-6">
 
           {/* Save Bar */}
@@ -1000,7 +1013,7 @@ const Settings = () => {
           </div>
         </TabsContent>
 
-
+            )}
 
         <TabsContent value="sources" className="mt-2">
           <Sources />

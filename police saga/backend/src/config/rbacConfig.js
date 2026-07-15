@@ -91,10 +91,19 @@ const PAGE_FEATURES = {
     { id: 'soceye_daily_report', label: 'Soceye Daily Report' }
   ],
   '/police-rss-news': [
-    { id: 'add_keywords', label: 'Add Keywords' },
-    { id: 'delete_keywords', label: 'Delete Keywords' }
+    { id: 'add_keywords', label: 'Add Keywords', group: 'Keywords' },
+    { id: 'view_keywords', label: 'View Keywords', group: 'Keywords' },
+    { id: 'delete_keywords', label: 'Delete Keywords', group: 'Keywords' }
   ],
   '/settings': [
+
+     { id: 'configuration_tab_access', label: 'Configuration Tab', group: 'Tabs Settings' },
+     { id: 'profile_tab_access', label: 'Profiles Tab', group: 'Tabs Settings' },
+     { id: 'Keywords_tab_access', label: 'Keywords Tab', group: 'Tabs Settings' },
+     { id: 'report_templates_tab_access', label: 'Report Templates Tab', group: 'Tabs Settings' },
+     { id: 'access_management_tab_access', label: 'Access Management Tab', group: 'Tabs Settings' },
+     { id: 'policy_manager_tab_access', label: 'Policy Manager Tab', group: 'Tabs Settings' },
+
     { id: 'profile_monitoring', label: 'Profile Monitoring', group: 'Configuration' },
     { id: 'risk_levels', label: 'Risk Levels', group: 'Configuration' },
     { id: 'viral_alerts', label: 'Viral Alerts', group: 'Configuration' },

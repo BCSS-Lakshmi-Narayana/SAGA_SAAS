@@ -1516,7 +1516,13 @@ const Sources = () => {
                 <div className="p-4 bg-slate-100 rounded-full mb-4"><Users className="h-8 w-8 text-slate-400" /></div>
                 <h3 className="text-lg font-semibold text-slate-700">No sources found</h3>
                 <p className="text-sm text-slate-500 mt-1 max-w-sm">{sources.length === 0 ? 'Get started by adding your first source.' : 'Try adjusting your search or filters.'}</p>
-                {sources.length === 0 && <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2"><Plus className="h-4 w-4" /> Add First Source</Button>}
+                
+                {sources.length === 0 && hasFeatureAccess('/settings', 'add_profile') && (
+                  <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2">
+                    <Plus className="h-4 w-4" /> Add First Source
+                  </Button>
+                ) }
+                
               </div>
             ) : (
               <Table className="min-w-[900px]">
