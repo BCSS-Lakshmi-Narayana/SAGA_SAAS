@@ -13,6 +13,20 @@ import DistrictMultiSelect from '../components/DistrictMultiSelect';
 const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
 const roleLabel = (role) => ROLE_LABELS[role] || role;
 
+// Clusters a page's features by their optional `group` (e.g. Settings' features
+// carry group: 'Configuration' | 'Profiles' | ... to mirror Settings.js's own
+// tabs). Ungrouped features come first as a single unlabeled bucket.
+const groupFeatures = (features = []) => {
+    const order = [];
+    const byGroup = {};
+    features.forEach((feat) => {
+        const key = feat.group || '';
+        if (!byGroup[key]) { byGroup[key] = []; order.push(key); }
+        byGroup[key].push(feat);
+    });
+    return order.map((group) => ({ group: group || null, features: byGroup[group] }));
+};
+
 const AccessManagement = () => {
     const { user } = useAuth();
     const { districts: tenantDistricts, state: tenantState } = useTenant();
@@ -574,29 +588,39 @@ const AccessManagement = () => {
                                                                 </div>
                                                             </div>
 
-                                                            {/* Features */}
+                                                            {/* Features — grouped under sub-headers when the page
+                                                                (e.g. Settings) clusters permissions by tab via feat.group */}
                                                             {hasSubFeatures && isActive && (
-                                                                <div className="px-3 pb-3 pl-11 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                                    {page.features.map(feat => {
-                                                                        const isFeatSelected = perm.features.includes(feat.id);
-                                                                        return (
-                                                                            <label
-                                                                                key={feat.id}
-                                                                                className="flex items-center gap-2 cursor-pointer group"
-                                                                            >
-                                                                                <button
-                                                                                    onClick={() => toggleFeature(page.path, feat.id)}
-                                                                                    className={`w-4 h-4 flex-shrink-0 rounded border flex items-center justify-center transition-colors ${isFeatSelected
-                                                                                        ? 'bg-indigo-600 border-indigo-600 text-white'
-                                                                                        : 'border-gray-300 group-hover:border-indigo-400 dark:border-slate-600'
-                                                                                        }`}
-                                                                                >
-                                                                                    {isFeatSelected && <Check size={10} />}
-                                                                                </button>
-                                                                                <span className="text-sm text-gray-600 dark:text-gray-400">{feat.label}</span>
-                                                                            </label>
-                                                                        );
-                                                                    })}
+                                                                <div className="px-3 pb-3 pl-11 space-y-3">
+                                                                    {groupFeatures(page.features).map(({ group, features }) => (
+                                                                        <div key={group || '_ungrouped'}>
+                                                                            {group && (
+                                                                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">{group}</p>
+                                                                            )}
+                                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                                                {features.map(feat => {
+                                                                                    const isFeatSelected = perm.features.includes(feat.id);
+                                                                                    return (
+                                                                                        <label
+                                                                                            key={feat.id}
+                                                                                            className="flex items-center gap-2 cursor-pointer group"
+                                                                                        >
+                                                                                            <button
+                                                                                                onClick={() => toggleFeature(page.path, feat.id)}
+                                                                                                className={`w-4 h-4 flex-shrink-0 rounded border flex items-center justify-center transition-colors ${isFeatSelected
+                                                                                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                                                                                    : 'border-gray-300 group-hover:border-indigo-400 dark:border-slate-600'
+                                                                                                    }`}
+                                                                                            >
+                                                                                                {isFeatSelected && <Check size={10} />}
+                                                                                            </button>
+                                                                                            <span className="text-sm text-gray-600 dark:text-gray-400">{feat.label}</span>
+                                                                                        </label>
+                                                                                    );
+                                                                                })}
+                                                                            </div>
+                                                                        </div>
+                                                                    ))}
                                                                 </div>
                                                             )}
                                                         </div>

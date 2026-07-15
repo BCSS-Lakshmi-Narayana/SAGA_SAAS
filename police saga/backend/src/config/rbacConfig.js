@@ -1,23 +1,38 @@
+// Matches the live sidebar in police saga/frontend/src/components/Layout.js
+// (allNavigation) — routes not in that list (e.g. /events-report, /unified-reports,
+// /access-management as a standalone page) are dead/legacy and intentionally omitted.
+// Access Management is reached via /settings?tab=access, so its permissions live
+// under the /settings feature group "Access Management" below, not as its own page.
 const ALL_PAGES = [
   { path: '/dashboard', name: 'Dashboard', icon: 'LayoutDashboard' },
   { path: '/alerts', name: 'Alerts', icon: 'AlertTriangle' },
-  { path: '/monitors', name: 'SM Handles', icon: 'Monitor' },
   { path: '/grievances', name: 'Grievances', icon: 'MessageSquare' },
-  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
-  { path: '/campaign-suggestions', name: 'AI Campaign Suggestions', icon: 'Sparkles' },
-  { path: '/events-report', name: 'Events Report', icon: 'FileText' },
-  { path: '/unified-reports', name: 'Unified Reports', icon: 'FileText' },
-  { path: '/settings', name: 'Settings', icon: 'Settings' },
-  { path: '/help', name: 'Help Guide', icon: 'HelpCircle' },
-  { path: '/announcements', name: 'Announcements', icon: 'Megaphone' },
-  { path: '/sources', name: 'Sources', icon: 'Rss' },
-  { path: '/person-of-interest', name: 'Profile', icon: 'UserSearch' },
-  { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }
+  { path: '/analysis-tools', name: 'Analysis Tools', icon: 'Wrench' },
+  { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
+  { path: '/ai-assistant', name: 'AI Assistant', icon: 'Bot' },
+  { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
+  { path: '/police-rss-news', name: 'RSS News', icon: 'Rss' },
+  { path: '/settings', name: 'Settings', icon: 'Settings' }
 ];
 
+// Each feature may carry a `group` — for /settings this clusters sub-permissions
+// under their tab (Configuration / Profiles / Keywords / Report Templates /
+// Access Management / Policy Manager) for display, matching Settings.js's own
+// tabs (general/sources/keywords/templates/access/policies). Storage stays a
+// flat feature-id list per page; `group` only drives grouped rendering in the
+// Access Management UI.
 const PAGE_FEATURES = {
+  '/dashboard': [
+    { id: 'events', label: 'Events' },
+    { id: 'periscope_events', label: 'Periscope Ongoing Events' },
+    { id: 'alerts_summary', label: 'Alerts Summary' },
+    { id: 'escalated_sm', label: 'Escalated to SM Intermediaries' },
+    { id: 'grievances', label: 'Grievances' },
+    { id: 'profiles', label: 'Profiles' },
+    { id: 'workflow_kpi', label: 'Alert Workflow KPI' }
+  ],
   '/alerts': [
     { id: 'active', label: 'Active' },
     { id: 'false_positive', label: 'False Positive' },
@@ -25,18 +40,56 @@ const PAGE_FEATURES = {
     { id: 'escalated', label: 'Escalated' },
     { id: 'reports', label: 'Reports' }
   ],
-  '/monitors': [
-    { id: 'x', label: 'X Monitor' },
-    { id: 'facebook', label: 'Facebook Monitor' },
-    { id: 'instagram', label: 'Instagram Monitor' },
-    { id: 'youtube', label: 'YouTube Monitor' }
-  ],
   '/grievances': [
     { id: 'all', label: 'All' },
     { id: 'pending', label: 'Pending' },
     { id: 'closed', label: 'Closed' },
     { id: 'fir', label: 'FIR' },
     { id: 'reports', label: 'Reports' }
+  ],
+  '/events': [
+    { id: 'hcp_recurring', label: 'HCP Recurring' },
+    { id: 'hcp_non_recurring', label: 'HCP Non-Recurring' },
+    { id: 'api_settings', label: 'API Settings' },
+    { id: 'new_event', label: 'New Event' }
+  ],
+  '/viral-campaigns': [
+    { id: 'raise_request', label: 'Raise Request' }
+  ],
+  '/analysis-tools': [
+    { id: 'global_search', label: 'Global Search' },
+    { id: 'osint_tools', label: 'OSINT Tools' },
+    { id: 'hcp_cyber_crime_llm', label: 'HCP Cyber Crime LLM' }
+  ],
+  '/intelligence-dashboard': [
+    { id: 'alerts_reports', label: 'Alerts Reports' },
+    { id: 'grievances_reports', label: 'Grievances Reports' },
+    { id: 'profiles_reports', label: 'Profiles Reports' },
+    { id: 'events_report', label: 'Events Report' }
+  ],
+  '/ai-assistant': [
+    { id: 'ai_chat', label: 'AI Chat' },
+    { id: 'soceye_daily_report', label: 'Soceye Daily Report' }
+  ],
+  '/police-rss-news': [
+    { id: 'add_keywords', label: 'Add Keywords' },
+    { id: 'delete_keywords', label: 'Delete Keywords' }
+  ],
+  '/settings': [
+    { id: 'profile_monitoring', label: 'Profile Monitoring', group: 'Configuration' },
+    { id: 'risk_levels', label: 'Risk Levels', group: 'Configuration' },
+    { id: 'viral_alerts', label: 'Viral Alerts', group: 'Configuration' },
+    { id: 'events_monitoring', label: 'Events Monitoring', group: 'Configuration' },
+    { id: 'grievance_monitoring', label: 'Grievance Monitoring', group: 'Configuration' },
+    { id: 'add_profile', label: 'Add Profile', group: 'Profiles' },
+    { id: 'export_profile', label: 'Export Profile', group: 'Profiles' },
+    { id: 'add_keywords', label: 'Add Keywords', group: 'Keywords' },
+    { id: 'upload_template', label: 'Upload Template', group: 'Report Templates' },
+    { id: 'add_user', label: 'Add User', group: 'Access Management' },
+    { id: 'edit_user', label: 'Edit User', group: 'Access Management' },
+    { id: 'delete_user', label: 'Delete User', group: 'Access Management' },
+    { id: 'assign_permissions', label: 'Assign Module Permissions', group: 'Access Management' },
+    { id: 'add_policy', label: 'Add Policy', group: 'Policy Manager' }
   ]
 };
 

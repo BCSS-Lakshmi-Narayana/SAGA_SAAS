@@ -25,6 +25,20 @@ const initials = (name, email) => {
 
 const emptyUserForm = { full_name: '', email: '', password: '', role: 'level-1', districts: [] };
 
+// Clusters a page's features by their optional `group` (e.g. Settings' features
+// carry group: 'Configuration' | 'Profiles' | ... to mirror the tenant app's own
+// Settings tabs). Ungrouped features come first as a single unlabeled bucket.
+const groupFeatures = (features = []) => {
+  const order = [];
+  const byGroup = {};
+  features.forEach((feat) => {
+    const key = feat.group || '';
+    if (!byGroup[key]) { byGroup[key] = []; order.push(key); }
+    byGroup[key].push(feat);
+  });
+  return order.map((group) => ({ group: group || null, features: byGroup[group] }));
+};
+
 const AccessManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
@@ -324,17 +338,24 @@ const AccessManager = ({ tenantId, type, tenant }) => {
                         </button>
                       </div>
                       {perm.enabled && feats.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2.5 border-t border-gray-100">
-                          {feats.map((f) => {
-                            const on = perm.features.includes(f.id);
-                            return (
-                              <button key={f.id} type="button" onClick={() => toggleFeature(page, f.id)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition
-                                  ${on ? 'bg-[#033A66] text-white border-[#033A66]' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300'}`}>
-                                {on && <Check className="h-3 w-3" />} {f.label}
-                              </button>
-                            );
-                          })}
+                        <div className="mt-2.5 pt-2.5 border-t border-gray-100 space-y-2">
+                          {groupFeatures(feats).map(({ group, features }) => (
+                            <div key={group || '_ungrouped'}>
+                              {group && <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">{group}</p>}
+                              <div className="flex flex-wrap gap-1.5">
+                                {features.map((f) => {
+                                  const on = perm.features.includes(f.id);
+                                  return (
+                                    <button key={f.id} type="button" onClick={() => toggleFeature(page, f.id)}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition
+                                        ${on ? 'bg-[#033A66] text-white border-[#033A66]' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300'}`}>
+                                      {on && <Check className="h-3 w-3" />} {f.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
