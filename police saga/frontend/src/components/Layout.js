@@ -12,6 +12,10 @@ import {
 import { Button } from './ui/button';
 import { toast } from 'sonner';
 
+// role value -> display label (matches AccessManagement.js's mapping).
+const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
+const roleLabel = (role) => ROLE_LABELS[role] || role;
+
 const Layout = () => {
   const { user, logout } = useAuth();
   const { hasAccess, normalizeRoutePath, loading: rbacLoading } = useRbac();
@@ -230,7 +234,7 @@ const Layout = () => {
             <div className="flex items-center gap-2 lg:gap-3">
               <div className="text-right hidden sm:block">
                 <div className="text-xs lg:text-sm font-semibold text-white truncate max-w-[120px] lg:max-w-none">{user?.full_name}</div>
-                <div className="text-[10px] lg:text-xs text-blue-200 font-medium uppercase tracking-wide">{user?.role}</div>
+                <div className="text-[10px] lg:text-xs text-blue-200 font-medium uppercase tracking-wide">{roleLabel(user?.role)}</div>
               </div>
               <Button
                 variant="ghost"

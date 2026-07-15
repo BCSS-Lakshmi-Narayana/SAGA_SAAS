@@ -452,6 +452,9 @@ const superAdminController = {
         full_name: d.client_name || 'Admin',
         role: 'admin',
         tenant_id: tenantId,
+        // State is stored for every user (including admins), from the tenant's
+        // assigned state — admins aren't district-scoped, so districts stays [].
+        state: tenant.police_config.state,
         is_active: true
       });
       await adminUser.save();
