@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Outlet, NavLink, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon } from 'lucide-react';
-import inf, { INF_TOKEN_KEY, getInfluencerUser, clearInfluencerSession } from './api';
+import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon, X } from 'lucide-react';
+import inf, { INF_TOKEN_KEY, getInfluencerUser, clearInfluencerSession, API_URL } from './api';
 import { useTheme } from './ThemeContext';
 import logoImg from '../../assets/logo.png';
 
@@ -422,11 +422,33 @@ const NotificationBell = () => {
   );
 };
 
+const DateSeparator = ({ label }) => (
+  <div className="flex justify-center my-6 select-none">
+    <div className="bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-400 text-[10px] font-bold px-3 py-1 rounded-full border border-gray-200/50 dark:border-slate-700/50 shadow-2xs uppercase tracking-wider">
+      {label}
+    </div>
+  </div>
+);
+
 const SupportPanel = ({ open, onClose }) => {
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef();
   const panelRef = useRef();
+  const scrollContainerRef = useRef();
+  const [showJumpBtn, setShowJumpBtn] = useState(false);
+  const isInitialLoadRef = useRef(true);
+
+  // Multiple File Attachment and Emoji States
+  const [attachments, setAttachments] = useState([]);
+  const [attachmentError, setAttachmentError] = useState('');
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [previewImage, setPreviewImage] = useState(null);
+  const fileInputRef = useRef();
+
+  const emojis = ['😊', '😂', '🤣', '❤️', '👍', '🔥', '🎉', '✨', '🚀', '😍', '🤔', '😢', '🙌', '👏', '💡', '💯', '🌟', '👀', '✔️', '❌', '👋', '😎', '🤩', '🎈', '⚡', '☕', '🍕', '💻', '📈', '📌', '📎', '🔒', '🔔', '💬', '📢', '💼', '🤝', '👑', '🌈', '💪'];
 
   const loadMessages = async () => {
     try {
@@ -441,16 +463,62 @@ const SupportPanel = ({ open, onClose }) => {
 
   useEffect(() => {
     if (!open) return;
+    isInitialLoadRef.current = true;
     loadMessages();
     const t = setInterval(loadMessages, 3000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      attachments.forEach(a => {
+        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+      });
+    };
   }, [open]);
 
   useEffect(() => {
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    
+    const scrollToBottom = () => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+      }
+    };
+
+    if (isInitialLoadRef.current) {
+      scrollToBottom();
+      const t1 = setTimeout(scrollToBottom, 50);
+      const t2 = setTimeout(scrollToBottom, 150);
+      const t3 = setTimeout(scrollToBottom, 350);
+      isInitialLoadRef.current = false;
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        clearTimeout(t3);
+      };
+    } else {
+      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distanceFromBottom <= 150) {
+        scrollToBottom();
+      }
     }
   }, [messages, open]);
+
+  const handleScroll = () => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    setShowJumpBtn(distanceFromBottom > 250);
+  };
+
+  const scrollToLatest = () => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: 'smooth'
+    });
+    setShowJumpBtn(false);
+  };
 
   // Handle Escape key to close
   useEffect(() => {
@@ -463,18 +531,86 @@ const SupportPanel = ({ open, onClose }) => {
 
   const handleSend = async (e) => {
     if (e) e.preventDefault();
-    if (!inputValue.trim()) return;
-    const textToSend = inputValue.trim();
-    setInputValue('');
+    if (!inputValue.trim() && attachments.length === 0) return;
+    setUploading(true);
+    setUploadError('');
 
     try {
-      const res = await inf.post('/chat', { text: textToSend });
+      let uploadedAttachments = [];
+      if (attachments.length > 0) {
+        const uploadPromises = attachments.map(async (att) => {
+          const formData = new FormData();
+          formData.append('file', att.file);
+          const res = await fetch(`${API_URL}/api/influencer-portal/chat/upload`, {
+            method: 'POST',
+            body: formData,
+            headers: {
+              'Authorization': `Bearer ${localStorage.getItem(INF_TOKEN_KEY)}`
+            }
+          });
+          if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Upload failed: ${errText}`);
+          }
+          const data = await res.json();
+          return data.attachment;
+        });
+        uploadedAttachments = await Promise.all(uploadPromises);
+      }
+
+      const res = await inf.post('/chat', {
+        text: inputValue.trim(),
+        attachments: uploadedAttachments
+      });
+
       if (res.data.ok) {
         setMessages(prev => [...prev, res.data.message]);
+        setInputValue('');
+        attachments.forEach(a => {
+          if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+        });
+        setAttachments([]);
       }
     } catch (err) {
       console.error('Failed to send message', err);
+      setUploadError('Upload failed. Try again.');
+    } finally {
+      setUploading(false);
     }
+  };
+
+  const handleFileChange = (e) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setAttachmentError('');
+
+    const newAttachments = [];
+    for (const file of files) {
+      if (file.size > 20 * 1024 * 1024) {
+        setAttachmentError('Maximum attachment size is 20 MB.');
+        continue;
+      }
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
+      newAttachments.push({
+        id: Math.random().toString(36).substring(2),
+        file,
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        previewUrl
+      });
+    }
+
+    setAttachments(prev => [...prev, ...newAttachments]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const removeAttachment = (id) => {
+    setAttachments(prev => {
+      const target = prev.find(a => a.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter(a => a.id !== id);
+    });
   };
 
   const formatTime = (isoString) => {
@@ -499,7 +635,7 @@ const SupportPanel = ({ open, onClose }) => {
     } else if (d.toDateString() === yesterday.toDateString()) {
       return 'Yesterday';
     } else {
-      return d.toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' });
+      return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
     }
   };
 
@@ -546,7 +682,7 @@ const SupportPanel = ({ open, onClose }) => {
         </div>
 
         {/* Message Feed Area */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-gray-50/50">
+        <div ref={scrollContainerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto p-5 space-y-4 bg-gray-50/50 relative">
           {messages.length === 0 ? (
             /* Support-themed Empty State */
             <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-4 my-auto select-none">
@@ -568,15 +704,7 @@ const SupportPanel = ({ open, onClose }) => {
 
               return (
                 <React.Fragment key={m._id || idx}>
-                  {showDivider && (
-                    <div className="flex items-center justify-center my-5">
-                      <div className="h-[1px] bg-gray-250/50 flex-1" />
-                      <span className="text-[10px] font-bold text-gray-450 px-3 uppercase tracking-wider">
-                        {dateLabel}
-                      </span>
-                      <div className="h-[1px] bg-gray-250/50 flex-1" />
-                    </div>
-                  )}
+                  {showDivider && <DateSeparator label={dateLabel} />}
                   
                   <div className={`flex gap-3 max-w-[85%] ${m.sender === 'influencer' ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}>
                     {m.sender !== 'influencer' && (
@@ -589,16 +717,69 @@ const SupportPanel = ({ open, onClose }) => {
                         className={`rounded-[18px] px-4 py-2.5 text-xs leading-relaxed shadow-xs transition-colors hover:shadow-sm ${
                           m.sender === 'influencer' 
                             ? 'bg-[#F97316] text-white rounded-tr-none' 
-                            : 'bg-white text-gray-800 rounded-tl-none border border-gray-200/80'
+                            : 'bg-white text-[#1F2937] rounded-tl-none border border-gray-200/80'
                         }`}
                       >
-                        <p className="whitespace-pre-wrap">{m.text}</p>
+                        {m.text && <p className="whitespace-pre-wrap">{m.text}</p>}
+                        {m.attachments && m.attachments.map((att, attIdx) => {
+                          const isImg = /\.(jpg|jpeg|png|gif|webp)$/i.test(att.name) || (att.fileType && att.fileType.startsWith('image/'));
+                          if (isImg) {
+                            return (
+                              <div 
+                                key={attIdx} 
+                                className="mt-2 max-w-[200px] cursor-pointer group relative overflow-hidden rounded-lg border border-black/5 dark:border-white/5"
+                                onClick={() => setPreviewImage(`${API_URL}${att.url}`)}
+                              >
+                                <img src={`${API_URL}${att.url}`} alt={att.name} className="max-h-36 w-full object-cover rounded-lg transition-transform duration-300 group-hover:scale-105" />
+                                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors duration-300" />
+                              </div>
+                            );
+                          } else {
+                            return (
+                              <div 
+                                key={attIdx} 
+                                className={`mt-2 border rounded-xl p-2.5 flex items-center justify-between gap-3 max-w-[240px] shadow-2xs ${
+                                  m.sender === 'influencer' 
+                                    ? 'bg-white/10 border-white/20 text-white' 
+                                    : 'bg-gray-50 border-gray-200 text-[#1F2937]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="text-lg flex-shrink-0">📄</span>
+                                  <div className="min-w-0 text-left">
+                                    <p className={`text-[11px] font-bold truncate leading-snug ${
+                                      m.sender === 'influencer' ? 'text-white' : 'text-[#1F2937]'
+                                    }`}>
+                                      {att.name}
+                                    </p>
+                                    <p className={`text-[9px] mt-0.5 font-medium ${
+                                      m.sender === 'influencer' ? 'text-white/70' : 'text-gray-500'
+                                    }`}>
+                                      {(att.size / (1024 * 1024)).toFixed(2)} MB
+                                    </p>
+                                  </div>
+                                </div>
+                                <a
+                                  href={`${API_URL}${att.url}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  download={att.name}
+                                  className={`text-[10px] font-bold transition-colors flex-shrink-0 focus:outline-none ${
+                                    m.sender === 'influencer' ? 'text-white hover:text-white/80' : 'text-gray-600 hover:text-gray-800'
+                                  }`}
+                                >
+                                  Download
+                                </a>
+                              </div>
+                            );
+                          }
+                        })}
+                        <div className={`text-[9px] mt-1.5 text-right font-semibold select-none leading-none ${
+                          m.sender === 'influencer' ? 'text-white/70' : 'text-[#9CA3AF]'
+                        }`}>
+                          {formatTime(m.createdAt)}
+                        </div>
                       </div>
-                      <p className={`text-[9px] text-gray-450 mt-1.5 font-semibold ${
-                        m.sender === 'influencer' ? 'text-right' : 'text-left'
-                      }`}>
-                        {formatTime(m.createdAt)}
-                      </p>
                     </div>
                   </div>
                 </React.Fragment>
@@ -608,44 +789,173 @@ const SupportPanel = ({ open, onClose }) => {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Message Input Composer */}
-        <div className="p-4 border-t border-gray-100 bg-white flex flex-col gap-3 flex-shrink-0">
-          <div className="flex items-center gap-2">
+        {/* Floating Jump to Latest button */}
+        {showJumpBtn && (
+          <div className="absolute bottom-24 right-6 z-20 animate-fade-in">
+            <button
+              type="button"
+              onClick={scrollToLatest}
+              className="bg-[#F97316] hover:bg-[#EA580C] text-white p-2.5 rounded-full shadow-lg transition-all duration-200 flex items-center justify-center active:scale-95 focus:outline-none"
+            >
+              <ChevronDown className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Removable Attachment Chip Block */}
+        {attachments.length > 0 && (
+          <div className="px-5 py-2.5 border-t border-gray-100 bg-[#F8FAFC]/90 flex flex-col gap-2 flex-shrink-0 animate-slide-in max-h-36 overflow-y-auto">
+            {attachments.map((att) => (
+              <div key={att.id} className="flex items-center justify-between gap-2 text-[11px] text-gray-600 font-bold bg-white p-2 border border-gray-150/70 rounded-xl shadow-2xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {att.previewUrl ? (
+                    <img src={att.previewUrl} alt={att.name} className="h-8 w-8 object-cover rounded-lg flex-shrink-0 border border-gray-100" />
+                  ) : (
+                    <span className="text-lg flex-shrink-0">📄</span>
+                  )}
+                  <div className="min-w-0 text-left">
+                    <p className="truncate font-semibold text-gray-700">{att.name}</p>
+                    <p className="text-[9px] text-gray-400 mt-0.5 font-medium">{(att.size / (1024 * 1024)).toFixed(2)} MB</p>
+                  </div>
+                </div>
+                <button 
+                  type="button" 
+                  onClick={() => removeAttachment(att.id)}
+                  className="text-gray-400 hover:text-gray-650 hover:bg-slate-200/50 p-1.5 rounded-full transition flex-shrink-0 focus:outline-none"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Attachment Error Message Block */}
+        {attachmentError && (
+          <div className="px-5 py-2.5 border-t border-red-100 bg-red-50/50 flex items-center justify-between gap-2 flex-shrink-0 text-[11px] text-red-500 font-bold">
+            <span className="truncate">{attachmentError}</span>
             <button 
               type="button" 
-              className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50 transition-colors focus:outline-none"
+              onClick={() => setAttachmentError('')}
+              className="text-red-400 hover:text-red-650 hover:bg-red-100/50 p-1 rounded-full transition flex-shrink-0 focus:outline-none"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Upload Error Message Block */}
+        {uploadError && (
+          <div className="px-5 py-2.5 border-t border-red-100 bg-red-50/50 flex items-center justify-between gap-2 flex-shrink-0 text-[11px] text-red-500 font-bold">
+            <span className="truncate">{uploadError}</span>
+            <button 
+              type="button" 
+              onClick={() => setUploadError('')}
+              className="text-red-400 hover:text-red-650 hover:bg-red-100/50 p-1 rounded-full transition flex-shrink-0 focus:outline-none"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Hidden File Input */}
+        <input 
+          type="file" 
+          ref={fileInputRef} 
+          onChange={handleFileChange} 
+          className="hidden" 
+          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
+          multiple
+        />
+
+        {/* Message Input Composer */}
+        <div className="p-4 border-t border-gray-100 bg-white flex flex-col gap-3 flex-shrink-0 relative">
+          <div className="flex items-center gap-2">
+            
+            {/* Attachment Button */}
+            <button 
+              type="button" 
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50 transition-colors focus:outline-none disabled:opacity-50"
               title="Add attachment"
             >
               <Paperclip className="h-4.5 w-4.5" />
             </button>
             
-            <button 
-              type="button" 
-              className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50 transition-colors focus:outline-none hidden sm:block"
-              title="Add emoji"
-            >
-              <Smile className="h-4.5 w-4.5" />
-            </button>
+            {/* Emoji Button & Popover */}
+            <div className="relative">
+              <button 
+                type="button" 
+                onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                disabled={uploading}
+                className={`p-2 rounded-lg hover:bg-gray-55 transition-colors focus:outline-none disabled:opacity-50 ${showEmojiPicker ? 'text-[#F97316] bg-gray-50' : 'text-gray-400 hover:text-gray-600'}`}
+                title="Add emoji"
+              >
+                <Smile className="h-4.5 w-4.5" />
+              </button>
+              {showEmojiPicker && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setShowEmojiPicker(false)} />
+                  <div className="absolute bottom-12 left-0 bg-white border border-gray-200 rounded-2xl shadow-xl p-2.5 z-40 grid grid-cols-8 gap-1.5 w-72">
+                    {emojis.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          setInputValue(prev => prev + emoji);
+                          setShowEmojiPicker(false);
+                        }}
+                        className="text-base p-1 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center focus:outline-none"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
 
             <input 
               type="text" 
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleSend(); }}
-              placeholder="Type your message..."
-              className="flex-1 px-4 py-2.5 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:border-[#F97316] focus:ring-1 focus:ring-[#F97316] text-gray-700 font-medium placeholder-gray-400 transition-all"
+              onKeyDown={(e) => { if (e.key === 'Enter') handleSend(e); }}
+              disabled={uploading}
+              placeholder={uploading ? "Uploading attachments..." : "Type your message..."}
+              className="flex-1 px-4 py-2.5 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:border-[#F97316] focus:ring-1 focus:ring-[#F97316] text-gray-700 font-medium placeholder-gray-400 transition-all disabled:opacity-75"
             />
             
             <button 
               type="button"
               onClick={handleSend}
-              className="p-2.5 bg-[#F97316] hover:bg-[#EA580C] text-white rounded-xl transition-all shadow-xs flex-shrink-0 flex items-center justify-center active:scale-95 focus:outline-none"
+              disabled={uploading}
+              className={`p-2.5 text-white rounded-xl transition-all shadow-xs flex-shrink-0 flex items-center justify-center active:scale-95 focus:outline-none ${
+                uploading ? 'bg-gray-400 cursor-not-allowed' : 'bg-[#F97316] hover:bg-[#EA580C]'
+              }`}
             >
-              <Send className="h-4 w-4" />
+              {uploading ? (
+                <div className="flex items-center gap-1">
+                  <span className="h-3 w-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <span className="text-[10px] font-bold">Uploading...</span>
+                </div>
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>
       </div>
+
+      {/* Image Preview Modal Overlay */}
+      {previewImage && (
+        <div className="fixed inset-0 z-55 bg-black/85 flex items-center justify-center p-4" onClick={() => setPreviewImage(null)}>
+          <img src={previewImage} alt="Preview" className="max-w-full max-h-[90vh] rounded-xl object-contain shadow-2xl animate-scale-up" />
+          <button className="absolute top-4 right-4 text-white hover:text-gray-300 p-2 rounded-full hover:bg-white/10 transition-colors focus:outline-none">
+            <X className="h-6 w-6" />
+          </button>
+        </div>
+      )}
     </>
   );
 };

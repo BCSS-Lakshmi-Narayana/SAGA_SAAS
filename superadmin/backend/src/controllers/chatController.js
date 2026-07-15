@@ -30,16 +30,17 @@ const chatController = {
   sendPortalMessage: async (req, res) => {
     try {
       const influencerId = req.influencer._id;
-      const { text } = req.body;
+      const { text, attachments } = req.body;
 
-      if (!text || !text.trim()) {
-        return res.status(400).json({ message: 'Message text is required' });
+      if ((!text || !text.trim()) && (!attachments || attachments.length === 0)) {
+        return res.status(400).json({ message: 'Message text or attachment is required' });
       }
 
       const message = await ChatMessage.create({
         influencerId,
         sender: 'influencer',
-        text: text.trim(),
+        text: (text || '').trim(),
+        attachments: attachments || [],
         read: false
       });
 
@@ -77,16 +78,17 @@ const chatController = {
   sendAdminMessage: async (req, res) => {
     try {
       const { influencerId } = req.params;
-      const { text } = req.body;
+      const { text, attachments } = req.body;
 
-      if (!text || !text.trim()) {
-        return res.status(400).json({ message: 'Message text is required' });
+      if ((!text || !text.trim()) && (!attachments || attachments.length === 0)) {
+        return res.status(400).json({ message: 'Message text or attachment is required' });
       }
 
       const message = await ChatMessage.create({
         influencerId,
         sender: 'admin',
-        text: text.trim(),
+        text: (text || '').trim(),
+        attachments: attachments || [],
         read: false
       });
 
@@ -113,6 +115,29 @@ const chatController = {
       res.json({ ok: true, counts });
     } catch (error) {
       console.error('[chat:getUnreadCounts]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Upload attachment file
+  uploadAttachment: async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: 'No file provided' });
+      }
+
+      const fileUrl = `/uploads/chat/${req.file.filename}`;
+      res.json({
+        ok: true,
+        attachment: {
+          name: req.file.originalname,
+          url: fileUrl,
+          fileType: req.file.mimetype,
+          size: req.file.size
+        }
+      });
+    } catch (error) {
+      console.error('[chat:uploadAttachment]', error.message);
       res.status(500).json({ message: error.message });
     }
   }

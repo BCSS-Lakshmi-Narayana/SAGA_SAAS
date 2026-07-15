@@ -159,14 +159,14 @@ const InfluencerAuth = ({ mode = 'login' }) => {
         <div className="flex-1 flex flex-col justify-center items-center p-6 md:p-10 bg-white dark:bg-[#0B1220] relative h-full overflow-hidden">
           
           {/* Main Auth Card — tightened proportions */}
-          <div className="w-full max-w-[500px] bg-white dark:bg-[#162033] rounded-2xl border border-slate-100 dark:border-slate-800/80 shadow-2xl px-9 py-5 md:px-11 md:py-6 text-left space-y-4 transition-all duration-300">
+          <div className="w-full max-w-md bg-white dark:bg-[#162033] rounded-2xl border border-slate-100 dark:border-slate-800/80 shadow-2xl px-8 pt-6 pb-9 text-left space-y-3 transition-all duration-300">
             
             {/* Header copy */}
             <div className="space-y-1">
-              <h3 className="text-[26px] md:text-[30px] font-extrabold text-gray-900 dark:text-slate-100 tracking-tight leading-none">
+              <h3 className="text-xl font-extrabold text-gray-900 dark:text-slate-100 tracking-tight leading-none">
                 {tab === 'login' ? 'Welcome Back' : 'Welcome'}
               </h3>
-              <p className="text-xs text-gray-500 dark:text-slate-400 font-medium leading-normal">
+              <p className="text-xs text-gray-400 dark:text-slate-400 font-medium leading-normal">
                 {tab === 'login'
                   ? 'Sign in to continue managing your campaigns and collaborations.'
                   : 'Create your creator account and start collaborating with brands.'}
@@ -174,7 +174,7 @@ const InfluencerAuth = ({ mode = 'login' }) => {
             </div>
 
             {/* Segmented control for Tabs */}
-            <div className="bg-slate-100 dark:bg-slate-900/60 p-1 rounded-xl flex gap-1 border border-slate-200/20 h-[36px] items-center">
+            <div className="bg-slate-100 dark:bg-slate-900/60 p-1 rounded-xl flex gap-1 border border-slate-200/20 h-[34px] items-center">
               {['login', 'register'].map((t) => (
                 <button
                   key={t}
@@ -191,11 +191,10 @@ const InfluencerAuth = ({ mode = 'login' }) => {
               ))}
             </div>
 
-            {/* Form */}
-            <form onSubmit={submit} className="space-y-3.5">
+            <form onSubmit={submit} className="space-y-3">
               {tab === 'register' && (
-                <div className="space-y-1.5">
-                  <label className="text-[10px] md:text-xs font-semibold text-gray-650 dark:text-slate-400 uppercase tracking-wider block">Full name</label>
+                <div className="space-y-1">
+                  <label className="text-[10px] md:text-xs font-semibold text-gray-655 dark:text-slate-400 uppercase tracking-wider block">Full name</label>
                   <div className="relative">
                     <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-[15px] w-[15px] text-gray-400 dark:text-slate-500 pointer-events-none" />
                     <input 
@@ -204,14 +203,14 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                       onChange={(e) => setName(e.target.value)}
                       required
                       placeholder="Enter your name" 
-                      className="w-full h-[50px] pl-10 pr-4 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
+                      className="w-full h-10 pl-10 pr-4 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label className="text-[10px] md:text-xs font-semibold text-gray-650 dark:text-slate-400 uppercase tracking-wider block">Email address</label>
+              <div className="space-y-1">
+                <label className="text-[10px] md:text-xs font-semibold text-gray-655 dark:text-slate-400 uppercase tracking-wider block">Email address</label>
                 <div className="relative">
                   <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-[15px] w-[15px] text-gray-400 dark:text-slate-500 pointer-events-none" />
                   <input 
@@ -220,13 +219,13 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                     onChange={(e) => setEmail(e.target.value)} 
                     required
                     placeholder="you@email.com" 
-                    className="w-full h-[50px] pl-10 pr-4 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
+                    className="w-full h-10 pl-10 pr-4 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[10px] md:text-xs font-semibold text-gray-650 dark:text-slate-400 uppercase tracking-wider block">Password</label>
+              <div className="space-y-1">
+                <label className="text-[10px] md:text-xs font-semibold text-gray-655 dark:text-slate-400 uppercase tracking-wider block">Password</label>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-[15px] w-[15px] text-gray-400 dark:text-slate-500 pointer-events-none" />
                   <input 
@@ -236,7 +235,7 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                     required 
                     minLength={6}
                     placeholder="••••••••" 
-                    className="w-full h-[50px] pl-10 pr-10 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
+                    className="w-full h-10 pl-10 pr-10 text-xs md:text-sm font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:border-[#FF7A18] focus:ring-1 focus:ring-[#FF7A18] text-gray-700 dark:text-slate-200 transition-all duration-200"
                   />
                   <button 
                     type="button" 
@@ -260,14 +259,14 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                     />
                     <span>Remember me</span>
                   </label>
-                  <a href="#" className="text-xs font-bold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400">
+                  <a href="#" className="text-xs font-bold text-orange-655 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400">
                     Forgot Password?
                   </a>
                 </div>
               )}
 
               {error && (
-                <div className="flex items-start gap-3 p-3 bg-red-50 dark:bg-red-955/20 border border-red-100 dark:border-red-900/30 rounded-xl text-xs text-red-650 dark:text-red-400 font-semibold leading-relaxed">
+                <div className="flex items-start gap-3 p-3 bg-red-50 dark:bg-red-955/20 border border-red-100 dark:border-red-900/30 rounded-xl text-xs text-red-655 dark:text-red-400 font-semibold leading-relaxed">
                   <AlertCircle className="h-4.5 w-4.5 flex-shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
@@ -277,7 +276,7 @@ const InfluencerAuth = ({ mode = 'login' }) => {
               <button 
                 type="submit" 
                 disabled={loading}
-                className="w-full h-[52px] rounded-2xl font-bold text-xs md:text-sm text-white transition-all shadow-lg hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer mt-1"
+                className="w-full h-10 rounded-xl font-bold text-xs md:text-sm text-white transition-all shadow-lg hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer mt-1"
                 style={{ 
                   background: `linear-gradient(135deg, ${ORANGE_START} 0%, ${ORANGE_END} 100%)`,
                   boxShadow: '0 8px 24px rgba(255, 102, 0, 0.22)'
@@ -285,7 +284,7 @@ const InfluencerAuth = ({ mode = 'login' }) => {
               >
                 {loading ? (
                   <>
-                    <span className="h-5 w-5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> 
+                    <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> 
                     <span>Please wait…</span>
                   </>
                 ) : (
@@ -301,7 +300,7 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                 <button 
                   type="button"
                   onClick={() => { setTab(tab === 'login' ? 'register' : 'login'); setError(''); }}
-                  className="text-orange-600 hover:text-orange-700 dark:text-[#FF7A18] dark:hover:text-[#FF5E00] font-bold text-xs transition-colors"
+                  className="text-orange-650 hover:text-orange-700 dark:text-[#FF7A18] dark:hover:text-[#FF5E00] font-bold text-xs transition-colors"
                 >
                   {tab === 'login' ? 'Register Now' : 'Sign In'}
                 </button>
@@ -309,17 +308,17 @@ const InfluencerAuth = ({ mode = 'login' }) => {
             </div>
 
             {/* Powered By Section */}
-            <div className="flex flex-col items-center justify-center pt-3 border-t border-slate-100 dark:border-slate-800/80">
-              <span className="text-[10px] text-gray-455 dark:text-slate-500 font-bold uppercase tracking-widest opacity-60">POWERED BY</span>
-              <img src={logoImg} alt="BlueCloud Soft Tech" className="h-[50px] object-contain mt-1.5 opacity-80" />
+            <div className="flex flex-col items-center justify-center pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
+              <span className="text-[10px] text-gray-450 dark:text-slate-500 font-bold uppercase tracking-widest opacity-60">POWERED BY</span>
+              <img src={logoImg} alt="BlueCloud Soft Tech" className="h-[42px] object-contain mt-1 opacity-80" />
             </div>
+          </div>
 
           </div>
 
         </div>
-      </div>
-    </>
-  );
-};
+      </>
+    );
+  };
 
 export default InfluencerAuth;

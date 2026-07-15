@@ -78,7 +78,25 @@ router.put('/suggestions/:type/:id/dismiss', campaignSuggestionController.dismis
 
 // Chat / Messages (direct with Influencers)
 const chatController = require('../controllers/chatController');
+
+const chatStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const chatDir = path.join(__dirname, '../../public/uploads/chat');
+    fs.mkdirSync(chatDir, { recursive: true });
+    cb(null, chatDir);
+  },
+  filename: (req, file, cb) => {
+    const safe = (file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safe}`);
+  }
+});
+const chatUpload = multer({
+  storage: chatStorage,
+  limits: { fileSize: 20 * 1024 * 1024 } // 20 MB limit
+});
+
 router.get('/chat/unread', chatController.getUnreadCounts);
+router.post('/chat/upload', chatUpload.single('file'), chatController.uploadAttachment);
 router.get('/chat/:influencerId', chatController.listAdminMessages);
 router.post('/chat/:influencerId', chatController.sendAdminMessage);
 
