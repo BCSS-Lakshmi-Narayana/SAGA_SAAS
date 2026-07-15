@@ -1074,11 +1074,18 @@ const Dashboard = () => {
                     </div>
                     <span className="text-sm font-bold tracking-tight">Grievances</span>
                   </div>
-                   {hasFeatureAccess('/dashboard', 'view_grievances') && (
-                  <Link to="/grievances" className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
+
+                  {(() => {
+  const hasAccess = ['all', 'pending', 'closed', 'fir', 'reports'].some(
+    type => hasFeatureAccess('/grievances', type)
+  );
+  return hasAccess && (
+    <Link to="/grievances" className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
-                   )}
+  );
+})()}
+                  
                 </div>
 
                 <div className="flex items-center gap-4">

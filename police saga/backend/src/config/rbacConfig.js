@@ -11,10 +11,12 @@ const ALL_PAGES = [
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
   { path: '/analysis-tools', name: 'Analysis Tools', icon: 'Wrench' },
   { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
+  { path: '/person-of-interest', name: 'Profile', icon: 'BarChart3' },
   { path: '/ai-assistant', name: 'AI Assistant', icon: 'Bot' },
   { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/police-rss-news', name: 'RSS News', icon: 'Rss' },
-  { path: '/settings', name: 'Settings', icon: 'Settings' }
+  { path: '/settings', name: 'Settings', icon: 'Settings' },
+  //  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
 ];
 
 // Each feature may carry a `group` — for /settings this clusters sub-permissions
@@ -38,11 +40,9 @@ const PAGE_FEATURES = {
     { id: 'view_escalated_sm', label: 'View' , group: 'Escalated to SM Intermediaries Grid'},
 
     { id: 'grievances', label: 'Grievances', group: 'Grievances Grid' },
-     { id: 'view_grievances', label: 'View' , group: 'Grievances Grid'},
-
 
     { id: 'profiles', label: 'Profiles', group: 'Profiles Grid' },
-    { id: 'view_profiles', label: 'View' , group: 'Profiles Grid' },
+    // { id: 'view_profiles', label: 'View' , group: 'Profiles Grid' },
 
     { id: 'workflow_kpi', label: 'Alert Workflow KPI', group: 'Alert Workflow KPI Grid' },
     // { id: 'view_workflow_kpi', label: 'View',group: 'Alert Workflow KPI Grid' },
@@ -85,6 +85,9 @@ const PAGE_FEATURES = {
     { id: 'grievances_reports', label: 'Grievances Reports' },
     { id: 'profiles_reports', label: 'Profiles Reports' },
     { id: 'events_report', label: 'Events Report' }
+  ],
+  '/person-of-interest': [
+    { id: 'view_Profile', label: 'View Profile' }
   ],
   '/ai-assistant': [
     { id: 'ai_chat', label: 'AI Chat' },
