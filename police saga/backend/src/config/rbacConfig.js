@@ -45,7 +45,7 @@ const PAGE_FEATURES = {
     { id: 'view_profiles', label: 'View' , group: 'Profiles Grid' },
 
     { id: 'workflow_kpi', label: 'Alert Workflow KPI', group: 'Alert Workflow KPI Grid' },
-    { id: 'view_workflow_kpi', label: 'View',group: 'Alert Workflow KPI Grid' },
+    // { id: 'view_workflow_kpi', label: 'View',group: 'Alert Workflow KPI Grid' },
 
   ],
   '/alerts': [

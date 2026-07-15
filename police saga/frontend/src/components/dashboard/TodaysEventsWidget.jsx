@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { CalendarDays, Loader2, ArrowRight, MapPin, Clock, Users, User, FileText, ShieldAlert } from 'lucide-react';
 import { Badge } from '../ui/badge';
-
+import { useRbac } from '../../contexts/RbacContext';
 const MOCK_EVENTS = [
   { id: 'm1', programName: 'CM Public Meeting at Town Hall', category: 'category1', zone: 'Central', location: 'Town Hall, MG Road', organizer: 'District Administration', time: '10:00 AM', expectedMembers: 5000, gist: 'Chief Minister addressing public on development schemes' },
   { id: 'm2', programName: 'Protest at District Collectorate', category: 'category2', zone: 'North', location: 'Collectorate Gate', organizer: 'Workers Union', time: '11:30 AM', expectedMembers: 200, gist: 'Demanding wage revision' },
@@ -49,7 +49,7 @@ const TodaysEventsWidget = ({ className = '' }) => {
     const d = new Date();
     return d.toISOString().split('T')[0];
   };
-
+  const { hasFeatureAccess } = useRbac();
   const categoryMap = {
     category1: 'GOVT',
     category2: 'OTHER',
@@ -256,9 +256,11 @@ const TodaysEventsWidget = ({ className = '' }) => {
           <span className="text-xs font-bold">Periscope Ongoing Events</span>
           <Badge variant="secondary" className="text-[10px] bg-black-500/10 text-indigo-600 dark:text-black-800 border-black-500/0">{totalCount}</Badge>
         </div>
+         {hasFeatureAccess('/dashboard', 'view_periscope_events') && (
         <Link to="/announcements" className="text-[10px] text-black-600 dark:text-indigo-400 hover:underline font-medium flex items-center gap-1">
           Manage <ArrowRight className="h-3 w-3" />
         </Link>
+         )}
       </div>
 
       {/* Scrolling Event List */}
@@ -458,13 +460,16 @@ const TodaysEventsWidget = ({ className = '' }) => {
 
       {/* Footer */}
       <div className="bg-gradient-to-r from-indigo-500/10 via-purple-500/5 to-transparent border-t border-border/50 p-2 flex items-center justify-center shrink-0">
+        {hasFeatureAccess('/dashboard', 'view_periscope_events') && (
         <Link
           to="/announcements"
           className="flex items-center gap-2 px-4 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-xs font-medium rounded-lg shadow-sm transition-all"
         >
+        
           <CalendarDays className="h-3.5 w-3.5" />
           VIEW ALL EVENTS
         </Link>
+      )}
       </div>
     </div>
   );

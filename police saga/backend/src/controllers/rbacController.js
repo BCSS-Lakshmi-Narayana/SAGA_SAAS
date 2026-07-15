@@ -149,7 +149,7 @@ const getAllPages = async (req, res) => {
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role state districts is_active')
+      .select('id email full_name role state districts is_active created_by created_at')
       .sort({ full_name: 1 });
     res.json(users);
   } catch (error) {
@@ -202,6 +202,12 @@ const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Invalid role' });
     }
 
+    // Officers granted Access Management sub-permissions can create/manage other
+    // officers, but only a true admin can create another admin.
+    if (normalizedRole === 'admin' && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only an admin can create another admin' });
+    }
+
     // State is stored for every user (including admins, from the tenant's single
     // assigned state). Districts are only mandatory for non-admin roles — admins
     // aren't district-scoped.
@@ -233,6 +239,7 @@ const createUser = async (req, res) => {
       state: normalizedState,
       districts: normalizedRole === 'admin' ? [] : normalizedDistricts,
       tenant_id: req.tenantId,
+      created_by: req.user.id,
     });
 
     return res.status(201).json({
@@ -244,6 +251,7 @@ const createUser = async (req, res) => {
         role: user.role,
         state: user.state,
         districts: user.districts,
+        created_by: user.created_by,
         created_at: user.created_at,
       }
     });
@@ -315,6 +323,13 @@ const updateUserPermissions = async (req, res) => {
 
     if (user.role === 'admin') {
       return res.status(403).json({ message: 'Cannot modify admin permissions' });
+    }
+
+    // An officer with the "Assign Module Permissions" grant can update other
+    // officers' permissions, but not their own — otherwise the grant becomes a
+    // self-service way to unlock more pages/features for themselves.
+    if (req.user.role !== 'admin' && user.id === req.user.id) {
+      return res.status(403).json({ message: 'You cannot modify your own permissions here' });
     }
 
     const { sanitized, errors } = validateAndNormalizePermissions(permissions);
@@ -409,6 +424,20 @@ const updateUser = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
+    // An officer using Access Management's "Edit User" grant can edit other
+    // officers, but not their own account through this admin-facing endpoint —
+    // otherwise the grant becomes a self-service role/permission escalation path.
+    if (req.user.role !== 'admin' && user.id === req.user.id) {
+      return res.status(403).json({ message: 'You cannot edit your own account here' });
+    }
+
+    // Officers granted Access Management sub-permissions can edit other officers,
+    // but only a true admin can touch an existing admin's account or promote
+    // someone to admin.
+    if (req.user.role !== 'admin' && (user.role === 'admin' || role === 'admin')) {
+      return res.status(403).json({ message: 'Only an admin can create or modify an admin account' });
+    }
+
     // Prevent downgrading the last admin (basic safeguard)
     if (user.role === 'admin' && role !== 'admin') {
       const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
@@ -486,6 +515,12 @@ const deleteUser = async (req, res) => {
     const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
+    }
+
+    // Officers granted Access Management sub-permissions can delete other
+    // officers, but only a true admin can delete an admin account.
+    if (user.role === 'admin' && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only an admin can delete an admin account' });
     }
 
     if (user.role === 'admin') {

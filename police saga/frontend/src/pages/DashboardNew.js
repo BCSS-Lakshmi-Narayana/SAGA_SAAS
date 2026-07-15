@@ -795,9 +795,12 @@ const Dashboard = () => {
                   <p className="text-xl font-black bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent leading-none">{getEventCount()}</p>
                   <p className="text-[8px] text-muted-foreground uppercase font-bold tracking-tighter">Active</p>
                 </div>
+                {hasFeatureAccess('/dashboard', 'view_all_events') && (
                 <Link to="/events?status=active" className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                   View <ArrowRight className="h-3 w-3" />
                 </Link>
+                )}
+
               </div>
             </div>
 
@@ -874,9 +877,11 @@ const Dashboard = () => {
                     </div>
                     <span className="text-sm font-bold tracking-tight">Alerts Summary</span>
                   </div>
+                   {hasFeatureAccess('/dashboard', 'view_alerts_summary') && (
                   <Link to="/intelligence-dashboard" className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
+                   )}
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -975,12 +980,14 @@ const Dashboard = () => {
                     </div>
                     <span className="text-xs font-bold leading-tight tracking-tight">Escalated to SM Intermediaries</span>
                   </div>
+                   {hasFeatureAccess('/dashboard', 'view_escalated_sm') && (
                   <Link
                     to={buildRouteWithParams('/alerts', { status: 'reports', reportStatus: 'sent_to_intermediary', platform: reportPlatformKey })}
                     className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 flex-shrink-0 uppercase tracking-wider"
                   >
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
+                   )}
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -1067,9 +1074,11 @@ const Dashboard = () => {
                     </div>
                     <span className="text-sm font-bold tracking-tight">Grievances</span>
                   </div>
+                   {hasFeatureAccess('/dashboard', 'view_grievances') && (
                   <Link to="/grievances" className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
+                   )}
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -1153,9 +1162,11 @@ const Dashboard = () => {
                     </div>
                     <span className="text-sm font-bold tracking-tight">Profiles</span>
                   </div>
+                   {hasFeatureAccess('/dashboard', 'view_profiles') && (
                   <Link to="/person-of-interest" className="text-[10px] font-semibold text-violet-600 dark:text-violet-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
+                   )}
                 </div>
 
                 <div className="flex items-center gap-4">
