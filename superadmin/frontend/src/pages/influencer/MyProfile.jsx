@@ -3,7 +3,7 @@ import {
   Plus, Trash2, Save, Edit3, Globe, Users, MapPin, User, Phone, Tag, 
   AlertCircle, X, FileText, CheckCircle, Clock, XCircle, Upload, 
   ShieldCheck, Instagram, Youtube, Twitter, Facebook, Linkedin, 
-  Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail
+  Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail, Activity
 } from 'lucide-react';
 import inf, { setInfluencerSession, getInfluencerUser } from './api';
 import { useTheme } from './ThemeContext';
@@ -28,7 +28,7 @@ const DOC_ICONS = {
   'default': FileText
 };
 
-const emptyHandle = () => ({ platform: '', url: '', followerCount: 0, screenshotUrl: '' });
+const emptyHandle = () => ({ platform: 'Instagram', url: '', followerCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
 
 const MyProfile = () => {
   const { theme } = useTheme();
@@ -40,6 +40,50 @@ const MyProfile = () => {
   // Alert Notifications
   const [msg, setMsg] = useState('');
   const [showToast, setShowToast] = useState(false);
+  
+  // OCR states
+  const [uploadingIndex, setUploadingIndex] = useState(null);
+  const [ocrResultMsg, setOcrResultMsg] = useState('');
+
+  const uploadScreenshot = async (index, file) => {
+    if (!file) return;
+    setUploadingIndex(index);
+    setOcrResultMsg('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      
+      const res = await inf.post('/profile/upload-screenshot', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      
+      if (res.data.ok) {
+        const { screenshotUrl, platform, followerCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
+        
+        setForm((f) => {
+          const h = [...f.socialHandles];
+          h[index] = {
+            ...h[index],
+            screenshotUrl,
+            platform: platform || h[index].platform,
+            followerCount: followerCount || h[index].followerCount,
+            engagementRate: engagementRate || h[index].engagementRate,
+            avgImpressions: avgImpressions || h[index].avgImpressions,
+            lastSyncDate: lastSyncDate || h[index].lastSyncDate,
+          };
+          return { ...f, socialHandles: h };
+        });
+        
+        setOcrResultMsg(`✨ OCR Auto-filled: Detected ${platform} with ${Number(followerCount).toLocaleString()} followers!`);
+        setTimeout(() => setOcrResultMsg(''), 6000);
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Failed to process image: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setUploadingIndex(null);
+    }
+  };
   
   // Document verification states
   const [documents, setDocuments] = useState([]);
@@ -95,7 +139,8 @@ const MyProfile = () => {
   const updateHandle = (i, key, val) => {
     setForm((f) => {
       const h = [...f.socialHandles];
-      h[i] = { ...h[i], [key]: key === 'followerCount' ? Number(val) || 0 : val };
+      const isNum = key === 'followerCount' || key === 'engagementRate' || key === 'avgImpressions';
+      h[i] = { ...h[i], [key]: isNum ? Number(val) || 0 : val };
       return { ...f, socialHandles: h };
     });
   };
@@ -360,40 +405,112 @@ const MyProfile = () => {
 
             {isEditMode ? (
               <div className="space-y-4 pt-2">
+                {ocrResultMsg && (
+                  <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-850/30 p-3 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-semibold animate-pulse">
+                    {ocrResultMsg}
+                  </div>
+                )}
                 {form.socialHandles.map((h, i) => (
-                  <div key={i} className="flex flex-col sm:flex-row gap-3 items-center w-full bg-slate-50/50 dark:bg-slate-900/10 p-3.5 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <input 
-                      className="w-full sm:w-3/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
-                      placeholder="Platform"
-                      value={h.platform} 
-                      onChange={(e) => updateHandle(i, 'platform', e.target.value)} 
-                    />
-                    <input 
-                      className="w-full sm:w-4/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
-                      placeholder="Handle URL"
-                      value={h.url} 
-                      onChange={(e) => updateHandle(i, 'url', e.target.value)} 
-                    />
-                    <input 
-                      type="number" 
-                      className="w-full sm:w-2/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
-                      placeholder="Followers"
-                      value={h.followerCount || ''} 
-                      onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
-                    />
-                    <input 
-                      className="w-full sm:w-3/12 h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:border-[#F97316]" 
-                      placeholder="Screenshot Link"
-                      value={h.screenshotUrl} 
-                      onChange={(e) => updateHandle(i, 'screenshotUrl', e.target.value)} 
-                    />
-                    <button 
-                      type="button" 
-                      onClick={() => setForm((f) => ({ ...f, socialHandles: f.socialHandles.filter((_, j) => j !== i) }))}
-                      className="flex justify-center text-gray-400 hover:text-red-500 p-2 rounded-lg hover:bg-gray-150 transition cursor-pointer"
-                    >
-                      <Trash2 className="h-4.5 w-4.5" />
-                    </button>
+                  <div key={i} className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-900/10 space-y-3 text-left">
+                    <div className="flex justify-between items-center pb-2 border-b border-dashed border-slate-100 dark:border-slate-800">
+                      <span className="text-xs font-bold text-slate-450 uppercase tracking-wider">Channel #{i + 1}</span>
+                      <button 
+                        type="button" 
+                        onClick={() => setForm((f) => ({ ...f, socialHandles: f.socialHandles.filter((_, j) => j !== i) }))}
+                        className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                        title="Remove channel"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-3">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Platform</label>
+                        <select 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          value={h.platform} 
+                          onChange={(e) => updateHandle(i, 'platform', e.target.value)} 
+                        >
+                          <option value="Instagram">Instagram</option>
+                          <option value="YouTube">YouTube</option>
+                          <option value="Twitter">X (Twitter)</option>
+                          <option value="Facebook">Facebook</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Handle URL</label>
+                        <input 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          placeholder="Profile URL"
+                          value={h.url} 
+                          onChange={(e) => updateHandle(i, 'url', e.target.value)} 
+                        />
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Proof Screenshot URL</label>
+                        <div className="flex gap-1 items-center">
+                          <input 
+                            className="flex-1 min-w-0 h-10 px-3 text-xs border border-gray-205 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                            placeholder="Screenshot Link"
+                            value={h.screenshotUrl} 
+                            onChange={(e) => updateHandle(i, 'screenshotUrl', e.target.value)} 
+                          />
+                          <label className={`flex-shrink-0 cursor-pointer h-10 w-10 flex items-center justify-center border border-dashed border-gray-300 dark:border-slate-700 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-400 hover:text-gray-655 transition-colors ${uploadingIndex === i ? 'pointer-events-none opacity-50' : ''}`} title="Upload screenshot for OCR">
+                            {uploadingIndex === i ? (
+                              <span className="text-[10px] font-bold text-orange-500 animate-pulse">OCR</span>
+                            ) : (
+                              <Upload className="h-4 w-4" />
+                            )}
+                            <input type="file" accept="image/*" className="hidden" onChange={(e) => uploadScreenshot(i, e.target.files?.[0])} />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Followers</label>
+                        <input 
+                          type="number" 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          placeholder="e.g. 50000"
+                          value={h.followerCount || ''} 
+                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Engagement Rate (%)</label>
+                        <input 
+                          type="number" 
+                          step="0.01"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          placeholder="e.g. 3.45"
+                          value={h.engagementRate || ''} 
+                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)} 
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Avg Impressions/Views</label>
+                        <input 
+                          type="number" 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          placeholder="e.g. 15000"
+                          value={h.avgImpressions || ''} 
+                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)} 
+                        />
+                      </div>
+                    </div>
+                    
+                    {h.lastSyncDate && (
+                      <div className="text-[10px] text-gray-400 font-semibold text-left pt-1">
+                        Last sync: {new Date(h.lastSyncDate).toLocaleString()}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -432,14 +549,36 @@ const MyProfile = () => {
                           </div>
                         </div>
                         
-                        <div className="flex items-center justify-between sm:justify-end gap-6 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
                           <div className="text-left sm:text-right">
                             <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Reach</p>
-                            <p className="text-sm font-extrabold text-gray-805 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                            <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
                               <Users className="h-3.5 w-3.5 text-gray-450" />
                               <span>{h.followerCount?.toLocaleString() || 0}</span>
                             </p>
                           </div>
+
+                          <div className="text-left sm:text-right">
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Engagement Rate</p>
+                            <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                              <Sparkles className="h-3.5 w-3.5 text-gray-450" />
+                              <span>{h.engagementRate ? `${h.engagementRate}%` : '0%'}</span>
+                            </p>
+                          </div>
+
+                          <div className="text-left sm:text-right">
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Avg Impressions/Views</p>
+                            <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                              <Activity className="h-3.5 w-3.5 text-gray-450" />
+                              <span>{h.avgImpressions?.toLocaleString() || 0}</span>
+                            </p>
+                          </div>
+                          
+                          {h.lastSyncDate && (
+                            <div className="text-left sm:text-right w-full mt-1">
+                              <p className="text-[8px] text-gray-400 font-semibold">Synced: {new Date(h.lastSyncDate).toLocaleDateString()}</p>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

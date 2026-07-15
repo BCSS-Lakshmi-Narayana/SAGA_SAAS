@@ -9,6 +9,9 @@ const socialHandleSchema = new mongoose.Schema(
     url: { type: String, default: '' },
     followerCount: { type: Number, default: 0 },
     screenshotUrl: { type: String, default: '' },
+    engagementRate: { type: Number, default: 0 },
+    avgImpressions: { type: Number, default: 0 },
+    lastSyncDate: { type: Date, default: Date.now },
   },
   { _id: false }
 );
