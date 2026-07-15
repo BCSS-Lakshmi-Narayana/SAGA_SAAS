@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Megaphone, Plus, X, MapPin, Target, IndianRupee, Calendar } from 'lucide-react';
 import api from '../lib/api';
+import { useRbac } from '../contexts/RbacContext';
 
 const STATUS_BADGE = {
   pending: 'bg-amber-100 text-amber-700',
@@ -19,6 +20,7 @@ const STATUS_LABEL = {
 const PLATFORMS = ['Instagram', 'X', 'YouTube', 'Facebook'];
 
 const ViralCampaigns = () => {
+  const { hasFeatureAccess } = useRbac();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -53,10 +55,12 @@ const ViralCampaigns = () => {
             <p className="text-sm text-gray-500">Request a topic, image or video to be trended on social media.</p>
           </div>
         </div>
+        {hasFeatureAccess('/viral-campaigns', 'raise_request') && (
         <button onClick={() => setShowForm(true)}
           className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 flex items-center gap-2">
           <Plus className="h-4 w-4" /> Raise request
         </button>
+        )}
       </div>
 
       {loading ? <p className="text-gray-400 text-sm">Loading…</p>

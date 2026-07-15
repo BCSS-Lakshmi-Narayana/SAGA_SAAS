@@ -1,10 +1,12 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Globe, Search, ArrowRight, ExternalLink, ShieldAlert } from 'lucide-react';
+import { useRbac } from '../contexts/RbacContext';
 
 const tools = [
   {
     name: 'Global Search',
+    featureId: 'global_search',
     description:
       'Run a single query across X, Instagram, Facebook and YouTube. Returns matching profiles and posts in one unified view — useful for quickly checking whether a handle, name, or keyword exists on any monitored platform.',
     icon: Globe,
@@ -15,6 +17,7 @@ const tools = [
   },
   {
     name: 'OSINT Tools',
+    featureId: 'osint_tools',
     description:
       'Integrated open-source intelligence workspace. Look up an email, username, phone number, image (EXIF / GPS / device), or infrastructure (domains, IPs) and pivot between findings — all in one place, with results saved to your investigation.',
     icon: Search,
@@ -25,6 +28,7 @@ const tools = [
   },
   {
     name: 'HCP Cyber Crime LLM',
+    featureId: 'hcp_cyber_crime_llm',
     description:
       'Investigative AI workspace tuned for cyber-crime cases. Ask case-specific questions, surface IOCs (indicators of compromise), draft response actions, and get cited answers grounded in the HCP intelligence corpus. Opens in a new tab.',
     icon: ShieldAlert,
@@ -38,6 +42,8 @@ const tools = [
 
 const AnalysisTools = () => {
   const navigate = useNavigate();
+  const { hasFeatureAccess } = useRbac();
+  const visibleTools = tools.filter((tool) => hasFeatureAccess('/analysis-tools', tool.featureId));
 
   const handleToolClick = (tool) => {
     if (tool.comingSoon) return;
@@ -58,7 +64,7 @@ const AnalysisTools = () => {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-        {tools.map((tool) => (
+        {visibleTools.map((tool) => (
           <button
             key={tool.name}
             onClick={() => handleToolClick(tool)}

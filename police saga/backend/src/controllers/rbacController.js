@@ -40,8 +40,11 @@ const buildPermissionsFromAllowedPages = (allowedPages = []) => {
   return permissions;
 };
 
+// New officers default to the full dashboard (all widgets) rather than none —
+// /dashboard became a feature-gated page, so an empty features array would
+// otherwise hide every widget until an admin explicitly grants them.
 const buildDefaultPermissions = () => ({
-  '/dashboard': { enabled: true, features: [] }
+  '/dashboard': { enabled: true, features: (PAGE_FEATURES['/dashboard'] || []).map((f) => f.id) }
 });
 
 const buildAdminPermissions = () => {

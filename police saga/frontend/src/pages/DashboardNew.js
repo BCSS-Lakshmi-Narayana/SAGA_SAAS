@@ -11,6 +11,7 @@ import {
 import { Card } from '../components/ui/card';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/tooltip';
 import { useDashboard } from '../contexts/DashboardContext';
+import { useRbac } from '../contexts/RbacContext';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
@@ -528,6 +529,7 @@ const DroneViewStrip = () => {
 
 const Dashboard = () => {
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
+  const { hasFeatureAccess } = useRbac();
   const navigate = useNavigate();
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -777,6 +779,7 @@ const Dashboard = () => {
         */}
 
         {/* ═══ Events Card (moved above Periscope, matching Blura_Hub layout) ═══ */}
+        {hasFeatureAccess('/dashboard', 'events') && (
         <Card className="relative overflow-hidden border border-amber-200/50 dark:border-amber-500/20 shadow-sm hover:shadow-lg hover:shadow-amber-500/5 transition-all duration-300">
           <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-400" />
           <div className="p-4 pt-5">
@@ -818,10 +821,13 @@ const Dashboard = () => {
             </div>
           </div>
         </Card>
+        )}
 
+        {hasFeatureAccess('/dashboard', 'periscope_events') && (
         <div className="min-h-[560px] h-[560px] min-h-0 overflow-hidden">
           <TodaysEventsWidget className="h-full" />
         </div>
+        )}
 
         {/* SB Live Inputs — hidden per request.
         <div className="min-h-[310px] h-[310px] min-h-0 overflow-hidden">
@@ -846,15 +852,18 @@ const Dashboard = () => {
 
       {/* Alert Workflow KPI — daily + per-user status-transition counts, polls
           every 15s. In its own Suspense so a slower widget can't hide it. */}
+      {hasFeatureAccess('/dashboard', 'workflow_kpi') && (
       <Suspense fallback={<LoadingSpinner />}>
         <WorkflowKpiCard />
       </Suspense>
+      )}
     </div>
 
         {/* Stats Sidebar - Right */}
         <div className="w-full lg:w-80 xl:w-[22rem] flex-shrink-0 space-y-4">
           <TooltipProvider>
             {/* ═══ 1. Active Alerts Card ═══ */}
+            {hasFeatureAccess('/dashboard', 'alerts_summary') && (
             <Card className="relative overflow-hidden border border-rose-200/50 dark:border-rose-500/20 shadow-sm hover:shadow-lg hover:shadow-rose-500/5 transition-all duration-300">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-500 via-pink-500 to-rose-400" />
               <div className="p-4 pt-5">
@@ -952,8 +961,10 @@ const Dashboard = () => {
                 ))}
               </div>
             </Card>
+            )}
 
             {/* ═══ 2. Escalated to SM Intermediaries Card ═══ */}
+            {hasFeatureAccess('/dashboard', 'escalated_sm') && (
             <Card className="relative overflow-hidden border border-blue-200/50 dark:border-blue-500/20 shadow-sm hover:shadow-lg hover:shadow-blue-500/5 transition-all duration-300">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-cyan-500 to-blue-400" />
               <div className="p-4 pt-5">
@@ -1039,11 +1050,13 @@ const Dashboard = () => {
                 ))}
               </div>
             </Card>
+            )}
 
             {/* Events Card moved to the top of the left main content (above the
                 Periscope widget), matching the Blura_Hub layout. */}
 
             {/* ═══ 4. Grievances Card ═══ */}
+            {hasFeatureAccess('/dashboard', 'grievances') && (
             <Card className="relative overflow-hidden border border-emerald-200/50 dark:border-emerald-500/20 shadow-sm hover:shadow-lg hover:shadow-emerald-500/5 transition-all duration-300">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400" />
               <div className="p-4 pt-5">
@@ -1126,8 +1139,10 @@ const Dashboard = () => {
                 ))}
               </div>
             </Card>
+            )}
 
             {/* ═══ 5. Profiles Card ═══ */}
+            {hasFeatureAccess('/dashboard', 'profiles') && (
             <Card className="relative overflow-hidden border border-violet-200/50 dark:border-violet-500/20 shadow-sm hover:shadow-lg hover:shadow-violet-500/5 transition-all duration-300">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-violet-500 via-fuchsia-500 to-violet-400" />
               <div className="p-4 pt-5">
@@ -1217,7 +1232,7 @@ const Dashboard = () => {
                 </div>
               </div>
             </Card>
-
+            )}
 
           </TooltipProvider>
         </div>

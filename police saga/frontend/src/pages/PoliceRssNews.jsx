@@ -9,6 +9,7 @@ import {
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
+import { useRbac } from '../contexts/RbacContext';
 
 // ── Category config ───────────────────────────────────────────────────────────
 const CATEGORY_CONFIG = {
@@ -178,6 +179,9 @@ const HYDERABAD_ZONES = [
 ];
 
 const PoliceRssNews = () => {
+  const { hasFeatureAccess } = useRbac();
+  const canAddKeywords = hasFeatureAccess('/police-rss-news', 'add_keywords');
+  const canDeleteKeywords = hasFeatureAccess('/police-rss-news', 'delete_keywords');
   const [articles,    setArticles]    = useState([]);
   const [loading,     setLoading]     = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -439,6 +443,7 @@ const PoliceRssNews = () => {
               </div>
               <button onClick={() => setKwOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="h-4 w-4" /></button>
             </div>
+            {canAddKeywords && (
             <div className="px-5 py-3 border-b border-slate-100 flex gap-2">
               <input
                 type="text" value={kwInput}
@@ -452,6 +457,7 @@ const PoliceRssNews = () => {
                 {kwSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />} Add
               </Button>
             </div>
+            )}
             <div className="flex-1 overflow-y-auto px-5 py-3">
               {kwLoading ? (
                 <div className="flex items-center justify-center py-8 text-xs text-slate-400 gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Loading…</div>
@@ -472,7 +478,9 @@ const PoliceRssNews = () => {
                           onClick={() => handleToggleKw(kw._id)}
                           className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full border transition-colors', kw.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-red-50 hover:text-red-600 hover:border-red-200' : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200')}
                         >{kw.is_active ? 'Active' : 'Disabled'}</button>
-                        <button onClick={() => handleDeleteKw(kw._id)} className="p-1 rounded hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"><Trash2 className="h-3 w-3" /></button>
+                        {canDeleteKeywords && (
+                          <button onClick={() => handleDeleteKw(kw._id)} className="p-1 rounded hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"><Trash2 className="h-3 w-3" /></button>
+                        )}
                       </div>
                     </div>
                   ))}

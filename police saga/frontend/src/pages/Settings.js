@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
+import { useRbac } from '../contexts/RbacContext';
 import { Save, Plus, Trash2, TrendingUp, ShieldAlert, BrainCircuit, Wand2, FileText, Upload, Star, ChevronDown, ChevronUp, Eye, Pencil, Copy, Check, X, HelpCircle, AlertTriangle, Clock, Activity, MessageSquare, Radio, Settings2, Zap, Bot, Youtube, Facebook, Instagram, Gauge, Loader2 } from 'lucide-react';
 
 const XLogo = ({ className }) => (
@@ -117,6 +118,7 @@ const SETTINGS_CACHE_TTL = 60_000; // 1 minute
 const VALID_TABS = ['general', 'sources', 'keywords', 'templates', 'access', 'policies'];
 
 const Settings = () => {
+  const { hasFeatureAccess } = useRbac();
   const [searchParams, setSearchParams] = useSearchParams();
   const [settings, setSettings] = useState(null);
   const [keywords, setKeywords] = useState([]);
@@ -679,6 +681,7 @@ const Settings = () => {
           {/* ── Row 1: Profile Monitoring + Risk Levels + Viral Alerts ── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* Profile Monitoring */}
+            {hasFeatureAccess('/settings', 'profile_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -759,8 +762,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Risk Levels */}
+            {hasFeatureAccess('/settings', 'risk_levels') && (
             <Card className="border shadow-sm">
               <div className="flex items-center gap-2 px-4 py-2.5 border-b">
                 <ShieldAlert className="h-4 w-4 text-red-500" />
@@ -805,8 +810,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Viral Alerts */}
+            {hasFeatureAccess('/settings', 'viral_alerts') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -881,10 +888,12 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
           </div>
 
           {/* ── Row 2: Event + Grievance ────────── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {hasFeatureAccess('/settings', 'events_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -932,7 +941,9 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
 
+            {hasFeatureAccess('/settings', 'grievance_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -978,6 +989,7 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
           </div>
 
           {/* Save */}
@@ -1008,6 +1020,7 @@ const Settings = () => {
                       catch { toast.error('Scan failed'); }
                     }}
                   >Scan</Button>
+                  {hasFeatureAccess('/settings', 'add_keywords') && (
                   <Dialog open={dialogOpen} onOpenChange={(open) => {
                     setDialogOpen(open);
                     if (!open) { setNewKeyword({ category: 'violence', language: 'en', keyword: '' }); setTransliterationEnabled(true); setSuggestions([]); }
@@ -1071,6 +1084,7 @@ const Settings = () => {
                       </form>
                     </DialogContent>
                   </Dialog>
+                  )}
                 </div>
               </div>
 
@@ -1123,6 +1137,7 @@ const Settings = () => {
                 </div>
 
                 {/* Upload Template Dialog */}
+                {hasFeatureAccess('/settings', 'upload_template') && (
                 <Dialog open={templateDialogOpen} onOpenChange={(open) => {
                   if (!open) resetUploadDialog();
                   else setTemplateDialogOpen(true);
@@ -1181,6 +1196,7 @@ const Settings = () => {
                     </form>
                   </DialogContent>
                 </Dialog>
+                )}
               </div>
 
               {/* Placeholder Reference */}

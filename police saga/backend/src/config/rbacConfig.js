@@ -25,20 +25,39 @@ const ALL_PAGES = [
 // Access Management UI.
 const PAGE_FEATURES = {
   '/dashboard': [
-    { id: 'events', label: 'Events' },
-    { id: 'periscope_events', label: 'Periscope Ongoing Events' },
-    { id: 'alerts_summary', label: 'Alerts Summary' },
-    { id: 'escalated_sm', label: 'Escalated to SM Intermediaries' },
-    { id: 'grievances', label: 'Grievances' },
-    { id: 'profiles', label: 'Profiles' },
-    { id: 'workflow_kpi', label: 'Alert Workflow KPI' }
+    { id: 'events', label: 'Event' , group: 'Events Grid'},
+    { id: 'view_all_events', label: 'View' , group: 'Events Grid'},
+    { id: 'alerts_summary', label: 'Alerts Summary', group: 'Alerts Grid' },
+    { id: 'view_alerts_summary', label: 'View' , group: 'Alerts Grid'},
+
+    { id: 'periscope_events', label: 'Periscope Ongoing Events', group: 'Periscope Ongoing Events Grid' },
+    { id: 'view_periscope_events', label: 'View' , group: 'Periscope Ongoing Events Grid'},
+
+
+    { id: 'escalated_sm', label: 'Escalated to SM Intermediaries', group: 'Escalated to SM Intermediaries Grid' },
+    { id: 'view_escalated_sm', label: 'View' , group: 'Escalated to SM Intermediaries Grid'},
+
+    { id: 'grievances', label: 'Grievances', group: 'Grievances Grid' },
+     { id: 'view_grievances', label: 'View' , group: 'Grievances Grid'},
+
+
+    { id: 'profiles', label: 'Profiles', group: 'Profiles Grid' },
+    { id: 'view_profiles', label: 'View' , group: 'Profiles Grid' },
+
+    { id: 'workflow_kpi', label: 'Alert Workflow KPI', group: 'Alert Workflow KPI Grid' },
+    { id: 'view_workflow_kpi', label: 'View',group: 'Alert Workflow KPI Grid' },
+
   ],
   '/alerts': [
-    { id: 'active', label: 'Active' },
-    { id: 'false_positive', label: 'False Positive' },
-    { id: 'acknowledged', label: 'Acknowledged' },
-    { id: 'escalated', label: 'Escalated' },
-    { id: 'reports', label: 'Reports' }
+    { id: 'active', label: 'Active', group: 'Configuration' },
+    { id: 'false_positive', label: 'False Positive', group: 'Configuration' },
+    { id: 'acknowledged', label: 'Acknowledged', group: 'Configuration' },
+    { id: 'escalated', label: 'Escalated', group: 'Configuration' },
+    { id: 'reports', label: 'Reports', group: 'Configuration' },
+    { id: 'top_50_category', label: 'Top 50 / Category 24h ', group: 'Buttons Configuration' },
+    { id: 'frequent_engagers', label: 'Frequent Engagers', group: 'Buttons Configuration' },
+    { id: 'total_profiles', label: 'Total Profiles', group: 'Buttons Configuration' },
+    { id: 'add_profile', label: 'Add Profile', group: 'Buttons Configuration' }
   ],
   '/grievances': [
     { id: 'all', label: 'All' },
@@ -183,7 +202,8 @@ const ROUTE_PERMISSIONS = {
   'GET /api/users': 'view:users',
   'POST /api/users': 'manage:users',
   'PUT /api/users/:id': 'manage:users',
-  'DELETE /api/users/:id': 'manage:users'
+  'DELETE /api/users/:id': 'manage:users',
+  
 };
 
 const hasPermission = (role, permission) => {

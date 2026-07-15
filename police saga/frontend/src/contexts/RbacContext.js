@@ -2,7 +2,11 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo } 
 import { useAuth } from './AuthContext';
 import api from '../lib/api';
 
-const FEATURED_PAGES = new Set(['/alerts', '/monitors', '/grievances']);
+const FEATURED_PAGES = new Set([
+    '/alerts', '/monitors', '/grievances', '/dashboard',
+    '/events', '/viral-campaigns', '/analysis-tools', '/intelligence-dashboard',
+    '/ai-assistant', '/police-rss-news', '/settings'
+]);
 
 const normalizeRoutePath = (value) => {
     if (!value || typeof value !== 'string') return '/';
