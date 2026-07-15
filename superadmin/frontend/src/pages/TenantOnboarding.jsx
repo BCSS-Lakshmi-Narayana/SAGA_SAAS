@@ -6,6 +6,7 @@ import {
   ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check
 } from 'lucide-react';
 import MapPicker from '../components/MapPicker';
+import { SearchableSelect, DistrictMultiSelect } from '../components/StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#033A66';
@@ -51,7 +52,7 @@ const TenantOnboarding = () => {
     // police
     department_name: '',
     commandant_name: '',
-    districts: '',
+    districts: [],
     // map selection (political) — resolved slice used to seed location_config
     map_selection: null,
   });
@@ -67,6 +68,17 @@ const TenantOnboarding = () => {
       .then((r) => setStates(r.data?.states || []))
       .catch(() => setStates([]));
   }, [form.type, states.length]);
+
+  // For the police product: states + their districts (from the states_districts
+  // reference collection). Loaded lazily when the police type is chosen.
+  const [statesDistricts, setStatesDistricts] = useState([]);
+  useEffect(() => {
+    if (form.type !== 'police' || statesDistricts.length) return;
+    axios.get(`${API_URL}/api/states-districts`, auth())
+      .then((r) => setStatesDistricts(r.data?.states || []))
+      .catch(() => setStatesDistricts([]));
+  }, [form.type, statesDistricts.length]);
+  const districtOptions = statesDistricts.find((s) => s.state === form.state)?.districts || [];
 
   // The slug the tenant will actually get: explicit subdomain if provided, else
   // derived from the application name. baseDomain switches with the product type.
@@ -84,6 +96,10 @@ const TenantOnboarding = () => {
       if (form.subdomain.trim() && sanitizeSlug(form.subdomain).length < 3) {
         setError('Subdomain must be at least 3 characters (lowercase letters, numbers, hyphens).'); return false;
       }
+    }
+    if (step === 2 && form.type === 'police') {
+      if (!form.state.trim()) { setError('State is required.'); return false; }
+      if (!form.districts.length) { setError('Select at least one district.'); return false; }
     }
     return true;
   };
@@ -139,7 +155,7 @@ const TenantOnboarding = () => {
           department_name: form.department_name,
           commandant_name: form.commandant_name,
           state: form.state,
-          districts: form.districts.split(',').map((d) => d.trim()).filter(Boolean),
+          districts: form.districts,
         };
       }
       const res = await axios.post(`${API_URL}/api/tenants`, payload, auth());
@@ -199,7 +215,7 @@ const TenantOnboarding = () => {
               Go to Tenants
             </button>
             <button
-              onClick={() => { setResult(null); setStep(0); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: '' }); }}
+              onClick={() => { setResult(null); setStep(0); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
               className="px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
               Create Another
             </button>
@@ -403,18 +419,30 @@ const TenantOnboarding = () => {
                       placeholder="e.g. CP Name" className={inputCls} />
                   </Field>
                   <div className="grid grid-cols-2 gap-4">
-                    <Field label="State" icon={null}>
-                      <input value={form.state} onChange={(e) => set('state', e.target.value)}
-                        placeholder="e.g. Telangana" className={inputCls} />
+                    <Field label="State" icon={null} required>
+                      <SearchableSelect
+                        options={statesDistricts.map((s) => s.state)}
+                        value={form.state}
+                        onChange={(v) => setForm((f) => ({ ...f, state: v, districts: [] }))}
+                        placeholder={statesDistricts.length ? 'Select the state…' : 'Loading states…'}
+                      />
                     </Field>
-                    <Field label="Districts (comma-separated)" icon={null}>
-                      <input value={form.districts} onChange={(e) => set('districts', e.target.value)}
-                        placeholder="Hyderabad, Ranga Reddy" className={inputCls} />
+                    <Field label="Districts" icon={null} required>
+                      <DistrictMultiSelect
+                        options={districtOptions}
+                        value={form.districts}
+                        onChange={(v) => set('districts', v)}
+                        disabled={!form.state}
+                      />
                     </Field>
                   </div>
                 </>
               )}
-              <p className="text-xs text-gray-400">All config fields are optional and can be updated later from the tenant detail page.</p>
+              <p className="text-xs text-gray-400">
+                {form.type === 'police'
+                  ? 'State and Districts are required. Other config fields are optional and can be updated later from the tenant detail page.'
+                  : 'All config fields are optional and can be updated later from the tenant detail page.'}
+              </p>
             </div>
           )}
 
@@ -450,7 +478,7 @@ const TenantOnboarding = () => {
                   {form.department_name && <ReviewRow label="Department" value={form.department_name} />}
                   {form.commandant_name && <ReviewRow label="Commandant" value={form.commandant_name} />}
                   {form.state && <ReviewRow label="State" value={form.state} />}
-                  {form.districts && <ReviewRow label="Districts" value={form.districts} />}
+                  {form.districts.length > 0 && <ReviewRow label="Districts" value={form.districts.join(', ')} />}
                 </ReviewSection>
               )}
             </div>

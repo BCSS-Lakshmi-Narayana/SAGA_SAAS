@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { Pencil, Save, X, Loader2 } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 // Editable Political / Political-State / Police configuration card for a tenant.
 //
@@ -27,6 +30,17 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
+  // States + districts reference list, for the Police Configuration state/district pickers.
+  const [statesDistricts, setStatesDistricts] = useState([]);
+  useEffect(() => {
+    if (type !== 'police' || statesDistricts.length) return;
+    axios.get(`${API_URL}/api/states-districts`, { headers: authHeaders })
+      .then((r) => setStatesDistricts(r.data?.states || []))
+      .catch(() => setStatesDistricts([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type]);
+  const districtOptions = statesDistricts.find((s) => s.state === form.state)?.districts || [];
+
   const startEdit = () => {
     if (type === 'political') {
       setForm({
@@ -48,7 +62,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
         department_name: cfg.department_name || '',
         commandant_name: cfg.commandant_name || '',
         state: cfg.state || '',
-        districts: (cfg.districts || []).join(', '),
+        districts: cfg.districts || [],
         ai_context: cfg.ai_context || ''
       });
     }
@@ -58,7 +72,6 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
   const save = async () => {
     setSaving(true);
     try {
-      const csv = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
       const payload = type === 'political'
         ? { [configKey]: {
           ...cfg,
@@ -81,7 +94,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
             department_name: form.department_name.trim(),
             commandant_name: form.commandant_name.trim(),
             state: form.state.trim(),
-            districts: csv(form.districts),
+            districts: form.districts,
             ai_context: form.ai_context.trim()
           } };
       await axios.put(apiBase, payload, { headers: authHeaders });
@@ -113,8 +126,8 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
       : [
         { key: 'department_name', label: 'Department' },
         { key: 'commandant_name', label: 'Commandant' },
-        { key: 'state', label: 'State' },
-        { key: 'districts', label: 'Districts', hint: 'comma separated' }
+        { key: 'state', label: 'State', picker: 'state', hint: 'Set at onboarding — not editable here' },
+        { key: 'districts', label: 'Districts', picker: 'districts' }
         // AI Context removed — the per-tenant analysis prompt is configured in the
         // dedicated "AI Prompts" tab (Tenant.ai_config.classification_prompt).
       ];
@@ -160,7 +173,17 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
           {fields.map((f) => (
             <div key={f.key} className="space-y-1">
               <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider">{f.label}</label>
-              {f.textarea ? (
+              {f.picker === 'state' ? (
+                <input disabled value={form.state || 'No state assigned'}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+              ) : f.picker === 'districts' ? (
+                <DistrictMultiSelect
+                  options={districtOptions}
+                  value={form.districts}
+                  onChange={(v) => set('districts', v)}
+                  disabled={!form.state}
+                />
+              ) : f.textarea ? (
                 <textarea value={form[f.key]} onChange={(e) => set(f.key, e.target.value)} rows={2}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] resize-none" />
               ) : (

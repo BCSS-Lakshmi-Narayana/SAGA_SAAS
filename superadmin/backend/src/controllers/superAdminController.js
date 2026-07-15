@@ -1,5 +1,6 @@
 const SuperAdmin = require('../models/SuperAdmin');
 const TenantMirror = require('../models/Tenant');
+const StatesDistricts = require('../models/StatesDistricts');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
@@ -1500,6 +1501,23 @@ const superAdminController = {
     } catch (error) {
       console.error('[resolveMapConstituency]', error.response?.data || error.message);
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // States + districts reference list (Super Admin's own DB) for the onboarding
+  // State select / District multi-select pickers — independent of the map library.
+  getStatesDistricts: async (req, res) => {
+    try {
+      const rows = await StatesDistricts.find({}).sort({ stateName: 1 }).lean();
+      res.json({
+        states: rows.map((r) => ({
+          state: r.stateName,
+          districts: (r.districts || []).map((d) => d.name).sort(),
+        })),
+      });
+    } catch (error) {
+      console.error('[getStatesDistricts]', error.message);
+      res.status(500).json({ message: error.message });
     }
   },
 

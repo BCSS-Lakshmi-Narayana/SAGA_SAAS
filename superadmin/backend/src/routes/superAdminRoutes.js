@@ -20,6 +20,9 @@ router.get('/map-reference/states/:slug', superAdminController.getMapState);
 router.get('/map-reference/states/:slug/geojson', superAdminController.getMapStateGeojson);
 router.get('/map-reference/states/:slug/resolve', superAdminController.resolveMapConstituency);
 
+// States + districts reference list (own DB) — onboarding State/District pickers
+router.get('/states-districts', superAdminController.getStatesDistricts);
+
 router.get('/tenants', superAdminController.getAllTenants);
 router.post('/tenants', canManage, superAdminController.createTenant);
 router.get('/tenants/:tenantId/:type', superAdminController.getTenantDetail);

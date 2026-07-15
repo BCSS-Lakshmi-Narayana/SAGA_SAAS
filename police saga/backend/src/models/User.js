@@ -22,12 +22,23 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['superadmin', 'admin', 'level-1', 'level-2'],
+    enum: ['superadmin', 'admin', 'level-1'],
     default: 'level-1'
   },
   tenant_id: {
     type: String,
     index: true
+  },
+  // State + districts this officer is scoped to, from the tenant's assignment
+  // (police_config.state / police_config.districts). Blank for admins, who see
+  // the whole tenant.
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
   },
   is_active: {
     type: Boolean,

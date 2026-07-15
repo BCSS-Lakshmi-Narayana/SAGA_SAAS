@@ -1,7 +1,17 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
+const Tenant = require('../models/Tenant');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const { withTenant } = require('../utils/tenantFilter');
+
+// The officer's districts must be ones the tenant is actually assigned (from
+// Super Admin onboarding) — admins aren't district-scoped, so [] is always valid.
+const validDistrictsForTenant = async (req, districts) => {
+  if (!districts.length) return true;
+  const tenant = await Tenant.findOne({ id: req.tenantId }).select('police_config.state police_config.districts');
+  const assigned = tenant?.police_config?.districts || [];
+  return districts.every((d) => assigned.includes(d));
+};
 
 const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
 const FEATURE_IDS_BY_PAGE = Object.fromEntries(
@@ -136,7 +146,7 @@ const getAllPages = async (req, res) => {
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role is_active')
+      .select('id email full_name role state districts is_active')
       .sort({ full_name: 1 });
     res.json(users);
   } catch (error) {
@@ -149,7 +159,7 @@ const getAllUsers = async (req, res) => {
 // @access  Private (superadmin only)
 const createUser = async (req, res) => {
   try {
-    const { full_name, email, password, role } = req.body;
+    const { full_name, email, password, role, state, districts } = req.body;
 
     if (!full_name || !email || !password || !role) {
       return res.status(400).json({ message: 'Please add all fields' });
@@ -159,7 +169,9 @@ const createUser = async (req, res) => {
       typeof full_name !== 'string' ||
       typeof email !== 'string' ||
       typeof password !== 'string' ||
-      typeof role !== 'string'
+      typeof role !== 'string' ||
+      (state !== undefined && typeof state !== 'string') ||
+      (districts !== undefined && !Array.isArray(districts))
     ) {
       return res.status(400).json({ message: 'Invalid field types' });
     }
@@ -167,6 +179,9 @@ const createUser = async (req, res) => {
     const normalizedEmail = email.toLowerCase().trim();
     const normalizedName = full_name.trim();
     const normalizedRole = role.trim();
+    const normalizedState = String(state || '').trim();
+    const normalizedDistricts = (Array.isArray(districts) ? districts : [])
+      .map((d) => String(d).trim()).filter(Boolean);
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || normalizedEmail.length > 254) {
       return res.status(400).json({ message: 'Invalid email' });
@@ -180,8 +195,22 @@ const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Invalid full_name length' });
     }
 
-    if (!['admin', 'level-1', 'level-2'].includes(normalizedRole)) {
+    if (!['admin', 'level-1'].includes(normalizedRole)) {
       return res.status(400).json({ message: 'Invalid role' });
+    }
+
+    // State is stored for every user (including admins, from the tenant's single
+    // assigned state). Districts are only mandatory for non-admin roles — admins
+    // aren't district-scoped.
+    if (!normalizedState) {
+      return res.status(400).json({ message: 'State is required' });
+    }
+    if (normalizedRole !== 'admin' && normalizedDistricts.length === 0) {
+      return res.status(400).json({ message: 'At least one district is required for this role' });
+    }
+
+    if (!(await validDistrictsForTenant(req, normalizedDistricts))) {
+      return res.status(400).json({ message: 'One or more districts are not assigned to this tenant' });
     }
 
     const userExists = await User.findOne({ email: normalizedEmail });
@@ -198,6 +227,8 @@ const createUser = async (req, res) => {
       password: hashedPassword,
       full_name: normalizedName,
       role: normalizedRole,
+      state: normalizedState,
+      districts: normalizedRole === 'admin' ? [] : normalizedDistricts,
       tenant_id: req.tenantId,
     });
 
@@ -208,6 +239,8 @@ const createUser = async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
+        state: user.state,
+        districts: user.districts,
         created_at: user.created_at,
       }
     });
@@ -366,7 +399,7 @@ const getMyPermissions = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { full_name, email, role, password } = req.body;
+    const { full_name, email, role, password, state, districts } = req.body;
 
     const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
@@ -379,6 +412,31 @@ const updateUser = async (req, res) => {
       if (adminCount <= 1) {
         return res.status(400).json({ message: 'Cannot change the role of the last admin in this tenant' });
       }
+    }
+
+    const effectiveRole = role || user.role;
+    if (state !== undefined || districts !== undefined) {
+      const normalizedState = String(state !== undefined ? state : user.state || '').trim();
+      const normalizedDistricts = (Array.isArray(districts) ? districts : (districts !== undefined ? [] : user.districts || []))
+        .map((d) => String(d).trim()).filter(Boolean);
+
+      // State is stored for every user, including admins. Districts are only
+      // mandatory for non-admin roles — admins aren't district-scoped.
+      if (!normalizedState) {
+        return res.status(400).json({ message: 'State is required' });
+      }
+      if (effectiveRole !== 'admin' && normalizedDistricts.length === 0) {
+        return res.status(400).json({ message: 'At least one district is required for this role' });
+      }
+      if (!(await validDistrictsForTenant(req, normalizedDistricts))) {
+        return res.status(400).json({ message: 'One or more districts are not assigned to this tenant' });
+      }
+      user.state = normalizedState;
+      user.districts = effectiveRole === 'admin' ? [] : normalizedDistricts;
+    } else if (effectiveRole === 'admin' && role) {
+      // Role changed to admin without an explicit state/districts payload — keep
+      // the stored state, just drop district scoping.
+      user.districts = [];
     }
 
     user.full_name = full_name || user.full_name;
@@ -401,7 +459,9 @@ const updateUser = async (req, res) => {
         id: user.id,
         email: user.email,
         full_name: user.full_name,
-        role: user.role
+        role: user.role,
+        state: user.state,
+        districts: user.districts
       }
     });
 
