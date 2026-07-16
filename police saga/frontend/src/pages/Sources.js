@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
+import { useRbac } from '../contexts/RbacContext';
 import {
   Plus, Trash2, Youtube, Twitter, Instagram, Facebook,
   ExternalLink, Play, Pause, RefreshCw, Search, Clock,
@@ -414,6 +415,7 @@ let _sourcesCacheTime = 0;
 const SOURCES_CACHE_TTL = 60_000; // 1 minute
 
 const Sources = () => {
+  const { hasFeatureAccess } = useRbac();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [sources, setSources] = useState([]);
@@ -1323,6 +1325,7 @@ const Sources = () => {
           <header className="flex items-center justify-between">
             <div><h1 className="text-2xl font-semibold text-slate-800 tracking-tight">Profile Management</h1></div>
             <div className="flex items-center gap-2">
+              {hasFeatureAccess('/settings', 'export_profile') && (
               <Tooltip><TooltipTrigger asChild><Button variant="outline" size="sm" onClick={() => {
                 const exportData = sources.map(s => ({
                   Name: s.display_name || '',
@@ -1342,10 +1345,13 @@ const Sources = () => {
                 URL.revokeObjectURL(url);
                 toast.success(`Exported ${exportData.length} profiles`);
               }} className="gap-2"><Download className="h-4 w-4" /> Export</Button></TooltipTrigger><TooltipContent>Export profiles as CSV</TooltipContent></Tooltip>
+              )}
               <Tooltip><TooltipTrigger asChild><Button variant="outline" size="sm" onClick={() => fetchSources(true)} disabled={isRefreshing} className="gap-2"><RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh</Button></TooltipTrigger><TooltipContent>Sync latest data</TooltipContent></Tooltip>
+              {hasFeatureAccess('/settings', 'add_profile') && (
               <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
                 <Plus className="h-4 w-4" /> Add Profile
               </Button>
+              )}
             </div>
           </header>
 
@@ -1510,7 +1516,13 @@ const Sources = () => {
                 <div className="p-4 bg-slate-100 rounded-full mb-4"><Users className="h-8 w-8 text-slate-400" /></div>
                 <h3 className="text-lg font-semibold text-slate-700">No sources found</h3>
                 <p className="text-sm text-slate-500 mt-1 max-w-sm">{sources.length === 0 ? 'Get started by adding your first source.' : 'Try adjusting your search or filters.'}</p>
-                {sources.length === 0 && <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2"><Plus className="h-4 w-4" /> Add First Source</Button>}
+                
+                {sources.length === 0 && hasFeatureAccess('/settings', 'add_profile') && (
+                  <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2">
+                    <Plus className="h-4 w-4" /> Add First Source
+                  </Button>
+                ) }
+                
               </div>
             ) : (
               <Table className="min-w-[900px]">

@@ -1920,26 +1920,30 @@ export default function Alerts() {
             <p className="text-sm text-muted-foreground mt-1">Monitor profiles in our database and Report harmful content</p>
           </div>
           <div className="flex items-center gap-2">
+            {hasFeatureAccess('/alerts', 'top_50_category') && (   
             <Button
               onClick={handleOpenTopAlerts}
               className="gap-2 shadow-sm h-9 px-3 text-xs bg-gradient-to-r from-red-600 to-orange-500 hover:from-red-700 hover:to-orange-600 text-white border-0"
             >
               <Sparkles className="h-3.5 w-3.5" />
               Top 50 / Category · {topAlertsHours}h
-            </Button>
+            </Button>)}
+             {hasFeatureAccess('/alerts', 'frequent_engagers') && (   
             <Button variant="outline" className="gap-2 shadow-sm h-9 px-3 text-xs relative" onClick={() => setFrequentEngagersOpen(true)}>
               <Users className="h-4 w-4" />
               Frequent Engagers
               {pendingAnalysisCount > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 bg-yellow-500 text-white text-[9px] font-bold rounded-full h-4 min-w-[16px] flex items-center justify-center px-1 animate-pulse">{pendingAnalysisCount}</span>
               )}
-            </Button>
+            </Button>)}
             <Dialog open={profilesMatrixOpen} onOpenChange={setProfilesMatrixOpen}>
               <DialogTrigger asChild>
+                  {hasFeatureAccess('/alerts', 'total_profiles') && (   
                 <Button variant="outline" className="gap-2 shadow-sm h-9 px-3 text-xs" disabled={sourcesMetaLoading && !sourcesMetaLoaded}>
                   <LayoutGrid className="h-4 w-4" />
                   Total Profiles
-                </Button>
+                </Button>)}
+
               </DialogTrigger>
               <DialogContent className="w-[92vw] max-w-5xl max-h-[92vh] overflow-hidden p-0">
                 <div className="px-4 py-3 border-b border-border bg-muted/20">
@@ -2011,7 +2015,7 @@ export default function Alerts() {
                 </div>
               </DialogContent>
             </Dialog>
-
+             {hasFeatureAccess('/alerts', 'add_profile') && (      
             <Button
               onClick={() => {
                 setInitialSourceData(null);
@@ -2021,7 +2025,7 @@ export default function Alerts() {
             >
               <Plus className="h-4 w-4" />
               Add Profile
-            </Button>
+            </Button>)}
           </div>
         </div>
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
+import { useRbac } from '../contexts/RbacContext';
 import { Save, Plus, Trash2, TrendingUp, ShieldAlert, BrainCircuit, Wand2, FileText, Upload, Star, ChevronDown, ChevronUp, Eye, Pencil, Copy, Check, X, HelpCircle, AlertTriangle, Clock, Activity, MessageSquare, Radio, Settings2, Zap, Bot, Youtube, Facebook, Instagram, Gauge, Loader2 } from 'lucide-react';
 
 const XLogo = ({ className }) => (
@@ -115,8 +116,18 @@ let _settingsCache = null;
 let _settingsCacheTime = 0;
 const SETTINGS_CACHE_TTL = 60_000; // 1 minute
 const VALID_TABS = ['general', 'sources', 'keywords', 'templates', 'access', 'policies'];
+// tab key -> the feature id that grants its TabsTrigger (see rbacConfig.js "Tabs Settings" group)
+const TAB_FEATURE_MAP = {
+  general: 'configuration_tab_access',
+  sources: 'profile_tab_access',
+  keywords: 'Keywords_tab_access',
+  templates: 'report_templates_tab_access',
+  access: 'access_management_tab_access',
+  policies: 'policy_manager_tab_access',
+};
 
 const Settings = () => {
+  const { hasFeatureAccess } = useRbac();
   const [searchParams, setSearchParams] = useSearchParams();
   const [settings, setSettings] = useState(null);
   const [keywords, setKeywords] = useState([]);
@@ -206,6 +217,21 @@ const Settings = () => {
       setActiveTab(tabFromUrl);
     }
   }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // If the active tab isn't one this officer is granted (e.g. the default
+  // "Configuration" landing tab), redirect to the first tab they do have —
+  // otherwise they land on a hidden tab with no visible trigger and a blank pane.
+  const visibleTabs = VALID_TABS.filter((t) => hasFeatureAccess('/settings', TAB_FEATURE_MAP[t]));
+  useEffect(() => {
+    if (visibleTabs.length && !visibleTabs.includes(activeTab)) {
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        next.set('tab', visibleTabs[0]);
+        return next;
+      }, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleTabs.join(','), activeTab]);
 
   // Warn on browser/tab close
   useEffect(() => {
@@ -609,12 +635,24 @@ const Settings = () => {
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="h-10 p-1 bg-muted/50 rounded-lg">
+          {hasFeatureAccess('/settings', 'configuration_tab_access') && (
           <TabsTrigger value="general" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Configuration</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'profile_tab_access') && (
           <TabsTrigger value="sources" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Profiles</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'Keywords_tab_access') && (
           <TabsTrigger value="keywords" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Keywords</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'report_templates_tab_access') && (  
           <TabsTrigger value="templates" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Report Templates</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'access_management_tab_access') && (
           <TabsTrigger value="access" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Access Management</TabsTrigger>
+          )}
+          {hasFeatureAccess('/settings', 'policy_manager_tab_access') && (
           <TabsTrigger value="policies" className="text-xs px-5 py-2 rounded-md data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md data-[state=active]:font-semibold">Policy Manager</TabsTrigger>
+          )}
         </TabsList>
 
       {/* Unsaved changes dialog */}
@@ -655,6 +693,7 @@ const Settings = () => {
       </Dialog>
 
         {/* ═══ Configuration Tab ═══ */}
+        {hasFeatureAccess('/settings', 'configuration_tab_access') && (
         <TabsContent value="general" className="space-y-6">
 
           {/* Save Bar */}
@@ -679,6 +718,7 @@ const Settings = () => {
           {/* ── Row 1: Profile Monitoring + Risk Levels + Viral Alerts ── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* Profile Monitoring */}
+            {hasFeatureAccess('/settings', 'profile_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -759,8 +799,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Risk Levels */}
+            {hasFeatureAccess('/settings', 'risk_levels') && (
             <Card className="border shadow-sm">
               <div className="flex items-center gap-2 px-4 py-2.5 border-b">
                 <ShieldAlert className="h-4 w-4 text-red-500" />
@@ -805,8 +847,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Viral Alerts */}
+            {hasFeatureAccess('/settings', 'viral_alerts') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -881,10 +925,12 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
           </div>
 
           {/* ── Row 2: Event + Grievance ────────── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {hasFeatureAccess('/settings', 'events_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -932,7 +978,9 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
 
+            {hasFeatureAccess('/settings', 'grievance_monitoring') && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -978,6 +1026,7 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
           </div>
 
           {/* Save */}
@@ -988,7 +1037,7 @@ const Settings = () => {
           </div>
         </TabsContent>
 
-
+            )}
 
         <TabsContent value="sources" className="mt-2">
           <Sources />
@@ -1008,6 +1057,7 @@ const Settings = () => {
                       catch { toast.error('Scan failed'); }
                     }}
                   >Scan</Button>
+                  {hasFeatureAccess('/settings', 'add_keywords') && (
                   <Dialog open={dialogOpen} onOpenChange={(open) => {
                     setDialogOpen(open);
                     if (!open) { setNewKeyword({ category: 'violence', language: 'en', keyword: '' }); setTransliterationEnabled(true); setSuggestions([]); }
@@ -1071,6 +1121,7 @@ const Settings = () => {
                       </form>
                     </DialogContent>
                   </Dialog>
+                  )}
                 </div>
               </div>
 
@@ -1123,6 +1174,7 @@ const Settings = () => {
                 </div>
 
                 {/* Upload Template Dialog */}
+                {hasFeatureAccess('/settings', 'upload_template') && (
                 <Dialog open={templateDialogOpen} onOpenChange={(open) => {
                   if (!open) resetUploadDialog();
                   else setTemplateDialogOpen(true);
@@ -1181,6 +1233,7 @@ const Settings = () => {
                     </form>
                   </DialogContent>
                 </Dialog>
+                )}
               </div>
 
               {/* Placeholder Reference */}

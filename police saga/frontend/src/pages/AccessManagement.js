@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import api from '../lib/api';
 import { useTenant } from '../context/TenantContext';
 import DistrictMultiSelect from '../components/DistrictMultiSelect';
+import { useRbac } from '../contexts/RbacContext';
 
 // role value -> display label. 'level-1' stays as the underlying role value
 // (route-level authorize() checks elsewhere still key off it) — only the label
@@ -13,8 +14,23 @@ import DistrictMultiSelect from '../components/DistrictMultiSelect';
 const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
 const roleLabel = (role) => ROLE_LABELS[role] || role;
 
+// Clusters a page's features by their optional `group` (e.g. Settings' features
+// carry group: 'Configuration' | 'Profiles' | ... to mirror Settings.js's own
+// tabs). Ungrouped features come first as a single unlabeled bucket.
+const groupFeatures = (features = []) => {
+    const order = [];
+    const byGroup = {};
+    features.forEach((feat) => {
+        const key = feat.group || '';
+        if (!byGroup[key]) { byGroup[key] = []; order.push(key); }
+        byGroup[key].push(feat);
+    });
+    return order.map((group) => ({ group: group || null, features: byGroup[group] }));
+};
+
 const AccessManagement = () => {
     const { user } = useAuth();
+    const { hasFeatureAccess } = useRbac();
     const { districts: tenantDistricts, state: tenantState } = useTenant();
     const location = useLocation();
     const navigate = useNavigate();
@@ -79,6 +95,7 @@ const AccessManagement = () => {
     // Fetch permissions when a user is selected
     const fetchUserPermissions = useCallback(async (userId) => {
         if (!userId) return;
+        if (!hasFeatureAccess('/settings', 'assign_permissions')) return;
         try {
             setLoadingPerms(true);
             const res = await api.get(`/rbac/permissions/${userId}`);
@@ -91,7 +108,7 @@ const AccessManagement = () => {
         } finally {
             setLoadingPerms(false);
         }
-    }, []);
+    }, [hasFeatureAccess]);
 
     const handleUserChange = (e) => {
         const userId = e.target.value;
@@ -324,8 +341,8 @@ const AccessManagement = () => {
         }
     };
 
-    // Only admin can access this page
-    if (user?.role !== 'admin') {
+    // Admins always have access; officers need the Access Management tab granted.
+    if (user?.role !== 'admin' && !hasFeatureAccess('/settings', 'access_management_tab_access')) {
         return <Navigate to="/dashboard" replace />;
     }
 
@@ -367,6 +384,7 @@ const AccessManagement = () => {
                                     <Users size={18} className="text-gray-400 dark:text-gray-500" />
                                     Officers
                                 </h2>
+                                {hasFeatureAccess('/settings', 'add_user') && (
                                 <button
                                     onClick={() => setShowCreateModal(true)}
                                     className="flex items-center gap-1 px-3 py-1.5 bg-indigo-50 text-indigo-600 rounded-lg hover:bg-indigo-100 transition-colors text-sm font-medium"
@@ -374,6 +392,7 @@ const AccessManagement = () => {
                                     <Plus size={16} />
                                     New
                                 </button>
+                                )}
                             </div>
 
                             {/* Search/Select */}
@@ -422,9 +441,16 @@ const AccessManagement = () => {
                                         </span>
                                     )}
                                 </div>
+                                {selectedUser.created_by && (
+                                    <p className="text-[11px] text-gray-400 mt-2">
+                                        Added by {users.find(u => u.id === selectedUser.created_by)?.full_name || 'a former officer'}
+                                    </p>
+                                )}
 
-                                {/* Edit/Delete Actions */}
+                                {/* Edit/Delete Actions — a non-admin officer can't edit/delete their own
+                                    account here even with the grant, matching the backend restriction. */}
                                 <div className="flex gap-2 mt-4 pt-4 border-t border-gray-200/60 dark:border-slate-700/60">
+                                    {hasFeatureAccess('/settings', 'edit_user') && !(user?.role !== 'admin' && selectedUser.id === user?.id) && (
                                     <button
                                         onClick={handleEditUserClick}
                                         className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-md text-xs font-medium hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors"
@@ -432,7 +458,8 @@ const AccessManagement = () => {
                                         <Edit2 size={14} />
                                         Edit Details
                                     </button>
-                                    {selectedUser.role !== 'admin' && (
+                                    )}
+                                    {selectedUser.role !== 'admin' && selectedUser.id !== user?.id && hasFeatureAccess('/settings', 'delete_user') && (
                                         <button
                                             onClick={handleDeleteUser}
                                             disabled={deletingUser}
@@ -533,6 +560,14 @@ const AccessManagement = () => {
                                     <h3 className="text-gray-700 dark:text-gray-300 font-medium mb-1">Super Admin Access</h3>
                                     <p className="text-sm text-gray-500 dark:text-gray-400 max-w-xs">Super admins have unrestricted access to all modules and features</p>
                                 </div>
+                            ) : !hasFeatureAccess('/settings', 'assign_permissions') ? (
+                                <div className="h-full flex flex-col items-center justify-center p-8 text-center">
+                                    <div className="w-16 h-16 bg-red-50 dark:bg-red-950 rounded-full flex items-center justify-center mb-4">
+                                        <ShieldCheck size={28} className="text-red-400" />
+                                    </div>
+                                    <h3 className="text-gray-700 dark:text-gray-300 font-medium mb-1">Access Denied</h3>
+                                    <p className="text-sm text-gray-500 dark:text-gray-400 max-w-xs">You don't have permission to assign module permissions.</p>
+                                </div>
                             ) : loadingPerms ? (
                                 <div className="h-full flex items-center justify-center">
                                     <div className="animate-spin rounded-full h-8 w-8 border-2 border-indigo-500 border-t-transparent"></div>
@@ -574,29 +609,39 @@ const AccessManagement = () => {
                                                                 </div>
                                                             </div>
 
-                                                            {/* Features */}
+                                                            {/* Features — grouped under sub-headers when the page
+                                                                (e.g. Settings) clusters permissions by tab via feat.group */}
                                                             {hasSubFeatures && isActive && (
-                                                                <div className="px-3 pb-3 pl-11 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                                    {page.features.map(feat => {
-                                                                        const isFeatSelected = perm.features.includes(feat.id);
-                                                                        return (
-                                                                            <label
-                                                                                key={feat.id}
-                                                                                className="flex items-center gap-2 cursor-pointer group"
-                                                                            >
-                                                                                <button
-                                                                                    onClick={() => toggleFeature(page.path, feat.id)}
-                                                                                    className={`w-4 h-4 flex-shrink-0 rounded border flex items-center justify-center transition-colors ${isFeatSelected
-                                                                                        ? 'bg-indigo-600 border-indigo-600 text-white'
-                                                                                        : 'border-gray-300 group-hover:border-indigo-400 dark:border-slate-600'
-                                                                                        }`}
-                                                                                >
-                                                                                    {isFeatSelected && <Check size={10} />}
-                                                                                </button>
-                                                                                <span className="text-sm text-gray-600 dark:text-gray-400">{feat.label}</span>
-                                                                            </label>
-                                                                        );
-                                                                    })}
+                                                                <div className="px-3 pb-3 pl-11 space-y-3">
+                                                                    {groupFeatures(page.features).map(({ group, features }) => (
+                                                                        <div key={group || '_ungrouped'}>
+                                                                            {group && (
+                                                                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">{group}</p>
+                                                                            )}
+                                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                                                {features.map(feat => {
+                                                                                    const isFeatSelected = perm.features.includes(feat.id);
+                                                                                    return (
+                                                                                        <label
+                                                                                            key={feat.id}
+                                                                                            className="flex items-center gap-2 cursor-pointer group"
+                                                                                        >
+                                                                                            <button
+                                                                                                onClick={() => toggleFeature(page.path, feat.id)}
+                                                                                                className={`w-4 h-4 flex-shrink-0 rounded border flex items-center justify-center transition-colors ${isFeatSelected
+                                                                                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                                                                                    : 'border-gray-300 group-hover:border-indigo-400 dark:border-slate-600'
+                                                                                                    }`}
+                                                                                            >
+                                                                                                {isFeatSelected && <Check size={10} />}
+                                                                                            </button>
+                                                                                            <span className="text-sm text-gray-600 dark:text-gray-400">{feat.label}</span>
+                                                                                        </label>
+                                                                                    );
+                                                                                })}
+                                                                            </div>
+                                                                        </div>
+                                                                    ))}
                                                                 </div>
                                                             )}
                                                         </div>
@@ -616,7 +661,7 @@ const AccessManagement = () => {
                                             )}
                                             <button
                                                 onClick={handleSave}
-                                                disabled={saving || !isDirty}
+                                                disabled={saving || !isDirty || !hasFeatureAccess('/settings', 'assign_permissions') || (user?.role !== 'admin' && selectedUser?.id === user?.id)}
                                                 className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${saving || !isDirty
                                                     ? 'bg-gray-100 text-gray-400 cursor-not-allowed dark:bg-slate-800 dark:text-gray-600'
                                                     : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm hover:shadow'

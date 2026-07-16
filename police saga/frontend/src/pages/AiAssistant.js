@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import api from '../lib/api';
 import SoceyeDailyReport from '../components/reports/SoceyeDailyReport';
+import { useRbac } from '../contexts/RbacContext';
 
 const CHAT_STORAGE_KEY = 'soceye.ai.chat.v1';
 const MAX_PERSISTED_MESSAGES = 80;
@@ -238,6 +239,7 @@ const FOLLOWUPS_FOR = (text) => {
 };
 
 export default function AiAssistant() {
+  const { hasFeatureAccess } = useRbac();
   const [activeTab, setActiveTab] = useState('chat');
   const [windowDays, setWindowDays] = useState(7);
   // When false, the backend skips MongoDB + vector search and answers as a
@@ -356,10 +358,18 @@ export default function AiAssistant() {
     [messages]
   );
 
-  const TABS = [
-    { id: 'chat', label: 'AI Chat',  icon: MessageSquare },
-    { id: 'dsr',  label: 'Soceye Daily Report', icon: Sparkles },
+  const ALL_TABS = [
+    { id: 'chat', featureId: 'ai_chat', label: 'AI Chat',  icon: MessageSquare },
+    { id: 'dsr',  featureId: 'soceye_daily_report', label: 'Soceye Daily Report', icon: Sparkles },
   ];
+  const TABS = ALL_TABS.filter((tab) => hasFeatureAccess('/ai-assistant', tab.featureId));
+
+  useEffect(() => {
+    if (TABS.length && !TABS.some((tab) => tab.id === activeTab)) {
+      setActiveTab(TABS[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [TABS.map((t) => t.id).join(',')]);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-gradient-to-br from-slate-50 via-white to-blue-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-blue-950/20">

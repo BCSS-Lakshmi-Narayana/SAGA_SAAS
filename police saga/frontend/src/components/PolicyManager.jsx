@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../lib/api'; // Use configured API instance
+import { useRbac } from '../contexts/RbacContext';
 import {
     Plus, Search, Shield, AlertTriangle, CheckCircle,
     Pencil, Trash2, X, Save, AlertOctagon, Info, Globe, Gavel, Scale, ChevronRight, ArrowLeft
@@ -14,6 +15,7 @@ import { toast } from 'sonner';
  * - Simplified Legal Fields (Section + Description)
  */
 const PolicyManager = () => {
+    const { hasFeatureAccess } = useRbac();
     const location = useLocation();
     const navigate = useNavigate();
     const [policies, setPolicies] = useState([]);
@@ -343,10 +345,12 @@ const PolicyManager = () => {
                         Define and manage AI content moderation policies, legal frameworks, and platform-specific enforcement rules.
                     </p>
                 </div>
+                {hasFeatureAccess('/settings', 'add_policy') && (
                 <Button onClick={() => handleOpenPanel()} className="shadow-lg shadow-primary/20">
                     <Plus className="h-4 w-4 mr-2" />
                     New Policy
                 </Button>
+                )}
             </div>
 
             {/* Search */}

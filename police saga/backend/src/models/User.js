@@ -44,6 +44,12 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  // id of the User who created this account (via the admin-facing "New Officer" /
+  // Access Management flow). Blank for the tenant's original onboarding admin.
+  created_by: {
+    type: String,
+    default: ''
+  },
   refreshToken: {
     type: String,
     default: ''
