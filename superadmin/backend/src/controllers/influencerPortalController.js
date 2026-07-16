@@ -291,6 +291,39 @@ const influencerPortalController = {
       res.status(500).json({ message: error.message });
     }
   },
+
+  // POST /api/influencer-portal/profile/upload-screenshot
+  uploadAndOcrScreenshot: async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: 'No file uploaded' });
+      }
+      
+      const ocrService = require('../services/ocrService');
+      const filePath = req.file.path;
+      const fileName = req.file.originalname;
+      
+      // Perform OCR and extraction
+      const { platform, followerCount, engagementRate, avgImpressions, lastSyncDate, detectedText } = await ocrService.extractProfileDetails(filePath, fileName);
+      
+      // Return public URL path for frontend serving
+      const screenshotUrl = `/uploads/influencer-proofs/${req.file.filename}`;
+      
+      res.json({
+        ok: true,
+        screenshotUrl,
+        platform,
+        followerCount,
+        engagementRate,
+        avgImpressions,
+        lastSyncDate,
+        detectedText
+      });
+    } catch (error) {
+      console.error('[portal:uploadAndOcrScreenshot]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
 };
 
 module.exports = influencerPortalController;

@@ -98,6 +98,9 @@ const influencerAuthController = {
           url: h.url || '',
           followerCount: Number(h.followerCount) || 0,
           screenshotUrl: h.screenshotUrl || '',
+          engagementRate: Number(h.engagementRate) || 0,
+          avgImpressions: Number(h.avgImpressions) || 0,
+          lastSyncDate: h.lastSyncDate ? new Date(h.lastSyncDate) : new Date(),
         }));
       }
 
