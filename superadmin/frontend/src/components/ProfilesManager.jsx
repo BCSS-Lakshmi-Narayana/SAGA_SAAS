@@ -28,12 +28,17 @@ const CATEGORY_OPTIONS = [
   { value: 'others', label: 'Others' }
 ];
 
-const ProfilesManager = ({ tenantId, type }) => {
+const ProfilesManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
+
+  // Police tenants are scoped to one state + a set of assigned districts (from
+  // onboarding); records are tagged with the state and one or more districts.
+  const tenantState = type === 'police' ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = type === 'police' ? (tenant?.police_config?.districts || []) : [];
 
   // Server-driven list state
   const [rows, setRows] = useState([]);
@@ -356,6 +361,9 @@ const ProfilesManager = ({ tenantId, type }) => {
         initialData={editing}
         apiBase={apiBase}
         authHeaders={authHeaders}
+        tenantState={tenantState}
+        tenantDistricts={tenantDistricts}
+        isPolice={type === 'police'}
       />
     </div>
   );

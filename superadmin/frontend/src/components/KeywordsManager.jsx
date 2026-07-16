@@ -14,12 +14,15 @@ const CATEGORY_TABS = [
 
 const LANG_LABEL = { en: 'EN', hi: 'HI', te: 'TE', all: 'ALL' };
 
-const KeywordsManager = ({ tenantId, type }) => {
+const KeywordsManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
+
+  const tenantState = type === 'police' ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = type === 'police' ? (tenant?.police_config?.districts || []) : [];
 
   const [keywords, setKeywords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -178,6 +181,9 @@ const KeywordsManager = ({ tenantId, type }) => {
         onSuccess={onAdded}
         apiBase={apiBase}
         authHeaders={authHeaders}
+        tenantState={tenantState}
+        tenantDistricts={tenantDistricts}
+        isPolice={type === 'police'}
       />
     </div>
   );

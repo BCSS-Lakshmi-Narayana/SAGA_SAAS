@@ -4,6 +4,7 @@ import {
   Plus, RefreshCw, Trash2, AlertTriangle, CheckCircle2, Loader2,
   Scale, Shield, Edit3, X, Save, ChevronDown, ChevronRight
 } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -17,6 +18,7 @@ const emptyForm = () => ({
   is_active: true,
   legal_sections: [],
   platform_policies: { x: [], youtube: [], facebook: [], instagram: [] },
+  districts: [],
 });
 
 const severityChip = (s) =>
@@ -24,12 +26,15 @@ const severityChip = (s) =>
     : s === 'Medium' ? 'bg-amber-100 text-amber-700'
       : 'bg-emerald-100 text-emerald-700';
 
-const PoliciesManager = ({ tenantId, type }) => {
+const PoliciesManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
+  const isPolice = type === 'police';
+  const tenantState = isPolice ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = isPolice ? (tenant?.police_config?.districts || []) : [];
 
   const [policies, setPolicies] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -85,6 +90,7 @@ const PoliciesManager = ({ tenantId, type }) => {
       is_active: p.is_active !== false,
       legal_sections: (p.legal_sections || []).map((s) => ({ id: s.id || '', code: s.code || '', title: s.title || '' })),
       platform_policies: normalizePlatformPolicies(p.platform_policies),
+      districts: p.districts || [],
     });
     setEditing(p);
   };
@@ -108,6 +114,7 @@ const PoliciesManager = ({ tenantId, type }) => {
   const handleSave = async () => {
     if (!form.category_id.trim()) return showToast('Category ID is required', 'error');
     if (!form.definition.trim()) return showToast('Definition is required', 'error');
+    if (isPolice && (form.districts || []).length === 0) return showToast('Select at least one district', 'error');
     setSaving(true);
     // Clean payload: auto-derive section id, drop empty rows
     const legal_sections = form.legal_sections
@@ -126,6 +133,7 @@ const PoliciesManager = ({ tenantId, type }) => {
       is_active: form.is_active,
       legal_sections,
       platform_policies,
+      ...(isPolice ? { state: tenantState, districts: form.districts } : {}),
     };
     try {
       if (editing && editing._id) {
@@ -299,6 +307,20 @@ const PoliciesManager = ({ tenantId, type }) => {
                 <input type="checkbox" checked={form.is_active} onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))} className="h-4 w-4 rounded" />
                 Active (included in analysis & LLM category list)
               </label>
+
+              {isPolice && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-600 mb-1">State</label>
+                    <input disabled value={tenantState || 'No state assigned'}
+                      className="w-full h-9 px-3 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-600 mb-1">Districts</label>
+                    <DistrictMultiSelect options={tenantDistricts} value={form.districts} onChange={(v) => setForm((f) => ({ ...f, districts: v }))} />
+                  </div>
+                </div>
+              )}
 
               {/* Legal sections */}
               <div>

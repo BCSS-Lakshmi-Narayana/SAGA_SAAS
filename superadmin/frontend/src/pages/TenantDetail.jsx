@@ -382,23 +382,23 @@ const TenantDetail = () => {
           )}
 
           {configTab === 'profiles' && (
-            <ProfilesManager tenantId={tenant.id} type={type} />
+            <ProfilesManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'keywords' && (
-            <KeywordsManager tenantId={tenant.id} type={type} />
+            <KeywordsManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'events' && (
-            <EventsManager tenantId={tenant.id} type={type} />
+            <EventsManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'grievances' && (
-            <GrievancesManager tenantId={tenant.id} type={type} />
+            <GrievancesManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'thresholds' && (
-            <ThresholdsManager tenantId={tenant.id} type={type} />
+            <ThresholdsManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'access' && (
@@ -406,11 +406,11 @@ const TenantDetail = () => {
           )}
 
           {configTab === 'templates' && type === 'police' && (
-            <TemplatesManager tenantId={tenant.id} type={type} />
+            <TemplatesManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'policies' && type === 'police' && (
-            <PoliciesManager tenantId={tenant.id} type={type} />
+            <PoliciesManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'prompts' && (

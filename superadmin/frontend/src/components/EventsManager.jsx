@@ -24,12 +24,15 @@ const STATUS_STYLE = {
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
 
-const EventsManager = ({ tenantId, type }) => {
+const EventsManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
+
+  const tenantState = type === 'police' ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = type === 'police' ? (tenant?.police_config?.districts || []) : [];
 
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -293,6 +296,9 @@ const EventsManager = ({ tenantId, type }) => {
         apiBase={apiBase}
         authHeaders={authHeaders}
         event={editing}
+        tenantState={tenantState}
+        tenantDistricts={tenantDistricts}
+        isPolice={type === 'police'}
       />
     </div>
   );

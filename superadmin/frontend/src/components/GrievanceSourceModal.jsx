@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { X, AlertTriangle, CheckCircle2, Loader2, AtSign } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 // Add / edit a grievance "mention handle" (GrievanceSource) for a tenant.
 // These are the monitored government X / Facebook accounts that grievance content
@@ -25,10 +26,11 @@ const emptyForm = {
   department: '',
   designation: '',
   contact_number: '',
-  is_active: true
+  is_active: true,
+  districts: []
 };
 
-const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, source }) => {
+const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, source, tenantState = '', tenantDistricts = [], isPolice = false }) => {
   const [form, setForm] = useState(emptyForm);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -46,7 +48,8 @@ const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, 
         department: source.department || '',
         designation: source.designation || '',
         contact_number: source.contact_number || '',
-        is_active: source.is_active !== false
+        is_active: source.is_active !== false,
+        districts: source.districts || []
       });
     } else {
       setForm(emptyForm);
@@ -60,6 +63,7 @@ const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, 
     setError('');
 
     if (!isEdit && !form.handle.trim()) { setError('Handle / Page ID is required.'); return; }
+    if (isPolice && (form.districts || []).length === 0) { setError('Select at least one district.'); return; }
 
     setLoading(true);
     try {
@@ -69,7 +73,8 @@ const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, 
           department: form.department,
           designation: form.designation,
           contact_number: form.contact_number,
-          is_active: form.is_active
+          is_active: form.is_active,
+          ...(isPolice ? { state: tenantState, districts: form.districts } : {})
         };
         const res = await axios.put(`${apiBase}/grievance-sources/${source.id}`, payload, { headers: authHeaders });
         onSuccess && onSuccess(res.data);
@@ -80,7 +85,8 @@ const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, 
           display_name: form.display_name.trim(),
           department: form.department.trim(),
           designation: form.designation.trim(),
-          contact_number: form.contact_number.trim()
+          contact_number: form.contact_number.trim(),
+          ...(isPolice ? { state: tenantState, districts: form.districts } : {})
         };
         const res = await axios.post(`${apiBase}/grievance-sources`, payload, { headers: authHeaders });
         onSuccess && onSuccess(res.data);
@@ -157,6 +163,20 @@ const GrievanceSourceModal = ({ open, onClose, onSuccess, apiBase, authHeaders, 
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893]" />
             </div>
           </div>
+
+          {isPolice && (
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">State</label>
+                <input disabled value={tenantState || 'No state assigned'}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Districts</label>
+                <DistrictMultiSelect options={tenantDistricts} value={form.districts} onChange={(v) => set('districts', v)} />
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Contact Number (WhatsApp)</label>

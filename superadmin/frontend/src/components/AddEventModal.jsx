@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { X, AlertTriangle, CheckCircle2, Loader2, Wand2, CalendarDays } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 // Faithful port of the tenant app's "New Event" form for the super admin —
 // including Google Input Tools transliteration + suggestions for the Telugu and
@@ -41,7 +42,8 @@ const emptyForm = {
   keywords_te: '',
   keywords_hi: '',
   keywords_en: '',
-  polling_interval_minutes: 'default'
+  polling_interval_minutes: 'default',
+  districts: []
 };
 
 /* ── Transliterating textarea (Telugu / Hindi) ──────────────────────────────
@@ -150,7 +152,7 @@ const TranslitTextarea = ({ lang, value, onChange, placeholder, enabled, onToggl
   );
 };
 
-const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event }) => {
+const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event, tenantState = '', tenantDistricts = [], isPolice = false }) => {
   const [form, setForm] = useState(emptyForm);
   const [teTranslit, setTeTranslit] = useState(true);
   const [hiTranslit, setHiTranslit] = useState(true);
@@ -177,7 +179,8 @@ const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event }
         keywords_te: byLang('te'),
         keywords_hi: byLang('hi'),
         keywords_en: [...en, ...allLang].join(', '),
-        polling_interval_minutes: event.polling_interval_minutes ? String(event.polling_interval_minutes) : 'default'
+        polling_interval_minutes: event.polling_interval_minutes ? String(event.polling_interval_minutes) : 'default',
+        districts: event.districts || []
       });
     } else {
       setForm(emptyForm);
@@ -192,6 +195,10 @@ const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event }
     if (!form.name.trim()) { setError('Event name is required.'); return; }
     if (form.start_date && form.end_date && new Date(form.end_date) < new Date(form.start_date)) {
       setError('End date must be after start date.');
+      return;
+    }
+    if (isPolice && (form.districts || []).length === 0) {
+      setError('Select at least one district.');
       return;
     }
 
@@ -209,7 +216,8 @@ const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event }
       ...(form.end_date ? { end_date: form.end_date } : {}),
       ...(form.polling_interval_minutes && form.polling_interval_minutes !== 'default'
         ? { polling_interval_minutes: Number(form.polling_interval_minutes) }
-        : {})
+        : {}),
+      ...(isPolice ? { state: tenantState, districts: form.districts } : {})
     };
 
     setLoading(true);
@@ -264,6 +272,20 @@ const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event }
               placeholder="e.g. Hyderabad"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893]" />
           </div>
+
+          {isPolice && (
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">State</label>
+                <input disabled value={tenantState || 'No state assigned'}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Districts</label>
+                <DistrictMultiSelect options={tenantDistricts} value={form.districts} onChange={(v) => set('districts', v)} />
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
