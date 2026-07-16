@@ -34,6 +34,18 @@ const keywordSchema = new mongoose.Schema({
     type: Number,
     default: 50
   },
+  created_by: {
+    type: String,
+    default: ''
+  },
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
+  },
   created_at: {
     type: Date,
     default: Date.now

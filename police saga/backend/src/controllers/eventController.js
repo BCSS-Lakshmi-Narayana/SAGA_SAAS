@@ -6,6 +6,7 @@ const { createAuditLog } = require('../services/auditService');
 const { scanEventOnce } = require('../services/eventMonitorService');
 const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const normalizeEventPayload = (body) => {
   const payload = { ...body };
@@ -66,7 +67,7 @@ const normalizeEventPayload = (body) => {
 const listEvents = async (req, res) => {
   try {
     const { status } = req.query;
-    const query = withTenant(req);
+    const query = withTenant(req, scopedDistrictQuery(req));
     if (status && status !== 'all') query.status = status;
 
     const events = await Event.find(query).sort({ start_date: -1 });
@@ -103,6 +104,12 @@ const createEvent = async (req, res) => {
     if (payload.start_date && payload.end_date && payload.end_date < payload.start_date) {
       return res.status(400).json({ message: 'end_date must be after start_date' });
     }
+
+    const districtCheck = validateScopedDistricts(req, payload.districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+    }
+    payload.districts = districtCheck.districts;
 
     // New events start active so the engine picks them up immediately.
     // The user can still pause from the UI if they don't want monitoring yet.

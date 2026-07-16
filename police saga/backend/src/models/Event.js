@@ -79,6 +79,14 @@ const eventSchema = new mongoose.Schema({
     type: String,
     default: 'system'
   },
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
+  },
   // Track auto-created events from Master Calendar
   origin: {
     type: String,

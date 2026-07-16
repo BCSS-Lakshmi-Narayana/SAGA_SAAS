@@ -16,6 +16,8 @@ const masterCalendarEventSchema = new mongoose.Schema({
   remarks: { type: String, default: '', trim: true },
   isRecurring: { type: Boolean, default: true },
   createdBy: { type: String, default: 'system' },
+  state: { type: String, default: '' },
+  districts: { type: [String], default: [] },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });

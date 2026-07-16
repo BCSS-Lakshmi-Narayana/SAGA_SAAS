@@ -7,6 +7,8 @@ import {
     Pencil, Trash2, X, Save, AlertOctagon, Info, Globe, Gavel, Scale, ChevronRight, ArrowLeft
 } from 'lucide-react';
 import { toast } from 'sonner';
+import DistrictField, { hasValidDistrictSelection } from './DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 /**
  * Enhanced Policy Manager V3
@@ -16,6 +18,7 @@ import { toast } from 'sonner';
  */
 const PolicyManager = () => {
     const { hasFeatureAccess } = useRbac();
+    const { state: scopedState } = useScopedLocation();
     const location = useLocation();
     const navigate = useNavigate();
     const [policies, setPolicies] = useState([]);
@@ -35,7 +38,8 @@ const PolicyManager = () => {
         legal_sections: [],
         meta_policies: [], // Virtual field for UI
         x_policies: [],    // Virtual field for UI
-        youtube_policies: [] // Virtual field for UI
+        youtube_policies: [], // Virtual field for UI
+        districts: []
     });
 
     useEffect(() => {
@@ -75,7 +79,8 @@ const PolicyManager = () => {
                 legal_sections: policy.legal_sections ? JSON.parse(JSON.stringify(policy.legal_sections)) : [],
                 meta_policies: JSON.parse(JSON.stringify(meta)),
                 x_policies: policy.platform_policies?.x ? JSON.parse(JSON.stringify(policy.platform_policies.x)) : [],
-                youtube_policies: policy.platform_policies?.youtube ? JSON.parse(JSON.stringify(policy.platform_policies.youtube)) : []
+                youtube_policies: policy.platform_policies?.youtube ? JSON.parse(JSON.stringify(policy.platform_policies.youtube)) : [],
+                districts: policy.districts || []
             };
             setFormData(initialData);
             setOriginalData(JSON.parse(JSON.stringify(initialData))); // Deep copy for dirty check
@@ -89,7 +94,8 @@ const PolicyManager = () => {
                 legal_sections: [],
                 meta_policies: [],
                 x_policies: [],
-                youtube_policies: []
+                youtube_policies: [],
+                districts: []
             };
             setFormData(initialData);
             setOriginalData(initialData);
@@ -281,6 +287,10 @@ const PolicyManager = () => {
                 toast.error('Category Name and Definition are required');
                 return;
             }
+            if (!hasValidDistrictSelection(formData.districts)) {
+                toast.error('Please select at least one district');
+                return;
+            }
 
             // Prepare Payload
             const payload = {
@@ -290,6 +300,8 @@ const PolicyManager = () => {
                 severity_level: formData.severity_level,
                 keywords: formData.keywords,
                 legal_sections: formData.legal_sections,
+                state: scopedState || '',
+                districts: formData.districts || [],
                 platform_policies: {
                     x: formData.x_policies,
                     youtube: formData.youtube_policies,
@@ -405,6 +417,13 @@ const PolicyManager = () => {
                                     </span>
                                 </div>
                             </div>
+                            {(policy.created_by || policy.districts?.length > 0) && (
+                                <div className="text-[11px] text-muted-foreground/70 mt-2 flex flex-wrap gap-x-2">
+                                    {policy.created_by && <span>Added by {policy.created_by}</span>}
+                                    {policy.created_at && <span>· {new Date(policy.created_at).toLocaleDateString()}</span>}
+                                    {policy.districts?.length > 0 && <span>· {policy.districts.join(', ')}</span>}
+                                </div>
+                            )}
                         </div>
                     ))}
                 </div>
@@ -490,6 +509,16 @@ const PolicyManager = () => {
                                             <p className="text-[0.8rem] text-muted-foreground">
                                                 This definition drives the AI's understanding. Be specific.
                                             </p>
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-4">
+                                            <div className="space-y-3">
+                                                <label className="text-sm font-medium leading-none">State</label>
+                                                <Input disabled value={scopedState || 'No state assigned'} className="bg-muted text-muted-foreground" />
+                                            </div>
+                                            <div className="space-y-3">
+                                                <label className="text-sm font-medium leading-none">Districts *</label>
+                                                <DistrictField value={formData.districts} onChange={(v) => setFormData({ ...formData, districts: v })} />
+                                            </div>
                                         </div>
                                     </div>
                                 )}

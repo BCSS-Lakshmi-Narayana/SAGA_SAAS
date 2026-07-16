@@ -1,13 +1,14 @@
 const PolicyMapping = require('../models/PolicyMapping');
 const mappingService = require('../services/mappingService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 // @desc    Get all policy mappings
 // @route   GET /api/policies
 // @access  Private (Admin)
 exports.getPolicies = async (req, res) => {
     try {
-        const policies = await PolicyMapping.find(withTenant(req)).sort({ category_id: 1 });
+        const policies = await PolicyMapping.find(withTenant(req, scopedDistrictQuery(req))).sort({ category_id: 1 });
         res.status(200).json({ success: true, count: policies.length, data: policies });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -36,7 +37,18 @@ exports.createPolicy = async (req, res) => {
     try {
         // Never let the client pick the tenant/id — tenant is always the caller's tenant.
         const { tenant_id, _id, id, ...body } = req.body || {};
-        const policy = await PolicyMapping.create({ ...body, tenant_id: req.tenantId });
+
+        const districtCheck = validateScopedDistricts(req, body.districts);
+        if (!districtCheck.ok) {
+            return res.status(400).json({ success: false, error: districtErrorMessage(districtCheck) });
+        }
+
+        const policy = await PolicyMapping.create({
+            ...body,
+            tenant_id: req.tenantId,
+            districts: districtCheck.districts,
+            created_by: req.user?.email || req.user?.id || ''
+        });
         // Refresh cache
         await mappingService.forceRefresh();
         res.status(201).json({ success: true, data: policy });

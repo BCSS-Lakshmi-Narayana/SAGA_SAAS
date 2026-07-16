@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import ContentCard from '../components/ContentCard';
 import AddSourceModal from '../components/AddSourceModal';
+import StateDistrictFields from '../components/StateDistrictFields';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 import EventMonthSidebar, { MONTH_THEMES } from '../components/EventMonthSidebar';
 import { QRCodeCanvas } from 'qrcode.react';
 import { saveAs } from 'file-saver';
@@ -377,13 +379,13 @@ const Events = () => {
   const [hcpFormOpen, setHcpFormOpen] = useState(false);
   const [hcpEditId, setHcpEditId] = useState(null);
   const [hcpSaving, setHcpSaving] = useState(false);
-  const [hcpForm, setHcpForm] = useState({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '' });
+  const [hcpForm, setHcpForm] = useState({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] });
 
   // ── Non-Recurring Event Form (uses real Event model) ──
   const [nrFormOpen, setNrFormOpen] = useState(false);
   const [nrEditId, setNrEditId] = useState(null);
   const [nrSaving, setNrSaving] = useState(false);
-  const [nrForm, setNrForm] = useState({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default' });
+  const [nrForm, setNrForm] = useState({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default', districts: [] });
   const [nrEvents, setNrEvents] = useState([]);
   const [nrLoading, setNrLoading] = useState(false);
 
@@ -400,6 +402,8 @@ const Events = () => {
   const [keywordsHi, setKeywordsHi] = useState('');
   const [keywordsEn, setKeywordsEn] = useState('');
   const [eventPollInterval, setEventPollInterval] = useState('default');
+  const [districts, setDistricts] = useState([]);
+  const { state: scopedState } = useScopedLocation();
 
   // ── API Settings state ──
   const [eventIntervals, setEventIntervals] = useState({ x: 60, instagram: 60, facebook: 60, youtube: 60, enabled: true });
@@ -439,7 +443,7 @@ const Events = () => {
     return nrEvents.filter(e => e.name?.toLowerCase().includes(q) || e.location?.toLowerCase().includes(q) || e.keywords?.some(k => k.keyword?.toLowerCase().includes(q)));
   }, [nrEvents, hcpSearch]);
 
-  const openNrCreate = () => { setNrEditId(null); setNrForm({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default' }); setNrFormOpen(true); };
+  const openNrCreate = () => { setNrEditId(null); setNrForm({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default', districts: [] }); setNrFormOpen(true); };
   const openNrEdit = (evt) => {
     setNrEditId(evt.id);
     const kwByLang = (lang) => (evt.keywords || []).filter(k => k.language === lang).map(k => k.keyword).join(', ');
@@ -451,7 +455,8 @@ const Events = () => {
       keywords_te: kwByLang('te'),
       keywords_hi: kwByLang('hi'),
       keywords_en: kwByLang('en'),
-      polling_interval_minutes: evt.polling_interval_minutes ? String(evt.polling_interval_minutes) : 'default'
+      polling_interval_minutes: evt.polling_interval_minutes ? String(evt.polling_interval_minutes) : 'default',
+      districts: evt.districts || []
     });
     setNrFormOpen(true);
   };
@@ -460,6 +465,7 @@ const Events = () => {
     e.preventDefault();
     if (!nrForm.name) { toast.error('Event name is required'); return; }
     if (nrForm.start_date && nrForm.end_date && new Date(nrForm.end_date) < new Date(nrForm.start_date)) { toast.error('End date must be after start date'); return; }
+    if (!(nrForm.districts || []).length) { toast.error('Please select at least one district'); return; }
     setNrSaving(true);
     try {
       const kw = [];
@@ -469,6 +475,8 @@ const Events = () => {
       const payload = {
         name: nrForm.name, location: nrForm.location,
         keywords: kw, platforms: ['youtube', 'x', 'facebook'],
+        state: scopedState || '',
+        districts: nrForm.districts || [],
         ...(nrForm.start_date ? { start_date: nrForm.start_date } : {}),
         ...(nrForm.end_date ? { end_date: nrForm.end_date } : {}),
         ...(nrForm.polling_interval_minutes && nrForm.polling_interval_minutes !== 'default' ? { polling_interval_minutes: Number(nrForm.polling_interval_minutes) } : {})
@@ -568,23 +576,25 @@ const Events = () => {
     setHcpTab(t); setHcpSearch('');
     fetchHcpEvents(t);
   };
-  const openHcpCreate = () => { setHcpEditId(null); setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '' }); setHcpFormOpen(true); };
-  const openHcpEdit = (evt) => { setHcpEditId(evt.id); setHcpForm({ occasion: evt.occasion || '', date: evt.date || '', monitoringRange: evt.monitoringRange || '', keywords: evt.keywords || '', remarks: evt.remarks || '' }); setHcpFormOpen(true); };
+  const openHcpCreate = () => { setHcpEditId(null); setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] }); setHcpFormOpen(true); };
+  const openHcpEdit = (evt) => { setHcpEditId(evt.id); setHcpForm({ occasion: evt.occasion || '', date: evt.date || '', monitoringRange: evt.monitoringRange || '', keywords: evt.keywords || '', remarks: evt.remarks || '', districts: evt.districts || [] }); setHcpFormOpen(true); };
 
   const handleHcpSave = async (e) => {
     e.preventDefault();
     if (!hcpForm.occasion || !hcpForm.date) { toast.error('Occasion and Date are required'); return; }
+    if (!(hcpForm.districts || []).length) { toast.error('Please select at least one district'); return; }
     setHcpSaving(true);
     try {
+      const payload = { ...hcpForm, state: scopedState || '' };
       if (hcpEditId) {
-        await api.put(`/master-calendar/${hcpEditId}`, hcpForm);
+        await api.put(`/master-calendar/${hcpEditId}`, payload);
         toast.success('Event updated');
       } else {
-        await api.post('/master-calendar', { ...hcpForm, isRecurring: hcpTab === 'recurring' });
+        await api.post('/master-calendar', { ...payload, isRecurring: hcpTab === 'recurring' });
         toast.success('Event created');
       }
       setHcpFormOpen(false);
-      setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '' });
+      setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] });
       setHcpEditId(null);
       await fetchHcpEvents();
     } catch (err) { toast.error(err?.response?.data?.message || 'Save failed'); }
@@ -771,7 +781,7 @@ const Events = () => {
     splitKeywords(keywordsTe).forEach((k) => kw.push({ keyword: k, language: 'te' }));
     splitKeywords(keywordsHi).forEach((k) => kw.push({ keyword: k, language: 'hi' }));
     splitKeywords(keywordsEn).forEach((k) => kw.push({ keyword: k, language: 'en' }));
-    const payload = { name, location, keywords: kw, platforms: ['youtube', 'x', 'facebook'] };
+    const payload = { name, location, keywords: kw, platforms: ['youtube', 'x', 'facebook'], state: scopedState || '', districts };
     if (startDate) payload.start_date = startDate;
     if (endDate) payload.end_date = endDate;
     if (eventPollInterval && eventPollInterval !== 'default') payload.polling_interval_minutes = Number(eventPollInterval);
@@ -780,7 +790,7 @@ const Events = () => {
 
   const resetForm = () => {
     setName(''); setLocation(''); setStartDate(''); setEndDate('');
-    setKeywordsTe(''); setKeywordsHi(''); setKeywordsEn(''); setEventPollInterval('default');
+    setKeywordsTe(''); setKeywordsHi(''); setKeywordsEn(''); setEventPollInterval('default'); setDistricts([]);
   };
 
   const handleStartEdit = () => {
@@ -797,6 +807,7 @@ const Events = () => {
     setKeywordsHi(kws.filter(k => k.language === 'hi').map(k => k.keyword).join(', '));
     setKeywordsEn([...enKws, ...allLangKws].join(', '));
     setEventPollInterval(selectedEvent.polling_interval_minutes ? String(selectedEvent.polling_interval_minutes) : 'default');
+    setDistricts(selectedEvent.districts || []);
     setEditingEvent(selectedEvent);
     setEventFormOpen(true);
   };
@@ -805,6 +816,7 @@ const Events = () => {
     e.preventDefault();
     if (!name) { toast.error('Event name is required'); return; }
     if (startDate && endDate && new Date(endDate) < new Date(startDate)) { toast.error('End date must be after start date'); return; }
+    if (!districts.length) { toast.error('Please select at least one district'); return; }
     setCreating(true);
     try {
       if (editingEvent) {
@@ -1409,6 +1421,12 @@ const Events = () => {
                           Last: {new Date(selectedEvent.last_polled_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                         </span>
                       )}
+                      {selectedEvent.districts?.length > 0 && (
+                        <span className="flex items-center gap-1"><MapPin className="h-3 w-3" />{selectedEvent.districts.join(', ')}</span>
+                      )}
+                      {selectedEvent.created_by && (
+                        <span>Added by {selectedEvent.created_by}{selectedEvent.created_at ? ` · ${new Date(selectedEvent.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1638,6 +1656,7 @@ const Events = () => {
                 <Label className="text-xs font-semibold">End Date</Label>
                 <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-9" />
               </div>
+              <StateDistrictFields districts={districts} onDistrictsChange={setDistricts} wrapperClassName="space-y-1.5" labelClassName="text-xs font-semibold" />
             </div>
 
             {/* Per-event scan interval */}
@@ -1830,6 +1849,8 @@ const Events = () => {
                     <TableHead className="w-44">MONITORING RANGE</TableHead>
                     <TableHead>KEYWORDS</TableHead>
                     <TableHead>REMARKS</TableHead>
+                    <TableHead className="w-36">DISTRICTS</TableHead>
+                    <TableHead className="w-40">ADDED BY</TableHead>
                     <TableHead className="w-20 text-center">ACTIONS</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1848,6 +1869,11 @@ const Events = () => {
                         </div>
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">{evt.remarks || '—'}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{(evt.districts || []).join(', ') || '—'}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        <div>{evt.createdBy || '—'}</div>
+                        {evt.createdAt && <div className="text-[10px]">{new Date(evt.createdAt).toLocaleDateString()}</div>}
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center justify-center gap-1">
                           <button onClick={() => openHcpEdit(evt)} className="p-1 rounded hover:bg-muted" title="Edit">
@@ -1896,6 +1922,7 @@ const Events = () => {
                 <Label className="text-xs font-semibold">Remarks</Label>
                 <Input placeholder="Optional notes" value={hcpForm.remarks} onChange={(e) => setHcpForm({ ...hcpForm, remarks: e.target.value })} className="h-9" />
               </div>
+              <StateDistrictFields districts={hcpForm.districts} onDistrictsChange={(v) => setHcpForm({ ...hcpForm, districts: v })} wrapperClassName="space-y-1.5" labelClassName="text-xs font-semibold" />
             </div>
             <DialogFooter className="gap-2 sm:gap-0">
               <Button type="button" variant="outline" onClick={() => setHcpFormOpen(false)}>Cancel</Button>
@@ -1938,6 +1965,7 @@ const Events = () => {
                 <Label className="text-xs font-semibold">End Date</Label>
                 <Input type="date" value={nrForm.end_date} onChange={(e) => setNrForm({ ...nrForm, end_date: e.target.value })} className="h-9" />
               </div>
+              <StateDistrictFields districts={nrForm.districts} onDistrictsChange={(v) => setNrForm({ ...nrForm, districts: v })} wrapperClassName="space-y-1.5" labelClassName="text-xs font-semibold" />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold flex items-center gap-1.5">

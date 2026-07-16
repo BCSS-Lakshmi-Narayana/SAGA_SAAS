@@ -4,6 +4,7 @@ const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity, refreshPlatformIdentity } = require('../services/platformIdentityService');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const normalizeFacebookIdentifier = (rawIdentifier) => {
   if (!rawIdentifier) return '';
@@ -104,7 +105,7 @@ const rapidApiXService = require('../services/rapidApiXService');
 const getSources = async (req, res) => {
   try {
     const { platform, is_active, search, suggest, category } = req.query;
-    const baseQuery = withTenant(req);
+    const baseQuery = withTenant(req, scopedDistrictQuery(req));
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
@@ -316,7 +317,7 @@ const sanitizeSourceUpdatePayload = (body, source) => {
 // @access  Private
 const createSource = async (req, res) => {
   try {
-    let { platform, identifier, display_name, category, priority, follower_count, joined_date, poiData, is_active } = req.body;
+    let { platform, identifier, display_name, category, priority, follower_count, joined_date, poiData, is_active, state, districts } = req.body;
     poiData = poiData || {};
 
     platform = String(platform || '').toLowerCase().trim();
@@ -325,6 +326,11 @@ const createSource = async (req, res) => {
 
     if (!platform) {
       return res.status(400).json({ message: 'platform is required' });
+    }
+
+    const districtCheck = validateScopedDistricts(req, districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
     }
 
     if (!identifier) {
@@ -394,7 +400,9 @@ const createSource = async (req, res) => {
       is_active: is_active !== false,
       profile_image_url: resolvedProfileImage || undefined,
       is_verified: resolvedIsVerified === true,
-      created_by: req.user.id
+      created_by: req.user.id,
+      state: state || '',
+      districts: districtCheck.districts
     });
 
     // We don't await profile fetching/scanning to keep responsiveness high.

@@ -65,6 +65,14 @@ const sourceSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
+  },
   risk_level: {
     type: String,
     enum: ['low', 'medium', 'high', 'critical'],

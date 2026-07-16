@@ -1,6 +1,7 @@
 const PoliceNewsArticle = require('../models/PoliceNewsArticle');
 const PoliceRssKeyword  = require('../models/PoliceRssKeyword');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const CONFIG_KEYWORDS = [
   'hyderabad police','cyberabad police','rachakonda police','telangana police',
@@ -99,7 +100,14 @@ exports.getKeywords = async (req, res) => {
     if (toInsert.length > 0) {
       await PoliceRssKeyword.insertMany(toInsert, { ordered: false }).catch(() => {});
     }
-    const keywords = await PoliceRssKeyword.find(withTenant(req)).sort({ source: 1, keyword: 1 }).lean();
+    // Config (built-in default) keywords apply tenant-wide regardless of district;
+    // only user-added keywords are scoped to the officer's own districts.
+    const districtFilter = scopedDistrictQuery(req);
+    const query = withTenant(req);
+    if (districtFilter.districts) {
+      query.$or = [{ source: 'config' }, { districts: districtFilter.districts }];
+    }
+    const keywords = await PoliceRssKeyword.find(query).sort({ source: 1, keyword: 1 }).lean();
     res.json(keywords);
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch keywords' });
@@ -108,8 +116,12 @@ exports.getKeywords = async (req, res) => {
 
 // ── POST /api/police-news/keywords ────────────────────────────────────────────
 exports.addKeyword = async (req, res) => {
-  const { keyword } = req.body;
+  const { keyword, state, districts } = req.body;
   if (!keyword?.trim()) return res.status(400).json({ message: 'Keyword is required' });
+  const districtCheck = validateScopedDistricts(req, districts);
+  if (!districtCheck.ok) {
+    return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+  }
   try {
     const kw = await PoliceRssKeyword.create({
       tenant_id: req.tenantId,
@@ -117,6 +129,8 @@ exports.addKeyword = async (req, res) => {
       is_active: true,
       source: 'user',
       added_by: req.user?.email || '',
+      state: state || '',
+      districts: districtCheck.districts,
     });
     res.status(201).json(kw);
   } catch (err) {

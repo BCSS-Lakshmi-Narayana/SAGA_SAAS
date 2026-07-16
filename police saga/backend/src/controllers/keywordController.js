@@ -1,6 +1,7 @@
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -8,7 +9,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const getKeywords = async (req, res) => {
   try {
     const { category } = req.query;
-    const query = withTenant(req);
+    const query = withTenant(req, scopedDistrictQuery(req));
 
     if (category) query.category = category;
 
@@ -24,7 +25,12 @@ const getKeywords = async (req, res) => {
 // @access  Private
 const createKeyword = async (req, res) => {
   try {
-    const payload = { ...req.body, tenant_id: req.tenantId };
+    const districtCheck = validateScopedDistricts(req, req.body.districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+    }
+
+    const payload = { ...req.body, tenant_id: req.tenantId, districts: districtCheck.districts, created_by: req.user?.email || req.user?.id || '' };
     if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
     if (!payload.keyword) return res.status(400).json({ message: 'Keyword text is required' });
     if (!payload.category) payload.category = 'other';

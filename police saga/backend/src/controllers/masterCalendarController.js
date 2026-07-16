@@ -1,5 +1,6 @@
 const MasterCalendarEvent = require('../models/MasterCalendarEvent');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 // ── Seed data: recurring HCP events ───────────────────────
 const RECURRING_SEED = [
@@ -87,7 +88,7 @@ const seedRecurringEvents = async () => {
 const listEvents = async (req, res) => {
   try {
     const { recurring } = req.query;
-    const query = { ...withTenant(req) };
+    const query = { ...withTenant(req, scopedDistrictQuery(req)) };
     if (recurring === 'true') query.isRecurring = true;
     else if (recurring === 'false') query.isRecurring = false;
 
@@ -100,9 +101,14 @@ const listEvents = async (req, res) => {
 
 const createEvent = async (req, res) => {
   try {
-    const { occasion, date, monitoringRange, keywords, remarks, isRecurring } = req.body;
+    const { occasion, date, monitoringRange, keywords, remarks, isRecurring, state, districts } = req.body;
     if (!occasion || !date) {
       return res.status(400).json({ message: 'Occasion and date are required' });
+    }
+
+    const districtCheck = validateScopedDistricts(req, districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
     }
 
     // Auto-assign slNo (tenant-scoped so each tenant has its own slNo sequence)
@@ -119,6 +125,8 @@ const createEvent = async (req, res) => {
       remarks: remarks || '',
       isRecurring: !!isRecurring,
       createdBy: req.user?.email || 'unknown',
+      state: state || '',
+      districts: districtCheck.districts,
       ...withTenant(req)
     });
 

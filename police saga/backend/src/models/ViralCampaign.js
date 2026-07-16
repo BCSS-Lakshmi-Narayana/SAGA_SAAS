@@ -15,6 +15,8 @@ const viralCampaignSchema = new mongoose.Schema(
     target_reach: Number,
     budget: Number,            // budget requested by the tenant
     location: String,          // optional geographic targeting the tenant wants
+    state: String,
+    districts: { type: [String], default: [] },
     deadline: Date,
     status: {
       type: String,

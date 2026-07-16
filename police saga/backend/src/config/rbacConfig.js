@@ -216,6 +216,7 @@ const ROUTE_PERMISSIONS = {
   'PUT /api/users/:id': 'manage:users',
   'DELETE /api/users/:id': 'manage:users',
   
+  
 };
 
 const hasPermission = (role, permission) => {

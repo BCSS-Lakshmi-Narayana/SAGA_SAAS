@@ -9,8 +9,11 @@ import { Separator } from './ui/separator';
 import { Youtube, Twitter, Instagram, Facebook, Sparkles, CheckCircle, ChevronDown, ChevronUp, MinusCircle, PlusCircle, XCircle, MessageCircle, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
+import DistrictField, { hasValidDistrictSelection } from './DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyChange }) => {
+    const { state: scopedState } = useScopedLocation();
     const emptyPoiData = {
         realName: '',
         aliasNames: [],
@@ -66,6 +69,7 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
                     category: initialData.category || 'others',
                     is_active: initialData.is_active !== undefined ? initialData.is_active : true,
                     priority: initialData.priority || 'medium',
+                    districts: initialData.districts || [],
                     poiData: { ...emptyPoiData, ...(initialData.poiData || {}), socialMedia: autoSocialMedia }
                 };
                 setFormData(data);
@@ -79,6 +83,7 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
                     category: 'others',
                     is_active: true,
                     priority: 'medium',
+                    districts: [],
                     poiData: emptyPoiData
                 };
                 setFormData(data);
@@ -405,6 +410,11 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
             return;
         }
 
+        if (!hasValidDistrictSelection(formData.districts)) {
+            toast.error('Please select at least one district');
+            return;
+        }
+
         const invalidRowIndex = allSM.findIndex((sm) => {
             const smPlatform = String(sm?.platform || '').trim();
             const smHandle = String(sm?.handle || '').trim();
@@ -423,6 +433,8 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
             const firstSM = allSM[0];
             const submissionData = {
                 ...formData,
+                state: scopedState || '',
+                districts: formData.districts || [],
                 platform: firstSM.platform,
                 identifier: String(firstSM.handle || '').trim(),
                 display_name: String(firstSM.displayName || firstSM.handle || '').trim(),
@@ -583,6 +595,28 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
                                                     ))}
                                                 </SelectContent>
                                             </Select>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="h-px bg-slate-100" />
+
+                                {/* State */}
+                                <div className="flex items-center min-h-[36px]">
+                                    <div className="w-1/3 shrink-0"><span className="text-[13px] font-semibold text-slate-500">State</span></div>
+                                    <div className="w-2/3 flex items-center">
+                                        <span className="text-[13px] text-slate-400 mr-2">:</span>
+                                        <span className="text-[14px] text-slate-500">{scopedState || 'No state assigned'}</span>
+                                    </div>
+                                </div>
+                                <div className="h-px bg-slate-100" />
+
+                                {/* Districts */}
+                                <div className="flex items-center min-h-[36px]">
+                                    <div className="w-1/3 shrink-0"><span className="text-[13px] font-semibold text-slate-500">Districts *</span></div>
+                                    <div className="w-2/3 flex items-center">
+                                        <span className="text-[13px] text-slate-400 mr-2">:</span>
+                                        <div className="w-full">
+                                            <DistrictField value={formData.districts || []} onChange={(v) => setFormData(prev => ({ ...prev, districts: v }))} />
                                         </div>
                                     </div>
                                 </div>
