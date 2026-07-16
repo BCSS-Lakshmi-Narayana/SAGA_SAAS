@@ -103,7 +103,7 @@ const Layout = () => {
     { name: 'Viral Campaign', href: '/viral-campaigns', icon: Megaphone },
         //{ name: 'Global Search', href: '/global-search', icon: Globe },
     
-    //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
+    { name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     //{ name: 'Policy Manager', href: '/policies', icon: Shield },
     { name: 'Analysis Tools', href: '/analysis-tools', icon: Wrench },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },

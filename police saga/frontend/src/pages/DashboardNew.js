@@ -1169,7 +1169,7 @@ const Dashboard = () => {
                     </div>
                     <span className="text-sm font-bold tracking-tight">Profiles</span>
                   </div>
-                   {hasFeatureAccess('/dashboard', 'view_profiles') && (
+                   {hasFeatureAccess('/person-of-interest', 'view_Profile') && (
                   <Link to="/person-of-interest" className="text-[10px] font-semibold text-violet-600 dark:text-violet-400 hover:underline flex items-center gap-1 uppercase tracking-wider">
                     View <ArrowRight className="h-3 w-3" />
                   </Link>
