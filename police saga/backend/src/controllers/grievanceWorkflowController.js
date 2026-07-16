@@ -5,6 +5,7 @@ const { generateGrievanceWorkflowCode } = require('../services/grievanceWorkflow
 const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -194,6 +195,8 @@ const createReport = async (req, res) => {
     grievanceDoc.markModified('grievance_workflow');
     await grievanceDoc.save();
 
+    logHistory(req, { module: 'grievances', action: created ? 'create' : 'update', recordId: report.id, recordLabel: report.unique_code, state: grievanceDoc.state, districts: grievanceDoc.districts, changes: { grievance_id, category, status: report.status } });
+
     res.status(created ? 201 : 200).json(report);
   } catch (error) {
     console.error('Error creating grievance workflow report:', error);
@@ -244,7 +247,7 @@ const shareReport = async (req, res) => {
 
     await report.save();
 
-    await Grievance.findOneAndUpdate(
+    const linkedGrievance = await Grievance.findOneAndUpdate(
       withTenant(req, { id: report.grievance_id }),
       {
         $set: {
@@ -254,6 +257,8 @@ const shareReport = async (req, res) => {
         }
       }
     );
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, state: linkedGrievance?.state, districts: linkedGrievance?.districts, changes: { status: report.status, informed_to: report.informed_to } });
 
     res.json(report);
   } catch (error) {
@@ -350,10 +355,12 @@ const closeReport = async (req, res) => {
       grievanceUpdate.fir_number = report.fir_number || '';
       grievanceUpdate.fir_converted_at = new Date();
     }
-    await Grievance.findOneAndUpdate(
+    const linkedGrievance = await Grievance.findOneAndUpdate(
       withTenant(req, { id: report.grievance_id }),
       { $set: grievanceUpdate }
     );
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, state: linkedGrievance?.state, districts: linkedGrievance?.districts, changes: { status: 'CLOSED', fir_status: report.fir_status } });
 
     res.json(report);
   } catch (error) {
@@ -396,10 +403,12 @@ const updateReportStatus = async (req, res) => {
 
     await report.save();
 
-    await Grievance.findOneAndUpdate(
+    const linkedGrievance = await Grievance.findOneAndUpdate(
       withTenant(req, { id: report.grievance_id }),
       { $set: { 'grievance_workflow.status': status } }
     );
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, state: linkedGrievance?.state, districts: linkedGrievance?.districts, changes: { status } });
 
     res.json(report);
   } catch (error) {
@@ -713,6 +722,10 @@ const updateReport = async (req, res) => {
     if (officer_logs) report.officer_logs = officer_logs;
 
     await report.save();
+
+    const linkedGrievance = await Grievance.findOne(withTenant(req, { id: report.grievance_id }), 'state districts').lean();
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, state: linkedGrievance?.state, districts: linkedGrievance?.districts, changes: { complainant_logs: !!complainant_logs, officer_logs: !!officer_logs } });
 
     res.json(report);
   } catch (error) {

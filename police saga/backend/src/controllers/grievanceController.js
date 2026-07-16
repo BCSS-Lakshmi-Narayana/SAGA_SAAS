@@ -14,6 +14,8 @@ const {
     canConvertToFir
 } = require('../services/grievanceWorkflowService');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const crypto = require('crypto');
@@ -302,7 +304,7 @@ const sendTwilioAck = (res, statusCode = 200) => {
 const getSources = async (req, res) => {
     try {
         const platform = normalizePlatform(req.query.platform, 'all');
-        const query = withTenant(req);
+        const query = withTenant(req, scopedDistrictQuery(req));
         if (platform && platform !== 'all') {
             query.platform = platform;
         }
@@ -321,7 +323,7 @@ const getSources = async (req, res) => {
  */
 const addSource = async (req, res) => {
     try {
-        const { handle, display_name, department, designation, contact_number } = req.body;
+        const { handle, display_name, department, designation, contact_number, state, districts } = req.body;
         const platform = normalizePlatform(req.body.platform, 'x');
 
         if (!handle) {
@@ -329,6 +331,11 @@ const addSource = async (req, res) => {
         }
         if (!['x', 'facebook'].includes(platform)) {
             return res.status(400).json({ message: 'Platform must be x or facebook' });
+        }
+
+        const districtCheck = validateScopedDistricts(req, districts);
+        if (!districtCheck.ok) {
+            return res.status(400).json({ message: districtErrorMessage(districtCheck) });
         }
 
         const currentCount = await GrievanceSource.countDocuments(withTenant(req, { platform }));
@@ -397,12 +404,15 @@ const addSource = async (req, res) => {
             designation,
             contact_number,
             platform,
+            state: state || '',
+            districts: districtCheck.districts,
             created_by: req.user?.id || 'system'
         });
 
         await source.save();
 
         await logAudit(req, 'CREATE', 'GRIEVANCE_SOURCE', source.id, `Added grievance source: ${finalHandle} (${platform})`);
+        logHistory(req, { module: 'grievances', action: 'create', recordId: source.id, recordLabel: `${finalHandle} (${platform})`, state: source.state, districts: source.districts, changes: { handle: finalHandle, platform, department, districts: districtCheck.districts } });
 
         res.status(201).json(source);
     } catch (error) {
@@ -418,22 +428,32 @@ const addSource = async (req, res) => {
 const updateSource = async (req, res) => {
     try {
         const { id } = req.params;
-        const { display_name, department, designation, contact_number, is_active } = req.body;
+        const { display_name, department, designation, contact_number, is_active, state, districts } = req.body;
 
         const source = await GrievanceSource.findOne(withTenant(req, { id }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
 
+        if (districts !== undefined) {
+            const districtCheck = validateScopedDistricts(req, districts);
+            if (!districtCheck.ok) {
+                return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+            }
+            source.districts = districtCheck.districts;
+        }
+        if (state !== undefined) source.state = state;
         if (display_name) source.display_name = display_name;
         if (department) source.department = department;
         if (designation !== undefined) source.designation = designation;
         if (contact_number !== undefined) source.contact_number = contact_number;
         if (is_active !== undefined) source.is_active = is_active;
+        source.updated_by = req.user?.email || req.user?.id || '';
 
         await source.save();
 
         await logAudit(req, 'UPDATE', 'GRIEVANCE_SOURCE', source.id, `Updated grievance source: ${source.handle}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: source.id, recordLabel: source.handle, state: source.state, districts: source.districts, changes: { display_name, department, is_active, districts: source.districts } });
 
         res.status(200).json(source);
     } catch (error) {
@@ -458,6 +478,7 @@ const deleteSource = async (req, res) => {
         await GrievanceSource.deleteOne(withTenant(req, { id }));
 
         await logAudit(req, 'DELETE', 'GRIEVANCE_SOURCE', id, `Deleted grievance source: ${source.handle}`);
+        logHistory(req, { module: 'grievances', action: 'delete', recordId: id, recordLabel: source.handle, state: source.state, districts: source.districts, changes: { handle: source.handle, platform: source.platform } });
 
         res.status(200).json({ message: 'Source deleted successfully' });
     } catch (error) {
@@ -536,7 +557,7 @@ const getGrievances = async (req, res) => {
         const limitNum = parseInt(limit, 10);
         const pageNum = parseInt(page, 10);
         const skip = (pageNum - 1) * limitNum;
-        const findQuery = { ...withTenant(req), ...query };
+        const findQuery = { ...withTenant(req, scopedDistrictQuery(req)), ...query };
 
         // Cursor format: "<post_date_iso>|<id>"
         if (cursor) {
@@ -643,6 +664,7 @@ const acknowledgeGrievance = async (req, res) => {
         );
 
         await logAudit(req, 'ACKNOWLEDGE', 'GRIEVANCE', id, `Acknowledged grievance: ${reason || 'No reason provided'}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { classification: 'acknowledged', reason } });
 
         res.status(200).json(grievance);
     } catch (error) {
@@ -694,6 +716,7 @@ const markAsComplaint = async (req, res) => {
         );
 
         await logAudit(req, 'MARK_COMPLAINT', 'GRIEVANCE', id, `Marked as complaint with priority: ${priority || 'medium'}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { classification: 'complaint', priority, category } });
 
         res.status(200).json(grievance);
     } catch (error) {
@@ -759,6 +782,7 @@ const updateComplaintStatus = async (req, res) => {
         );
 
         await logAudit(req, 'UPDATE_STATUS', 'GRIEVANCE', id, `Updated status from ${oldStatus} to ${status}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { status, action_taken } });
 
         res.status(200).json(grievance);
     } catch (error) {
@@ -803,6 +827,7 @@ const updateWorkflowStatus = async (req, res) => {
         await grievance.save();
         await invalidateGrievanceCaches();
         await logAudit(req, 'UPDATE_WORKFLOW', 'GRIEVANCE', id, `Workflow updated to ${workflowStatus}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { workflow_status: workflowStatus, note } });
 
         res.status(200).json(normalizeGrievanceForList(grievance));
     } catch (error) {
@@ -855,6 +880,7 @@ const convertToFir = async (req, res) => {
             id,
             `Converted grievance to FIR${firNumber ? ` (${firNumber})` : ''}`
         );
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { workflow_status: 'converted_to_fir', fir_number: firNumber } });
 
         res.status(200).json(normalizeGrievanceForList(grievance));
     } catch (error) {
@@ -889,6 +915,7 @@ const escalateGrievance = async (req, res) => {
         await grievance.save();
         await invalidateGrievanceCaches();
         await logAudit(req, 'ESCALATE', 'GRIEVANCE', id, reason || 'Manual escalation');
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { escalation_count: grievance.escalation_count, reason } });
 
         res.status(200).json({
             id: grievance.id,
@@ -1057,6 +1084,7 @@ const recordShare = async (req, res) => {
         await invalidateGrievanceCaches();
 
         await logAudit(req, 'SHARE_REPORT', 'GRIEVANCE', id, `Shared report via ${method} to ${contact_number}`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { shared_via: method, contact_number } });
 
         res.status(200).json(grievance);
     } catch (error) {
@@ -1300,6 +1328,7 @@ const revertGrievance = async (req, res) => {
         await invalidateGrievanceCaches();
 
         await logAudit(req, 'REVERT', 'GRIEVANCE', id, `Reverted grievance from ${previousClassification} to unclassified`);
+        logHistory(req, { module: 'grievances', action: 'update', recordId: id, recordLabel: grievance.complaint_code || id, state: grievance.state, districts: grievance.districts, changes: { classification: 'unclassified', previous: previousClassification } });
 
         res.status(200).json(grievance);
     } catch (error) {

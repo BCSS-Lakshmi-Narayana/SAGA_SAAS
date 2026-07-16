@@ -33,6 +33,10 @@ const templateSchema = new mongoose.Schema({
         type: String,
         ref: 'User'
     },
+    updated_by: {
+        type: String,
+        default: ''
+    },
     created_at: {
         type: Date,
         default: Date.now

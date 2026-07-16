@@ -48,6 +48,10 @@ const PolicyMappingSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    updated_by: {
+        type: String,
+        default: ''
+    },
     state: {
         type: String,
         default: ''

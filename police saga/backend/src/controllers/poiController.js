@@ -3,6 +3,7 @@ const Source = require('../models/Source');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity } = require('../services/platformIdentityService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const PROFILE_PLATFORMS = ['x', 'facebook', 'instagram', 'youtube', ];
 const SOURCE_SYNC_PLATFORMS = new Set(['x', 'facebook', 'instagram', 'youtube']);
@@ -45,7 +46,7 @@ const getAllPOIs = async (req, res) => {
     try {
         const { status, search, platform, minLinkedPlatforms, page = 1, limit = 50 } = req.query;
 
-        const filter = withTenant(req);
+        const filter = { ...withTenant(req), ...scopedDistrictQuery(req) };
         if (status) {
             filter.status = status;
         }
@@ -298,6 +299,14 @@ const updatePOI = async (req, res) => {
         }
 
         const nextBody = { ...req.body };
+
+        if (nextBody.districts !== undefined) {
+            const districtCheck = validateScopedDistricts(req, nextBody.districts);
+            if (!districtCheck.ok) {
+                return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+            }
+            nextBody.districts = districtCheck.districts;
+        }
 
         // Ensure POI social media edits are source-synced (create/update/link in Source collection).
         if (nextBody.socialMedia && Array.isArray(nextBody.socialMedia)) {

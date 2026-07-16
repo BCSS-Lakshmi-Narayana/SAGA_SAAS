@@ -2,6 +2,7 @@ const PolicyMapping = require('../models/PolicyMapping');
 const mappingService = require('../services/mappingService');
 const { withTenant } = require('../utils/tenantFilter');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Get all policy mappings
 // @route   GET /api/policies
@@ -51,6 +52,7 @@ exports.createPolicy = async (req, res) => {
         });
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'create', recordId: policy._id, recordLabel: policy.category_id, changes: { category_id: policy.category_id, severity_level: policy.severity_level } });
         res.status(201).json({ success: true, data: policy });
     } catch (err) {
         if (err.code === 11000) {
@@ -67,15 +69,17 @@ exports.updatePolicy = async (req, res) => {
     try {
         // Strip immutable/tenant fields so an update can never move a policy to another tenant.
         const { tenant_id, _id, id, ...body } = req.body || {};
-        const policy = await PolicyMapping.findOneAndUpdate(withTenant(req, { _id: req.params.id }), body, {
-            new: true,
-            runValidators: true
-        });
+        const policy = await PolicyMapping.findOneAndUpdate(
+            withTenant(req, { _id: req.params.id }),
+            { ...body, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
+            { new: true, runValidators: true }
+        );
         if (!policy) {
             return res.status(404).json({ success: false, error: 'Policy not found' });
         }
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'update', recordId: policy._id, recordLabel: policy.category_id, changes: body });
         res.status(200).json({ success: true, data: policy });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -93,6 +97,7 @@ exports.deletePolicy = async (req, res) => {
         }
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'delete', recordId: policy._id, recordLabel: policy.category_id, changes: { category_id: policy.category_id } });
         res.status(200).json({ success: true, data: {} });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });

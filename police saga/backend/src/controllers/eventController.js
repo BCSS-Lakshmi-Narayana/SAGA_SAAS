@@ -3,6 +3,7 @@ const Content = require('../models/Content');
 const Alert = require('../models/Alert');
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { scanEventOnce } = require('../services/eventMonitorService');
 const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
@@ -123,6 +124,7 @@ const createEvent = async (req, res) => {
     });
 
     await createAuditLog(req.user, 'create', 'event', event.id, { name: event.name });
+    logHistory(req, { module: 'events', action: 'create', recordId: event.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location, start_date: event.start_date, end_date: event.end_date } });
 
     res.status(201).json(event);
 
@@ -160,11 +162,12 @@ const updateEvent = async (req, res) => {
 
     const updated = await Event.findOneAndUpdate(
       withTenant(req, { id: req.params.id }),
-      { ...payload, updated_at: new Date() },
+      { ...payload, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
       { new: true }
     );
 
     await createAuditLog(req.user, 'update', 'event', req.params.id, { name: updated.name });
+    logHistory(req, { module: 'events', action: 'update', recordId: req.params.id, recordLabel: updated.name, state: updated.state, districts: updated.districts, changes: payload });
 
     res.status(200).json(updated);
   } catch (error) {
@@ -243,6 +246,7 @@ const deleteEvent = async (req, res) => {
     await Event.deleteOne(withTenant(req, { id: req.params.id }));
 
     await createAuditLog(req.user, 'delete', 'event', req.params.id, { name: event.name });
+    logHistory(req, { module: 'events', action: 'delete', recordId: req.params.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location } });
 
     res.status(200).json({ message: 'Event deleted' });
   } catch (error) {

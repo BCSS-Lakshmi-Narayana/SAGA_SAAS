@@ -79,6 +79,10 @@ const eventSchema = new mongoose.Schema({
     type: String,
     default: 'system'
   },
+  updated_by: {
+    type: String,
+    default: ''
+  },
   state: {
     type: String,
     default: ''

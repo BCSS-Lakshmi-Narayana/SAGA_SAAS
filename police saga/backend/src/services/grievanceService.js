@@ -760,6 +760,8 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
             tagged_account: source.handle,
             grievance_source_id: source.id,
             tenant_id: source.tenant_id,
+            state: source.state || '',
+            districts: source.districts || [],
             platform: 'x',
             posted_by: {
                 handle: preparedMention.author.handle,
@@ -828,6 +830,8 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
                 tenant_id: source.tenant_id,
+                state: source.state || '',
+                districts: source.districts || [],
                 platform: 'facebook',
                 posted_by: {
                     handle: postAuthorHandle,
@@ -895,6 +899,8 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 tagged_account: source.handle,
                 grievance_source_id: source.id,
                 tenant_id: source.tenant_id,
+                state: source.state || '',
+                districts: source.districts || [],
                 platform: 'facebook',
                 posted_by: {
                     handle: toSafeHandle(comment.author_id || comment.author_name),

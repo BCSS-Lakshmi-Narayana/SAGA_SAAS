@@ -2,6 +2,7 @@ const PoliceNewsArticle = require('../models/PoliceNewsArticle');
 const PoliceRssKeyword  = require('../models/PoliceRssKeyword');
 const { withTenant } = require('../utils/tenantFilter');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { logHistory } = require('../services/historyLogService');
 
 const CONFIG_KEYWORDS = [
   'hyderabad police','cyberabad police','rachakonda police','telangana police',
@@ -132,6 +133,7 @@ exports.addKeyword = async (req, res) => {
       state: state || '',
       districts: districtCheck.districts,
     });
+    logHistory(req, { module: 'rss_keywords', action: 'create', recordId: kw._id, recordLabel: kw.keyword, state: kw.state, districts: kw.districts, changes: { keyword: kw.keyword, districts: kw.districts } });
     res.status(201).json(kw);
   } catch (err) {
     if (err.code === 11000) return res.status(409).json({ message: 'Keyword already exists' });
@@ -145,7 +147,10 @@ exports.toggleKeyword = async (req, res) => {
     const kw = await PoliceRssKeyword.findOne(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     kw.is_active = !kw.is_active;
+    kw.updated_by = req.user?.email || req.user?.id || '';
+    kw.updated_at = new Date();
     await kw.save();
+    logHistory(req, { module: 'rss_keywords', action: 'update', recordId: kw._id, recordLabel: kw.keyword, state: kw.state, districts: kw.districts, changes: { is_active: kw.is_active } });
     res.json(kw);
   } catch (err) {
     res.status(500).json({ message: 'Failed to toggle keyword' });
@@ -157,6 +162,7 @@ exports.deleteKeyword = async (req, res) => {
   try {
     const kw = await PoliceRssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
+    logHistory(req, { module: 'rss_keywords', action: 'delete', recordId: kw._id, recordLabel: kw.keyword, state: kw.state, districts: kw.districts, changes: { keyword: kw.keyword } });
     res.json({ message: 'Keyword deleted' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to delete keyword' });

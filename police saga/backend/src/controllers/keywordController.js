@@ -2,6 +2,7 @@ const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -37,6 +38,7 @@ const createKeyword = async (req, res) => {
 
     const keyword = await Keyword.create(payload);
     await createAuditLog(req.user, 'create', 'keyword', keyword.id, { keyword: keyword.keyword });
+    logHistory(req, { module: 'keywords', action: 'create', recordId: keyword.id, recordLabel: keyword.keyword, state: keyword.state, districts: keyword.districts, changes: { keyword: keyword.keyword, category: keyword.category, language: keyword.language } });
     res.status(201).json(keyword);
   } catch (error) {
     if (error?.code === 11000) {
@@ -59,6 +61,7 @@ const deleteKeyword = async (req, res) => {
 
     await keyword.deleteOne();
     await createAuditLog(req.user, 'delete', 'keyword', req.params.id, {});
+    logHistory(req, { module: 'keywords', action: 'delete', recordId: req.params.id, recordLabel: keyword.keyword, state: keyword.state, districts: keyword.districts, changes: { keyword: keyword.keyword } });
 
     res.status(204).json(null);
   } catch (error) {

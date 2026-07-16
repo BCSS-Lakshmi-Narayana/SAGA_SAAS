@@ -7,9 +7,11 @@ const policeRssKeywordSchema = new mongoose.Schema({
   is_active:  { type: Boolean, default: true },
   source:     { type: String, enum: ['user', 'config'], default: 'user' },
   added_by:   { type: String, default: '' },
+  updated_by: { type: String, default: '' },
   state:      { type: String, default: '' },
   districts:  { type: [String], default: [] },
   created_at: { type: Date, default: Date.now },
+  updated_at: { type: Date, default: Date.now },
 }, { collection: 'police_rsskeywords' });
 
 // Tenant-scoped uniqueness (replaces the old GLOBAL keyword unique index;

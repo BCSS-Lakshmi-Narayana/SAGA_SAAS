@@ -66,6 +66,16 @@ const grievanceSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Denormalized from the monitored GrievanceSource at ingestion time, so
+  // grievances can be district-scoped for officers the same way as other modules.
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
+  },
   // Reference to GrievanceSource
   grievance_source_id: {
     type: String,

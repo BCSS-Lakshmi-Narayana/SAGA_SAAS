@@ -7,6 +7,7 @@ const viralCampaignSchema = new mongoose.Schema(
     tenant_id: { type: String, required: true, index: true },
     type: { type: String, enum: ['political', 'police'] },
     requested_by: String,
+    updated_by: String,
     title: String,
     description: String,
     content_url: String,

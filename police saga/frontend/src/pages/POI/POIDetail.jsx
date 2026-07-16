@@ -22,6 +22,8 @@ import { toast } from 'sonner';
 import { TwitterAlertCard, YoutubeAlertCard } from '../../components/AlertCards';
 import ManageProfileImageDialog from './ManageProfileImageDialog';
 import AddSourceModal from '../../components/AddSourceModal';
+import DistrictField from '../../components/DistrictField';
+import { useScopedLocation } from '../../hooks/useScopedLocation';
 import api, { BACKEND_URL } from '../../lib/api'; // Use authenticated API helper
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/card';
@@ -99,6 +101,7 @@ const POIDetail = () => {
     const { id } = useParams();
     const location = useLocation();
     const navigate = useNavigate();
+    const { state: scopedState } = useScopedLocation();
 
     // Initial Data Setup
     const rawInitialData = location.state?.poi || {
@@ -115,6 +118,8 @@ const POIDetail = () => {
         currentAddress: '',
         psLimits: '',
         districtCommisionerate: '',
+        state: '',
+        districts: [],
         softwareHardwareIdentifiers: '',
         firDetails: [],
         linkedIncidents: '',
@@ -1970,6 +1975,7 @@ const POIDetail = () => {
             // If valid ID, call API
             if (poiData._id && poiData._id !== '1') {
                 const { _id, __v, createdAt, updatedAt, ...cleanData } = poiData;
+                cleanData.state = cleanData.state || scopedState || '';
                 await api.put(`/poi/${_id}`, cleanData);
             }
 
@@ -2509,6 +2515,39 @@ const POIDetail = () => {
                                         />
                                     ) : (
                                         <span className="text-[14px] text-slate-700">{poiData.districtCommisionerate || 'Unknown'}</span>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* State */}
+                            <div className="flex items-center min-h-[28px]">
+                                <div className="w-1/2 shrink-0">
+                                    <span className="text-[13px] font-semibold text-slate-500">State</span>
+                                </div>
+                                <div className="w-1/2 flex items-center">
+                                    <span className="text-[13px] text-slate-400 mr-2">:</span>
+                                    <span className="text-[14px] text-slate-700">{poiData.state || scopedState || 'Unknown'}</span>
+                                </div>
+                            </div>
+
+                            {/* Districts */}
+                            <div className="flex items-start min-h-[28px]">
+                                <div className="w-1/2 shrink-0 pt-1">
+                                    <span className="text-[13px] font-semibold text-slate-500">Districts</span>
+                                </div>
+                                <div className="w-1/2 flex items-start">
+                                    <span className="text-[13px] text-slate-400 mr-2 mt-1">:</span>
+                                    {isEditing ? (
+                                        <div className="flex-1">
+                                            <DistrictField
+                                                value={poiData.districts}
+                                                onChange={(v) => handleChange('districts', v)}
+                                            />
+                                        </div>
+                                    ) : (
+                                        <span className="text-[14px] text-slate-700">
+                                            {(poiData.districts && poiData.districts.length > 0) ? poiData.districts.join(', ') : 'Unknown'}
+                                        </span>
                                     )}
                                 </div>
                             </div>

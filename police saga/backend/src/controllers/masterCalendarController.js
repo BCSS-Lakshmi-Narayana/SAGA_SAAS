@@ -1,6 +1,7 @@
 const MasterCalendarEvent = require('../models/MasterCalendarEvent');
 const { withTenant } = require('../utils/tenantFilter');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { logHistory } = require('../services/historyLogService');
 
 // ── Seed data: recurring HCP events ───────────────────────
 const RECURRING_SEED = [
@@ -130,6 +131,8 @@ const createEvent = async (req, res) => {
       ...withTenant(req)
     });
 
+    logHistory(req, { module: event.isRecurring ? 'master_calendar_recurring' : 'master_calendar_non_recurring', action: 'create', recordId: event.id, recordLabel: event.occasion, state: event.state, districts: event.districts, changes: { occasion, date, monitoringRange, isRecurring: !!isRecurring } });
+
     res.status(201).json(event);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -147,7 +150,11 @@ const updateEvent = async (req, res) => {
     for (const field of allowedFields) {
       if (updates[field] !== undefined) event[field] = updates[field];
     }
+    event.updatedBy = req.user?.email || req.user?.id || '';
     await event.save();
+
+    logHistory(req, { module: event.isRecurring ? 'master_calendar_recurring' : 'master_calendar_non_recurring', action: 'update', recordId: id, recordLabel: event.occasion, state: event.state, districts: event.districts, changes: updates });
+
     res.json(event);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -161,6 +168,9 @@ const deleteEvent = async (req, res) => {
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     await MasterCalendarEvent.deleteOne(withTenant(req, { id }));
+
+    logHistory(req, { module: event.isRecurring ? 'master_calendar_recurring' : 'master_calendar_non_recurring', action: 'delete', recordId: id, recordLabel: event.occasion, state: event.state, districts: event.districts, changes: { occasion: event.occasion, date: event.date } });
+
     res.json({ message: 'Event deleted' });
   } catch (error) {
     res.status(500).json({ message: error.message });

@@ -44,6 +44,14 @@ const poiSchema = new mongoose.Schema({
         trim: true,
         default: ''
     },
+    state: {
+        type: String,
+        default: ''
+    },
+    districts: {
+        type: [String],
+        default: []
+    },
     firDetails: [{
         firNo: { type: String, default: '' },
         psLimits: { type: String, default: '' },
@@ -178,6 +186,7 @@ poiSchema.index({ createdAt: -1 });
 poiSchema.index({ tenant_id: 1, 'socialMedia.handle': 1, 'socialMedia.platform': 1 });
 poiSchema.index({ tenant_id: 1, 'socialMedia.sourceId': 1 });
 poiSchema.index({ tenant_id: 1, createdAt: -1 });
+poiSchema.index({ tenant_id: 1, districts: 1 });
 
 module.exports = mongoose.model('POI', poiSchema);
 

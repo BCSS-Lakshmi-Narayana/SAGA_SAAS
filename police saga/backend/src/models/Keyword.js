@@ -38,6 +38,10 @@ const keywordSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  updated_by: {
+    type: String,
+    default: ''
+  },
   state: {
     type: String,
     default: ''
@@ -47,6 +51,10 @@ const keywordSchema = new mongoose.Schema({
     default: []
   },
   created_at: {
+    type: Date,
+    default: Date.now
+  },
+  updated_at: {
     type: Date,
     default: Date.now
   }

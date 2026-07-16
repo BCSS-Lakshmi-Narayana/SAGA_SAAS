@@ -17,6 +17,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Separator } from '../components/ui/separator';
 import { Switch } from '../components/ui/switch';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { Calendar as CalendarComponent } from '../components/ui/calendar';
+import { format } from 'date-fns';
 import { toast } from 'sonner';
 import {
   CalendarDays, Loader2, Play, Download, RefreshCw, ExternalLink,
@@ -380,6 +383,8 @@ const Events = () => {
   const [hcpEditId, setHcpEditId] = useState(null);
   const [hcpSaving, setHcpSaving] = useState(false);
   const [hcpForm, setHcpForm] = useState({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] });
+  const [hcpPickedDate, setHcpPickedDate] = useState(undefined);
+  const [hcpPickedRange, setHcpPickedRange] = useState(undefined);
 
   // ── Non-Recurring Event Form (uses real Event model) ──
   const [nrFormOpen, setNrFormOpen] = useState(false);
@@ -576,8 +581,8 @@ const Events = () => {
     setHcpTab(t); setHcpSearch('');
     fetchHcpEvents(t);
   };
-  const openHcpCreate = () => { setHcpEditId(null); setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] }); setHcpFormOpen(true); };
-  const openHcpEdit = (evt) => { setHcpEditId(evt.id); setHcpForm({ occasion: evt.occasion || '', date: evt.date || '', monitoringRange: evt.monitoringRange || '', keywords: evt.keywords || '', remarks: evt.remarks || '', districts: evt.districts || [] }); setHcpFormOpen(true); };
+  const openHcpCreate = () => { setHcpEditId(null); setHcpForm({ occasion: '', date: '', monitoringRange: '', keywords: '', remarks: '', districts: [] }); setHcpPickedDate(undefined); setHcpPickedRange(undefined); setHcpFormOpen(true); };
+  const openHcpEdit = (evt) => { setHcpEditId(evt.id); setHcpForm({ occasion: evt.occasion || '', date: evt.date || '', monitoringRange: evt.monitoringRange || '', keywords: evt.keywords || '', remarks: evt.remarks || '', districts: evt.districts || [] }); setHcpPickedDate(undefined); setHcpPickedRange(undefined); setHcpFormOpen(true); };
 
   const handleHcpSave = async (e) => {
     e.preventDefault();
@@ -1908,11 +1913,61 @@ const Events = () => {
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Date *</Label>
-                <Input placeholder="e.g. 26 January" value={hcpForm.date} onChange={(e) => setHcpForm({ ...hcpForm, date: e.target.value })} className="h-9" />
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={cn('w-full h-9 justify-start text-left font-normal text-sm', !hcpForm.date && 'text-muted-foreground')}
+                    >
+                      <CalendarDays className="mr-2 h-3.5 w-3.5" />
+                      {hcpForm.date || <span>e.g. 26 January</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto border bg-white p-0 shadow-md" align="start">
+                    <CalendarComponent
+                      initialFocus
+                      mode="single"
+                      selected={hcpPickedDate}
+                      onSelect={(date) => {
+                        setHcpPickedDate(date);
+                        if (date) setHcpForm((f) => ({ ...f, date: format(date, 'd MMMM') }));
+                      }}
+                      numberOfMonths={1}
+                    />
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Monitoring Range</Label>
-                <Input placeholder="e.g. 24 Jan – 28 Jan" value={hcpForm.monitoringRange} onChange={(e) => setHcpForm({ ...hcpForm, monitoringRange: e.target.value })} className="h-9" />
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={cn('w-full h-9 justify-start text-left font-normal text-sm', !hcpForm.monitoringRange && 'text-muted-foreground')}
+                    >
+                      <CalendarDays className="mr-2 h-3.5 w-3.5" />
+                      {hcpForm.monitoringRange || <span>e.g. 24 Jan – 28 Jan</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto border bg-white p-0 shadow-md" align="start">
+                    <CalendarComponent
+                      initialFocus
+                      mode="range"
+                      selected={hcpPickedRange}
+                      onSelect={(range) => {
+                        setHcpPickedRange(range);
+                        if (range?.from && range?.to) {
+                          setHcpForm((f) => ({ ...f, monitoringRange: `${format(range.from, 'd MMM')} – ${format(range.to, 'd MMM')}` }));
+                        } else if (range?.from) {
+                          setHcpForm((f) => ({ ...f, monitoringRange: format(range.from, 'd MMM') }));
+                        }
+                      }}
+                      numberOfMonths={2}
+                    />
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Keywords (comma-separated)</Label>
