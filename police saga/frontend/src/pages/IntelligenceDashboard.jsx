@@ -677,6 +677,48 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDistric
     fetchReports();
   }, [fetchReports]);
 
+  const exportAlertsPDF = useCallback(() => {
+    const doc = new jsPDF({ orientation: 'landscape' });
+    doc.setFontSize(16);
+    doc.text('Alerts Reports', 14, 18);
+    doc.setFontSize(9);
+    doc.setTextColor(100);
+    doc.text(`Generated: ${new Date().toLocaleString()}${reportDateFrom || reportDateTo ? ` | Date: ${reportDateFrom || '…'} → ${reportDateTo || '…'}` : ''}`, 14, 25);
+    autoTable(doc, {
+      startY: 30,
+      head: [['Report ID', 'Target User', 'Handle', 'Category', 'Generated At', 'Status']],
+      body: formalReports.map((r) => [
+        r.serial_number || '',
+        r.target_user_details?.name || '',
+        r.target_user_details?.handle ? `@${r.target_user_details.handle.replace('@', '')}` : '',
+        prettify(r.alert_data?.source_category || 'N/A'),
+        r.generated_at ? new Date(r.generated_at).toLocaleDateString('en-GB') : '',
+        prettify(r.status || '')
+      ]),
+      styles: { fontSize: 8, cellPadding: 3 },
+      headStyles: { fillColor: [59, 130, 246], textColor: [255, 255, 255], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [239, 246, 255] },
+    });
+    doc.save('alerts_reports.pdf');
+  }, [formalReports, reportDateFrom, reportDateTo]);
+
+  const exportAlertsExcel = useCallback(() => {
+    const rows = formalReports.map((r) => ({
+      'Report ID': r.serial_number || '',
+      'Target User': r.target_user_details?.name || '',
+      'Handle': r.target_user_details?.handle ? `@${r.target_user_details.handle.replace('@', '')}` : '',
+      'Category': prettify(r.alert_data?.source_category || 'N/A'),
+      'Post Link': r.edited_content?.contentUrl || r.joined_content_url || '',
+      'Generated At': r.generated_at ? new Date(r.generated_at).toLocaleDateString('en-GB') : '',
+      'Status': prettify(r.status || '')
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Alerts Reports');
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    saveAs(new Blob([buf], { type: 'application/octet-stream' }), 'alerts_reports.xlsx');
+  }, [formalReports]);
+
   if (!data) return <EmptyState message="Loading alerts intelligence..." />;
 
   const riskDist = (data.riskAnalysis?.distribution || []).map(r => ({
@@ -814,7 +856,15 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDistric
                 <RefreshCw className="h-3 w-3" /> Clear
               </button>
             )}
-            <span className="ml-auto text-[11px] font-medium text-slate-400">{formalReports.length} report{formalReports.length !== 1 ? 's' : ''}</span>
+            <div className="ml-auto flex items-center gap-2">
+              <button type="button" onClick={exportAlertsPDF} disabled={formalReports.length === 0} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-all hover:bg-blue-100 disabled:opacity-40">
+                <Download className="h-3.5 w-3.5" /> PDF
+              </button>
+              <button type="button" onClick={exportAlertsExcel} disabled={formalReports.length === 0} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
+                <Download className="h-3.5 w-3.5" /> Excel
+              </button>
+              <span className="text-[11px] font-medium text-slate-400">{formalReports.length} report{formalReports.length !== 1 ? 's' : ''}</span>
+            </div>
           </div>
 
           {reportsLoading ? (

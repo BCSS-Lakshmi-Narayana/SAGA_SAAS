@@ -11,10 +11,6 @@ const { protectInfluencer, requireApproved } = require('../middleware/influencer
 router.post('/auth/register', influencerAuthController.register);
 router.post('/auth/login', influencerAuthController.login);
 
-const path = require('path');
-const fs = require('fs');
-const multer = require('multer');
-
 // Configure upload directory for influencer screenshots
 const uploadDir = path.join(__dirname, '../../public/uploads/influencer-proofs');
 fs.mkdirSync(uploadDir, { recursive: true });
