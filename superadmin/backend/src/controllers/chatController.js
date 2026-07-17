@@ -1,5 +1,6 @@
 const ChatMessage = require('../models/ChatMessage');
 const Influencer = require('../models/Influencer');
+const { notifyInfluencer } = require('../services/notificationService');
 
 const chatController = {
   // Influencer side: list messages for the current influencer
@@ -11,13 +12,11 @@ const chatController = {
         .sort({ createdAt: 1 })
         .lean();
       
-      // Mark admin-sent messages as read only if requested
-      if (req.query.markRead === 'true') {
-        await ChatMessage.updateMany(
-          { influencerId, sender: 'admin', read: false },
-          { $set: { read: true } }
-        );
-      }
+      // Mark admin messages as read since influencer loaded the portal chat
+      await ChatMessage.updateMany(
+        { influencerId, sender: 'admin', read: false },
+        { $set: { read: true, readAt: new Date() } }
+      );
 
       res.json({ ok: true, messages });
     } catch (error) {
@@ -59,13 +58,11 @@ const chatController = {
         .sort({ createdAt: 1 })
         .lean();
 
-      // Mark influencer-sent messages as read only if requested
-      if (req.query.markRead === 'true') {
-        await ChatMessage.updateMany(
-          { influencerId, sender: 'influencer', read: false },
-          { $set: { read: true } }
-        );
-      }
+      // Mark influencer messages as read since admin opened the chat
+      await ChatMessage.updateMany(
+        { influencerId, sender: 'influencer', read: false },
+        { $set: { read: true, readAt: new Date() } }
+      );
 
       res.json({ ok: true, messages });
     } catch (error) {
@@ -90,6 +87,14 @@ const chatController = {
         text: (text || '').trim(),
         attachments: attachments || [],
         read: false
+      });
+
+      // Notify the influencer in-app
+      await notifyInfluencer(influencerId, {
+        type: 'chat',
+        title: 'New message from Support',
+        body: (text || '').trim() || 'Sent an attachment',
+        link: ''
       });
 
       res.status(201).json({ ok: true, message });

@@ -11,7 +11,7 @@ const notificationSchema = new mongoose.Schema(
     influencerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Influencer', required: true, index: true },
     type: {
       type: String,
-      enum: ['auction', 'award', 'approval', 'rejection', 'assignment'],
+      enum: ['auction', 'award', 'approval', 'rejection', 'assignment', 'chat'],
       default: 'auction',
     },
     title: { type: String, required: true },

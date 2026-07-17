@@ -223,7 +223,10 @@ const Influencers = () => {
         <div className="flex items-center gap-2 flex-wrap">
           {FILTERS.map((f) => (
             <button key={f} onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition ${filter === f ? 'text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition-all border
+                ${filter === f 
+                  ? 'text-white border-[#D95E22] shadow-[0_3px_8px_rgba(0,0,0,0.08)]' 
+                  : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:border-[#AEB8C4] hover:bg-[#F4F7FA]'}`}
               style={filter === f ? { background: ORANGE } : {}}>{f}</button>
           ))}
         </div>

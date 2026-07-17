@@ -98,6 +98,44 @@ const PortalLayout = () => {
     return () => clearInterval(t);
   }, []);
 
+  const sidebarRef = useRef(null);
+
+  useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    if (!sidebar) return;
+
+    const handleWheel = (e) => {
+      const { scrollTop, scrollHeight, clientHeight } = sidebar;
+      const delta = e.deltaY;
+      const isScrollingDown = delta > 0;
+
+      e.stopPropagation();
+
+      if (scrollHeight > clientHeight) {
+        if (isScrollingDown && scrollTop + clientHeight >= scrollHeight) {
+          e.preventDefault();
+        } else if (!isScrollingDown && scrollTop <= 0) {
+          e.preventDefault();
+        }
+      } else {
+        e.preventDefault();
+      }
+    };
+
+    sidebar.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      sidebar.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
+
   const toggleSidebar = () => {
     setIsCollapsed(prev => {
       localStorage.setItem('inf_sidebar_collapsed', !prev);
@@ -120,12 +158,14 @@ const PortalLayout = () => {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#F7F9FC] dark:bg-[#0B1220] font-sans text-[#0F172A]">
+    <div className="h-screen overflow-hidden flex bg-[#F7F9FC] dark:bg-[#0B1220] font-sans text-[#0F172A]">
       {/* Collapsible Left Sidebar - Premium Unified Shell */}
       <aside 
-        className={`fixed left-0 top-0 bottom-0 z-30 bg-[#E4ECF7] border-r border-[#D3DEEC] dark:bg-[#0B1320] dark:border-slate-800/80 flex flex-col justify-between transition-all duration-300 ${
+        ref={sidebarRef}
+        className={`relative z-30 bg-[#E4ECF7] border-r border-[#D3DEEC] dark:bg-[#0B1320] dark:border-slate-800/80 flex flex-col justify-between overflow-y-auto overscroll-contain transition-all duration-300 flex-shrink-0 ${
           isCollapsed ? 'w-[76px]' : 'w-[250px]'
         }`}
+        style={{ overscrollBehavior: 'contain' }}
       >
         {/* Collapse Button floating on right border */}
         <button 
@@ -215,11 +255,10 @@ const PortalLayout = () => {
       </aside>
 
       <div 
-        className="flex-1 flex flex-col min-h-screen bg-[#F7F9FC] dark:bg-[#0B1220] transition-all duration-300"
-        style={{ marginLeft: isCollapsed ? '76px' : '250px' }}
+        className="flex-1 flex flex-col h-screen overflow-hidden bg-[#F7F9FC] dark:bg-[#0B1220] transition-all duration-300"
       >
         {/* Global Toolbar Header */}
-        <header className="sticky top-0 z-20 flex items-center justify-between px-10 h-[76px] border-b border-[#D3DEEC] dark:border-slate-800 bg-[#E4ECF7]/95 dark:bg-[#0B1220]/95 backdrop-blur-md">
+        <header className="sticky top-0 z-20 flex-shrink-0 flex items-center justify-between px-10 h-[76px] border-b border-[#D3DEEC] dark:border-slate-800 bg-[#E4ECF7]/95 dark:bg-[#0B1220]/95 backdrop-blur-md">
           {/* Global Search Bar on the far left */}
           <div className="flex items-center relative w-full max-w-[650px]">
             <Search className="absolute left-4 h-4.5 w-4.5 text-gray-450 pointer-events-none" />
@@ -234,7 +273,7 @@ const PortalLayout = () => {
           <div className="flex items-center">
             <div className="flex items-center gap-3">
               <ThemeToggle theme={theme} setTheme={setTheme} />
-              <NotificationBell />
+              <NotificationBell onOpenChat={() => setSupportPanelOpen(true)} />
               <button 
                 type="button"
                 onClick={() => {
@@ -296,7 +335,7 @@ const PortalLayout = () => {
         </header>
 
         {/* Content Body with Dynamic Page Header & 32px spacing */}
-        <main className="pt-8 pb-10 px-10 max-w-7xl w-full mx-auto space-y-8">
+        <main className="flex-1 overflow-y-auto pt-8 pb-10 px-10 max-w-7xl w-full mx-auto space-y-8">
           {(() => {
             if (
               location.pathname === '/influencer/auctions' || 
@@ -328,10 +367,10 @@ const PortalLayout = () => {
 const ORANGE_BADGE = '#F97316';
 const TYPE_DOT = {
   auction: 'bg-blue-500', award: 'bg-green-500', approval: 'bg-green-500',
-  rejection: 'bg-red-500', assignment: 'bg-purple-500',
+  rejection: 'bg-red-500', assignment: 'bg-purple-500', chat: 'bg-orange-500',
 };
 
-const NotificationBell = () => {
+const NotificationBell = ({ onOpenChat }) => {
   const navigate = useNavigate();
   const [items, setItems] = useState([]);
   const [unread, setUnread] = useState(0);
@@ -365,7 +404,11 @@ const NotificationBell = () => {
       setUnread((u) => Math.max(0, u - 1));
     }
     setOpen(false);
-    if (n.link) navigate(n.link);
+    if (n.type === 'chat') {
+      if (onOpenChat) onOpenChat();
+    } else if (n.link) {
+      navigate(n.link);
+    }
   };
 
   const markAll = async () => {
