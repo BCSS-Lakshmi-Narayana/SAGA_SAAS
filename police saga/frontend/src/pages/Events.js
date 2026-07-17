@@ -36,7 +36,7 @@ import EventMonthSidebar, { MONTH_THEMES } from '../components/EventMonthSidebar
 import { QRCodeCanvas } from 'qrcode.react';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 
 /* ── helpers ─────────────────────────────────────────── */
 const splitKeywords = (value) => {
@@ -1096,7 +1096,7 @@ const Events = () => {
       doc.setFontSize(10);
       doc.text(`Report Generated: ${generatedAt}`, 14, 28);
 
-      doc.autoTable({
+      autoTable(doc, {
         startY: 36,
         head: [['Sl.No', 'Event Name', 'Event Date', 'Monitoring\nRange', 'Keywords (Given by Team)', 'New Keywords\nFetched', 'QR Code']],
         body: rows.map((r, idx) => [

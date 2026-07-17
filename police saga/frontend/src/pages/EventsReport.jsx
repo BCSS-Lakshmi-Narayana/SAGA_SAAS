@@ -15,7 +15,7 @@ import {
 import { toast } from 'sonner';
 import { Download, Search, Loader2, FileSpreadsheet, FileText, ChevronDown, CalendarDays, BarChart3, CheckCircle2, Clock, QrCode, RefreshCw } from 'lucide-react';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { useScopedLocation } from '../hooks/useScopedLocation';
 
 /* ── Month config ───────────────────────────────── */
@@ -359,7 +359,7 @@ const EventsReport = () => {
     doc.text(`Report Generated: ${generatedAt}`, 14, 28);
     doc.text(`Month: ${monthLabel}`, 14, 34);
 
-    doc.autoTable({
+    autoTable(doc, {
       startY: 40,
       head: [['Sl.No', 'Event Name', 'Event Date', 'Monitoring\nRange', 'Keywords (Given by Team)', 'New Keywords\nFetched', 'QR Code']],
       body: filteredRows.map((row, idx) => [
