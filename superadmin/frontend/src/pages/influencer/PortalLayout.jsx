@@ -161,11 +161,9 @@ const PortalLayout = () => {
     <div className="h-screen overflow-hidden flex bg-[#F7F9FC] dark:bg-[#0B1220] font-sans text-[#0F172A]">
       {/* Collapsible Left Sidebar - Premium Unified Shell */}
       <aside 
-        ref={sidebarRef}
-        className={`relative z-30 bg-[#E4ECF7] border-r border-[#D3DEEC] dark:bg-[#0B1320] dark:border-slate-800/80 flex flex-col justify-between overflow-y-auto overscroll-contain transition-all duration-300 flex-shrink-0 ${
+        className={`relative z-30 bg-[#E4ECF7] border-r border-[#D3DEEC] dark:bg-[#0B1320] dark:border-slate-800/80 flex flex-col transition-all duration-300 flex-shrink-0 ${
           isCollapsed ? 'w-[76px]' : 'w-[250px]'
         }`}
-        style={{ overscrollBehavior: 'contain' }}
       >
         {/* Collapse Button floating on right border */}
         <button 
@@ -175,6 +173,12 @@ const PortalLayout = () => {
         >
           {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
         </button>
+
+        <div 
+          ref={sidebarRef}
+          className="flex-1 flex flex-col justify-between overflow-y-auto overscroll-contain"
+          style={{ overscrollBehavior: 'contain' }}
+        >
 
         <div>
           {/* Branding Section */}
@@ -252,13 +256,14 @@ const PortalLayout = () => {
             {!isCollapsed && <span>Log Out</span>}
           </button>
         </div>
-      </aside>
+      </div>
+    </aside>
 
       <div 
         className="flex-1 flex flex-col h-screen overflow-hidden bg-[#F7F9FC] dark:bg-[#0B1220] transition-all duration-300"
       >
         {/* Global Toolbar Header */}
-        <header className="sticky top-0 z-20 flex-shrink-0 flex items-center justify-between px-10 h-[76px] border-b border-[#D3DEEC] dark:border-slate-800 bg-[#E4ECF7]/95 dark:bg-[#0B1220]/95 backdrop-blur-md">
+        <header className="sticky top-0 z-20 flex-shrink-0 flex items-center justify-between pl-14 pr-10 h-[76px] border-b border-[#D3DEEC] dark:border-slate-800 bg-[#E4ECF7]/95 dark:bg-[#0B1220]/95 backdrop-blur-md">
           {/* Global Search Bar on the far left */}
           <div className="flex items-center relative w-full max-w-[650px]">
             <Search className="absolute left-4 h-4.5 w-4.5 text-gray-450 pointer-events-none" />
@@ -335,7 +340,7 @@ const PortalLayout = () => {
         </header>
 
         {/* Content Body with Dynamic Page Header & 32px spacing */}
-        <main className="flex-1 overflow-y-auto pt-8 pb-10 px-10 max-w-7xl w-full mx-auto space-y-8">
+        <main className="flex-1 overflow-y-auto pt-8 pb-10 pl-14 pr-10 max-w-7xl w-full mx-auto space-y-8">
           {(() => {
             if (
               location.pathname === '/influencer/auctions' || 
