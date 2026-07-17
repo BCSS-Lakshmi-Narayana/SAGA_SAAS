@@ -35,6 +35,7 @@ const tenantMiddleware = async (req, res, next) => {
     // Set tenantId on request (use UUID id, not slug)
     req.tenantId = tenant.id;
     req.tenantSlug = tenant.slug;
+    req.tenant = tenant;
 
     next();
   } catch (error) {

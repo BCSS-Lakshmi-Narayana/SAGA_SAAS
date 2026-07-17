@@ -71,6 +71,8 @@ app.use(tenantValidationMiddleware);
 // REMOVED: queryScopingMiddleware - use withTenant() utility instead for explicit filtering
 
 // Routes
+app.use('/api/dashboard', require('./routes/apDashboardRoutes'));
+app.use('/api/constituency-intel', require('./routes/constituencyIntelligenceRoutes'));
 app.use('/api/deepfake', require('./routes/deepfakeRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/sources', require('./routes/sourceRoutes'));
