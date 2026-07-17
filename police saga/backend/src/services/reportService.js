@@ -104,9 +104,9 @@ const createReportFromAlert = async (alertId, tenantId) => {
 /**
  * Get all reports with filtering and pagination.
  */
-const getAllReports = async (filters = {}, tenantId) => {
+const getAllReports = async (filters = {}, tenantId, req = null) => {
     if (!tenantId) throw new Error('tenantId is required');
-    const { platform, status, search, startDate, endDate, page = 1, limit = 20, keyword, alert_type, risk_level, category } = filters;
+    const { platform, status, search, startDate, endDate, page = 1, limit = 20, keyword, alert_type, risk_level, category, district } = filters;
     // Tenant scope is the base of every query path (optimized + legacy pipelines
     // both spread `query` into their $match), so reports never leak across tenants.
     const query = { tenant_id: tenantId };
@@ -123,10 +123,18 @@ const getAllReports = async (filters = {}, tenantId) => {
     const limitNum = Math.min(Math.max(parseInt(limit) || 20, 1), 100);
     const skip = (pageNum - 1) * limitNum;
 
+    // Officers only see reports whose alert is linked to a Source tagged with one
+    // of their assigned districts; admins (or officers with no districts assigned,
+    // matching scopedDistrictQuery's convention) see every report in the tenant.
+    const officerDistricts = (req?.user?.role !== 'admin') ? (req?.user?.districts || []) : [];
+    const requestedDistrict = district && district !== 'all' ? district : null;
+    const needsDistrictJoin = officerDistricts.length > 0 || !!requestedDistrict;
+
     const needsJoinsForFiltering = (category && category !== 'all') ||
         (keyword && keyword !== 'all') ||
         (risk_level && risk_level !== 'all') ||
-        (alert_type && alert_type !== 'all');
+        (alert_type && alert_type !== 'all') ||
+        needsDistrictJoin;
 
     const normalizedSearch = String(search || '').trim();
 
@@ -201,7 +209,7 @@ const getAllReports = async (filters = {}, tenantId) => {
             { $unwind: { path: '$content_data', preserveNullAndEmptyArrays: true } }
         ];
 
-        if (category && category !== 'all') {
+        if ((category && category !== 'all') || needsDistrictJoin) {
             dataPipeline.push(
                 {
                     $lookup: {
@@ -211,9 +219,20 @@ const getAllReports = async (filters = {}, tenantId) => {
                         as: 'source_data'
                     }
                 },
-                { $unwind: { path: '$source_data', preserveNullAndEmptyArrays: true } },
-                { $match: { $or: [{ 'alert_data.source_category': category }, { 'source_data.category': category }] } }
+                { $unwind: { path: '$source_data', preserveNullAndEmptyArrays: true } }
             );
+
+            if (category && category !== 'all') {
+                dataPipeline.push({ $match: { $or: [{ 'alert_data.source_category': category }, { 'source_data.category': category }] } });
+            }
+
+            if (officerDistricts.length > 0) {
+                dataPipeline.push({ $match: { 'source_data.districts': { $in: officerDistricts } } });
+            }
+
+            if (requestedDistrict) {
+                dataPipeline.push({ $match: { 'source_data.districts': requestedDistrict } });
+            }
         }
 
         if (keyword && keyword !== 'all') {
@@ -334,23 +353,40 @@ const updateReport = async (alertId, updateData = {}, tenantId) => {
     return report;
 };
 
-const getReportStats = async (tenantId) => {
+const getReportStats = async (tenantId, req = null) => {
     if (!tenantId) throw new Error('tenantId is required');
-    // Per-tenant cache key so one tenant's stats are never served to another.
-    // invalidatePrefix('reports:stats:v1') still clears every tenant's entry.
-    const cacheKey = `reports:stats:v1:${tenantId}`;
+    // Per-tenant AND per-district-scope cache key — without the scope suffix, an
+    // officer scoped to one district could be served another user's cached
+    // (differently-scoped) stats for the same tenant.
+    const officerDistricts = (req?.user?.role !== 'admin') ? (req?.user?.districts || []) : [];
+    const scopeSignature = req?.user?.role === 'admin' ? 'admin' : officerDistricts.slice().sort().join(',');
+    const cacheKey = `reports:stats:v1:${tenantId}:${scopeSignature}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) return cached;
 
-    const grouped = await Report.aggregate([
-        { $match: { tenant_id: tenantId } },
-        {
-            $group: {
-                _id: { platform: '$platform', status: '$status' },
-                count: { $sum: 1 }
-            }
+    const matchStage = { tenant_id: tenantId };
+    const pipeline = [{ $match: matchStage }];
+
+    if (officerDistricts.length > 0) {
+        pipeline.push(
+            { $lookup: { from: 'alerts', localField: 'alert_id', foreignField: 'id', as: 'alert_data' } },
+            { $unwind: { path: '$alert_data', preserveNullAndEmptyArrays: true } },
+            { $lookup: { from: 'contents', localField: 'alert_data.content_id', foreignField: 'id', as: 'content_data' } },
+            { $unwind: { path: '$content_data', preserveNullAndEmptyArrays: true } },
+            { $lookup: { from: 'sources', localField: 'content_data.source_id', foreignField: 'id', as: 'source_data' } },
+            { $unwind: { path: '$source_data', preserveNullAndEmptyArrays: true } },
+            { $match: { 'source_data.districts': { $in: officerDistricts } } }
+        );
+    }
+
+    pipeline.push({
+        $group: {
+            _id: { platform: '$platform', status: '$status' },
+            count: { $sum: 1 }
         }
-    ]);
+    });
+
+    const grouped = await Report.aggregate(pipeline);
 
     const normalizePlatform = (platform) => (platform === 'x' ? 'twitter' : platform);
     const statuses = ['generated', 'printed', 'sent', 'sent_to_intermediary', 'awaiting_reply', 'closed'];

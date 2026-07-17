@@ -13,7 +13,11 @@ const {
 const { protect } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
- // router.use(protect, requireAnyPageAccess(['/person-of-interest']));
+// Was previously commented out, which meant `protect` never ran on these routes —
+// req.user stayed undefined, so scopedDistrictQuery(req) in getAllPOIs always fell
+// back to its "no districts assigned" case and returned every tenant's POIs to
+// every officer regardless of their assigned district.
+router.use(protect, requireAnyPageAccess(['/person-of-interest', '/alerts']));
 
 router.get('/', getAllPOIs);
 router.get('/stats', getPoiStats);

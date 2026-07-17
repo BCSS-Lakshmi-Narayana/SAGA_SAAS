@@ -18,8 +18,28 @@ const cheerio = require('cheerio');
 const { v4: uuidv4 } = require('uuid');
 const Source = require('../models/Source');
 const POI = require('../models/POI');
+const { scopedDistrictMatch } = require('../utils/scopedDistricts');
 
 const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Officers only see alerts whose linked Source is tagged with one of their
+// assigned districts; admins see everything unless they explicitly pick one
+// via ?district=. Alerts with no source_id (e.g. event-triggered ones with no
+// monitored source) are excluded from officer views — same convention as the
+// Reports list and Intelligence Dashboard fixes.
+const resolveScopedAlertSourceIds = async (req) => {
+  const districtMatch = scopedDistrictMatch(req, req.query.district);
+  if (!districtMatch) return null;
+  return Source.find(withTenant(req, districtMatch)).distinct('id');
+};
+
+// Cache keys below are shared per-tenant, not per-user — without this signature,
+// an officer scoped to one district could be served another user's cached
+// (differently-scoped, e.g. admin's unrestricted) response for the same params.
+const districtScopeSignature = (req) => {
+  if (req.user?.role === 'admin') return `admin:${req.query?.district || 'all'}`;
+  return `officer:${(req.user?.districts || []).slice().sort().join(',')}:${req.query?.district || 'all'}`;
+};
 
 const normalizeIdentifier = (platform, identifier) => {
   if (!identifier) return '';
@@ -181,6 +201,9 @@ const getAlerts = async (req, res) => {
     const query = withTenant(req);
     console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    if (scopedSourceIds) query.source_id = { $in: scopedSourceIds };
+
     // Status Filter
     if (status && status !== 'all') {
       query.status = status;
@@ -248,6 +271,7 @@ const getAlerts = async (req, res) => {
 
     const cacheKey = getCacheKey('alerts:list:v2', {
       tenant: req.tenantId,
+      scope: districtScopeSignature(req),
       ...req.query,
       includeStats,
       cursor: cursor || ''
@@ -617,6 +641,11 @@ const buildAlertStats = async (params = {}, options = {}) => {
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category } = params;
   const query = req ? withTenant(req) : {};
 
+  if (req) {
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    if (scopedSourceIds) query.source_id = { $in: scopedSourceIds };
+  }
+
   if (risk_level && risk_level !== 'all') query.risk_level = risk_level;
   if (platform && platform !== 'all') query.platform = platform;
   if (alert_type && alert_type !== 'all') {
@@ -708,7 +737,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
 
 const getAlertStats = async (req, res) => {
   try {
-    const statsCacheKey = getCacheKey('alerts:stats:v2', { tenant: req.tenantId, ...(req.query || {}) });
+    const statsCacheKey = getCacheKey('alerts:stats:v2', { tenant: req.tenantId, scope: districtScopeSignature(req), ...(req.query || {}) });
     const cachedStats = await readCache(statsCacheKey);
     if (cachedStats) return res.status(200).json(cachedStats);
 
@@ -726,13 +755,16 @@ const getAlertStats = async (req, res) => {
 // @access  Private
 const getUnreadCount = async (req, res) => {
   try {
-    const unreadCacheKey = `unread_count:v2:${req.tenantId}`;
+    const unreadCacheKey = `unread_count:v2:${req.tenantId}:${districtScopeSignature(req)}`;
     const cachedUnread = await readCache(unreadCacheKey);
     if (cachedUnread) return res.status(200).json(cachedUnread);
 
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    const unreadFilter = withTenant(req, { is_read: false, ...(scopedSourceIds ? { source_id: { $in: scopedSourceIds } } : {}) });
+
     const [count, latestAlert] = await Promise.all([
-      Alert.countDocuments(withTenant(req, { is_read: false })),
-      Alert.findOne(withTenant(req, { is_read: false }))
+      Alert.countDocuments(unreadFilter),
+      Alert.findOne(unreadFilter)
         .sort({ created_at: -1 })
         .select('title risk_level description id')
         .lean()
@@ -1693,17 +1725,19 @@ const investigateLink = async (req, res) => {
 // @access  Private
 const getAlertSummary = async (req, res) => {
   try {
-    const summaryCacheKey = `alert_summary:v2:${req.tenantId}`;
+    const summaryCacheKey = `alert_summary:v2:${req.tenantId}:${districtScopeSignature(req)}`;
     const cached = await readCache(summaryCacheKey);
     if (cached) return res.status(200).json(cached);
 
-    const tenantFilter = withTenant(req);
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    const scopeExtra = scopedSourceIds ? { source_id: { $in: scopedSourceIds } } : {};
+    const tenantFilter = withTenant(req, scopeExtra);
     const [statusCounts, unreadCount] = await Promise.all([
       Alert.aggregate([
         { $match: tenantFilter },
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
-      Alert.countDocuments(withTenant(req, { is_read: false }))
+      Alert.countDocuments(withTenant(req, { is_read: false, ...scopeExtra }))
     ]);
 
     const summary = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, unread: unreadCount };
@@ -1746,7 +1780,7 @@ const translateAlertContent = async (req, res) => {
 // @access  Private
 const getDashboardStats = async (req, res) => {
   try {
-    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}`;
+    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}:${districtScopeSignature(req)}`;
     const cached = await readCache(dashCacheKey);
     if (cached) return res.status(200).json(cached);
 
@@ -1754,7 +1788,8 @@ const getDashboardStats = async (req, res) => {
     const statuses = ['active', 'acknowledged', 'escalated', 'false_positive'];
 
     // Single aggregation: group by platform + status
-    const tenantFilter = withTenant(req);
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    const tenantFilter = withTenant(req, scopedSourceIds ? { source_id: { $in: scopedSourceIds } } : {});
     const [statusByPlatform, pendingReports, velocityByPlatform, severityByPlatformRaw] = await Promise.all([
       Alert.aggregate([
         { $match: tenantFilter },

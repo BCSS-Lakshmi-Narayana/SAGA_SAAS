@@ -198,7 +198,7 @@ const Layout = () => {
           <div className="flex items-center gap-2 lg:gap-4">
             <img src="/Logo.png" alt="BCSS Logo" className="h-8 lg:h-10 w-auto object-contain" />
 
-            <div className="hidden sm:block h-6 lg:h-8 w-px bg-white/20"></div>
+            
 
             {unreadCount > 0 && (
               <Button
@@ -219,7 +219,7 @@ const Layout = () => {
                 <BellOff className="h-4 w-4 lg:h-5 lg:w-5" />
               </Button>
             )}
-            <Button
+            {/* <Button
               variant="ghost"
               size="icon"
               onClick={toggleDarkMode}
@@ -228,9 +228,9 @@ const Layout = () => {
               aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             >
               {darkMode ? <Sun className="h-4 w-4 lg:h-5 lg:w-5 text-[hsl(43,96%,70%)]" /> : <Moon className="h-4 w-4 lg:h-5 lg:w-5" />}
-            </Button>
+            </Button> */}
 
-            <div className="hidden sm:block h-6 lg:h-8 w-px bg-white/20"></div>
+           
 
             <div className="flex items-center gap-2 lg:gap-3">
               <div className="text-right hidden sm:block">

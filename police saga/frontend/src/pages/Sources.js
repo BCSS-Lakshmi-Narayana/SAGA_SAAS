@@ -37,6 +37,7 @@ import StoryViewer from '../components/StoryViewer';
 import AddSourceModal from '../components/AddSourceModal';
 import { VideoModal } from '../components/YoutubeVideoModal';
 import { BACKEND_URL } from '../lib/api';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 const proxyUrl = (rawUrl) => {
   if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
@@ -431,6 +432,8 @@ const Sources = () => {
   const [sourceTypeFilter, setSourceTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [districtFilter, setDistrictFilter] = useState('all');
+  const { districtOptions } = useScopedLocation();
   const [currentPage, setCurrentPage] = useState(1);
   const [editingSource, setEditingSource] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -781,9 +784,10 @@ const Sources = () => {
       const matchesType = sourceTypeFilter === 'all' || (sourceTypeFilter === 'official' && source.is_official);
       const matchesStatus = statusFilter === 'all' || (statusFilter === 'active' ? source.is_active : !source.is_active);
       const matchesCategory = categoryFilter === 'all' || (source.category || '').toLowerCase() === categoryFilter;
-      return matchesSearch && matchesPlatform && matchesType && matchesStatus && matchesCategory;
+      const matchesDistrict = districtFilter === 'all' || (Array.isArray(source.districts) && source.districts.includes(districtFilter));
+      return matchesSearch && matchesPlatform && matchesType && matchesStatus && matchesCategory && matchesDistrict;
     }).sort((a, b) => (a.display_name || '').localeCompare(b.display_name || ''));
-  }, [sources, searchQuery, searchResults, platformFilter, sourceTypeFilter, statusFilter, categoryFilter]);
+  }, [sources, searchQuery, searchResults, platformFilter, sourceTypeFilter, statusFilter, categoryFilter, districtFilter]);
 
   const totalPages = Math.ceil(filteredSources.length / itemsPerPage);
   const paginatedSources = useMemo(() => {
@@ -1461,6 +1465,21 @@ const Sources = () => {
                     <SelectItem value="all">All</SelectItem>
                     <SelectItem value="active">Active Only</SelectItem>
                     <SelectItem value="paused">Paused Only</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-slate-600 shrink-0">District:</span>
+                <Select value={districtFilter} onValueChange={setDistrictFilter}>
+                  <SelectTrigger className="w-full sm:w-[150px] bg-slate-50 border-slate-200 h-9 shrink-0">
+                    <SelectValue placeholder="All" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All</SelectItem>
+                    {districtOptions.map(d => (
+                      <SelectItem key={d} value={d}>{d}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

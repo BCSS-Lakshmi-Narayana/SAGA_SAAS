@@ -105,12 +105,18 @@ const rapidApiXService = require('../services/rapidApiXService');
 // @access  Private
 const getSources = async (req, res) => {
   try {
-    const { platform, is_active, search, suggest, category } = req.query;
+    const { platform, is_active, search, suggest, category, district } = req.query;
     const baseQuery = withTenant(req, scopedDistrictQuery(req));
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
       baseQuery.category = category.toLowerCase();
+    }
+    if (district && district !== 'all') {
+      if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+        return res.status(403).json({ message: 'District not assigned to you' });
+      }
+      baseQuery.districts = district;
     }
 
     let results = [];

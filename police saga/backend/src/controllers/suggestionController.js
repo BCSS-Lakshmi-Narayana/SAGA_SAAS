@@ -5,6 +5,7 @@ const { generateSuggestionCode } = require('../services/suggestionCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedGrievanceIdsForDistrict } = require('../utils/scopedDistricts');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -239,8 +240,11 @@ const shareReport = async (req, res) => {
  */
 const getReports = async (req, res) => {
   try {
-    const { page = 1, limit = 50, platform, from, to, unique_code, search, sort, order, category } = req.query;
+    const { page = 1, limit = 50, platform, from, to, unique_code, search, sort, order, category, district } = req.query;
     const query = withTenant(req);
+
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, district, withTenant);
+    if (scopedGrievanceIds) query.grievance_id = { $in: scopedGrievanceIds };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (category && category !== 'all') query.category = category;

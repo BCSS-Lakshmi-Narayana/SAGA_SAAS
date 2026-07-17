@@ -32,7 +32,7 @@ const requireReportsAccess = (req, res, next) => {
 // gate below, so a dashboard-only user isn't 403'd. Report writes/exports stay protected.
 router.get('/stats', protect, requireAnyPageAccess(['/reports', '/unified-reports', '/alerts', '/dashboard']), async (req, res) => {
     try {
-        const stats = await reportService.getReportStats(req.tenantId);
+        const stats = await reportService.getReportStats(req.tenantId, req);
         res.json(stats);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -46,7 +46,7 @@ router.use(protect, loadUserPermissions, requireReportsAccess);
  */
 router.get('/', async (req, res) => {
     try {
-        const reports = await reportService.getAllReports(req.query, req.tenantId);
+        const reports = await reportService.getAllReports(req.query, req.tenantId, req);
         res.json(reports);
     } catch (error) {
         res.status(500).json({ error: error.message });

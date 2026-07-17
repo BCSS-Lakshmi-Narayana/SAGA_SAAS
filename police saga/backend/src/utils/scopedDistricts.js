@@ -32,4 +32,50 @@ const districtErrorMessage = (districtCheck) => {
   return `District(s) not assigned to you: ${districtCheck.invalid.join(', ')}`;
 };
 
-module.exports = { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage };
+// For report models that don't carry `districts` themselves but link to a parent
+// record that does (e.g. GrievanceWorkflowReport/CriticismReport/SuggestionReport
+// -> Grievance via grievance_id). Resolves the set of parent ids visible to this
+// request (officer scope + an optional explicit ?district= filter) so callers can
+// add `{ grievance_id: { $in: ids } }` to their query. Returns null when no
+// scoping is needed (admin with no explicit district filter selected).
+const scopedGrievanceIdsForDistrict = async (req, GrievanceModel, requestedDistrict, withTenant) => {
+  const isAdmin = req?.user?.role === 'admin';
+  const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
+  const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
+
+  if (!officerDistricts.length && !explicitDistrict) return null;
+
+  let match;
+  if (isAdmin) {
+    match = { districts: explicitDistrict };
+  } else if (explicitDistrict) {
+    // Officer requesting one of their own districts — an officer can never widen
+    // their view by passing a district outside officerDistricts.
+    match = { districts: officerDistricts.includes(explicitDistrict) ? explicitDistrict : '__none__' };
+  } else {
+    match = { districts: { $in: officerDistricts } };
+  }
+
+  return GrievanceModel.find(withTenant(req, match)).distinct('id');
+};
+
+// Like scopedDistrictQuery, but also honors an explicit ?district= filter (used
+// by dashboards/reports that let admins/officers narrow to one district). Returns
+// null when no scoping applies at all (admin, no explicit filter selected) —
+// callers should only merge the result into their query when it's non-null.
+const scopedDistrictMatch = (req, requestedDistrict) => {
+  const isAdmin = req?.user?.role === 'admin';
+  const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
+  const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
+
+  if (!officerDistricts.length && !explicitDistrict) return null;
+
+  if (isAdmin) return { districts: explicitDistrict };
+  if (explicitDistrict) {
+    // An officer can never widen their view by passing a district outside their own set.
+    return { districts: officerDistricts.includes(explicitDistrict) ? explicitDistrict : '__none__' };
+  }
+  return { districts: { $in: officerDistricts } };
+};
+
+module.exports = { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, scopedGrievanceIdsForDistrict, scopedDistrictMatch };

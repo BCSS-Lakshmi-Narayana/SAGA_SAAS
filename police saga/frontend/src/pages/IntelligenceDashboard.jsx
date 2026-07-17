@@ -61,6 +61,7 @@ import { cn } from '../lib/utils';
 import { exportAsPNG } from '../lib/chartExportUtils';
 import { useTenant } from '../context/TenantContext';
 import { useRbac } from '../contexts/RbacContext';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 const EventsReportEmbed = lazy(() => import('./EventsReport'));
 import { jsPDF } from 'jspdf';
@@ -236,7 +237,7 @@ const EmptyState = ({ message }) => (
 /* ═══════════════════════════════════════════════════════════════════
    ALERTS INTELLIGENCE TAB
    ═══════════════════════════════════════════════════════════════════ */
-const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
+const AlertsIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDistrictFilter, districtOptions }) => {
   const refs = {
     riskTrend: useRef(null),
     riskDist: useRef(null),
@@ -662,6 +663,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
       if (reportPlatformFilter !== 'all') params.platform = reportPlatformFilter;
       if (reportCategoryFilter !== 'all') params.category = reportCategoryFilter;
       if (reportRiskFilter !== 'all') params.risk_level = reportRiskFilter;
+      if (districtFilter !== 'all') params.district = districtFilter;
       if (reportDateFrom) params.startDate = reportDateFrom;
       if (reportDateTo) params.endDate = reportDateTo;
       const res = await api.get('/reports', { params });
@@ -669,7 +671,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
       setFormalReports(Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : []);
     } catch { setFormalReports([]); }
     finally { setReportsLoading(false); }
-  }, [reportSearch, reportStatusFilter, reportPlatformFilter, reportCategoryFilter, reportRiskFilter, reportDateFrom, reportDateTo]);
+  }, [reportSearch, reportStatusFilter, reportPlatformFilter, reportCategoryFilter, reportRiskFilter, districtFilter, reportDateFrom, reportDateTo]);
 
   useEffect(() => {
     fetchReports();
@@ -1588,7 +1590,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
 /* \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
    GRIEVANCES INTELLIGENCE TAB
    \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550 */
-const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
+const GrievancesIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDistrictFilter, districtOptions }) => {
   const refs = {
     trend: useRef(null),
     classification: useRef(null),
@@ -1615,7 +1617,8 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
         const params = {
           limit: 500,
           ...(reportDateFrom ? { from: reportDateFrom } : {}),
-          ...(reportDateTo ? { to: reportDateTo } : {})
+          ...(reportDateTo ? { to: reportDateTo } : {}),
+          ...(districtFilter !== 'all' ? { district: districtFilter } : {})
         };
         const [gwRes, critRes, suggRes] = await Promise.all([
           api.get('/grievance-workflow/reports', { params }).catch(() => ({ data: { reports: [] } })),
@@ -1634,7 +1637,7 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
       }
     };
     fetchAllReports();
-  }, [reportDateFrom, reportDateTo]);
+  }, [reportDateFrom, reportDateTo, districtFilter]);
 
   const grievanceWorkflowReports = allReports.filter(r => r._type === 'grievance');
   const filteredReports = reportTypeFilter === 'all' ? allReports : allReports.filter(r => r._type === reportTypeFilter);
@@ -2109,10 +2112,12 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
 /* ═══════════════════════════════════════════════════════════════════
    PROFILES INTELLIGENCE TAB
    ═══════════════════════════════════════════════════════════════════ */
-const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
+const ProfilesIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDistrictFilter, districtOptions }) => {
   const refs = {
     platform: useRef(null),
   };
+
+  const districtParams = districtFilter !== 'all' ? { district: districtFilter } : {};
 
   // Drill-down modal state
   const [drillOpen, setDrillOpen] = useState(false);
@@ -2120,9 +2125,11 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
   const [drillLoading, setDrillLoading] = useState(false);
   const [drillProfiles, setDrillProfiles] = useState([]);
   const [drillSearch, setDrillSearch] = useState('');
+  const lastDrillRef = useRef(null);
 
   const handlePieClick = async (sliceData, chartType) => {
     // chartType: 'platform' | 'coverage'
+    lastDrillRef.current = { kind: 'pie', sliceData, chartType };
     setDrillTitle(sliceData.name);
     setDrillOpen(true);
     setDrillLoading(true);
@@ -2130,7 +2137,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
     setDrillProfiles([]);
 
     try {
-      const params = { limit: 500, status: 'active' };
+      const params = { limit: 500, status: 'active', ...districtParams };
       if (chartType === 'platform') {
         params.platform = sliceData._rawPlatform || sliceData.name;
       } else if (chartType === 'coverage') {
@@ -2152,6 +2159,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
       active: 'Active Profiles',
       deleted: 'Profiles with Deleted Accounts'
     };
+    lastDrillRef.current = { kind: 'kpi', type };
     setDrillTitle(labels[type] || type);
     setDrillOpen(true);
     setDrillLoading(true);
@@ -2159,7 +2167,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
     setDrillProfiles([]);
 
     try {
-      const params = { limit: 500 };
+      const params = { limit: 500, ...districtParams };
       if (type === 'active') {
         params.status = 'active';
       }
@@ -2190,6 +2198,15 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
     }
   };
 
+  // Re-run the last drill-down fetch when the district filter changes.
+  useEffect(() => {
+    if (!drillOpen || !lastDrillRef.current) return;
+    const last = lastDrillRef.current;
+    if (last.kind === 'pie') handlePieClick(last.sliceData, last.chartType);
+    else handleKpiClick(last.type);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [districtFilter]);
+
   const filteredDrillProfiles = useMemo(() => {
     if (!drillSearch.trim()) return drillProfiles;
     const q = drillSearch.toLowerCase();
@@ -2212,7 +2229,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
       deleted: 'Profiles with Deleted Accounts'
     };
     try {
-      const params = { limit: 500 };
+      const params = { limit: 500, ...districtParams };
       if (type === 'active') params.status = 'active';
       const res = await api.get('/poi', { params });
       let profiles = res.data?.pois || [];
@@ -2261,7 +2278,7 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
     } catch {
       // silent fail
     }
-  }, [dateFrom, dateTo]);
+  }, [dateFrom, dateTo, districtFilter]);
 
   if (!data) return <EmptyState message="Loading profiles intelligence..." />;
 
@@ -2593,6 +2610,8 @@ const IntelligenceDashboard = () => {
   }, [visibleTabs, activeTab]);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [districtFilter, setDistrictFilter] = useState('all');
+  const { districtOptions } = useScopedLocation();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [alertsData, setAlertsData] = useState(null);
@@ -2609,6 +2628,7 @@ const IntelligenceDashboard = () => {
       const params = {};
       if (dateFrom) params.from = dateFrom;
       if (dateTo) params.to = dateTo;
+      if (districtFilter !== 'all') params.district = districtFilter;
 
       const targetTab = tab || activeTab;
       const response = await api.get(`/intelligence/${targetTab}`, { params });
@@ -2623,11 +2643,11 @@ const IntelligenceDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, dateFrom, dateTo]);
+  }, [activeTab, dateFrom, dateTo, districtFilter]);
 
   useEffect(() => {
     fetchData(activeTab);
-  }, [activeTab, tenant]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeTab, tenant, districtFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleApplyDateRange = () => {
     if (!dateFrom || !dateTo) return;
@@ -2665,6 +2685,17 @@ const IntelligenceDashboard = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {/* District Filter — drives the KPIs/charts for every tab */}
+            <select
+              value={districtFilter}
+              onChange={(e) => setDistrictFilter(e.target.value)}
+              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 outline-none focus:border-slate-400"
+            >
+              <option value="all">All Districts</option>
+              {districtOptions.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
             {/* Date Range */}
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
               <input
@@ -2772,9 +2803,9 @@ const IntelligenceDashboard = () => {
         )}
 
         {/* ══════════ TAB CONTENT ══════════ */}
-        {activeTab === 'alerts' && <AlertsIntelligence data={alertsData} dateFrom={dateFrom} dateTo={dateTo} />}
-        {activeTab === 'grievances' && <GrievancesIntelligence data={grievancesData} dateFrom={dateFrom} dateTo={dateTo} />}
-        {activeTab === 'profiles' && <ProfilesIntelligence data={profilesData} dateFrom={dateFrom} dateTo={dateTo} />}
+        {activeTab === 'alerts' && <AlertsIntelligence data={alertsData} dateFrom={dateFrom} dateTo={dateTo} districtFilter={districtFilter} setDistrictFilter={setDistrictFilter} districtOptions={districtOptions} />}
+        {activeTab === 'grievances' && <GrievancesIntelligence data={grievancesData} dateFrom={dateFrom} dateTo={dateTo} districtFilter={districtFilter} setDistrictFilter={setDistrictFilter} districtOptions={districtOptions} />}
+        {activeTab === 'profiles' && <ProfilesIntelligence data={profilesData} dateFrom={dateFrom} dateTo={dateTo} districtFilter={districtFilter} setDistrictFilter={setDistrictFilter} districtOptions={districtOptions} />}
         {activeTab === 'events' && (
           <Suspense fallback={
             <div className="flex items-center justify-center py-20">

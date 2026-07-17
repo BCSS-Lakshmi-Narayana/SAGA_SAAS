@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 
 import api from '../../lib/api';
 import AddSourceModal from '../../components/AddSourceModal';
+import { useScopedLocation } from '../../hooks/useScopedLocation';
 
 const AvatarPlaceholder = ({ name, size = 'lg' }) => {
     const initials = (name || '?')
@@ -160,6 +161,8 @@ const PersonOfInterest = () => {
     const [isTyping, setIsTyping] = useState(false);
     const [statusFilter, setStatusFilter] = useState('all');
     const [poiPlatformFilter, setPoiPlatformFilter] = useState('all');
+    const [districtFilter, setDistrictFilter] = useState('all');
+    const { districtOptions } = useScopedLocation();
     const [currentPage, setCurrentPage] = useState(1);
     const observer = useRef();
     const limit = 50;
@@ -353,11 +356,14 @@ const PersonOfInterest = () => {
                 || profilePlatform === poiPlatformFilter
                 || socialPlatforms.includes(poiPlatformFilter);
 
-            return matchesStatus && matchesPlatform;
-        });
-    }, [pois, statusFilter, poiPlatformFilter]);
+            const matchesDistrict = districtFilter === 'all'
+                || (Array.isArray(poi.districts) && poi.districts.includes(districtFilter));
 
-    const hasExternalFilters = statusFilter !== 'all' || poiPlatformFilter !== 'all';
+            return matchesStatus && matchesPlatform && matchesDistrict;
+        });
+    }, [pois, statusFilter, poiPlatformFilter, districtFilter]);
+
+    const hasExternalFilters = statusFilter !== 'all' || poiPlatformFilter !== 'all' || districtFilter !== 'all';
     const displayedTotal = hasExternalFilters ? filteredPois.length : total;
 
     const totalPages = Math.ceil(filteredPois.length / ITEMS_PER_PAGE);
@@ -369,7 +375,7 @@ const PersonOfInterest = () => {
     // Reset to page 1 when filters or search change
     useEffect(() => {
         setCurrentPage(1);
-    }, [statusFilter, poiPlatformFilter, debouncedSearch]);
+    }, [statusFilter, poiPlatformFilter, districtFilter, debouncedSearch]);
 
     const handleCreate = async () => {
         if (!form.name.trim()) {
@@ -991,6 +997,16 @@ const PersonOfInterest = () => {
                         <option value="instagram">Instagram</option>
                         <option value="youtube">YouTube</option>
                         <option value="whatsapp">WhatsApp</option>
+                    </select>
+                    <select
+                        value={districtFilter}
+                        onChange={e => setDistrictFilter(e.target.value)}
+                        className="px-3 py-2.5 rounded-xl border border-input bg-background text-foreground text-sm outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-all"
+                    >
+                        <option value="all">All Districts</option>
+                        {districtOptions.map(d => (
+                            <option key={d} value={d}>{d}</option>
+                        ))}
                     </select>
                 </div>
             </div>

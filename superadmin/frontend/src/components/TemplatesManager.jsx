@@ -5,6 +5,7 @@ import {
   FileText, Star, UploadCloud, X, Pencil, Copy, Check, BrainCircuit, ArrowRight, Eye, Printer
 } from 'lucide-react';
 import RichTextEditor from './RichTextEditor';
+import { DistrictMultiSelect } from './StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -95,14 +96,19 @@ const PlaceholderSidebar = () => {
   );
 };
 
-const TemplatesManager = ({ tenantId, type }) => {
+const TemplatesManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
 
+  const isPolice = type === 'police';
+  const tenantState = isPolice ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = isPolice ? (tenant?.police_config?.districts || []) : [];
+
   const [templates, setTemplates] = useState([]);
+  const [districtFilter, setDistrictFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -113,6 +119,7 @@ const TemplatesManager = ({ tenantId, type }) => {
   const [showUpload, setShowUpload] = useState(false);
   const [name, setName] = useState('');
   const [platform, setPlatform] = useState('all');
+  const [districts, setDistricts] = useState([]);
   const [isDefault, setIsDefault] = useState(false);
   const [file, setFile] = useState(null);
   const [parsing, setParsing] = useState(false);
@@ -132,11 +139,12 @@ const TemplatesManager = ({ tenantId, type }) => {
     setTimeout(() => setToast(null), 3000);
   };
 
-  const fetchTemplates = useCallback(async (isRefresh = false) => {
+  const fetchTemplates = useCallback(async (isRefresh = false, district = districtFilter) => {
     if (isRefresh) setRefreshing(true); else setLoading(true);
     setError('');
     try {
-      const res = await axios.get(`${apiBase}/templates`, { headers: authHeaders });
+      const params = district && district !== 'all' ? { district } : {};
+      const res = await axios.get(`${apiBase}/templates`, { headers: authHeaders, params });
       const list = res.data?.templates ?? res.data ?? [];
       setTemplates(Array.isArray(list) ? list : []);
     } catch (err) {
@@ -146,12 +154,12 @@ const TemplatesManager = ({ tenantId, type }) => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [apiBase, authHeaders]);
+  }, [apiBase, authHeaders, districtFilter]);
 
   useEffect(() => { fetchTemplates(); }, [fetchTemplates]);
 
   const resetForm = () => {
-    setName(''); setPlatform('all'); setIsDefault(false); setFile(null);
+    setName(''); setPlatform('all'); setDistricts([]); setIsDefault(false); setFile(null);
     if (fileRef.current) fileRef.current.value = '';
   };
 
@@ -166,6 +174,7 @@ const TemplatesManager = ({ tenantId, type }) => {
     e.preventDefault();
     if (!name.trim()) return showToast('Template name is required', 'error');
     if (!file) return showToast('Select a .docx file', 'error');
+    if (isPolice && districts.length === 0) return showToast('Select at least one district', 'error');
     setParsing(true);
     try {
       const file_base64 = await fileToBase64(file);
@@ -218,7 +227,10 @@ const TemplatesManager = ({ tenantId, type }) => {
         const file_base64 = await fileToBase64(file);
         const created = await axios.post(
           `${apiBase}/templates`,
-          { name: name.trim(), platform, is_default: isDefault, file_base64 },
+          {
+            name: name.trim(), platform, is_default: isDefault, file_base64,
+            ...(isPolice ? { state: tenantState, districts } : {})
+          },
           { headers: authHeaders }
         );
         const newId = created.data?.id || created.data?.template?.id;
@@ -390,6 +402,16 @@ const TemplatesManager = ({ tenantId, type }) => {
           <p className="text-xs text-gray-500">Legal-notice DOCX templates selected when escalating alerts into official notices. Tenant-isolated.</p>
         </div>
         <div className="flex items-center gap-2">
+          {isPolice && (
+            <select
+              value={districtFilter}
+              onChange={(e) => { setDistrictFilter(e.target.value); fetchTemplates(true, e.target.value); }}
+              className="h-9 px-3 text-xs font-bold border border-gray-200 rounded-xl bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#033A66]/20"
+            >
+              <option value="all">All Districts</option>
+              {tenantDistricts.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          )}
           <button onClick={() => fetchTemplates(true)} className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-gray-700 border border-gray-200 hover:bg-gray-100 transition">
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} /> Refresh
           </button>
@@ -422,6 +444,19 @@ const TemplatesManager = ({ tenantId, type }) => {
               </select>
             </div>
           </div>
+          {isPolice && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[11px] font-bold text-gray-600 mb-1">State</label>
+                <input disabled value={tenantState || 'No state assigned'}
+                  className="w-full h-9 px-3 text-sm border border-gray-200 rounded-lg bg-gray-100 text-gray-500" />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-600 mb-1">Districts *</label>
+                <DistrictMultiSelect options={tenantDistricts} value={districts} onChange={setDistricts} />
+              </div>
+            </div>
+          )}
           <div>
             <label className="block text-[11px] font-bold text-gray-600 mb-1">DOCX File</label>
             <input ref={fileRef} type="file"
@@ -476,7 +511,10 @@ const TemplatesManager = ({ tenantId, type }) => {
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-gray-500">{platformLabel(tpl.platform)} · updated {tpl.updated_at ? new Date(tpl.updated_at).toLocaleDateString() : '—'}</p>
+                  <p className="text-[11px] text-gray-500">
+                    {platformLabel(tpl.platform)} · updated {tpl.updated_at ? new Date(tpl.updated_at).toLocaleDateString() : '—'}
+                    {(tpl.districts?.length || 0) > 0 && ` · ${tpl.districts.join(', ')}`}
+                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">

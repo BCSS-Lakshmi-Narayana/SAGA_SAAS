@@ -88,8 +88,14 @@ const seedRecurringEvents = async () => {
 
 const listEvents = async (req, res) => {
   try {
-    const { recurring } = req.query;
+    const { recurring, district } = req.query;
     const query = { ...withTenant(req, scopedDistrictQuery(req)) };
+    if (district && district !== 'all') {
+      if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+        return res.status(403).json({ message: 'District not assigned to you' });
+      }
+      query.districts = district;
+    }
     if (recurring === 'true') query.isRecurring = true;
     else if (recurring === 'false') query.isRecurring = false;
 

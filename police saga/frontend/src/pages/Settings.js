@@ -137,7 +137,7 @@ const Settings = () => {
   const [monPlatformTab, setMonPlatformTab] = useState('x');
   const [monCategory, setMonCategory] = useState('political');
   const [newKeyword, setNewKeyword] = useState({ category: 'violence', language: 'en', keyword: '', districts: [] });
-  const { state: scopedState } = useScopedLocation();
+  const { state: scopedState, districtOptions: scopedDistrictOptions } = useScopedLocation();
   const [transliterationEnabled, setTransliterationEnabled] = useState(true);
   const [suggestions, setSuggestions] = useState([]);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -149,6 +149,8 @@ const Settings = () => {
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templatePlatform, setTemplatePlatform] = useState('all');
+  const [templateDistricts, setTemplateDistricts] = useState([]);
+  const [templateDistrictFilter, setTemplateDistrictFilter] = useState('all');
   const [templateIsDefault, setTemplateIsDefault] = useState(false);
   const [templateFile, setTemplateFile] = useState(null);
   const [uploading, setUploading] = useState(false);
@@ -338,10 +340,10 @@ const Settings = () => {
     }
   }, []);
 
-  const fetchTemplates = async () => {
+  const fetchTemplates = async (district = templateDistrictFilter) => {
     try {
       setTemplatesLoading(true);
-      const res = await api.get('/templates');
+      const res = await api.get('/templates', { params: district && district !== 'all' ? { district } : {} });
       setTemplates(res.data);
     } catch (error) {
       console.error('Failed to load templates');
@@ -354,6 +356,10 @@ const Settings = () => {
     e.preventDefault();
     if (!templateFile || !templateName.trim()) {
       toast.error('Please provide a template name and DOCX file');
+      return;
+    }
+    if (!hasValidDistrictSelection(templateDistricts)) {
+      toast.error('Please select at least one district');
       return;
     }
     // Step 1: Parse the DOCX first
@@ -385,6 +391,8 @@ const Settings = () => {
       formData.append('name', templateName.trim());
       formData.append('platform', templatePlatform);
       formData.append('is_default', templateIsDefault);
+      formData.append('state', scopedState || '');
+      formData.append('districts', JSON.stringify(templateDistricts));
       const res = await api.post('/templates/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
@@ -405,6 +413,7 @@ const Settings = () => {
     setTemplateDialogOpen(false);
     setTemplateName('');
     setTemplatePlatform('all');
+    setTemplateDistricts([]);
     setTemplateIsDefault(false);
     setTemplateFile(null);
     setUploadStep(1);
@@ -1089,6 +1098,7 @@ const Settings = () => {
                                 <SelectItem value="violence">Violence</SelectItem>
                                 <SelectItem value="threat">Threat</SelectItem>
                                 <SelectItem value="hate">Hate</SelectItem>
+                                <SelectItem value="other">Others</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
@@ -1147,8 +1157,9 @@ const Settings = () => {
                   <TabsTrigger value="violence" className="text-xs px-3">Violence</TabsTrigger>
                   <TabsTrigger value="threat" className="text-xs px-3">Threat</TabsTrigger>
                   <TabsTrigger value="hate" className="text-xs px-3">Hate</TabsTrigger>
+                  <TabsTrigger value="other" className="text-xs px-3">Others</TabsTrigger>
                 </TabsList>
-                {['violence', 'threat', 'hate'].map(category => {
+                {['violence', 'threat', 'hate', 'other'].map(category => {
                   const catKw = keywords.filter(k => k.category === category);
                   return (
                     <TabsContent key={category} value={category}>
@@ -1224,6 +1235,16 @@ const Settings = () => {
                         </Select>
                       </div>
                       <div>
+                        <Label className="text-xs">State</Label>
+                        <Input disabled value={scopedState || 'No state assigned'} className="h-8 text-xs mt-1 bg-secondary/30" />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Districts *</Label>
+                        <div className="mt-1">
+                          <DistrictField value={templateDistricts} onChange={setTemplateDistricts} />
+                        </div>
+                      </div>
+                      <div>
                         <Label className="text-xs">DOCX File</Label>
                         <div className="mt-1 border-2 border-dashed rounded-lg p-4 text-center cursor-pointer hover:border-primary/50 transition-colors" onClick={() => document.getElementById('template-file-input').click()}>
                           <input id="template-file-input" type="file" accept=".docx,.doc" className="hidden" onChange={(e) => setTemplateFile(e.target.files[0])} />
@@ -1251,6 +1272,23 @@ const Settings = () => {
                   </DialogContent>
                 </Dialog>
                 )}
+              </div>
+
+              {/* District Filter */}
+              <div className="flex items-center gap-2">
+                <Label className="text-xs text-muted-foreground shrink-0">Filter by District</Label>
+                <Select
+                  value={templateDistrictFilter}
+                  onValueChange={(v) => { setTemplateDistrictFilter(v); fetchTemplates(v); }}
+                >
+                  <SelectTrigger className="h-7 text-xs w-[200px]"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Districts</SelectItem>
+                    {scopedDistrictOptions.map((d) => (
+                      <SelectItem key={d} value={d}>{d}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               {/* Placeholder Reference */}
@@ -1328,6 +1366,11 @@ const Settings = () => {
                                 {(t.placeholders?.length || 0) > 0 ? `${t.placeholders.length} placeholders` : 'Auto-fill mode'}
                               </span>
                               <span className="text-[10px] text-muted-foreground">{t.original_filename}</span>
+                              {(t.districts?.length || 0) > 0 && (
+                                <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0">
+                                  {t.districts.length > 1 ? `${t.districts[0]} +${t.districts.length - 1}` : t.districts[0]}
+                                </Badge>
+                              )}
                             </div>
                           </div>
                         </div>
