@@ -7,18 +7,20 @@ import {
   Shield, AlertTriangle, Send,
   Users, ChevronDown, Loader2, Info, Clock, FileText, MessageSquare,
   ArrowRight, RefreshCw, Sparkles, X, Video, Pencil, Play, ExternalLink, Settings,
-  BarChart3, Tag
+  BarChart3, Tag, Crown, TrendingUp, TrendingDown
 } from 'lucide-react';
+import api from '../lib/api';
 import { Card } from '../components/ui/card';
 import { Avatar, AvatarImage, AvatarFallback } from '../components/ui/avatar';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/tooltip';
 import { useDashboard } from '../contexts/DashboardContext';
 import { useTenant } from '../context/TenantContext';
+import { useCandidate } from '../context/CandidateContext';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
 
-import ConstituencyMap from './ConstituencyMap';
+import AndhraPradeshMap from './AndhraPradeshMap';
 
 // Platform configurations
 const PLATFORMS = [
@@ -421,8 +423,10 @@ const DroneViewStrip = () => {
 };
 
 const Dashboard = () => {
+  const navigate = useNavigate();
+  const { selectedCandidate, selectCandidate, candidates } = useCandidate() || {};
+  const { tenant } = useTenant();
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
-  const { constituency, politicianName, locationKeywords } = useTenant();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [alertType, setAlertType] = useState('active');
   const [alertPlatform, setAlertPlatform] = useState('all');
@@ -430,6 +434,45 @@ const Dashboard = () => {
   const [reportStatus, setReportStatus] = useState('all');
   const [grievancePlatform, setGrievancePlatform] = useState('all');
   const [grievanceStatus, setGrievanceStatus] = useState('all');
+  const [mlaLeaderboard, setMlaLeaderboard] = useState([]);
+  const [mlaLeaderboardLoading, setMlaLeaderboardLoading] = useState(true);
+  const [partyFilter, setPartyFilter] = useState('ALL');
+  // Pagination state for the Statewide MLA Sentiment leaderboard — 10 rows
+  // per page so the user scrolls through pages instead of one long list.
+  const [mlaPage, setMlaPage] = useState(1);
+  const MLA_PAGE_SIZE = 10;
+
+  useEffect(() => {
+    if (tenant?.political_config?.party_name) {
+      setPartyFilter(tenant.political_config.party_name);
+    }
+  }, [tenant]);
+
+  const uniqueParties = useMemo(() => {
+    const set = new Set(mlaLeaderboard.map(r => r.party).filter(Boolean));
+    return ['ALL', ...set];
+  }, [mlaLeaderboard]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchLeaderboard = async () => {
+      setMlaLeaderboardLoading(true);
+      try {
+        const res = await api.get('/constituency-intel/leaderboard', {
+          params: { days: 365, sort: 'index', order: 'desc', limit: 200 },
+        });
+        if (!cancelled) setMlaLeaderboard(res.data?.data || []);
+      } catch (_e) {
+        if (!cancelled) setMlaLeaderboard([]);
+      } finally {
+        if (!cancelled) setMlaLeaderboardLoading(false);
+      }
+    };
+    fetchLeaderboard();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Extract data from context
   const alertData = dashboardData?.alertData || {};
@@ -488,12 +531,6 @@ const Dashboard = () => {
     const data = grievanceData?.[grievancePlatform] || grievanceData?.all || {};
     if (grievanceStatus === 'pending') return data.pending ?? 0;
     if (grievanceStatus === 'resolved') return data.resolved ?? 0;
-    // For the "all platforms" total, prefer the Karimnagar summary so this
-    // card matches the number shown on /telangana-map (single source of truth).
-    if (grievancePlatform === 'all' && grievanceStatus === 'all') {
-      const karim = dashboardData?.karimnagarSummary;
-      if (karim && typeof karim.total === 'number') return karim.total;
-    }
     return data.total ?? 0;
   };
 
@@ -520,108 +557,207 @@ const Dashboard = () => {
       </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Sentiment Analysis */}
+        {/* Statewide MLA Sentiment Leaderboard */}
         <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
             <div className="flex items-center gap-2">
               <div className="p-1.5 bg-violet-100 rounded-lg">
-                <Shield className="h-3.5 w-3.5 text-violet-600" />
+                <Crown className="h-3.5 w-3.5 text-violet-600" />
               </div>
-              <h3 className="text-[13px] font-semibold text-foreground">Sentiment Analysis</h3>
+              <h3 className="text-[13px] font-semibold text-foreground">Statewide Leader Sentiment</h3>
+              <span className="text-[10px] text-muted-foreground">· positivity ↓</span>
             </div>
+            <select
+              value={partyFilter}
+              onChange={(e) => { setPartyFilter(e.target.value); setMlaPage(1); }}
+              className="text-[11px] border border-slate-200 rounded px-1.5 py-0.5 bg-white"
+            >
+              {uniqueParties.map(p => (
+                <option key={p} value={p}>{p === 'ALL' ? 'All parties' : p}</option>
+              ))}
+            </select>
           </div>
-          
-          <div className="flex-1">
-            {sentimentAnalytics && (() => {
-              const dist = sentimentAnalytics.distribution || {};
-              const total = (dist.positive || 0) + (dist.neutral || 0) + (dist.negative || 0);
-              
-              if (total === 0) {
+
+          <div className="flex-1 overflow-y-auto">
+            {mlaLeaderboardLoading ? (
+              <div className="h-full flex items-center justify-center">
+                <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
+              </div>
+            ) : (() => {
+              const PARTY_DOT = {
+                TDP: '#facc15',
+                JSP: '#dc2626',
+                BJP: '#f97316',
+                YSRCP: '#2563eb',
+                INC: '#0a890a',
+                BRS: '#ff007f',
+                TRS: '#ff007f',
+                AAP: '#00aae4'
+              };
+              const withStats = mlaLeaderboard
+                .filter((r) => partyFilter === 'ALL' || r.party === partyFilter)
+                .map((r) => {
+                  const total = r.grievances || 0;
+                  const posShare = total > 0 ? (r.positive || 0) / total : 0;
+                  return { ...r, posShare, total };
+                });
+
+              // Pin top leadership to positions #1/#2 always, in this fixed
+              // order, regardless of their own mention count. Only pins
+              // entries that survive the current party filter.
+              const PINNED_MLA_ORDER = tenant?.political_config?.state === 'Andhra Pradesh'
+                ? ['Chandrababu Naidu Nara', 'Nara Lokesh', 'Konidala Pawan Kalyan']
+                : [];
+              const pinned = PINNED_MLA_ORDER
+                .map((name) => withStats.find((r) => r.mla === name))
+                .filter(Boolean);
+              const pinnedKeys = new Set(pinned.map((r) => r.key || r.constituency));
+
+              // Everyone else (rank 3+) is ranked purely by mention volume —
+              // higher total mentions ranks higher — ties broken by positive
+              // share then sentiment_index.
+              const rest = withStats
+                .filter((r) => !pinnedKeys.has(r.key || r.constituency))
+                .sort((a, b) => {
+                  if (b.total !== a.total) return b.total - a.total;
+                  if (b.posShare !== a.posShare) return b.posShare - a.posShare;
+                  return b.sentiment_index - a.sentiment_index;
+                });
+
+              const rows = [...pinned, ...rest];
+
+              if (rows.length === 0) {
                 return (
                   <div className="h-full flex flex-col items-center justify-center p-8 text-center min-h-[400px]">
-                    <div className="p-4 rounded-full bg-slate-100 dark:bg-slate-800 mb-4">
-                      <Shield className="h-8 w-8 text-slate-400" />
+                    <div className="p-4 rounded-full bg-slate-100 mb-4">
+                      <Crown className="h-8 w-8 text-slate-400" />
                     </div>
-                    <p className="text-sm font-medium text-slate-500">No grievance data available yet</p>
-                    <p className="text-[11px] text-slate-400 mt-1">Sentiment analysis will appear here once grievances are ingested.</p>
+                    <p className="text-sm font-medium text-slate-500">No MLA sentiment data yet</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Rankings appear once grievance ingestion finds mentions per seat.
+                    </p>
                   </div>
                 );
               }
 
-              const pieData = [
-                { name: 'Positive', value: dist.positive || 0, color: '#10b981' },
-                { name: 'Moderate', value: dist.neutral || 0, color: '#f59e0b' },
-                { name: 'Negative', value: dist.negative || 0, color: '#ef4444' }
-              ].filter(d => d.value > 0);
-
-              const sentimentRows = [
-                { key: 'positive', label: 'Positive', value: dist.positive || 0, color: '#10b981', barBg: 'bg-emerald-500', trackBg: 'bg-emerald-100', sentiment: 'positive' },
-                { key: 'medium', label: 'Moderate', value: dist.neutral || 0, color: '#f59e0b', barBg: 'bg-amber-400', trackBg: 'bg-amber-100', sentiment: 'neutral' },
-                { key: 'negative', label: 'Negative', value: dist.negative || 0, color: '#ef4444', barBg: 'bg-red-500', trackBg: 'bg-red-100', sentiment: 'negative' }
-              ];
+              const totalPages = Math.max(1, Math.ceil(rows.length / MLA_PAGE_SIZE));
+              const safePage   = Math.min(mlaPage, totalPages);
+              const pageStart  = (safePage - 1) * MLA_PAGE_SIZE;
+              const pageRows   = rows.slice(pageStart, pageStart + MLA_PAGE_SIZE);
 
               return (
-                <div className="p-5 flex flex-col sm:flex-row items-center justify-center gap-6 sm:gap-8">
-                  <div className="relative shrink-0 w-[180px] h-[180px] sm:w-[220px] sm:h-[220px]">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie data={pieData} dataKey="value" cx="50%" cy="50%" innerRadius="60%" outerRadius="90%" paddingAngle={3} strokeWidth={0}>
-                          {pieData.map((d, i) => <Cell key={i} fill={d.color} />)}
-                        </Pie>
-                        <RechartsTooltip
-                          formatter={(value, name) => [`${value} (${total ? Math.round(value / total * 100) : 0}%)`, name]}
-                          contentStyle={{ fontSize: '11px', borderRadius: '8px', border: 'none', boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: '6px 10px' }}
-                          wrapperStyle={{ zIndex: 1000 }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
-                      <p className="text-2xl sm:text-3xl font-bold text-foreground leading-none">{total}</p>
-                      <p className="text-[8px] sm:text-[9px] text-muted-foreground uppercase tracking-widest mt-1">Analyzed</p>
-                    </div>
-                  </div>
-                  <div className="w-full sm:flex-1 space-y-3 sm:space-y-4">
-                    {sentimentRows.map(row => {
-                      const pct = total ? Math.round(row.value / total * 100) : 0;
-                      return (
-                        <Link key={row.key} to={`/grievances?sentiment=${row.sentiment}`} className="block group">
-                          <div className="flex items-center justify-between mb-1">
-                            <div className="flex items-center gap-2">
-                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
-                              <span className="text-[12px] font-medium text-foreground">{row.label}</span>
-                            </div>
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-sm font-bold tabular-nums" style={{ color: row.color }}>{row.value}</span>
-                              <span className="text-[10px] text-muted-foreground font-medium">({pct}%)</span>
-                            </div>
+                <>
+                <div className="divide-y divide-slate-100">
+                  {pageRows.map((r, localIdx) => {
+                    const idx = pageStart + localIdx;
+                    const pct = Math.round(r.posShare * 100);
+                    const negPct = r.total > 0 ? Math.round(((r.negative || 0) / r.total) * 100) : 0;
+                    const rankColor =
+                      idx === 0 ? 'bg-yellow-100 text-yellow-700' :
+                      idx === 1 ? 'bg-slate-200 text-slate-700' :
+                      idx === 2 ? 'bg-orange-100 text-orange-700' :
+                      'bg-slate-50 text-slate-500';
+                    const cand = candidates?.find(c => c.name === r.mla || (c.constituency?.selected_constituency && c.constituency.selected_constituency.toLowerCase() === r.constituency.toLowerCase()));
+                    return (
+                      <Link
+                        key={r.key || r.constituency}
+                        to={`/mla/${encodeURIComponent(r.constituency)}`}
+                        className="flex items-center gap-3 px-4 py-2 hover:bg-slate-50 transition-colors group"
+                      >
+                        <div className={`shrink-0 w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center ${rankColor}`}>
+                          {idx + 1}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] font-semibold text-slate-800 truncate group-hover:text-violet-700">
+                              {r.mla || '—'}
+                            </span>
+                            <span
+                              className="inline-block w-2 h-2 rounded-full shrink-0"
+                              style={{ background: PARTY_DOT[r.party] || '#cbd5e1' }}
+                              title={r.party}
+                            />
+                            <span className="text-[10px] text-slate-400">{r.party}</span>
                           </div>
-                          <div className={`h-1.5 sm:h-2 rounded-full overflow-hidden ${row.trackBg} group-hover:opacity-80 transition-opacity`}>
-                            <div className={`h-full rounded-full transition-all duration-700 ease-out ${row.barBg}`} style={{ width: `${pct}%` }} />
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <span className="text-[10px] text-slate-500 truncate">
+                              {r.constituency}
+                            </span>
+                            <span className="text-[10px] text-slate-300">·</span>
+                            <span className="text-[10px] text-slate-500">
+                              {r.total} mentions
+                            </span>
                           </div>
-                        </Link>
-                      );
-                    })}
+                          <div className="h-1.5 rounded-full overflow-hidden bg-slate-100 mt-1 flex">
+                            <div className="bg-emerald-500" style={{ width: `${pct}%` }} />
+                            <div className="bg-red-500" style={{ width: `${negPct}%` }} />
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="flex items-center justify-end gap-1 text-emerald-700 text-sm font-bold tabular-nums">
+                            {r.sentiment_index >= 0 ? (
+                              <TrendingUp className="h-3 w-3" />
+                            ) : (
+                              <TrendingDown className="h-3 w-3 text-red-600" />
+                            )}
+                            {pct}%
+                          </div>
+                          <div className="text-[9px] uppercase tracking-wide text-slate-400">
+                            Positive
+                          </div>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between px-4 py-2 border-t border-slate-100 bg-slate-50/60 text-[11px] text-slate-500">
+                  <span>
+                    Showing <span className="font-semibold text-slate-700">{pageStart + 1}</span>–
+                    <span className="font-semibold text-slate-700">{Math.min(pageStart + MLA_PAGE_SIZE, rows.length)}</span>
+                    {' '}of <span className="font-semibold text-slate-700">{rows.length}</span> MLAs
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setMlaPage((p) => Math.max(1, p - 1))}
+                      disabled={safePage <= 1}
+                      className="px-2 py-1 rounded border border-slate-200 bg-white disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 transition-colors"
+                    >
+                      ‹ Prev
+                    </button>
+                    <span className="px-2 tabular-nums">
+                      Page {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMlaPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={safePage >= totalPages}
+                      className="px-2 py-1 rounded border border-slate-200 bg-white disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 transition-colors"
+                    >
+                      Next ›
+                    </button>
                   </div>
                 </div>
+                </>
               );
             })()}
           </div>
         </Card>
 
-        {/* Karimnagar Constituency Map — Always Visible */}
+        {/* State Constituency Map — Always Visible */}
         <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden lg:col-span-1">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
             <div className="flex items-center gap-2">
               <div className="p-1.5 bg-orange-100 rounded-lg">
                 <BarChart3 className="h-3.5 w-3.5 text-orange-600" />
               </div>
-              <h3 className="text-[13px] font-semibold text-foreground">{constituency || 'Constituency'}</h3>
+              <h3 className="text-[13px] font-semibold text-foreground">{tenant?.political_config?.state || 'State'} Constituencies</h3>
             </div>
-            <span className="text-[10px] text-muted-foreground font-medium">{politicianName || 'Leader'} · {locationKeywords?.length || 0} Areas</span>
+            <span className="text-[10px] text-muted-foreground font-medium">{tenant?.political_config?.party_name || 'Party'} Leadership · Constituency-wide</span>
           </div>
           <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
-            <div className="w-full h-[480px]">
-              <ConstituencyMap embedded />
+            <div className="w-full h-[580px]">
+              <AndhraPradeshMap embedded />
             </div>
           </div>
         </Card>

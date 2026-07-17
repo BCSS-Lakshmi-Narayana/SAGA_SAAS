@@ -9,6 +9,7 @@ const normalizeRoutePath = (value) => {
     const withoutQuery = value.split('?')[0].split('#')[0];
     const path = (withoutQuery.replace(/\/+$/, '') || '/').toLowerCase();
 
+    if (path === '/andhra-pradesh-map') return '/constituency-map';
     if (path.startsWith('/reports/generate/')) return '/reports';
     if (path.startsWith('/instagram-monitor/')) return '/instagram-monitor';
     if (path.startsWith('/person-of-interest/')) return '/person-of-interest';

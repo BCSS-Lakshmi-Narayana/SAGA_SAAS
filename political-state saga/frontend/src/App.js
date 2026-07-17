@@ -8,8 +8,12 @@ import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 
+import { useTenant } from './context/TenantContext';
+
 // Lazy load heavy pages
-const Dashboard = lazy(() => import('./pages/PartyDashboard'));
+const PartyDashboard = lazy(() => import('./pages/PartyDashboard'));
+const DashboardNew = lazy(() => import('./pages/DashboardNew'));
+const AndhraPradeshMap = lazy(() => import('./pages/AndhraPradeshMap'));
 const Sources = lazy(() => import('./pages/Sources'));
 const ContentFeed = lazy(() => import('./pages/ContentFeed'));
 const YouTubeMonitor = lazy(() => import('./pages/YouTubeMonitor'));
@@ -46,6 +50,7 @@ const AccessManagement = lazy(() => import('./pages/AccessManagement'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
 const ConstituencyMap = lazy(() => import('./pages/ConstituencyMap'));
+const MlaProfile = lazy(() => import('./pages/MlaProfile'));
 const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
 const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
@@ -72,6 +77,14 @@ import { TenantProvider } from './context/TenantContext';
 import { CandidateProvider } from './context/CandidateContext';
 import './App.css';
 
+const RootRedirect = () => {
+  return <Navigate to="/constituency-map" replace />;
+};
+
+const DashboardWrapper = () => {
+  return <DashboardNew />;
+};
+
 function App() {
   return (
     <TenantProvider>
@@ -80,73 +93,75 @@ function App() {
           <NotificationProvider>
             <BrowserRouter>
               <RbacProvider>
-              <CandidateProvider>
-              <InstagramCacheProvider>
-              <Toaster position="top-right" expand={true} richColors />
-              <Suspense fallback={<PageLoader />}>
-                <Routes>
-                  <Route path="/login" element={<Login />} />
-                  <Route
-                    path=""
-                    element={
-                      <ProtectedRoute>
-                        <Layout />
-                      </ProtectedRoute>
-                    }
-                  >
-                    <Route index element={<Navigate to="/constituency-map" replace />} />
-                    <Route path="dashboard" element={<Dashboard />} />
-                    <Route path="candidates" element={<Candidates />} />
-                    <Route path="sources" element={<Sources />} />
-                    <Route path="content" element={<ContentFeed />} />
-                    <Route path="youtube-monitor" element={<YouTubeMonitor />} />
-                    <Route path="x-monitor" element={<XMonitor />} />
-                    <Route path="facebook-monitor" element={<FacebookMonitor />} />
-                    <Route path="instagram-monitor" element={<InstagramMonitor />} />
-                    <Route path="instagram-monitor/:sourceId" element={<InstagramProfile />} />
-                    <Route path="monitors" element={<UnifiedMonitors />} />
-                    <Route path="grievances" element={<Grievances />} />
-                    <Route path="alerts" element={<Alerts />} />
-                    <Route path="analytics" element={<Analytics />} />
-                    <Route path="global-search" element={<GlobalSearch />} />
-                    <Route path="events" element={<Events />} />
-                    <Route path="viral-campaigns" element={<ViralCampaigns />} />
-                    <Route path="announcements" element={<Announcements />} />
-                    <Route path="unified-reports" element={<UnifiedReports />} />
-                    <Route path="settings" element={<Settings />} />
-                    <Route path="intelligence-dashboard" element={<IntelligenceDashboard />} />
-                    <Route path="policies" element={<PolicyManager />} />
-                    <Route path="active-threats" element={<ActiveThreats />} />
-                    <Route path="surveillance" element={<Surveillance />} />
-                    <Route path="intel-processed" element={<IntelProcessed />} />
-                    <Route path="case-reports" element={<CaseReports />} />
-                    <Route path="reports" element={<Reports />} />
-                    <Route path="reports/generate/:id" element={<GenerateReport />} />
-                    <Route path="dial-100-incident-reporting" element={<Dial100IncidentReporting />} />
-                    <Route path="audit-logs" element={<AuditLogs />} />
-                    <Route path="access-management" element={<AccessManagement />} />
-                    <Route path="person-of-interest" element={<PersonOfInterest />} />
-                    <Route path="person-of-interest/:id" element={<POIDetail />} />
-                    <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />
-                    <Route path="telegram" element={<Telegram />} />
-                    <Route path="constituency-map" element={<ConstituencyMap />} />
-                    {/* Back-compat: old bookmarks/links to /telangana-map still work */}
-                    <Route path="telangana-map" element={<Navigate to="/constituency-map" replace />} />
-                    <Route path="unrest-predictor" element={<UnrestPredictor />} />
-                    <Route path="events-report" element={<EventsReport />} />
-                    <Route path="search-analytics" element={<SearchAnalytics />} />
-                    <Route path="deepfake/forensics" element={<DeepfakeAnalysis />} />
-                    <Route path="help" element={<HelpGuide />} />
-                  </Route>
-                </Routes>
-              </Suspense>
-            </InstagramCacheProvider>
-            </CandidateProvider>
-            </RbacProvider>
-          </BrowserRouter>
-        </NotificationProvider>
-      </DashboardProvider>
-    </AuthProvider>
+                <CandidateProvider>
+                  <InstagramCacheProvider>
+                    <Toaster position="top-right" expand={true} richColors />
+                    <Suspense fallback={<PageLoader />}>
+                      <Routes>
+                        <Route path="/login" element={<Login />} />
+                        <Route
+                          path=""
+                          element={
+                            <ProtectedRoute>
+                              <Layout />
+                            </ProtectedRoute>
+                          }
+                        >
+                          <Route index element={<RootRedirect />} />
+                          <Route path="dashboard" element={<DashboardWrapper />} />
+                          <Route path="andhra-pradesh-map" element={<AndhraPradeshMap />} />
+                          <Route path="candidates" element={<Candidates />} />
+                          <Route path="sources" element={<Sources />} />
+                          <Route path="content" element={<ContentFeed />} />
+                          <Route path="youtube-monitor" element={<YouTubeMonitor />} />
+                          <Route path="x-monitor" element={<XMonitor />} />
+                          <Route path="facebook-monitor" element={<FacebookMonitor />} />
+                          <Route path="instagram-monitor" element={<InstagramMonitor />} />
+                          <Route path="instagram-monitor/:sourceId" element={<InstagramProfile />} />
+                          <Route path="monitors" element={<UnifiedMonitors />} />
+                          <Route path="grievances" element={<Grievances />} />
+                          <Route path="alerts" element={<Alerts />} />
+                          <Route path="analytics" element={<Analytics />} />
+                          <Route path="global-search" element={<GlobalSearch />} />
+                          <Route path="events" element={<Events />} />
+                          <Route path="viral-campaigns" element={<ViralCampaigns />} />
+                          <Route path="announcements" element={<Announcements />} />
+                          <Route path="unified-reports" element={<UnifiedReports />} />
+                          <Route path="settings" element={<Settings />} />
+                          <Route path="intelligence-dashboard" element={<IntelligenceDashboard />} />
+                          <Route path="policies" element={<PolicyManager />} />
+                          <Route path="active-threats" element={<ActiveThreats />} />
+                          <Route path="surveillance" element={<Surveillance />} />
+                          <Route path="intel-processed" element={<IntelProcessed />} />
+                          <Route path="case-reports" element={<CaseReports />} />
+                          <Route path="reports" element={<Reports />} />
+                          <Route path="reports/generate/:id" element={<GenerateReport />} />
+                          <Route path="dial-100-incident-reporting" element={<Dial100IncidentReporting />} />
+                          <Route path="audit-logs" element={<AuditLogs />} />
+                          <Route path="access-management" element={<AccessManagement />} />
+                          <Route path="person-of-interest" element={<PersonOfInterest />} />
+                          <Route path="person-of-interest/:id" element={<POIDetail />} />
+                          <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />
+                          <Route path="telegram" element={<Telegram />} />
+                          <Route path="constituency-map" element={<AndhraPradeshMap />} />
+                          <Route path="mla/:constituency" element={<MlaProfile />} />
+                          {/* Back-compat: old bookmarks/links to /telangana-map still work */}
+                          <Route path="telangana-map" element={<Navigate to="/constituency-map" replace />} />
+                          <Route path="unrest-predictor" element={<UnrestPredictor />} />
+                          <Route path="events-report" element={<EventsReport />} />
+                          <Route path="search-analytics" element={<SearchAnalytics />} />
+                          <Route path="deepfake/forensics" element={<DeepfakeAnalysis />} />
+                          <Route path="help" element={<HelpGuide />} />
+                        </Route>
+                      </Routes>
+                    </Suspense>
+                  </InstagramCacheProvider>
+                </CandidateProvider>
+              </RbacProvider>
+            </BrowserRouter>
+          </NotificationProvider>
+        </DashboardProvider>
+      </AuthProvider>
     </TenantProvider>
   );
 }

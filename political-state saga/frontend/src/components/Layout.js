@@ -96,10 +96,11 @@ const Layout = () => {
     navigate('/login');
   };
 
+  const stateName = tenant?.political_config?.state;
   const allNavigation = [
-    { name: 'Constituency Map', href: '/constituency-map', icon: Globe },
+    { name: 'Dashboard', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch },
-    { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
+    { name: 'Overview', href: '/dashboard', icon: Globe },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
@@ -187,19 +188,7 @@ const Layout = () => {
             <div className="hidden sm:block h-6 lg:h-8 w-px bg-white/20"></div>
 
             {/* Candidate switcher (state‑party product) — scopes the whole app to one candidate. */}
-            {candidates && candidates.length > 0 && (
-              <select
-                value={selectedId || ''}
-                onChange={(e) => selectCandidate(e.target.value)}
-                title="Filter the dashboard by candidate"
-                className="hidden sm:block h-8 max-w-[180px] rounded-lg bg-white/10 text-white text-xs font-semibold px-2 border border-white/20 focus:outline-none"
-              >
-                <option value="" className="text-gray-800">All candidates</option>
-                {candidates.map((c) => (
-                  <option key={c.id} value={c.id} className="text-gray-800">{c.name}</option>
-                ))}
-              </select>
-            )}
+
 
             {unreadCount > 0 && (
               <Button
@@ -221,6 +210,7 @@ const Layout = () => {
               </Button>
             )}
 
+            {/*             
             <Button
               variant="ghost"
               size="icon"
@@ -231,8 +221,9 @@ const Layout = () => {
             >
               {darkMode ? <Sun className="h-4 w-4 lg:h-5 lg:w-5 text-[hsl(43,96%,70%)]" /> : <Moon className="h-4 w-4 lg:h-5 lg:w-5" />}
             </Button>
+            */}
 
-            <div className="hidden sm:block h-6 lg:h-8 w-px bg-white/20"></div>
+            {/* <div className="hidden sm:block h-6 lg:h-8 w-px bg-white/20"></div> */}
 
             <div className="flex items-center gap-2 lg:gap-3">
               <div className="text-right hidden sm:block">

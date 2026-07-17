@@ -25,12 +25,28 @@ const getBackendUrl = () => {
 const BACKEND_URL = getBackendUrl();
 
 export const TenantProvider = ({ children }) => {
-  const [tenant, setTenant] = useState(null);
+  const [tenant, setTenant] = useState(() => {
+    try {
+      const cached = localStorage.getItem('cachedTenantBranding');
+      return cached ? JSON.parse(cached) : null;
+    } catch (_) {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // Apply branding variables as soon as tenant state is available (from cache or server)
+  useEffect(() => {
+    if (tenant?.branding) {
+      applyCSSVariables(tenant.branding);
+      updateDocumentTitle(tenant.branding.app_name);
+      updateFavicon(tenant.branding.favicon_url);
+    }
+  }, [tenant]);
+
   const fetchTenantConfig = async (isRefetch = false, allowSlugFallback = true) => {
-    if (!isRefetch) setLoading(true);
+    if (!isRefetch && !tenant) setLoading(true);
     try {
       const token = localStorage.getItem('token');
       const tenantSlug = localStorage.getItem('tenantSlug');
@@ -57,6 +73,7 @@ export const TenantProvider = ({ children }) => {
         // backend resolves the DEFAULT_TENANT_SLUG instead of staying broken.
         if (response.status === 403 && tenantSlug && allowSlugFallback) {
           localStorage.removeItem('tenantSlug');
+          localStorage.removeItem('cachedTenantBranding');
           return fetchTenantConfig(isRefetch, false);
         }
         throw new Error(`Failed to fetch tenant config: ${response.statusText}`);
@@ -70,12 +87,8 @@ export const TenantProvider = ({ children }) => {
         localStorage.setItem('tenantSlug', data.slug);
       }
 
-      // Apply branding
-      if (data.branding) {
-        applyCSSVariables(data.branding);
-        updateDocumentTitle(data.branding.app_name);
-        updateFavicon(data.branding.favicon_url);
-      }
+      // Cache tenant branding for instant styling on reload
+      localStorage.setItem('cachedTenantBranding', JSON.stringify(data));
     } catch (err) {
       console.error('Error fetching tenant config:', err);
       setError(err.message);
@@ -92,6 +105,7 @@ export const TenantProvider = ({ children }) => {
     const handleTokenChange = () => {
       console.log('[TenantContext] Token changed event fired, clearing old data and refetching...');
       // Clear old tenant data immediately to prevent showing stale branding
+      localStorage.removeItem('cachedTenantBranding');
       setTenant(null);
       setLoading(true);
       setError(null);
