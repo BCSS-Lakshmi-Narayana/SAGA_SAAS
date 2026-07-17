@@ -1,4 +1,7 @@
 const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
 const router = express.Router();
 const { influencerAuthController } = require('../controllers/influencerAuthController');
 const influencerPortalController = require('../controllers/influencerPortalController');
@@ -60,7 +63,25 @@ router.get('/posts', requireApproved, influencerPortalController.listMyPosts);
 
 // Chat / Messages (direct with Super Admin)
 const chatController = require('../controllers/chatController');
+
+const chatStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const chatDir = path.join(__dirname, '../../public/uploads/chat');
+    fs.mkdirSync(chatDir, { recursive: true });
+    cb(null, chatDir);
+  },
+  filename: (req, file, cb) => {
+    const safe = (file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safe}`);
+  }
+});
+const chatUpload = multer({
+  storage: chatStorage,
+  limits: { fileSize: 20 * 1024 * 1024 } // 20 MB limit
+});
+
 router.get('/chat', chatController.listPortalMessages);
 router.post('/chat', chatController.sendPortalMessage);
+router.post('/chat/upload', chatUpload.single('file'), chatController.uploadAttachment);
 
 module.exports = router;

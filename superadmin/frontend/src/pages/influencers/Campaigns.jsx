@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Upload, Send, Trash2, Gavel, X, Award, FileText } from 'lucide-react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
+import { Plus, Upload, Send, Trash2, Gavel, X, Award, FileText, ChevronDown, Search } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 
 const ORANGE = '#E05F27';
@@ -163,86 +163,510 @@ const CampaignCard = ({ c, onPublish, onDelete, onUploaded, onViewBids }) => {
 };
 
 const CreateModal = ({ tenants, onClose, onDone }) => {
+  const [step, setStep] = useState(1);
   const [form, setForm] = useState({
-    tenantKey: '', title: '', description: '', mediaType: 'topic',
+    tenantKey: '', title: '', description: '', mediaType: 'image',
     platforms: '', budgetMax: '', deadline: '',
     offerType: 'auction', fixedAmount: '', targetReach: '',
+    objective: 'Awareness'
   });
+  
+  const [tenantSearch, setTenantSearch] = useState('');
+  const [tenantDropdownOpen, setTenantDropdownOpen] = useState(false);
+  const [durationMode, setDurationMode] = useState('7'); // '7', '15', '30', 'custom'
+  const [selectedPlatforms, setSelectedPlatforms] = useState(['Instagram']);
+  const [selectedMediaTypes, setSelectedMediaTypes] = useState(['Any']);
+  
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
+  const selectedTenant = useMemo(() => {
+    return tenants.find((t) => `${t.type}:${t.id}` === form.tenantKey);
+  }, [tenants, form.tenantKey]);
+
+  useEffect(() => {
+    setForm(prev => ({ ...prev, platforms: selectedPlatforms.join(', ') }));
+  }, [selectedPlatforms]);
+
+  const computeDeadline = (days) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return d.toISOString().split('T')[0];
+  };
+
+  useEffect(() => {
+    if (durationMode !== 'custom') {
+      const days = parseInt(durationMode, 10);
+      setForm(prev => ({ ...prev, deadline: computeDeadline(days) }));
+    }
+  }, [durationMode]);
+
+  const toggleMediaType = (type) => {
+    if (type === 'Any') {
+      setSelectedMediaTypes(['Any']);
+    } else {
+      let next = selectedMediaTypes.filter(t => t !== 'Any');
+      if (next.includes(type)) {
+        next = next.filter(t => t !== type);
+      } else {
+        next.push(type);
+      }
+      if (next.length === 0) {
+        setSelectedMediaTypes(['Any']);
+      } else {
+        setSelectedMediaTypes(next);
+      }
+    }
+  };
+
+  const mapToBackendMediaType = (selectedTypes) => {
+    if (selectedTypes.includes('Any') || selectedTypes.length === 0) {
+      return 'topic';
+    }
+    const hasImage = selectedTypes.includes('Image');
+    const hasVideo = selectedTypes.includes('Video') || selectedTypes.includes('Reel');
+    if (hasImage && hasVideo) {
+      return 'topic'; // mixed type fallback to topic
+    }
+    if (hasImage) return 'image';
+    if (hasVideo) return 'video';
+    return 'topic';
+  };
+
   const submit = async (e) => {
-    e.preventDefault();
-    const tenant = tenants.find((t) => `${t.type}:${t.id}` === form.tenantKey);
-    if (!tenant) { setErr('Please select a client tenant.'); return; }
+    if (e) e.preventDefault();
+    if (!selectedTenant) { setErr('Please select a client tenant.'); return; }
     setSaving(true); setErr('');
     try {
       await axios.post(`${ADMIN_BASE}/campaigns`, {
-        tenantId: tenant.id, tenantType: tenant.type, tenantName: tenant.name || tenant.slug,
-        title: form.title, description: form.description, mediaType: form.mediaType,
-        platforms: form.platforms.split(',').map((s) => s.trim()).filter(Boolean),
-        budgetMax: form.budgetMax, deadline: form.deadline || undefined,
-        offerType: form.offerType, fixedAmount: form.fixedAmount, targetReach: form.targetReach,
+        tenantId: selectedTenant.id, tenantType: selectedTenant.type, tenantName: selectedTenant.name || selectedTenant.slug,
+        title: form.title, description: form.description, mediaType: mapToBackendMediaType(selectedMediaTypes),
+        platforms: selectedPlatforms,
+        budgetMax: form.budgetMax || 0, deadline: form.deadline || undefined,
+        offerType: form.offerType, fixedAmount: form.fixedAmount || 0, targetReach: form.targetReach || 0,
       }, auth());
-      onDone();
+      setStep(4);
     } catch (e2) {
       setErr(e2.response?.data?.message || 'Failed to create campaign.');
       setSaving(false);
     }
   };
 
+  const nextStep = () => {
+    if (step === 1) {
+      if (!form.tenantKey) { setErr('Please select a client tenant.'); return; }
+      if (!form.title) { setErr('Please enter a campaign title.'); return; }
+      setErr('');
+    }
+    setStep(s => s + 1);
+  };
+
+  const prevStep = () => {
+    setErr('');
+    setStep(s => s - 1);
+  };
+
+  const filteredTenants = useMemo(() => {
+    if (!tenantSearch) return tenants;
+    const q = tenantSearch.toLowerCase();
+    return tenants.filter(t => 
+      (t.name || '').toLowerCase().includes(q) || 
+      (t.slug || '').toLowerCase().includes(q) ||
+      (t.type || '').toLowerCase().includes(q)
+    );
+  }, [tenants, tenantSearch]);
+
+  const PLATFORMS_LIST = ['Instagram', 'YouTube', 'Facebook', 'LinkedIn', 'X (Twitter)'];
+  const MEDIA_TYPES = [
+    { value: 'Any', label: 'Any' },
+    { value: 'Image', label: 'Image' },
+    { value: 'Video', label: 'Video' },
+    { value: 'Reel', label: 'Reel' }
+  ];
+  const OFFER_TYPES = [
+    { value: 'auction', label: 'Auction' },
+    { value: 'fixed', label: 'Fixed Price' },
+    { value: 'hybrid', label: 'Hybrid' }
+  ];
+
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <form onClick={(e) => e.stopPropagation()} onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold text-gray-800">New auction campaign</h3>
+      <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-5 space-y-4 max-h-[95vh] flex flex-col">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+          <div>
+            <h3 className="font-bold text-gray-800 text-sm">New Campaign Setup</h3>
+            <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-0.5">
+              {step < 4 ? `Step ${step} of 3 — ${['Basic Details', 'Budget & Reach', 'Review'][step - 1]}` : 'Complete'}
+            </p>
+          </div>
           <button type="button" onClick={onClose} className="text-gray-300 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
 
-        <Field label="Client tenant">
-          <select value={form.tenantKey} onChange={(e) => setForm({ ...form, tenantKey: e.target.value })} required className={inputCls}>
-            <option value="">Select a client…</option>
-            {tenants.map((t) => (
-              <option key={`${t.type}:${t.id}`} value={`${t.type}:${t.id}`}>
-                {(t.name || t.slug || t.id)} — {t.type}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Title"><input className={inputCls} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required /></Field>
-        <Field label="Description">
-          <textarea rows={3} className={inputCls + ' h-auto py-2'} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Media type">
-            <select className={inputCls} value={form.mediaType} onChange={(e) => setForm({ ...form, mediaType: e.target.value })}>
-              <option value="topic">Topic</option><option value="image">Image</option><option value="video">Video</option>
-            </select>
-          </Field>
-          <Field label="Budget max (₹)"><input type="number" min={0} className={inputCls} value={form.budgetMax} onChange={(e) => setForm({ ...form, budgetMax: e.target.value })} /></Field>
-        </div>
-        <Field label="Platforms (comma separated)"><input className={inputCls} placeholder="Instagram, X, YouTube" value={form.platforms} onChange={(e) => setForm({ ...form, platforms: e.target.value })} /></Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Offer type">
-            <select className={inputCls} value={form.offerType} onChange={(e) => setForm({ ...form, offerType: e.target.value })}>
-              <option value="auction">Auction (bids)</option><option value="fixed">Fixed price</option>
-            </select>
-          </Field>
-          {form.offerType === 'fixed'
-            ? <Field label="Fixed payout (₹)"><input type="number" min={0} className={inputCls} value={form.fixedAmount} onChange={(e) => setForm({ ...form, fixedAmount: e.target.value })} /></Field>
-            : <Field label="Target reach"><input type="number" min={0} className={inputCls} value={form.targetReach} onChange={(e) => setForm({ ...form, targetReach: e.target.value })} /></Field>}
-        </div>
-        {form.offerType === 'fixed' && (
-          <Field label="Target reach"><input type="number" min={0} className={inputCls} value={form.targetReach} onChange={(e) => setForm({ ...form, targetReach: e.target.value })} /></Field>
-        )}
-        <Field label="Deadline"><input type="date" className={inputCls} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
+        {/* Wizard Main Area */}
+        <div className="flex-1 overflow-y-auto min-h-0 py-2">
+          {step < 4 ? (
+            <div className="space-y-5 w-full">
+                {step === 1 && (
+                  <>
+                    {/* Searchable Tenant Select */}
+                    <div className="space-y-1.5 relative">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Client Tenant</label>
+                      <button 
+                        type="button"
+                        onClick={() => setTenantDropdownOpen(!tenantDropdownOpen)}
+                        className="w-full h-10 px-3 text-left text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none flex items-center justify-between"
+                      >
+                        <span className={selectedTenant ? 'text-gray-800 font-medium' : 'text-gray-400'}>
+                          {selectedTenant ? `${selectedTenant.name || selectedTenant.slug} (${selectedTenant.type})` : 'Select a client...'}
+                        </span>
+                        <ChevronDown className="h-4 w-4 text-gray-400" />
+                      </button>
+                      
+                      {tenantDropdownOpen && (
+                        <div className="absolute left-0 right-0 top-[68px] bg-white border border-[#D8E3E5] rounded-xl shadow-xl z-50 p-2 space-y-2 max-h-48 overflow-y-auto">
+                          <div className="relative">
+                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+                            <input 
+                              type="text" 
+                              placeholder="Search client..." 
+                              value={tenantSearch}
+                              onChange={(e) => setTenantSearch(e.target.value)}
+                              className="w-full h-8 pl-8 pr-3 text-xs border border-gray-150 rounded-lg focus:outline-none"
+                            />
+                          </div>
+                          <div className="divide-y divide-gray-50">
+                            {filteredTenants.length === 0 ? (
+                              <p className="text-xs text-gray-400 p-2">No clients found</p>
+                            ) : (
+                              filteredTenants.map((t) => (
+                                <button
+                                  key={`${t.type}:${t.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setForm({ ...form, tenantKey: `${t.type}:${t.id}` });
+                                    setTenantDropdownOpen(false);
+                                  }}
+                                  className="w-full text-left px-2 py-1.5 hover:bg-gray-50 text-xs font-semibold text-gray-700 rounded-md transition"
+                                >
+                                  {t.name || t.slug} <span className="text-[10px] text-gray-400 uppercase font-bold float-right">{t.type}</span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
-        {err && <p className="text-sm text-red-500">{err}</p>}
-        <button type="submit" disabled={saving} className="w-full h-10 rounded-xl font-bold text-xs text-white disabled:opacity-60" style={{ background: ORANGE }}>
-          {saving ? 'Creating…' : 'Create as Draft'}
-        </button>
-        <p className="text-center text-xs text-gray-400">You can upload content and publish after creating.</p>
-      </form>
+                    {/* Campaign Title */}
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Campaign Title</label>
+                      </div>
+                      <input 
+                        maxLength={60}
+                        className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none focus:ring-2 focus:ring-[#0B7F88]/10"
+                        value={form.title} 
+                        onChange={(e) => setForm({ ...form, title: e.target.value })} 
+                        required 
+                        placeholder="e.g. Summer Grievance Campaign"
+                      />
+                    </div>
+
+                    {/* Description */}
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Description</label>
+                      </div>
+                      <textarea 
+                        maxLength={250}
+                        rows={2} 
+                        className="w-full p-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none focus:ring-2 focus:ring-[#0B7F88]/10 h-auto py-2" 
+                        value={form.description} 
+                        onChange={(e) => setForm({ ...form, description: e.target.value })} 
+                        placeholder="Brief summary of deliverables..."
+                      />
+                    </div>
+
+                    {/* Media Type select cards */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Media Type</label>
+                      <div className="grid grid-cols-4 gap-2">
+                        {MEDIA_TYPES.map((m) => {
+                          const active = selectedMediaTypes.includes(m.value);
+                          return (
+                            <button
+                              key={m.value}
+                              type="button"
+                              onClick={() => toggleMediaType(m.value)}
+                              className={`h-9 rounded-lg text-xs font-bold transition-all border flex items-center justify-center
+                                ${active 
+                                  ? 'text-white border-[#D95E22] shadow-sm' 
+                                  : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:bg-[#F4F7FA]'}`}
+                              style={active ? { background: ORANGE } : {}}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Platforms chips */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Platforms</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {PLATFORMS_LIST.map((p) => {
+                          const active = selectedPlatforms.includes(p);
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => {
+                                setSelectedPlatforms(active 
+                                  ? selectedPlatforms.filter(x => x !== p) 
+                                  : [...selectedPlatforms, p]
+                                );
+                              }}
+                              className={`px-3 py-1.5 rounded-full text-[10px] font-bold transition-all border
+                                ${active 
+                                  ? 'text-white border-[#D95E22] shadow-[0_2px_5px_rgba(224,95,39,0.15)]' 
+                                  : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:border-[#AEB8C4] hover:bg-[#F4F7FA]'}`}
+                              style={active ? { background: ORANGE } : {}}
+                            >
+                              {p}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {step === 2 && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      {/* Budget */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Budget Max</label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-semibold">₹</span>
+                          <input 
+                            type="number" 
+                            min={0} 
+                            placeholder="0"
+                            className="w-full h-10 pl-7 pr-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none"
+                            value={form.budgetMax} 
+                            onChange={(e) => setForm({ ...form, budgetMax: e.target.value })} 
+                          />
+                        </div>
+                      </div>
+
+                      {/* Target Reach */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Target Reach</label>
+                        <input 
+                          type="number" 
+                          min={0} 
+                          placeholder="e.g. 50000"
+                          className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none" 
+                          value={form.targetReach} 
+                          onChange={(e) => setForm({ ...form, targetReach: e.target.value })} 
+                        />
+                      </div>
+                    </div>
+
+                    {/* Duration chips */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Duration</label>
+                      <div className="grid grid-cols-4 gap-2">
+                        {['7', '15', '30', 'custom'].map((d) => {
+                          const active = durationMode === d;
+                          return (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => setDurationMode(d)}
+                              className={`h-9 rounded-lg text-xs font-bold transition-all border flex items-center justify-center
+                                ${active 
+                                  ? 'text-white border-[#D95E22] shadow-sm' 
+                                  : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:bg-[#F4F7FA]'}`}
+                              style={active ? { background: ORANGE } : {}}
+                            >
+                              {d === 'custom' ? 'Custom' : `${d} Days`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Deadline Datepicker if Custom */}
+                    {durationMode === 'custom' && (
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Deadline Date</label>
+                        <input 
+                          type="date" 
+                          className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none" 
+                          value={form.deadline} 
+                          onChange={(e) => setForm({ ...form, deadline: e.target.value })} 
+                        />
+                      </div>
+                    )}
+
+                    {/* Offer Type selectable cards */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Offer Type</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {OFFER_TYPES.map((o) => {
+                          const active = form.offerType === o.value;
+                          return (
+                            <button
+                              key={o.value}
+                              type="button"
+                              onClick={() => setForm({ ...form, offerType: o.value })}
+                              className={`h-9 rounded-lg text-xs font-bold transition-all border flex items-center justify-center
+                                ${active 
+                                  ? 'text-white border-[#D95E22] shadow-sm' 
+                                  : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:bg-[#F4F7FA]'}`}
+                              style={active ? { background: ORANGE } : {}}
+                            >
+                              {o.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Dynamic payout field for fixed price campaigns */}
+                    {form.offerType === 'fixed' && (
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Fixed Payout (₹)</label>
+                        <input 
+                          type="number" 
+                          min={0} 
+                          className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none" 
+                          value={form.fixedAmount} 
+                          onChange={(e) => setForm({ ...form, fixedAmount: e.target.value })} 
+                        />
+                      </div>
+                    )}
+
+                    {/* Campaign Objective */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Campaign Objective</label>
+                      <select 
+                        value={form.objective}
+                        onChange={(e) => setForm({ ...form, objective: e.target.value })}
+                        className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none"
+                      >
+                        <option value="Awareness">Awareness</option>
+                        <option value="Engagement">Engagement</option>
+                        <option value="Conversion">Conversion</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                {step === 3 && (
+                  <div className="space-y-4 text-xs">
+                    <div className="p-3 border border-[#D6E2E5] rounded-xl bg-gray-50/40 space-y-2">
+                      <div className="flex justify-between items-center pb-1.5 border-b border-gray-100">
+                        <span className="font-bold text-gray-700">Basic Details</span>
+                        <button type="button" onClick={() => setStep(1)} className="text-[#E05F27] font-bold hover:underline">Edit</button>
+                      </div>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Client:</span> {selectedTenant ? selectedTenant.name : '—'}</p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Title:</span> {form.title || '—'}</p>
+                      <p className="line-clamp-2"><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Description:</span> {form.description || '—'}</p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Media Type:</span> <span className="capitalize">{selectedMediaTypes.join(' + ')}</span></p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Platforms:</span> {selectedPlatforms.join(', ') || '—'}</p>
+                    </div>
+
+                    <div className="p-3 border border-[#D6E2E5] rounded-xl bg-gray-50/40 space-y-2">
+                      <div className="flex justify-between items-center pb-1.5 border-b border-gray-100">
+                        <span className="font-bold text-gray-700">Budget & Delivery</span>
+                        <button type="button" onClick={() => setStep(2)} className="text-[#E05F27] font-bold hover:underline">Edit</button>
+                      </div>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Budget Limit:</span> {form.budgetMax ? `₹${Number(form.budgetMax).toLocaleString()}` : '—'}</p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Target Reach:</span> {form.targetReach ? Number(form.targetReach).toLocaleString() : '—'}</p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Offer Type:</span> <span className="capitalize">{form.offerType}</span></p>
+                      {form.offerType === 'fixed' && <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Payout:</span> ₹{Number(form.fixedAmount).toLocaleString()}</p>}
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Deadline Date:</span> {form.deadline || '—'}</p>
+                      <p><span className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Objective:</span> {form.objective}</p>
+                    </div>
+                  </div>
+                )}
+            </div>
+          ) : (
+            /* Complete Stage Confirmation */
+            <div className="py-8 flex flex-col items-center justify-center text-center space-y-3">
+              <div className="h-12 w-12 rounded-full bg-green-50 border border-green-150 flex items-center justify-center text-green-600">
+                <span className="text-xl font-bold">✓</span>
+              </div>
+              <div>
+                <h4 className="font-bold text-gray-800 text-sm">Campaign Ready</h4>
+                <p className="text-xs text-gray-400 mt-1">Your draft has been formatted and is ready to deploy.</p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Navigation Buttons */}
+        {err && <p className="text-xs text-red-500 font-bold text-center">{err}</p>}
+        
+        <div className="flex gap-2 pt-3 border-t border-gray-100">
+          {step < 4 ? (
+            <>
+              {step > 1 && (
+                <button 
+                  type="button" 
+                  onClick={prevStep} 
+                  className="flex-1 h-10 border border-[#D8E3E5] hover:bg-gray-50 rounded-xl font-bold text-xs text-gray-500 transition"
+                >
+                  Back
+                </button>
+              )}
+              {step < 3 ? (
+                <button 
+                  type="button" 
+                  onClick={nextStep} 
+                  className="flex-1 h-10 rounded-xl font-bold text-xs text-white transition hover:brightness-110"
+                  style={{ background: ORANGE }}
+                >
+                  Continue
+                </button>
+              ) : (
+                <button 
+                  type="button" 
+                  onClick={submit} 
+                  disabled={saving}
+                  className="flex-1 h-10 rounded-xl font-bold text-xs text-white transition hover:brightness-110 disabled:opacity-60"
+                  style={{ background: ORANGE }}
+                >
+                  {saving ? 'Creating...' : 'Create Draft Campaign'}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button 
+                type="button" 
+                onClick={onDone}
+                className="flex-1 h-10 border border-[#D8E3E5] hover:bg-gray-50 rounded-xl font-bold text-xs text-gray-500 transition"
+              >
+                Save Draft
+              </button>
+              <button 
+                type="button" 
+                onClick={onDone}
+                className="flex-1 h-10 rounded-xl font-bold text-xs text-white transition hover:brightness-110"
+                style={{ background: ORANGE }}
+              >
+                Publish Campaign
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

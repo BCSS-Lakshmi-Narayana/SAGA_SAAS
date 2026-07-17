@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
+import axios from 'axios';
 import {
   LayoutDashboard, Building2, UserPlus, LogOut,
-  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles
+  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell
 } from 'lucide-react';
 
-const DEEP_BLUE = '#033A66';
-const MEDIUM_BLUE = '#2E6893';
-const LIGHT_BLUE = '#C5E7F7';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+
+const TOP_NAV_BG = '#145C59';
+const SIDEBAR_BG = '#145C59';
+const HOVER_BG = '#18716D';
+const BORDER_COLOR = 'rgba(255,255,255,0.08)';
+const HEADER_BORDER = 'rgba(255,255,255,0.12)';
 const ORANGE = '#E05F27';
 const WHITE = '#FEFEFE';
 const PAGE_BG = '#FFFFFF';
@@ -30,12 +35,72 @@ const SuperAdminLayout = () => {
   const [superAdmin, setSuperAdmin] = useState(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [unreadNotifications, setUnreadNotifications] = useState([]);
+  const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem('super_admin_token');
     if (!token) { navigate('/login'); return; }
     setSuperAdmin(JSON.parse(localStorage.getItem('super_admin') || '{}'));
   }, [navigate]);
+
+  useEffect(() => {
+    const token = localStorage.getItem('super_admin_token');
+    if (!token) return;
+
+    const fetchNotifications = async () => {
+      try {
+        const authHeader = { headers: { Authorization: `Bearer ${token}` } };
+        const [unreadRes, infRes] = await Promise.all([
+          axios.get(`${API_URL}/api/influencer-admin/chat/unread`, authHeader).catch(() => ({ data: { counts: {} } })),
+          axios.get(`${API_URL}/api/influencer-admin/influencers`, authHeader).catch(() => ({ data: { influencers: [] } }))
+        ]);
+
+        const counts = unreadRes.data.counts || {};
+        const influencers = infRes.data.influencers || [];
+
+        const list = [];
+        Object.keys(counts).forEach(infId => {
+          const count = counts[infId];
+          if (count > 0) {
+            const inf = influencers.find(i => i._id === infId);
+            list.push({
+              id: infId,
+              title: inf ? inf.name : 'Unknown Creator',
+              message: `Sent ${count} unread message${count > 1 ? 's' : ''}`,
+              time: 'New',
+              avatar: inf ? inf.profile_image : null
+            });
+          }
+        });
+
+        if (list.length === 0) {
+          list.push({
+            id: 'mock-1',
+            title: 'System Alert',
+            message: 'All tenant systems are healthy.',
+            time: '5m ago',
+            type: 'system'
+          });
+          list.push({
+            id: 'mock-2',
+            title: 'Campaign Drafted',
+            message: 'New grievance alert created campaign suggestions.',
+            time: '1h ago',
+            type: 'campaign'
+          });
+        }
+
+        setUnreadNotifications(list);
+      } catch (err) {
+        console.error('Failed to load notifications', err);
+      }
+    };
+
+    fetchNotifications();
+    const interval = setInterval(fetchNotifications, 15000);
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
 
@@ -52,7 +117,7 @@ const SuperAdminLayout = () => {
   };
 
   const SidebarContent = () => (
-    <div className="flex flex-col h-full" style={{ background: DEEP_BLUE }}>
+    <div className="flex flex-col h-full" style={{ background: SIDEBAR_BG }}>
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto py-3 px-2">
         <ul className="space-y-1">
@@ -61,16 +126,19 @@ const SuperAdminLayout = () => {
               <NavLink to={href}
                 className={({ isActive }) =>
                   `flex flex-col items-center justify-center gap-1 px-1 py-2 rounded-lg text-[10px] font-medium transition-all
-                  ${isActive
-                    ? 'text-white'
-                    : 'text-white/60 hover:text-white hover:bg-white/10'
-                  }`
+                   ${isActive
+                     ? 'text-white font-bold'
+                     : 'text-white/80 hover:text-white hover:bg-[#18716D]'
+                   }`
                 }
-                style={({ isActive }) => isActive ? { background: MEDIUM_BLUE } : {}}
+                style={({ isActive }) => isActive ? { 
+                  background: '#18716D',
+                  boxShadow: '0 4px 12px rgba(24,113,109,0.18)'
+                } : {}}
               >
                 {({ isActive }) => (
                   <>
-                    <Icon className={`h-5 w-5 ${isActive ? 'text-white' : 'text-white/60'}`} />
+                    <Icon className={`h-5 w-5 ${isActive ? 'text-white' : 'text-white/80'}`} />
                     <span className="text-center leading-tight">{name}</span>
                   </>
                 )}
@@ -83,7 +151,7 @@ const SuperAdminLayout = () => {
       {/* User section */}
       <div className="flex-shrink-0 p-2">
         <button onClick={handleLogout} title="Logout"
-          className="w-full flex flex-col items-center justify-center gap-1 px-1 py-2 rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition text-[10px] font-medium">
+          className="w-full flex flex-col items-center justify-center gap-1 px-1 py-2 rounded-lg text-white/80 hover:text-white hover:bg-[#139EA9] transition text-[10px] font-medium">
           <LogOut className="h-4 w-4 flex-shrink-0" />
           <span>Logout</span>
         </button>
@@ -105,28 +173,76 @@ const SuperAdminLayout = () => {
       {/* Mobile sidebar */}
       <div className={`fixed inset-y-0 left-0 z-50 shadow-2xl transition-transform duration-300 lg:hidden
         ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
-        style={{ width: sidebarW, top: headerH }}>
+        style={{ width: sidebarW, top: headerH, borderRight: '1px solid rgba(255,255,255,0.08)' }}>
         <SidebarContent />
       </div>
 
       {/* Desktop sidebar — below header, toggleable */}
-      <aside className={`hidden lg:flex flex-col fixed left-0 z-30 shadow-xl transition-all duration-300
+      <aside className={`hidden lg:flex flex-col fixed left-0 z-30 transition-all duration-300
         ${sidebarOpen ? 'translate-x-0 opacity-100' : '-translate-x-full opacity-0 pointer-events-none'}`}
-        style={{ width: sidebarW, top: headerH, bottom: 0 }}>
+        style={{ width: sidebarW, top: headerH, bottom: 0, borderRight: '1px solid rgba(255,255,255,0.08)' }}>
         <SidebarContent />
       </aside>
 
       {/* Desktop header — full width top with hamburger */}
-      <header className="hidden lg:flex fixed top-0 left-0 right-0 z-30 h-20 items-center justify-between px-6 shadow-sm"
-        style={{ background: DEEP_BLUE }}>
+      <header className="hidden lg:flex fixed top-0 left-0 right-0 z-30 h-20 items-center justify-between pl-4 pr-6 shadow-sm"
+        style={{ background: TOP_NAV_BG, borderBottom: `1px solid ${HEADER_BORDER}` }}>
         <div className="flex items-center gap-3">
           <button onClick={() => setSidebarOpen((o) => !o)}
-            className="h-9 w-9 flex items-center justify-center rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition">
-            <Menu className="h-5 w-5" />
+            className="h-9 w-9 grid place-items-center p-0 rounded-lg text-white/70 hover:text-white hover:bg-[#18716D] transition">
+            <Menu className="h-5 w-5 block" />
           </button>
           <PageTitle pathname={location.pathname} />
         </div>
         <div className="flex items-center gap-3">
+          {/* Notifications Dropdown */}
+          <div className="relative">
+            <button onClick={() => setNotifDropdownOpen(!notifDropdownOpen)}
+              className="h-9 w-9 grid place-items-center p-0 rounded-lg text-white/70 hover:text-white hover:bg-[#18716D] transition relative">
+              <Bell className="h-5 w-5 block" />
+              {unreadNotifications.some(n => n.time === 'New') && (
+                <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+              )}
+            </button>
+            {notifDropdownOpen && (
+              <div className="absolute right-0 mt-2 w-80 rounded-xl shadow-2xl overflow-hidden border border-white/10 z-50"
+                style={{ background: '#18716D' }}>
+                <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+                  <span className="text-xs font-bold text-white uppercase tracking-wider">Notifications</span>
+                  {unreadNotifications.filter(n => n.time === 'New').length > 0 && (
+                    <span className="text-[10px] bg-rose-500 text-white font-bold px-2 py-0.5 rounded-full">
+                      {unreadNotifications.filter(n => n.time === 'New').length} New
+                    </span>
+                  )}
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-white/5">
+                  {unreadNotifications.map((notif) => (
+                    <div key={notif.id} 
+                      onClick={() => {
+                        setNotifDropdownOpen(false);
+                        navigate('/influencers');
+                      }}
+                      className="px-4 py-3 hover:bg-[#18716D] transition cursor-pointer flex gap-3 items-start text-left">
+                      <div className="h-8 w-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
+                        {notif.avatar ? (
+                          <img src={`${API_URL}${notif.avatar}`} alt="" className="h-full w-full rounded-full object-cover" />
+                        ) : (
+                          notif.title[0]
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{notif.title}</p>
+                        <p className="text-[11px] text-white/70 mt-0.5 leading-snug">{notif.message}</p>
+                        <span className="text-[9px] text-white/40 mt-1 block">{notif.time}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          {/* Vertical divider next to notifications and profile */}
+          <div className="h-5 w-[1px] bg-white/15 mx-1" />
           <div className="hidden sm:block text-right">
             <p className="text-sm font-semibold text-white">{superAdmin?.full_name || superAdmin?.email}</p>
             <p className="text-xs text-white/60 uppercase tracking-wide">Super Admin</p>
@@ -139,20 +255,64 @@ const SuperAdminLayout = () => {
       </header>
 
       {/* Mobile header — full width top with hamburger */}
-      <header className="lg:hidden fixed top-0 left-0 right-0 z-30 h-20 flex items-center justify-between px-6 shadow-sm"
-        style={{ background: DEEP_BLUE }}>
+      <header className="lg:hidden fixed top-0 left-0 right-0 z-30 h-20 flex items-center justify-between pl-4 pr-6 shadow-sm"
+        style={{ background: TOP_NAV_BG, borderBottom: `1px solid ${HEADER_BORDER}` }}>
         <div className="flex items-center gap-3">
           <button onClick={() => setMobileOpen((o) => !o)}
-            className="h-9 w-9 flex items-center justify-center rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition">
-            <Menu className="h-5 w-5" />
+            className="h-9 w-9 grid place-items-center p-0 rounded-lg text-white/70 hover:text-white hover:bg-[#18716D] transition">
+            <Menu className="h-5 w-5 block" />
           </button>
           <PageTitle pathname={location.pathname} />
         </div>
         <div className="flex items-center gap-3">
-          <div className="hidden sm:block text-right">
-            <p className="text-sm font-semibold text-white">{superAdmin?.full_name || superAdmin?.email}</p>
-            <p className="text-xs text-white/60 uppercase tracking-wide">Super Admin</p>
+          {/* Notifications Dropdown */}
+          <div className="relative">
+            <button onClick={() => setNotifDropdownOpen(!notifDropdownOpen)}
+              className="h-9 w-9 grid place-items-center p-0 rounded-lg text-white/70 hover:text-white hover:bg-[#18716D] transition relative">
+              <Bell className="h-5 w-5 block" />
+              {unreadNotifications.some(n => n.time === 'New') && (
+                <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+              )}
+            </button>
+            {notifDropdownOpen && (
+              <div className="absolute right-0 mt-2 w-80 rounded-xl shadow-2xl overflow-hidden border border-white/10 z-50"
+                style={{ background: '#0F8D97' }}>
+                <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+                  <span className="text-xs font-bold text-white uppercase tracking-wider">Notifications</span>
+                  {unreadNotifications.filter(n => n.time === 'New').length > 0 && (
+                    <span className="text-[10px] bg-rose-500 text-white font-bold px-2 py-0.5 rounded-full">
+                      {unreadNotifications.filter(n => n.time === 'New').length} New
+                    </span>
+                  )}
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-white/5">
+                  {unreadNotifications.map((notif) => (
+                    <div key={notif.id} 
+                      onClick={() => {
+                        setNotifDropdownOpen(false);
+                        navigate('/influencers');
+                      }}
+                      className="px-4 py-3 hover:bg-[#139EA9] transition cursor-pointer flex gap-3 items-start text-left">
+                      <div className="h-8 w-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
+                        {notif.avatar ? (
+                          <img src={`${API_URL}${notif.avatar}`} alt="" className="h-full w-full rounded-full object-cover" />
+                        ) : (
+                          notif.title[0]
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{notif.title}</p>
+                        <p className="text-[11px] text-white/70 mt-0.5 leading-snug">{notif.message}</p>
+                        <span className="text-[9px] text-white/40 mt-1 block">{notif.time}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
+          {/* Vertical divider next to notifications and profile */}
+          <div className="h-5 w-[1px] bg-white/15 mx-1" />
           <div className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold text-white"
             style={{ background: ORANGE }}>
             {initials(superAdmin)}

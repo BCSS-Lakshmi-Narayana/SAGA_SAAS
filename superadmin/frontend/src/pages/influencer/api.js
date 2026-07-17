@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 export const INF_TOKEN_KEY = 'influencer_token';
 export const INF_USER_KEY = 'influencer_user';
@@ -45,5 +45,4 @@ export const clearInfluencerSession = () => {
   localStorage.removeItem(INF_USER_KEY);
 };
 
-export { API_URL };
 export default inf;

@@ -117,13 +117,14 @@ const Tenants = () => {
   const statusPill = (s, isActive) => {
     return (
       <button key={s} onClick={() => setStatusFilter(statusFilter === s ? 'all' : s)}
-        className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition border-2 border-black"
-        style={{
-          background: isActive ? ORANGE : '#fff',
-          color: isActive ? '#fff' : '#9e9e9e',
-        }}>
+        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border
+          ${isActive 
+            ? 'text-white border-[#D95E22] shadow-[0_3px_8px_rgba(0,0,0,0.08)]' 
+            : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:border-[#AEB8C4] hover:bg-[#F4F7FA]'
+          }`}
+        style={isActive ? { background: ORANGE } : {}}>
         <span className="capitalize">{s}</span>
-        <span style={{ color: isActive ? '#fff' : '#bdbdbd' }}>{statusCounts[s] || 0}</span>
+        <span className={isActive ? 'text-white/80' : 'text-gray-400'}>{statusCounts[s] || 0}</span>
       </button>
     );
   };
@@ -298,12 +299,14 @@ const Tenants = () => {
 };
 
 const SegControl = ({ value, options, onChange }) => (
-  <div className="flex gap-0.5 bg-gray-100 rounded-xl p-1">
+  <div className="flex gap-1.5">
     {options.map((o) => (
       <button key={o} onClick={() => onChange(o)}
-        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition border-2 border-black
-          ${value === o ? 'text-white' : 'text-gray-400 hover:text-gray-600'}`}
-        style={value === o ? { background: ORANGE } : { background: '#fff' }}>
+        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border
+          ${value === o 
+            ? 'text-white border-[#D95E22] shadow-[0_3px_8px_rgba(0,0,0,0.08)]' 
+            : 'text-gray-500 bg-[#FCFCFD] border-[#C9D2DC] hover:border-[#AEB8C4] hover:bg-[#F4F7FA]'}`}
+        style={value === o ? { background: ORANGE } : {}}>
         {o === 'all' ? 'All' : PRODUCT_META[o]?.label || o}
       </button>
     ))}

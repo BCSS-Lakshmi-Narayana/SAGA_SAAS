@@ -669,7 +669,7 @@ const Auctions = () => {
                 </p>
               </div>
               
-              <div className="flex items-center gap-4.5 pt-1">
+              <div className="flex items-center gap-5 pt-1">
                 <button 
                   onClick={() => navigate('/influencer/profile')}
                   className="h-11 px-6 rounded-xl font-semibold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5"
