@@ -1,9 +1,11 @@
 const Source = require('../models/Source');
 const POI = require('../models/POI');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity, refreshPlatformIdentity } = require('../services/platformIdentityService');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const normalizeFacebookIdentifier = (rawIdentifier) => {
   if (!rawIdentifier) return '';
@@ -104,7 +106,7 @@ const rapidApiXService = require('../services/rapidApiXService');
 const getSources = async (req, res) => {
   try {
     const { platform, is_active, search, suggest, category } = req.query;
-    const baseQuery = withTenant(req);
+    const baseQuery = withTenant(req, scopedDistrictQuery(req));
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
@@ -316,7 +318,7 @@ const sanitizeSourceUpdatePayload = (body, source) => {
 // @access  Private
 const createSource = async (req, res) => {
   try {
-    let { platform, identifier, display_name, category, priority, follower_count, joined_date, poiData, is_active } = req.body;
+    let { platform, identifier, display_name, category, priority, follower_count, joined_date, poiData, is_active, state, districts } = req.body;
     poiData = poiData || {};
 
     platform = String(platform || '').toLowerCase().trim();
@@ -325,6 +327,11 @@ const createSource = async (req, res) => {
 
     if (!platform) {
       return res.status(400).json({ message: 'platform is required' });
+    }
+
+    const districtCheck = validateScopedDistricts(req, districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
     }
 
     if (!identifier) {
@@ -394,7 +401,9 @@ const createSource = async (req, res) => {
       is_active: is_active !== false,
       profile_image_url: resolvedProfileImage || undefined,
       is_verified: resolvedIsVerified === true,
-      created_by: req.user.id
+      created_by: req.user.id,
+      state: state || '',
+      districts: districtCheck.districts
     });
 
     // We don't await profile fetching/scanning to keep responsiveness high.
@@ -580,6 +589,8 @@ const createSource = async (req, res) => {
             briefSummary: pData.briefSummary || '',
             escalatedToIntermediariesCount: pData.escalatedToIntermediariesCount ? Number(pData.escalatedToIntermediariesCount) : 0,
             profileImage: src.profile_image_url || '',
+            state: src.state || '',
+            districts: src.districts || [],
             socialMedia: smArray,
             previouslyDeletedProfiles: pData.previouslyDeletedProfiles || { x: [], facebook: [], instagram: [], youtube: [], whatsapp: [] },
             createdBy: 'system',
@@ -601,6 +612,7 @@ const createSource = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'create', 'source', source.id, { display_name });
+    logHistory(req, { module: 'sources', action: 'create', recordId: source.id, recordLabel: display_name, state: source.state, districts: source.districts, changes: { platform, identifier, display_name, category: source.category, priority: source.priority } });
 
     res.status(201).json(source);
   } catch (error) {
@@ -647,7 +659,7 @@ const updateSource = async (req, res) => {
     const updatedSource = await Source.findOneAndUpdate(
       withTenant(req, query),
       {
-        $set: updateData,
+        $set: { ...updateData, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
         ...(Object.keys(addToSet).length ? { $addToSet: addToSet } : {})
       },
       { new: true, runValidators: true }
@@ -766,6 +778,7 @@ const updateSource = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'update', 'source', source.id || source._id, req.body);
+    logHistory(req, { module: 'sources', action: 'update', recordId: source.id || source._id, recordLabel: updatedSource?.display_name || source.display_name, state: updatedSource?.state, districts: updatedSource?.districts, changes: updateData });
     res.status(200).json(updatedSource);
   } catch (error) {
     if (error.statusCode) {
@@ -809,6 +822,7 @@ const deleteSource = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'delete', 'source', source.id || source._id, {});
+    logHistory(req, { module: 'sources', action: 'delete', recordId: source.id || source._id, recordLabel: source.display_name, state: source.state, districts: source.districts, changes: { platform: source.platform, identifier: source.identifier } });
 
     res.status(204).json(null);
   } catch (error) {

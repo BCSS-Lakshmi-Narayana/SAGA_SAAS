@@ -1039,6 +1039,12 @@ const Sources = () => {
                           {contentItems.length} {contentLabel} Analyzed
                         </div>
                       </div>
+                      {(selectedSource.created_by || selectedSource.districts?.length > 0) && (
+                        <div className="flex flex-wrap gap-3 text-xs text-slate-400 mt-1">
+                          {selectedSource.created_by && <span>Added by {selectedSource.created_by}</span>}
+                          {selectedSource.districts?.length > 0 && <span>Districts: {selectedSource.districts.join(', ')}</span>}
+                        </div>
+                      )}
                     </div>
                   </div>
 

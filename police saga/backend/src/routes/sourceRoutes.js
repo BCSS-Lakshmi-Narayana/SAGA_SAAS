@@ -17,17 +17,20 @@ const {
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
-const { authorize, requirePermission, requirePlatformFeatureAccess } = require('../middleware/rbacMiddleware');
+const { authorize, requirePermission, requirePlatformFeatureAccess, requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
 router.use(protect);
 
+// Officers (level-1) with the Alerts/Profile page enabled via Access Management
+// must be able to add profiles — requirePermission('manage:sources') hard-blocks
+// level-1 regardless of what's granted, so gate creation on page access instead.
 router.route('/')
   .get(getSources)
-  .post(requirePermission('manage:sources'), createSource);
+  .post(requireAnyPageAccess(['/alerts', '/person-of-interest']), createSource);
 
 router.post('/bulk', requirePermission('manage:sources'), createSourcesBulk);
 router.post('/scan-all', requirePermission('manage:sources'), scanAllSources);
-router.post('/resolve-identity', requirePermission('manage:sources'), resolveSourceIdentity);
+router.post('/resolve-identity', requireAnyPageAccess(['/alerts', '/person-of-interest']), resolveSourceIdentity);
 
 // Get escalation counts per source (count of Reports by matching handle to source identifier)
 router.get('/escalation-counts', async (req, res) => {

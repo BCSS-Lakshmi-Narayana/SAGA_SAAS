@@ -83,6 +83,18 @@ const grievanceSourceSchema = new mongoose.Schema({
     type: String,
     required: true
   },
+  updated_by: {
+    type: String,
+    default: ''
+  },
+  state: {
+    type: String,
+    default: ''
+  },
+  districts: {
+    type: [String],
+    default: []
+  },
   // Last time grievances were fetched
   last_fetched: {
     type: Date

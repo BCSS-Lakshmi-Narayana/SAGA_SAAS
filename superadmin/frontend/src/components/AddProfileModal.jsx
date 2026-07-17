@@ -4,6 +4,7 @@ import {
   X, XCircle, PlusCircle, MinusCircle, Twitter, Facebook, Instagram, Youtube,
   MessageCircle, AlertTriangle, CheckCircle2, Loader2
 } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 // Faithful port of the tenant app's AddSourceModal, rebuilt in plain React/Tailwind
 // for the super admin. Submits the EXACT same payload shape to the super admin
@@ -63,7 +64,7 @@ const rowLabelCls = 'text-[13px] font-semibold text-gray-500';
 const smallLabelCls = 'text-[11px] text-gray-500';
 const smallInputCls = 'h-8 text-xs w-full border border-gray-200 rounded px-2 outline-none focus:border-[#2E6893]';
 
-const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase, authHeaders }) => {
+const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase, authHeaders, tenantState = '', tenantDistricts = [], isPolice = false }) => {
   const [formData, setFormData] = useState({
     platform: 'youtube',
     identifier: '',
@@ -71,6 +72,7 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
     category: 'others',
     is_active: true,
     priority: 'medium',
+    districts: [],
     poiData: emptyPoiData()
   });
   const [loading, setLoading] = useState(false);
@@ -104,6 +106,7 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
         category: initialData.category || 'others',
         is_active: initialData.is_active !== undefined ? initialData.is_active : true,
         priority: initialData.priority || 'medium',
+        districts: initialData.districts || [],
         poiData: { ...emptyPoiData(), ...(initialData.poiData || {}), socialMedia: autoSocialMedia }
       });
     } else {
@@ -114,6 +117,7 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
         category: 'others',
         is_active: true,
         priority: 'medium',
+        districts: [],
         poiData: emptyPoiData()
       });
     }
@@ -344,6 +348,11 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
       return;
     }
 
+    if (isPolice && (formData.districts || []).length === 0) {
+      setError('Select at least one district for this profile.');
+      return;
+    }
+
     const isEdit = initialData && (initialData.id || initialData._id);
     setLoading(true);
     try {
@@ -356,6 +365,7 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
         category: (firstSM.category || 'others').toLowerCase(),
         priority: firstSM.priority || 'medium',
         is_active: (firstSM.isActive !== undefined ? firstSM.isActive : firstSM.is_active) !== false,
+        ...(isPolice ? { state: tenantState, districts: formData.districts } : {}),
         poiData: {
           ...formData.poiData,
           socialMedia: allSM.map((sm, idx) => ({
@@ -432,6 +442,17 @@ const AddProfileModal = ({ open, onClose, onSuccess, initialData = null, apiBase
                 {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
             </Field>
+
+            {isPolice && (
+              <>
+                <Field label="State">
+                  <input disabled value={tenantState || 'No state assigned'} className={`${inputCls} text-gray-500`} />
+                </Field>
+                <Field label="Districts">
+                  <DistrictMultiSelect options={tenantDistricts} value={formData.districts || []} onChange={(v) => setFormData((prev) => ({ ...prev, districts: v }))} />
+                </Field>
+              </>
+            )}
 
             {/* Mobile Numbers */}
             <ArrayField label="Mobile Number" items={f.mobileNumbers || []} addLabel="Add Number" icon={PlusCircle}

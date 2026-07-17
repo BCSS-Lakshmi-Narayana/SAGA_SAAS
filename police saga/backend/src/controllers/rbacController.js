@@ -3,6 +3,7 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 // The officer's districts must be ones the tenant is actually assigned (from
 // Super Admin onboarding) — admins aren't district-scoped, so [] is always valid.
@@ -241,6 +242,8 @@ const createUser = async (req, res) => {
       tenant_id: req.tenantId,
       created_by: req.user.id,
     });
+
+    logHistory(req, { module: 'users', action: 'create', recordId: user.id, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role, state: user.state, districts: user.districts } });
 
     return res.status(201).json({
       message: 'User created successfully',
@@ -483,7 +486,11 @@ const updateUser = async (req, res) => {
       user.password = await bcrypt.hash(password, salt);
     }
 
+    user.updated_by = req.user?.email || req.user?.id || '';
+    user.updated_at = new Date();
     await user.save();
+
+    logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role, state: user.state, districts: user.districts } });
 
     res.json({
       message: 'User updated successfully',
@@ -539,6 +546,8 @@ const deleteUser = async (req, res) => {
 
     // Cleanup related permissions
     await PagePermission.findOneAndDelete({ ...withTenant(req), user_id: userId });
+
+    logHistory(req, { module: 'users', action: 'delete', recordId: userId, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role } });
 
     res.json({ message: 'User deleted successfully' });
   } catch (error) {

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Megaphone, Plus, X, MapPin, Target, IndianRupee, Calendar } from 'lucide-react';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
+import DistrictField, { hasValidDistrictSelection } from '../components/DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 const STATUS_BADGE = {
   pending: 'bg-amber-100 text-amber-700',
@@ -90,7 +92,14 @@ const ViralCampaigns = () => {
                   {r.target_reach != null && <span className="flex items-center gap-1"><Target className="h-3 w-3" /> {Number(r.target_reach).toLocaleString()} reach</span>}
                   {r.location && <span className="flex items-center gap-1"><MapPin className="h-3 w-3" /> {r.location}</span>}
                   {r.deadline && <span className="flex items-center gap-1"><Calendar className="h-3 w-3" /> {new Date(r.deadline).toLocaleDateString()}</span>}
+                  {r.districts?.length > 0 && <span className="flex items-center gap-1"><MapPin className="h-3 w-3" /> {r.districts.join(', ')}</span>}
                 </div>
+                {(r.requested_by || r.created_at) && (
+                  <p className="text-[11px] text-gray-400 mt-2">
+                    {r.requested_by && <>Requested by {r.requested_by}</>}
+                    {r.created_at && <> · {new Date(r.created_at).toLocaleDateString()}</>}
+                  </p>
+                )}
                 {r.status === 'rejected' && r.rejection_reason && (
                   <p className="text-xs text-red-500 mt-2">Reason: {r.rejection_reason}</p>
                 )}
@@ -122,9 +131,10 @@ const ViralCampaigns = () => {
 };
 
 const RequestModal = ({ onClose, onDone }) => {
+  const { state: scopedState } = useScopedLocation();
   const [form, setForm] = useState({
     title: '', description: '', content_type: 'post', target_platforms: [],
-    target_reach: '', budget: '', location: '', deadline: '', content_url: '',
+    target_reach: '', budget: '', location: '', deadline: '', content_url: '', districts: [],
   });
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -138,9 +148,13 @@ const RequestModal = ({ onClose, onDone }) => {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!hasValidDistrictSelection(form.districts)) {
+      setErr('Please select at least one district');
+      return;
+    }
     setSaving(true); setErr('');
     try {
-      await api.post('/viral-campaigns', form);
+      await api.post('/viral-campaigns', { ...form, state: scopedState || '' });
       onDone();
     } catch (e2) {
       setErr(e2.response?.data?.message || 'Failed to submit request.');
@@ -172,6 +186,10 @@ const RequestModal = ({ onClose, onDone }) => {
           <Field label="Location (optional)"><input className={inp} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
           <Field label="Deadline"><input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
           <Field label="Reference URL (optional)"><input className={inp} value={form.content_url} onChange={(e) => setForm({ ...form, content_url: e.target.value })} /></Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="State"><input disabled value={scopedState || 'No state assigned'} className={inp + ' bg-gray-100 text-gray-500'} /></Field>
+          <Field label="Districts *"><DistrictField value={form.districts} onChange={(v) => setForm({ ...form, districts: v })} /></Field>
         </div>
         <div className="space-y-1.5">
           <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">Platforms</label>

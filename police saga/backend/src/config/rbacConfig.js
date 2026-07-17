@@ -16,6 +16,7 @@ const ALL_PAGES = [
   { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/police-rss-news', name: 'RSS News', icon: 'Rss' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
+  { path: '/history-log', name: 'History Log', icon: 'History' },
   //  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
 ];
 
@@ -215,6 +216,7 @@ const ROUTE_PERMISSIONS = {
   'POST /api/users': 'manage:users',
   'PUT /api/users/:id': 'manage:users',
   'DELETE /api/users/:id': 'manage:users',
+  
   
 };
 

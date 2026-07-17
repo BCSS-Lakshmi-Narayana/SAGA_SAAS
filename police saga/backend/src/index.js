@@ -125,6 +125,7 @@ app.use('/api/intelligence', require('./routes/intelligenceDashboardRoutes'));
 app.use('/api/keywords', require('./routes/keywordRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
+app.use('/api/history-logs', require('./routes/historyLogRoutes'));
 app.use('/api/youtube', require('./routes/youtube.routes'));
 app.use('/api/x', require('./routes/x.routes'));
 // NOTE: '/api/media' is mounted earlier (before the JWT gate) so media elements can load.

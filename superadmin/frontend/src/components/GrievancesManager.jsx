@@ -61,13 +61,15 @@ const Section = ({ title, icon: Icon, children, right }) => (
   </div>
 );
 
-const GrievancesManager = ({ tenantId, type }) => {
+const GrievancesManager = ({ tenantId, type, tenant }) => {
   const apiBase = `${API_URL}/api/tenants/${tenantId}/${type}`;
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
     []
   );
   const isPolitical = type === 'political';
+  const tenantState = type === 'police' ? (tenant?.police_config?.state || '') : '';
+  const tenantDistricts = type === 'police' ? (tenant?.police_config?.districts || []) : [];
 
   const [analytics, setAnalytics] = useState(null);
   const [sources, setSources] = useState([]);
@@ -341,6 +343,9 @@ const GrievancesManager = ({ tenantId, type }) => {
         apiBase={apiBase}
         authHeaders={authHeaders}
         source={editing}
+        tenantState={tenantState}
+        tenantDistricts={tenantDistricts}
+        isPolice={type === 'police'}
       />
     </div>
   );

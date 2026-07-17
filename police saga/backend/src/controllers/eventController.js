@@ -3,9 +3,11 @@ const Content = require('../models/Content');
 const Alert = require('../models/Alert');
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { scanEventOnce } = require('../services/eventMonitorService');
 const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 const normalizeEventPayload = (body) => {
   const payload = { ...body };
@@ -66,7 +68,7 @@ const normalizeEventPayload = (body) => {
 const listEvents = async (req, res) => {
   try {
     const { status } = req.query;
-    const query = withTenant(req);
+    const query = withTenant(req, scopedDistrictQuery(req));
     if (status && status !== 'all') query.status = status;
 
     const events = await Event.find(query).sort({ start_date: -1 });
@@ -104,6 +106,12 @@ const createEvent = async (req, res) => {
       return res.status(400).json({ message: 'end_date must be after start_date' });
     }
 
+    const districtCheck = validateScopedDistricts(req, payload.districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+    }
+    payload.districts = districtCheck.districts;
+
     // New events start active so the engine picks them up immediately.
     // The user can still pause from the UI if they don't want monitoring yet.
     payload.status = payload.status || 'active';
@@ -116,6 +124,7 @@ const createEvent = async (req, res) => {
     });
 
     await createAuditLog(req.user, 'create', 'event', event.id, { name: event.name });
+    logHistory(req, { module: 'events', action: 'create', recordId: event.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location, start_date: event.start_date, end_date: event.end_date } });
 
     res.status(201).json(event);
 
@@ -153,11 +162,12 @@ const updateEvent = async (req, res) => {
 
     const updated = await Event.findOneAndUpdate(
       withTenant(req, { id: req.params.id }),
-      { ...payload, updated_at: new Date() },
+      { ...payload, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
       { new: true }
     );
 
     await createAuditLog(req.user, 'update', 'event', req.params.id, { name: updated.name });
+    logHistory(req, { module: 'events', action: 'update', recordId: req.params.id, recordLabel: updated.name, state: updated.state, districts: updated.districts, changes: payload });
 
     res.status(200).json(updated);
   } catch (error) {
@@ -236,6 +246,7 @@ const deleteEvent = async (req, res) => {
     await Event.deleteOne(withTenant(req, { id: req.params.id }));
 
     await createAuditLog(req.user, 'delete', 'event', req.params.id, { name: event.name });
+    logHistory(req, { module: 'events', action: 'delete', recordId: req.params.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location } });
 
     res.status(200).json({ message: 'Event deleted' });
   } catch (error) {

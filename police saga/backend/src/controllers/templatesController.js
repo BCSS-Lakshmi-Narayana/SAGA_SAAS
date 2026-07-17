@@ -6,6 +6,7 @@ const Settings = require('../models/Settings');
 const templateService = require('../services/templateService');
 const { format } = require('date-fns');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 /**
  * Parse DOCX file to HTML
@@ -58,6 +59,8 @@ const uploadTemplate = async (req, res) => {
             is_default: is_default === 'true' || is_default === true,
             created_by: req.user?.id
         });
+
+        logHistory(req, { module: 'report_templates', action: 'create', recordId: template.id, recordLabel: template.name, changes: { name: template.name, platform: template.platform, is_default: template.is_default } });
 
         res.status(201).json(template);
     } catch (error) {
@@ -112,13 +115,15 @@ const updateTemplateContent = async (req, res) => {
 
         const template = await Template.findOneAndUpdate(
             withTenant(req, { id: req.params.id }),
-            { html_content, updated_at: new Date() },
+            { html_content, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
             { new: true }
         );
 
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
+
+        logHistory(req, { module: 'report_templates', action: 'update', recordId: template.id, recordLabel: template.name, changes: { html_content: 'updated' } });
 
         res.json(template);
     } catch (error) {
@@ -146,9 +151,11 @@ const setDefaultTemplate = async (req, res) => {
         // Set this one as default
         const updated = await Template.findOneAndUpdate(
             withTenant(req, { id: req.params.id }),
-            { is_default: true, updated_at: new Date() },
+            { is_default: true, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
             { new: true }
         );
+
+        logHistory(req, { module: 'report_templates', action: 'update', recordId: updated.id, recordLabel: updated.name, changes: { is_default: true } });
 
         res.json(updated);
     } catch (error) {
@@ -166,6 +173,7 @@ const deleteTemplate = async (req, res) => {
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
+        logHistory(req, { module: 'report_templates', action: 'delete', recordId: req.params.id, recordLabel: template.name, changes: { name: template.name, platform: template.platform } });
         res.json({ message: 'Template deleted', id: req.params.id });
     } catch (error) {
         res.status(500).json({ error: error.message });

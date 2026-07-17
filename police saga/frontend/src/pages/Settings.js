@@ -26,6 +26,8 @@ import AccessManagement from './AccessManagement';
 import PolicyManager from '../components/PolicyManager';
 import { Badge } from '../components/ui/badge';
 import RichTextEditor from '../components/RichTextEditor';
+import DistrictField, { hasValidDistrictSelection } from '../components/DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 import { cn } from '../lib/utils';
 
 const PLACEHOLDERS_GUIDE = [
@@ -134,7 +136,8 @@ const Settings = () => {
   const [loading, setLoading] = useState(true);
   const [monPlatformTab, setMonPlatformTab] = useState('x');
   const [monCategory, setMonCategory] = useState('political');
-  const [newKeyword, setNewKeyword] = useState({ category: 'violence', language: 'en', keyword: '' });
+  const [newKeyword, setNewKeyword] = useState({ category: 'violence', language: 'en', keyword: '', districts: [] });
+  const { state: scopedState } = useScopedLocation();
   const [transliterationEnabled, setTransliterationEnabled] = useState(true);
   const [suggestions, setSuggestions] = useState([]);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -548,11 +551,15 @@ const Settings = () => {
 
   const handleAddKeyword = async (e) => {
     e.preventDefault();
+    if (!hasValidDistrictSelection(newKeyword.districts)) {
+      toast.error('Please select at least one district');
+      return;
+    }
     try {
-      await api.post('/keywords', newKeyword);
+      await api.post('/keywords', { ...newKeyword, state: scopedState || '' });
       toast.success('Keyword added successfully');
       setDialogOpen(false);
-      setNewKeyword({ category: 'violence', language: 'en', keyword: '' });
+      setNewKeyword({ category: 'violence', language: 'en', keyword: '', districts: [] });
       fetchData();
     } catch (error) {
       toast.error('Failed to add keyword');
@@ -1060,7 +1067,7 @@ const Settings = () => {
                   {hasFeatureAccess('/settings', 'add_keywords') && (
                   <Dialog open={dialogOpen} onOpenChange={(open) => {
                     setDialogOpen(open);
-                    if (!open) { setNewKeyword({ category: 'violence', language: 'en', keyword: '' }); setTransliterationEnabled(true); setSuggestions([]); }
+                    if (!open) { setNewKeyword({ category: 'violence', language: 'en', keyword: '', districts: [] }); setTransliterationEnabled(true); setSuggestions([]); }
                   }}>
                     <DialogTrigger asChild>
                       <Button size="sm" className="h-7 px-2 text-xs"><Plus className="h-3 w-3 mr-1" /> Add</Button>
@@ -1117,6 +1124,16 @@ const Settings = () => {
                             )}
                           </div>
                         </div>
+                        <div>
+                          <Label className="text-xs">State</Label>
+                          <Input disabled value={scopedState || 'No state assigned'} className="h-8 text-xs mt-1 bg-muted text-muted-foreground" />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Districts *</Label>
+                          <div className="mt-1">
+                            <DistrictField value={newKeyword.districts} onChange={(v) => setNewKeyword({ ...newKeyword, districts: v })} />
+                          </div>
+                        </div>
                         <Button type="submit" className="w-full h-8 text-xs">Add</Button>
                       </form>
                     </DialogContent>
@@ -1141,7 +1158,7 @@ const Settings = () => {
                         <ScrollArea className="h-[200px]">
                           <div className="flex flex-wrap gap-2 pr-2">
                             {catKw.map(kw => (
-                              <div key={kw.id} className="group inline-flex items-center gap-1.5 px-2 py-1 rounded border bg-secondary/30 text-xs">
+                              <div key={kw.id} className="group inline-flex items-center gap-1.5 px-2 py-1 rounded border bg-secondary/30 text-xs" title={`${kw.created_by ? `Added by ${kw.created_by}` : ''}${kw.created_at ? ` on ${new Date(kw.created_at).toLocaleDateString()}` : ''}${kw.districts?.length ? ` · ${kw.districts.join(', ')}` : ''}`}>
                                 <Badge variant="outline" className="text-[10px] px-1 py-0">{kw.language?.toUpperCase() || 'EN'}</Badge>
                                 <span>{kw.keyword}</span>
                                 <button onClick={() => handleDeleteKeyword(kw.id)} className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive">

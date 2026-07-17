@@ -44,6 +44,22 @@ const PolicyMappingSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    created_by: {
+        type: String,
+        default: ''
+    },
+    updated_by: {
+        type: String,
+        default: ''
+    },
+    state: {
+        type: String,
+        default: ''
+    },
+    districts: [{
+        type: String,
+        trim: true
+    }],
     created_at: {
         type: Date,
         default: Date.now

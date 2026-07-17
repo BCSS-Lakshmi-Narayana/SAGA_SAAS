@@ -1,6 +1,8 @@
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -8,7 +10,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const getKeywords = async (req, res) => {
   try {
     const { category } = req.query;
-    const query = withTenant(req);
+    const query = withTenant(req, scopedDistrictQuery(req));
 
     if (category) query.category = category;
 
@@ -24,13 +26,19 @@ const getKeywords = async (req, res) => {
 // @access  Private
 const createKeyword = async (req, res) => {
   try {
-    const payload = { ...req.body, tenant_id: req.tenantId };
+    const districtCheck = validateScopedDistricts(req, req.body.districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+    }
+
+    const payload = { ...req.body, tenant_id: req.tenantId, districts: districtCheck.districts, created_by: req.user?.email || req.user?.id || '' };
     if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
     if (!payload.keyword) return res.status(400).json({ message: 'Keyword text is required' });
     if (!payload.category) payload.category = 'other';
 
     const keyword = await Keyword.create(payload);
     await createAuditLog(req.user, 'create', 'keyword', keyword.id, { keyword: keyword.keyword });
+    logHistory(req, { module: 'keywords', action: 'create', recordId: keyword.id, recordLabel: keyword.keyword, state: keyword.state, districts: keyword.districts, changes: { keyword: keyword.keyword, category: keyword.category, language: keyword.language } });
     res.status(201).json(keyword);
   } catch (error) {
     if (error?.code === 11000) {
@@ -53,6 +61,7 @@ const deleteKeyword = async (req, res) => {
 
     await keyword.deleteOne();
     await createAuditLog(req.user, 'delete', 'keyword', req.params.id, {});
+    logHistory(req, { module: 'keywords', action: 'delete', recordId: req.params.id, recordLabel: keyword.keyword, state: keyword.state, districts: keyword.districts, changes: { keyword: keyword.keyword } });
 
     res.status(204).json(null);
   } catch (error) {

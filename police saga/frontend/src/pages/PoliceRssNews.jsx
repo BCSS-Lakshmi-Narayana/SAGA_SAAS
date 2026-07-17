@@ -10,6 +10,8 @@ import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
 import { useRbac } from '../contexts/RbacContext';
+import DistrictField, { hasValidDistrictSelection } from '../components/DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 // ── Category config ───────────────────────────────────────────────────────────
 const CATEGORY_CONFIG = {
@@ -202,6 +204,8 @@ const PoliceRssNews = () => {
   const [kwLoading,      setKwLoading]      = useState(false);
   const [kwInput,        setKwInput]        = useState('');
   const [kwSaving,       setKwSaving]       = useState(false);
+  const [kwDistricts,    setKwDistricts]    = useState([]);
+  const { state: scopedState } = useScopedLocation();
 
   // Refs for silent poll
   const searchTimer   = useRef(null);
@@ -287,11 +291,16 @@ const PoliceRssNews = () => {
   const handleAddKw = async () => {
     const kw = kwInput.trim();
     if (!kw) return;
+    if (!hasValidDistrictSelection(kwDistricts)) {
+      toast.error('Please select at least one district');
+      return;
+    }
     setKwSaving(true);
     try {
-      await api.post('/police-news/keywords', { keyword: kw });
+      await api.post('/police-news/keywords', { keyword: kw, state: scopedState || '', districts: kwDistricts });
       toast.success(`"${kw}" added`);
       setKwInput('');
+      setKwDistricts([]);
       fetchKeywords();
     } catch (err) {
       toast.error(err?.response?.data?.message || 'Failed to add keyword');
@@ -443,8 +452,9 @@ const PoliceRssNews = () => {
               </div>
               <button onClick={() => setKwOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="h-4 w-4" /></button>
             </div>
-             {hasFeatureAccess('/police-rss-news', 'add_keywords') && (   
-            <div className="px-5 py-3 border-b border-slate-100 flex gap-2">
+             {hasFeatureAccess('/police-rss-news', 'add_keywords') && (
+            <div className="px-5 py-3 border-b border-slate-100 space-y-2">
+              <div className="flex gap-2">
               <input
                 type="text" value={kwInput}
                 onChange={e => setKwInput(e.target.value)}
@@ -457,6 +467,11 @@ const PoliceRssNews = () => {
               <Button size="sm" onClick={handleAddKw} disabled={kwSaving || !kwInput.trim()} className="bg-blue-600 hover:bg-blue-700 text-white gap-1">
                 {kwSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />} Add
               </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400 shrink-0">{scopedState || 'No state assigned'} ·</span>
+                <div className="flex-1"><DistrictField value={kwDistricts} onChange={setKwDistricts} /></div>
+              </div>
             </div>
             )}
             <div className="flex-1 overflow-y-auto px-5 py-3">
@@ -472,6 +487,12 @@ const PoliceRssNews = () => {
                         <span className={cn('text-sm font-medium truncate', kw.is_active ? 'text-slate-800' : 'text-slate-400 line-through')}>{kw.keyword}</span>
                         {kw.source === 'config' && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-500 border border-blue-100 shrink-0">default</span>
+                        )}
+                        {kw.districts?.length > 0 && (
+                          <span className="text-[9px] text-slate-400 shrink-0">{kw.districts.join(', ')}</span>
+                        )}
+                        {kw.added_by && (
+                          <span className="text-[9px] text-slate-300 shrink-0">· {kw.added_by}{kw.created_at ? ` · ${new Date(kw.created_at).toLocaleDateString()}` : ''}</span>
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

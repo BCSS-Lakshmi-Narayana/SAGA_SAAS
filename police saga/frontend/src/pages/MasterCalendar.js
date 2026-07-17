@@ -15,6 +15,10 @@ import {
 } from '../components/ui/dialog';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { Calendar as CalendarComponent } from '../components/ui/calendar';
+import { format } from 'date-fns';
+import { cn } from '../lib/utils';
 
 const EMPTY_FORM = {
   occasion: '',
@@ -34,6 +38,8 @@ export default function MasterCalendar() {
   const [editId, setEditId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [pickedDate, setPickedDate] = useState(undefined);
+  const [pickedRange, setPickedRange] = useState(undefined);
 
   // ── fetch ───────────────────────────────────────────────
   const fetchEvents = useCallback(async () => {
@@ -67,6 +73,8 @@ export default function MasterCalendar() {
   const openCreate = () => {
     setEditId(null);
     setForm(EMPTY_FORM);
+    setPickedDate(undefined);
+    setPickedRange(undefined);
     setFormOpen(true);
   };
 
@@ -79,6 +87,8 @@ export default function MasterCalendar() {
       keywords: evt.keywords || '',
       remarks: evt.remarks || ''
     });
+    setPickedDate(undefined);
+    setPickedRange(undefined);
     setFormOpen(true);
   };
 
@@ -269,21 +279,69 @@ export default function MasterCalendar() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="date">Date *</Label>
-                <Input
-                  id="date"
-                  placeholder="e.g. 26 January"
-                  value={form.date}
-                  onChange={(e) => setForm({ ...form, date: e.target.value })}
-                />
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      id="date"
+                      type="button"
+                      variant="outline"
+                      className={cn(
+                        'w-full justify-start text-left font-normal',
+                        !form.date && 'text-muted-foreground'
+                      )}
+                    >
+                      <CalendarDays className="mr-2 h-4 w-4" />
+                      {form.date || <span>e.g. 26 January</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto border bg-white p-0 shadow-md" align="start">
+                    <CalendarComponent
+                      initialFocus
+                      mode="single"
+                      selected={pickedDate}
+                      onSelect={(date) => {
+                        setPickedDate(date);
+                        if (date) setForm((f) => ({ ...f, date: format(date, 'd MMMM') }));
+                      }}
+                      numberOfMonths={1}
+                    />
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="monitoringRange">Monitoring Range</Label>
-                <Input
-                  id="monitoringRange"
-                  placeholder="e.g. 24 Jan – 28 Jan"
-                  value={form.monitoringRange}
-                  onChange={(e) => setForm({ ...form, monitoringRange: e.target.value })}
-                />
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      id="monitoringRange"
+                      type="button"
+                      variant="outline"
+                      className={cn(
+                        'w-full justify-start text-left font-normal',
+                        !form.monitoringRange && 'text-muted-foreground'
+                      )}
+                    >
+                      <CalendarDays className="mr-2 h-4 w-4" />
+                      {form.monitoringRange || <span>e.g. 24 Jan – 28 Jan</span>}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto border bg-white p-0 shadow-md" align="start">
+                    <CalendarComponent
+                      initialFocus
+                      mode="range"
+                      selected={pickedRange}
+                      onSelect={(range) => {
+                        setPickedRange(range);
+                        if (range?.from && range?.to) {
+                          setForm((f) => ({ ...f, monitoringRange: `${format(range.from, 'd MMM')} – ${format(range.to, 'd MMM')}` }));
+                        } else if (range?.from) {
+                          setForm((f) => ({ ...f, monitoringRange: format(range.from, 'd MMM') }));
+                        }
+                      }}
+                      numberOfMonths={2}
+                    />
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="keywords">Keywords (comma-separated)</Label>

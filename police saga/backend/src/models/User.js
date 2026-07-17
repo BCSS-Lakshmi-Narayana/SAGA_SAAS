@@ -50,6 +50,14 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  updated_by: {
+    type: String,
+    default: ''
+  },
+  updated_at: {
+    type: Date,
+    default: Date.now
+  },
   refreshToken: {
     type: String,
     default: ''

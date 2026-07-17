@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { X, AlertTriangle, CheckCircle2, Loader2, Wand2 } from 'lucide-react';
+import { DistrictMultiSelect } from './StatePickers';
 
 // Faithful port of the tenant app's "Add Keyword" dialog for the super admin —
 // including Google Input Tools transliteration + suggestions for Telugu/Hindi.
@@ -29,8 +30,8 @@ const LANGUAGES = [
 // Google Input Tools transliteration codes per language.
 const ITC = { te: 'te-t-i0-und', hi: 'hi-t-i0-und' };
 
-const AddKeywordModal = ({ open, onClose, onSuccess, apiBase, authHeaders }) => {
-  const [form, setForm] = useState({ category: 'violence', language: 'en', keyword: '' });
+const AddKeywordModal = ({ open, onClose, onSuccess, apiBase, authHeaders, tenantState = '', tenantDistricts = [], isPolice = false }) => {
+  const [form, setForm] = useState({ category: 'violence', language: 'en', keyword: '', districts: [] });
   const [transliterationEnabled, setTransliterationEnabled] = useState(true);
   const [suggestions, setSuggestions] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -40,7 +41,7 @@ const AddKeywordModal = ({ open, onClose, onSuccess, apiBase, authHeaders }) => 
 
   useEffect(() => {
     if (open) {
-      setForm({ category: 'violence', language: 'en', keyword: '' });
+      setForm({ category: 'violence', language: 'en', keyword: '', districts: [] });
       setTransliterationEnabled(true);
       setSuggestions([]);
       setError('');
@@ -123,10 +124,12 @@ const AddKeywordModal = ({ open, onClose, onSuccess, apiBase, authHeaders }) => 
     setError('');
     const keyword = form.keyword.trim();
     if (!keyword) { setError('Keyword text is required.'); return; }
+    if (isPolice && (form.districts || []).length === 0) { setError('Select at least one district.'); return; }
 
     setLoading(true);
     try {
-      const res = await axios.post(`${apiBase}/keywords`, { ...form, keyword }, { headers: authHeaders });
+      const payload = { ...form, keyword, ...(isPolice ? { state: tenantState, districts: form.districts } : {}) };
+      const res = await axios.post(`${apiBase}/keywords`, payload, { headers: authHeaders });
       onSuccess && onSuccess(res.data);
       onClose();
     } catch (err) {
@@ -211,6 +214,20 @@ const AddKeywordModal = ({ open, onClose, onSuccess, apiBase, authHeaders }) => 
               <p className="text-[10px] text-gray-400">Press space to convert a word, or pick a suggestion.</p>
             )}
           </div>
+
+          {isPolice && (
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">State</label>
+                <input disabled value={tenantState || 'No state assigned'}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-500" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Districts</label>
+                <DistrictMultiSelect options={tenantDistricts} value={form.districts} onChange={(v) => setForm((f) => ({ ...f, districts: v }))} />
+              </div>
+            </div>
+          )}
 
           <button type="submit" disabled={loading}
             className="w-full px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-[#033A66] hover:bg-[#022a4b] transition disabled:opacity-60 flex items-center justify-center gap-2">

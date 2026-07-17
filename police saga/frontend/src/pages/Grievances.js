@@ -27,6 +27,8 @@ import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Calendar as CalendarComponent } from '../components/ui/calendar';
+import DistrictField, { hasValidDistrictSelection } from '../components/DistrictField';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { format } from 'date-fns';
 import { VideoPlayer, normalizeMediaList } from '../components/AlertCards';
@@ -443,6 +445,8 @@ const Grievances = () => {
     const [showAddSource, setShowAddSource] = useState(false);
     const [addSourceHandle, setAddSourceHandle] = useState('');
     const [addSourceDept, setAddSourceDept] = useState('');
+    const [addSourceDistricts, setAddSourceDistricts] = useState([]);
+    const { state: scopedState } = useScopedLocation();
     const [addingSource, setAddingSource] = useState(false);
     const [fetchingSource, setFetchingSource] = useState(null);
     // Fetch date range for source
@@ -1143,12 +1147,18 @@ const Grievances = () => {
             toast.error('Please enter an account handle or ID');
             return;
         }
+        if (!hasValidDistrictSelection(addSourceDistricts)) {
+            toast.error('Please select at least one district');
+            return;
+        }
         setAddingSource(true);
         try {
             const res = await api.post('/grievances/sources', {
                 handle: addSourceHandle.trim(),
                 platform: 'x',
                 department: addSourceDept || undefined,
+                state: scopedState || '',
+                districts: addSourceDistricts,
             });
             toast.success(`Source "${res.data.display_name || addSourceHandle}" added successfully`);
             if (String(res.data?.platform || '').toLowerCase() === 'x') {
@@ -1157,6 +1167,7 @@ const Grievances = () => {
             setShowAddSource(false);
             setAddSourceHandle('');
             setAddSourceDept('');
+            setAddSourceDistricts([]);
         } catch (error) {
             toast.error(error.response?.data?.message || 'Failed to add source');
         } finally {
@@ -1939,6 +1950,14 @@ const Grievances = () => {
                                 value={addSourceDept}
                                 onChange={(e) => setAddSourceDept(e.target.value)}
                             />
+                        </div>
+                        <div className="space-y-2">
+                            <Label>State</Label>
+                            <Input disabled value={scopedState || 'No state assigned'} className="bg-muted text-muted-foreground" />
+                        </div>
+                        <div className="space-y-2">
+                            <Label>Districts *</Label>
+                            <DistrictField value={addSourceDistricts} onChange={setAddSourceDistricts} />
                         </div>
                     </div>
                     <DialogFooter>

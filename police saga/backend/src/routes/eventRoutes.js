@@ -34,16 +34,16 @@ router.get('/:id', getEvent);
 router.get('/:id/dashboard', getEventDashboard);
 router.get('/:id/content', getEventContent);
 
-router.post('/', authorize('superadmin', 'analyst', 'level-1'), createEvent);
+router.post('/', authorize('superadmin', 'admin', 'analyst', 'level-1'), createEvent);
 router.get('/monitoring-interval', getMonitoringInterval);
-router.put('/monitoring-interval', authorize('superadmin', 'analyst', 'level-1'), updateMonitoringInterval);
-router.post('/generate-keywords', authorize('superadmin', 'analyst', 'level-1'), generateKeywords);
-router.put('/:id', authorize('superadmin', 'analyst', 'level-1'), updateEvent);
-router.post('/:id/archive', authorize('superadmin', 'analyst', 'level-1'), archiveEvent);
-router.post('/:id/pause', authorize('superadmin', 'analyst', 'level-1'), pauseEvent);
-router.post('/:id/resume', authorize('superadmin', 'analyst', 'level-1'), resumeEvent);
-router.post('/:id/run', authorize('superadmin', 'analyst', 'level-1'), runEventScan);
-router.post('/:id/generate-report-pdf', authorize('superadmin', 'analyst', 'level-1'), generateEventReportPdf);
-router.delete('/:id', authorize('superadmin', 'analyst', 'level-1'), deleteEvent);
+router.put('/monitoring-interval', authorize('superadmin', 'admin', 'analyst', 'level-1'), updateMonitoringInterval);
+router.post('/generate-keywords', authorize('superadmin', 'admin', 'analyst', 'level-1'), generateKeywords);
+router.put('/:id', authorize('superadmin', 'admin', 'analyst', 'level-1'), updateEvent);
+router.post('/:id/archive', authorize('superadmin', 'admin', 'analyst', 'level-1'), archiveEvent);
+router.post('/:id/pause', authorize('superadmin', 'admin', 'analyst', 'level-1'), pauseEvent);
+router.post('/:id/resume', authorize('superadmin', 'admin', 'analyst', 'level-1'), resumeEvent);
+router.post('/:id/run', authorize('superadmin', 'admin', 'analyst', 'level-1'), runEventScan);
+router.post('/:id/generate-report-pdf', authorize('superadmin', 'admin', 'analyst', 'level-1'), generateEventReportPdf);
+router.delete('/:id', authorize('superadmin', 'admin', 'analyst', 'level-1'), deleteEvent);
 
 module.exports = router;

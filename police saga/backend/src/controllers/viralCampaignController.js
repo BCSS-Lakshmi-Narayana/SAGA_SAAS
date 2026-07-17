@@ -1,6 +1,8 @@
 const ViralCampaign = require('../models/ViralCampaign');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 // This app's vertical.
 const SAGA_TYPE = 'police';
@@ -13,7 +15,7 @@ const SAGA_TYPE = 'police';
 const listMyRequests = async (req, res) => {
   try {
     const { status } = req.query;
-    const query = { ...withTenant(req) };
+    const query = { ...withTenant(req, scopedDistrictQuery(req)) };
     if (status && status !== 'all') query.status = status;
     const requests = await ViralCampaign.find(query).sort({ created_at: -1 });
     res.status(200).json(requests);
@@ -36,8 +38,13 @@ const getRequest = async (req, res) => {
 // POST /api/viral-campaigns
 const createRequest = async (req, res) => {
   try {
-    const { title, description, content_type, content_url, target_platforms, target_reach, budget, location, deadline } = req.body;
+    const { title, description, content_type, content_url, target_platforms, target_reach, budget, location, deadline, state, districts } = req.body;
     if (!title) return res.status(400).json({ message: 'title is required' });
+
+    const districtCheck = validateScopedDistricts(req, districts);
+    if (!districtCheck.ok) {
+      return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+    }
 
     const request = await ViralCampaign.create({
       ...withTenant(req),
@@ -51,11 +58,14 @@ const createRequest = async (req, res) => {
       target_reach: Number(target_reach) || undefined,
       budget: Number(budget) || undefined,
       location: location || undefined,
+      state: state || undefined,
+      districts: districtCheck.districts,
       deadline: deadline ? new Date(deadline) : undefined,
       status: 'pending',
     });
 
     await createAuditLog(req.user, 'create', 'viral_campaign', request.id, { title: request.title }, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'create', recordId: request.id, recordLabel: request.title, state: request.state, districts: request.districts, changes: { title, content_type, target_reach, budget } });
     res.status(201).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -71,8 +81,10 @@ const cancelRequest = async (req, res) => {
       return res.status(400).json({ message: 'Only a pending request can be cancelled' });
     }
     request.status = 'cancelled';
+    request.updated_by = req.user?.email || req.user?.id || '';
     await request.save();
     await createAuditLog(req.user, 'cancel', 'viral_campaign', request.id, null, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'update', recordId: request.id, recordLabel: request.title, state: request.state, districts: request.districts, changes: { status: 'cancelled' } });
     res.status(200).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });
