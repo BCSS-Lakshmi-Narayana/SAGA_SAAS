@@ -17,7 +17,7 @@ const {
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
-const { authorize, requirePermission, requirePlatformFeatureAccess, requireAnyPageAccess } = require('../middleware/rbacMiddleware');
+const { authorize, requirePermission, requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
 router.use(protect);
 
@@ -76,6 +76,9 @@ router.post('/:id/check', manualCheck);
 router.post('/:id/scan', scanNow);
 router.post('/:id/refresh-identity', refreshSourceIdentity);
 router.put('/:id/toggle', toggleSourceStatus);
-router.get('/:id/instagram-profile', requirePlatformFeatureAccess('/monitors', () => 'instagram'), getInstagramProfile);
+// '/monitors' is a dead/legacy page path (never registered in ALL_PAGES), so a
+// feature gate keyed to it can never be satisfied by a non-admin user's real
+// permissions — dropped in favor of the page-level access already enforced above.
+router.get('/:id/instagram-profile', getInstagramProfile);
 
 module.exports = router;

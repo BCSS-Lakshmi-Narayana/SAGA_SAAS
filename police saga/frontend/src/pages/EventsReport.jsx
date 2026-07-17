@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { Download, Search, Loader2, FileSpreadsheet, FileText, ChevronDown, CalendarDays, BarChart3, CheckCircle2, Clock, QrCode, RefreshCw } from 'lucide-react';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 /* ── Month config ───────────────────────────────── */
 const MONTHS = [
@@ -75,6 +76,8 @@ const EventsReport = () => {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
+  const [districtFilter, setDistrictFilter] = useState('all');
+  const { districtOptions } = useScopedLocation();
   const [generatingReports, setGeneratingReports] = useState({});
   const qrRefs = useRef({});
 
@@ -82,9 +85,10 @@ const EventsReport = () => {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
+      const districtParams = districtFilter !== 'all' ? { district: districtFilter } : {};
       const [reportRes, calendarRes] = await Promise.all([
-        api.get('/events/report'),
-        api.get('/master-calendar', { params: { recurring: 'true' } })
+        api.get('/events/report', { params: districtParams }),
+        api.get('/master-calendar', { params: { recurring: 'true', ...districtParams } })
       ]);
       setEnrichedEvents(reportRes.data || []);
       setCalendarEvents(calendarRes.data || []);
@@ -93,7 +97,7 @@ const EventsReport = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [districtFilter]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -546,15 +550,29 @@ const EventsReport = () => {
             })}
           </div>
 
-          {/* Search */}
-          <div className="relative w-full sm:w-72">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-            <Input
-              placeholder="Search events or keywords..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="pl-9 h-9 rounded-lg border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 text-sm shadow-sm"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            {/* District Filter */}
+            <select
+              value={districtFilter}
+              onChange={e => setDistrictFilter(e.target.value)}
+              className="h-9 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm text-gray-700 dark:text-gray-300 shadow-sm focus:outline-none"
+            >
+              <option value="all">All Districts</option>
+              {districtOptions.map(d => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+
+            {/* Search */}
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+              <Input
+                placeholder="Search events or keywords..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="pl-9 h-9 rounded-lg border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 text-sm shadow-sm"
+              />
+            </div>
           </div>
         </div>
 

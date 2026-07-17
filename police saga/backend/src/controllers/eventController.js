@@ -67,8 +67,14 @@ const normalizeEventPayload = (body) => {
 // @access  Private
 const listEvents = async (req, res) => {
   try {
-    const { status } = req.query;
+    const { status, district } = req.query;
     const query = withTenant(req, scopedDistrictQuery(req));
+    if (district && district !== 'all') {
+      if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+        return res.status(403).json({ message: 'District not assigned to you' });
+      }
+      query.districts = district;
+    }
     if (status && status !== 'all') query.status = status;
 
     const events = await Event.find(query).sort({ start_date: -1 });
@@ -420,7 +426,15 @@ module.exports = {
   // ── Events Report: enrich events with discovered hashtags from content ──
   getEventsReport: async (req, res) => {
     try {
-      const events = await Event.find(withTenant(req)).sort({ start_date: -1 }).lean();
+      const { district } = req.query;
+      const query = withTenant(req, scopedDistrictQuery(req));
+      if (district && district !== 'all') {
+        if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+          return res.status(403).json({ message: 'District not assigned to you' });
+        }
+        query.districts = district;
+      }
+      const events = await Event.find(query).sort({ start_date: -1 }).lean();
       const HASHTAG_RE = /#[\w\u0C00-\u0C7F\u0900-\u097F]+/g;
 
       const enriched = await Promise.all(

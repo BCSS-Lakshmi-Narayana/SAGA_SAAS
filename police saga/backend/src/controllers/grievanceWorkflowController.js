@@ -6,6 +6,7 @@ const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { scopedGrievanceIdsForDistrict } = require('../utils/scopedDistricts');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -423,9 +424,12 @@ const updateReportStatus = async (req, res) => {
 
 const getReports = async (req, res) => {
   try {
-    const { page = 1, limit = 50, platform, from, to, status, search, sort = 'created_at', order = 'desc', category } = req.query;
+    const { page = 1, limit = 50, platform, from, to, status, search, sort = 'created_at', order = 'desc', category, district } = req.query;
     const query = withTenant(req);
     const normalizedStatus = String(status || '').trim().toUpperCase();
+
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, district, withTenant);
+    if (scopedGrievanceIds) query.grievance_id = { $in: scopedGrievanceIds };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (category && category !== 'all') query.category = category;
@@ -496,6 +500,7 @@ const getReports = async (req, res) => {
     console.log('[getReports] Found', reports.length, 'reports. First report status:', reports[0]?.status);
 
     const statsQuery = withTenant(req);
+    if (scopedGrievanceIds) statsQuery.grievance_id = { $in: scopedGrievanceIds };
     if (platform && platform !== 'all') statsQuery.platform = platform;
     if (category && category !== 'all') statsQuery.category = category;
     if (from || to) {

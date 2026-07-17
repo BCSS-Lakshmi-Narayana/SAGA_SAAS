@@ -616,7 +616,7 @@ const AddSourceModal = ({ open, onClose, onSuccess, initialData = null, onDirtyC
                                     <div className="w-2/3 flex items-center">
                                         <span className="text-[13px] text-slate-400 mr-2">:</span>
                                         <div className="w-full">
-                                            <DistrictField value={formData.districts || []} onChange={(v) => setFormData(prev => ({ ...prev, districts: v }))} />
+                                            <DistrictField single value={formData.districts || []} onChange={(v) => setFormData(prev => ({ ...prev, districts: v }))} />
                                         </div>
                                     </div>
                                 </div>

@@ -30,6 +30,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { TwitterAlertCard, YoutubeAlertCard } from '../components/AlertCards';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 const CardsMetric = ({ label, value, icon }) => (
     <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-lg border border-slate-100 dark:border-slate-800">
@@ -62,6 +63,8 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
     const [keywordFilter, setKeywordFilter] = useState('all');
     const [alertCategory, setAlertCategory] = useState('all');
     const [sourceCategoryFilter, setSourceCategoryFilter] = useState('all');
+    const [districtFilter, setDistrictFilter] = useState('all');
+    const { districtOptions } = useScopedLocation();
 
     // Expanded closing remarks tracker
     const [expandedRemarks, setExpandedRemarks] = useState({});
@@ -122,7 +125,7 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
     // Reset to page 1 when any filter changes
     useEffect(() => {
         setCurrentPage(1);
-    }, [platformFilter, statusFilter, debouncedSearch, dateRange, keywordFilter, alertCategory, sourceCategoryFilter, viewHandle]);
+    }, [platformFilter, statusFilter, debouncedSearch, dateRange, keywordFilter, alertCategory, sourceCategoryFilter, districtFilter, viewHandle]);
 
     // Profile Details
     const [selectedProfile, setSelectedProfile] = useState(null);
@@ -335,6 +338,7 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
                 search: viewHandle || debouncedSearch || undefined,
                 keyword: keywordFilter !== 'all' ? keywordFilter : undefined,
                 category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
+                district: districtFilter !== 'all' ? districtFilter : undefined,
                 startDate: dateRange.from ? startOfDay(dateRange.from).toISOString() : undefined,
                 endDate: dateRange.to ? endOfDay(dateRange.to).toISOString() : undefined
             };
@@ -370,7 +374,7 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
 
     useEffect(() => {
         fetchReports();
-    }, [platformFilter, statusFilter, debouncedSearch, dateRange, keywordFilter, alertCategory, sourceCategoryFilter, viewHandle, currentPage]);
+    }, [platformFilter, statusFilter, debouncedSearch, dateRange, keywordFilter, alertCategory, sourceCategoryFilter, districtFilter, viewHandle, currentPage]);
 
     const hasActiveFilters =
         Boolean(dateRange.from) ||
@@ -380,7 +384,8 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
         (searchQuery || '').trim() !== '' ||
         keywordFilter !== 'all' ||
         alertCategory !== 'all' ||
-        sourceCategoryFilter !== 'all';
+        sourceCategoryFilter !== 'all' ||
+        districtFilter !== 'all';
 
     const clearFilters = () => {
         setDateRange({ from: undefined, to: undefined });
@@ -390,6 +395,7 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
         setKeywordFilter('all');
         setAlertCategory('all');
         setSourceCategoryFilter('all');
+        setDistrictFilter('all');
         setCurrentPage(1);
         if (typeof onClearHandle === 'function') {
             onClearHandle();
@@ -792,6 +798,19 @@ const ReportsContent = ({ platformFilter: sharedPlatform, dateRange: sharedDateR
                                 <SelectContent>
                                     <SelectItem value="sent_to_intermediary">Sent to Intermediary</SelectItem>
                                     <SelectItem value="closed">Closed</SelectItem>
+                                </SelectContent>
+                            </Select>
+
+                            {/* District Filter */}
+                            <Select value={districtFilter} onValueChange={setDistrictFilter}>
+                                <SelectTrigger className="w-[160px]">
+                                    <SelectValue placeholder="District" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="all">All Districts</SelectItem>
+                                    {districtOptions.map((d) => (
+                                        <SelectItem key={d} value={d}>{d}</SelectItem>
+                                    ))}
                                 </SelectContent>
                             </Select>
 

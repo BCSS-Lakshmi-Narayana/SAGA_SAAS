@@ -21,6 +21,14 @@ const templateSchema = new mongoose.Schema({
         enum: ['x', 'youtube', 'facebook', 'instagram', 'all'],
         default: 'all'
     },
+    state: {
+        type: String,
+        default: ''
+    },
+    districts: {
+        type: [String],
+        default: []
+    },
     html_content: {
         type: String,
         required: true
@@ -46,6 +54,8 @@ const templateSchema = new mongoose.Schema({
         default: Date.now
     }
 });
+
+templateSchema.index({ districts: 1 });
 
 module.exports = mongoose.model('Template', templateSchema);
 

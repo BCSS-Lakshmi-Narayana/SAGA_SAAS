@@ -44,9 +44,15 @@ const findSourceByAnyId = async (sourceId, req) => {
 // GET /api/poi — List all POIs
 const getAllPOIs = async (req, res) => {
     try {
-        const { status, search, platform, minLinkedPlatforms, page = 1, limit = 50 } = req.query;
+        const { status, search, platform, minLinkedPlatforms, district, page = 1, limit = 50 } = req.query;
 
         const filter = { ...withTenant(req), ...scopedDistrictQuery(req) };
+        if (district && district !== 'all') {
+            if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+                return res.status(403).json({ message: 'District not assigned to you' });
+            }
+            filter.districts = district;
+        }
         if (status) {
             filter.status = status;
         }

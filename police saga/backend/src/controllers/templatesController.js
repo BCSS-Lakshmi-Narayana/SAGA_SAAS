@@ -7,6 +7,7 @@ const templateService = require('../services/templateService');
 const { format } = require('date-fns');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
 
 /**
  * Parse DOCX file to HTML
@@ -35,10 +36,24 @@ const uploadTemplate = async (req, res) => {
             return res.status(400).json({ error: 'No file uploaded' });
         }
 
-        const { name, platform = 'all', is_default = false } = req.body;
+        const { name, platform = 'all', is_default = false, state = '' } = req.body;
 
         if (!name || !name.trim()) {
             return res.status(400).json({ error: 'Template name is required' });
+        }
+
+        let districtsInput = req.body.districts;
+        if (typeof districtsInput === 'string') {
+            try {
+                districtsInput = JSON.parse(districtsInput);
+            } catch {
+                districtsInput = districtsInput.split(',').map((d) => d.trim()).filter(Boolean);
+            }
+        }
+
+        const districtCheck = validateScopedDistricts(req, districtsInput);
+        if (!districtCheck.ok) {
+            return res.status(400).json({ error: districtErrorMessage(districtCheck) });
         }
 
         const html = await templateService.parseDocxToHtml(req.file.buffer);
@@ -55,12 +70,14 @@ const uploadTemplate = async (req, res) => {
             tenant_id: req.tenantId,
             name: name.trim(),
             platform,
+            state,
+            districts: districtCheck.districts,
             html_content: html,
             is_default: is_default === 'true' || is_default === true,
             created_by: req.user?.id
         });
 
-        logHistory(req, { module: 'report_templates', action: 'create', recordId: template.id, recordLabel: template.name, changes: { name: template.name, platform: template.platform, is_default: template.is_default } });
+        logHistory(req, { module: 'report_templates', action: 'create', recordId: template.id, recordLabel: template.name, changes: { name: template.name, platform: template.platform, is_default: template.is_default, districts: template.districts } });
 
         res.status(201).json(template);
     } catch (error) {
@@ -78,7 +95,15 @@ const getTemplates = async (req, res) => {
         // ?platform here: platform labels differ between alerts (e.g. 'twitter') and
         // templates (e.g. 'x'), so filtering would silently hide a usable template
         // during report generation. The frontend shows all and lets the user pick.
-        const templates = await Template.find(withTenant(req)).sort({ created_at: -1 }).lean();
+        const filter = { ...withTenant(req), ...scopedDistrictQuery(req) };
+        const { district } = req.query;
+        if (district && district !== 'all') {
+            if (req.user?.role !== 'admin' && !(req.user?.districts || []).includes(district)) {
+                return res.status(403).json({ error: 'District not assigned to you' });
+            }
+            filter.districts = district; // narrows the (already-scoped) filter to one district
+        }
+        const templates = await Template.find(filter).sort({ created_at: -1 }).lean();
         res.json(templates);
     } catch (error) {
         res.status(500).json({ error: error.message });
