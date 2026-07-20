@@ -53,7 +53,7 @@ const createKeyword = async (req, res) => {
 // @access  Private
 const deleteKeyword = async (req, res) => {
   try {
-    const keyword = await Keyword.findOne(withTenant(req, { id: req.params.id }));
+    const keyword = await Keyword.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     if (!keyword) {
       return res.status(404).json({ message: 'Keyword not found' });

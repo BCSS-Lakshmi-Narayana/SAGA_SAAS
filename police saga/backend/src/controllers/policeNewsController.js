@@ -144,7 +144,7 @@ exports.addKeyword = async (req, res) => {
 // ── PATCH /api/police-news/keywords/:id ──────────────────────────────────────
 exports.toggleKeyword = async (req, res) => {
   try {
-    const kw = await PoliceRssKeyword.findOne(withTenant(req, { _id: req.params.id }));
+    const kw = await PoliceRssKeyword.findOne(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     kw.is_active = !kw.is_active;
     kw.updated_by = req.user?.email || req.user?.id || '';
@@ -160,7 +160,7 @@ exports.toggleKeyword = async (req, res) => {
 // ── DELETE /api/police-news/keywords/:id ─────────────────────────────────────
 exports.deleteKeyword = async (req, res) => {
   try {
-    const kw = await PoliceRssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id }));
+    const kw = await PoliceRssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     logHistory(req, { module: 'rss_keywords', action: 'delete', recordId: kw._id, recordLabel: kw.keyword, state: kw.state, districts: kw.districts, changes: { keyword: kw.keyword } });
     res.json({ message: 'Keyword deleted' });

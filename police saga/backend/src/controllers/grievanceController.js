@@ -430,7 +430,7 @@ const updateSource = async (req, res) => {
         const { id } = req.params;
         const { display_name, department, designation, contact_number, is_active, state, districts } = req.body;
 
-        const source = await GrievanceSource.findOne(withTenant(req, { id }));
+        const source = await GrievanceSource.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
@@ -470,12 +470,12 @@ const deleteSource = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const source = await GrievanceSource.findOne(withTenant(req, { id }));
+        const source = await GrievanceSource.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!source) {
             return res.status(404).json({ message: 'Source not found' });
         }
 
-        await GrievanceSource.deleteOne(withTenant(req, { id }));
+        await GrievanceSource.deleteOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
 
         await logAudit(req, 'DELETE', 'GRIEVANCE_SOURCE', id, `Deleted grievance source: ${source.handle}`);
         logHistory(req, { module: 'grievances', action: 'delete', recordId: id, recordLabel: source.handle, state: source.state, districts: source.districts, changes: { handle: source.handle, platform: source.platform } });
@@ -610,7 +610,7 @@ const getGrievances = async (req, res) => {
 const getGrievance = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
 
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
@@ -636,7 +636,7 @@ const acknowledgeGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, notes } = req.body;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -682,7 +682,7 @@ const markAsComplaint = async (req, res) => {
         const { id } = req.params;
         const { priority, category, notes } = req.body;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -739,7 +739,7 @@ const updateComplaintStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid status' });
         }
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -805,7 +805,7 @@ const updateWorkflowStatus = async (req, res) => {
             return res.status(400).json({ message: 'Invalid workflow_status' });
         }
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -846,7 +846,7 @@ const convertToFir = async (req, res) => {
         const { note, fir_number: firNumberInput } = req.body;
         const firNumber = firNumberInput ? String(firNumberInput).trim() : undefined;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -898,7 +898,7 @@ const escalateGrievance = async (req, res) => {
         const { id } = req.params;
         const { reason, note } = req.body;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1033,7 +1033,7 @@ const generateReport = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1064,7 +1064,7 @@ const recordShare = async (req, res) => {
         const { id } = req.params;
         const { contact_number, method } = req.body;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1298,7 +1298,7 @@ const revertGrievance = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }
@@ -1350,7 +1350,7 @@ const revertGrievance = async (req, res) => {
 const enrichGrievanceContext = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });
         }

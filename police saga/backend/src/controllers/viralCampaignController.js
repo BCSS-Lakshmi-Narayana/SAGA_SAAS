@@ -27,7 +27,7 @@ const listMyRequests = async (req, res) => {
 // GET /api/viral-campaigns/:id
 const getRequest = async (req, res) => {
   try {
-    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id }));
+    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!request) return res.status(404).json({ message: 'Request not found' });
     res.status(200).json(request);
   } catch (error) {
@@ -75,7 +75,7 @@ const createRequest = async (req, res) => {
 // PUT /api/viral-campaigns/:id/cancel — tenant withdraws a request that is still pending.
 const cancelRequest = async (req, res) => {
   try {
-    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id }));
+    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!request) return res.status(404).json({ message: 'Request not found' });
     if (request.status !== 'pending') {
       return res.status(400).json({ message: 'Only a pending request can be cancelled' });

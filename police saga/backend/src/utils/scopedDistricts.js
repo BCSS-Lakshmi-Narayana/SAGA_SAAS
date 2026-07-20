@@ -19,11 +19,13 @@ const validateScopedDistricts = (req, districts) => {
 };
 
 // For list/GET endpoints: admins see everything in the tenant; officers only
-// see records tagged with one of their own assigned districts.
+// see records tagged with one of their own assigned districts. An officer with
+// NO districts assigned must see NOTHING (fail-closed) — never silently fall
+// back to unrestricted tenant-wide access.
 const scopedDistrictQuery = (req) => {
   if (req.user?.role === 'admin') return {};
   const districts = req.user?.districts || [];
-  if (!districts.length) return {};
+  if (!districts.length) return { districts: '__none__' };
   return { districts: { $in: districts } };
 };
 
@@ -36,14 +38,17 @@ const districtErrorMessage = (districtCheck) => {
 // record that does (e.g. GrievanceWorkflowReport/CriticismReport/SuggestionReport
 // -> Grievance via grievance_id). Resolves the set of parent ids visible to this
 // request (officer scope + an optional explicit ?district= filter) so callers can
-// add `{ grievance_id: { $in: ids } }` to their query. Returns null when no
-// scoping is needed (admin with no explicit district filter selected).
+// add `{ grievance_id: { $in: ids } }` to their query. Returns null ONLY when no
+// scoping applies at all (admin with no explicit district filter selected) — an
+// officer with zero districts assigned must resolve to an empty id list (fail
+// closed), never to null/"no filter".
 const scopedGrievanceIdsForDistrict = async (req, GrievanceModel, requestedDistrict, withTenant) => {
   const isAdmin = req?.user?.role === 'admin';
   const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
   const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
 
-  if (!officerDistricts.length && !explicitDistrict) return null;
+  if (isAdmin && !explicitDistrict) return null;
+  if (!isAdmin && !officerDistricts.length) return [];
 
   let match;
   if (isAdmin) {
@@ -61,14 +66,17 @@ const scopedGrievanceIdsForDistrict = async (req, GrievanceModel, requestedDistr
 
 // Like scopedDistrictQuery, but also honors an explicit ?district= filter (used
 // by dashboards/reports that let admins/officers narrow to one district). Returns
-// null when no scoping applies at all (admin, no explicit filter selected) —
-// callers should only merge the result into their query when it's non-null.
+// null ONLY when no scoping applies at all (admin, no explicit filter selected).
+// An officer with zero districts assigned must get a guaranteed-no-match filter
+// (fail closed), never null — callers merge the result into their query whenever
+// it's non-null/truthy.
 const scopedDistrictMatch = (req, requestedDistrict) => {
   const isAdmin = req?.user?.role === 'admin';
   const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
   const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
 
-  if (!officerDistricts.length && !explicitDistrict) return null;
+  if (isAdmin && !explicitDistrict) return null;
+  if (!isAdmin && !officerDistricts.length) return { districts: '__none__' };
 
   if (isAdmin) return { districts: explicitDistrict };
   if (explicitDistrict) {

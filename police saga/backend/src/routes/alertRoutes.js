@@ -17,7 +17,7 @@ const {
     getWorkflowKpi
 } = require('../controllers/alertController');
 const { protect } = require('../middleware/authMiddleware');
-const { requireAnyPageAccess, requireFeatureAccess } = require('../middleware/rbacMiddleware');
+const { requireAnyPageAccess, requireFeatureAccess, authorize } = require('../middleware/rbacMiddleware');
 
 const normalizeAlertStatus = (value) => {
     if (!value || typeof value !== 'string') return null;
@@ -42,7 +42,9 @@ const resolveAlertStatusFromBody = (req) => (
 router.get('/dashboard-stats', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getDashboardStats);
 router.get('/unread', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getUnreadCount);
 // Alert Workflow KPI (dashboard widget) — accessible to /alerts OR /dashboard users.
-router.get('/workflow-kpi', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getWorkflowKpi);
+// Workflow KPI is a per-user (tenant-wide) performance breakdown — restricted to
+// admin so a district officer never sees other districts' officers' names/stats.
+router.get('/workflow-kpi', protect, requireAnyPageAccess(['/alerts', '/dashboard']), authorize('admin'), getWorkflowKpi);
 
 router.use(protect, requireAnyPageAccess(['/alerts']));
 

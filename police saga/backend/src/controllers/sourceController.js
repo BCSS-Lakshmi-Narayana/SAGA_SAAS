@@ -631,7 +631,7 @@ const createSource = async (req, res) => {
 // @access  Private
 const updateSource = async (req, res) => {
   try {
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
@@ -805,7 +805,7 @@ const updateSource = async (req, res) => {
 // @access  Private
 const deleteSource = async (req, res) => {
   try {
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
@@ -841,7 +841,7 @@ const deleteSource = async (req, res) => {
 // @access  Private
 const manualCheck = async (req, res) => {
   try {
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
@@ -871,7 +871,7 @@ const manualCheck = async (req, res) => {
 // @access  Private
 const toggleSourceStatus = async (req, res) => {
   try {
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
@@ -1073,7 +1073,7 @@ const getRetryAfterSeconds = (error) => {
 const scanNow = async (req, res) => {
   try {
     const { scanSourceOnce } = require('../services/monitorService');
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }
@@ -1183,7 +1183,7 @@ const scanAllSources = async (req, res) => {
 // @access  Private
 const getInstagramProfile = async (req, res) => {
   try {
-    const source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    const source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!source) return res.status(404).json({ message: 'Source not found' });
     if (source.platform !== 'instagram') return res.status(400).json({ message: 'Source is not an Instagram account' });
 
@@ -1257,7 +1257,7 @@ const getInstagramProfile = async (req, res) => {
     //console.error('[getInstagramProfile] Error:', error.message);
     // Fallback to cached source data
     try {
-      const source = await Source.findOne(withTenant(req, { id: req.params.id }));
+      const source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (source) {
         return res.json({
           username: source.identifier,
@@ -1284,7 +1284,7 @@ const getInstagramProfile = async (req, res) => {
 // @access  Private
 const refreshSourceIdentity = async (req, res) => {
   try {
-    let source = await Source.findOne(withTenant(req, { id: req.params.id }));
+    let source = await Source.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!source && mongoose.Types.ObjectId.isValid(req.params.id)) {
       source = await Source.findOne(withTenant(req, { _id: req.params.id }));
     }

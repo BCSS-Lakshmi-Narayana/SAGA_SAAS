@@ -128,7 +128,7 @@ const getAllPOIs = async (req, res) => {
 // GET /api/poi/:id — Get single POI
 const getPOIById = async (req, res) => {
     try {
-        const poi = await POI.findOne(withTenant(req, { _id: req.params.id })).lean();
+        const poi = await POI.findOne(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) })).lean();
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
         }
@@ -291,7 +291,7 @@ const createPOI = async (req, res) => {
 const updatePOI = async (req, res) => {
     try {
         // Fetch old POI to detect is_active changes and skip unchanged handles
-        const oldPoi = await POI.findOne(withTenant(req, { _id: req.params.id })).lean();
+        const oldPoi = await POI.findOne(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) })).lean();
 
         // Build lookup of old social media by platform+handle to skip API calls for unchanged rows
         const oldSmMap = {};
@@ -448,7 +448,7 @@ const updatePOI = async (req, res) => {
         }
 
         const poi = await POI.findOneAndUpdate(
-            withTenant(req, { _id: req.params.id }),
+            withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }),
             { $set: nextBody },
             { new: true, runValidators: true }
         );
@@ -519,7 +519,7 @@ const updatePOI = async (req, res) => {
 // GET /api/poi/:id/report/latest — Redirect to latest S3 report
 const getLatestReport = async (req, res) => {
     try {
-        const poi = await POI.findOne(withTenant(req, { _id: req.params.id }));
+        const poi = await POI.findOne(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!poi || !poi.s3ReportUrl) {
             console.log(`[POI] No report found for ID: ${req.params.id}`);
             return res.status(404).send('<h1>No report found</h1><p>The report for this profile has not been uploaded yet.</p>');
@@ -535,7 +535,7 @@ const getLatestReport = async (req, res) => {
 // DELETE /api/poi/:id — Delete POI
 const deletePOI = async (req, res) => {
     try {
-        const poi = await POI.findOneAndDelete(withTenant(req, { _id: req.params.id }));
+        const poi = await POI.findOneAndDelete(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
 
         if (!poi) {
             return res.status(404).json({ message: 'Person of interest not found' });
