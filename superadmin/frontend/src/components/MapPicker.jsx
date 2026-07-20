@@ -145,7 +145,16 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
   // when state changes: load map. Reset the constituency only on a USER-driven
   // state change — on the first mount we keep any pre-selected constituency
   // (edit mode) so the existing map stays highlighted.
-  const didInit = useRef(false);
+  //
+  // NOTE: this used to track "first run" with a plain boolean ref, but that
+  // breaks under React.StrictMode — dev deliberately mounts effects twice
+  // (mount → cleanup → mount) with the SAME stateSlug, so the boolean flag was
+  // already `true` on the 2nd invocation and wiped the seeded constituency
+  // before the user ever touched anything (edit-mode's pre-selected PC/AC never
+  // showed as selected and the map never highlighted it). Comparing against the
+  // *previous* stateSlug value survives that double-invoke since it's unchanged
+  // both times.
+  const prevStateSlugRef = useRef(undefined);
   useEffect(() => {
     if (!stateSlug) {
       // Locked selector cleared (e.g. the driving state has no map data) — drop

@@ -89,7 +89,7 @@ const listEvents = async (req, res) => {
 // @access  Private
 const getEvent = async (req, res) => {
   try {
-    const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
     res.status(200).json(event);
   } catch (error) {
@@ -157,7 +157,7 @@ const createEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const updateEvent = async (req, res) => {
   try {
-    const existing = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const existing = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!existing) return res.status(404).json({ message: 'Event not found' });
 
     const payload = normalizeEventPayload(req.body);
@@ -167,7 +167,7 @@ const updateEvent = async (req, res) => {
     }
 
     const updated = await Event.findOneAndUpdate(
-      withTenant(req, { id: req.params.id }),
+      withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }),
       { ...payload, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
       { new: true }
     );
@@ -186,7 +186,7 @@ const updateEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const archiveEvent = async (req, res) => {
   try {
-    const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     event.status = 'archived';
@@ -206,7 +206,7 @@ const archiveEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const pauseEvent = async (req, res) => {
   try {
-    const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     event.status = 'paused';
@@ -225,7 +225,7 @@ const pauseEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const resumeEvent = async (req, res) => {
   try {
-    const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     // Resume always sets status to 'active' — no date-based auto-computation
@@ -246,10 +246,10 @@ const resumeEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const deleteEvent = async (req, res) => {
   try {
-    const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+    const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
-    await Event.deleteOne(withTenant(req, { id: req.params.id }));
+    await Event.deleteOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
 
     await createAuditLog(req.user, 'delete', 'event', req.params.id, { name: event.name });
     logHistory(req, { module: 'events', action: 'delete', recordId: req.params.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location } });
@@ -272,7 +272,7 @@ module.exports = {
   // Extra endpoints for dashboard
   getEventDashboard: async (req, res) => {
     try {
-      const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+      const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       // Stats via aggregation (no full content load into memory)
@@ -312,7 +312,7 @@ module.exports = {
   },
   runEventScan: async (req, res) => {
     try {
-      const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+      const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const settings = await Settings.findOne({ tenant_id: req.tenantId });
@@ -329,7 +329,7 @@ module.exports = {
   // ── Paginated content for an event (lazy-load / infinite scroll) ──
   getEventContent: async (req, res) => {
     try {
-      const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+      const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -489,7 +489,7 @@ module.exports = {
   // ── Generate PDF report for a single event and upload to S3 ──
   generateEventReportPdf: async (req, res) => {
     try {
-      const event = await Event.findOne(withTenant(req, { id: req.params.id }));
+      const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const content = await Content.find(withTenant(req, { event_ids: event.id }))

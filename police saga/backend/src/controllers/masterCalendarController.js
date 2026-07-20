@@ -149,7 +149,7 @@ const updateEvent = async (req, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
-    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     const allowedFields = ['occasion', 'date', 'monitoringRange', 'keywords', 'remarks'];
@@ -170,10 +170,10 @@ const updateEvent = async (req, res) => {
 const deleteEvent = async (req, res) => {
   try {
     const { id } = req.params;
-    const event = await MasterCalendarEvent.findOne(withTenant(req, { id }));
+    const event = await MasterCalendarEvent.findOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
-    await MasterCalendarEvent.deleteOne(withTenant(req, { id }));
+    await MasterCalendarEvent.deleteOne(withTenant(req, { id, ...scopedDistrictQuery(req) }));
 
     logHistory(req, { module: event.isRecurring ? 'master_calendar_recurring' : 'master_calendar_non_recurring', action: 'delete', recordId: id, recordLabel: event.occasion, state: event.state, districts: event.districts, changes: { occasion: event.occasion, date: event.date } });
 

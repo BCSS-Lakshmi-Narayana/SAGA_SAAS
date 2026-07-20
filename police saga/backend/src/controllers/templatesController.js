@@ -116,7 +116,7 @@ const getTemplates = async (req, res) => {
  */
 const getTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
+        const template = await Template.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -139,7 +139,7 @@ const updateTemplateContent = async (req, res) => {
         }
 
         const template = await Template.findOneAndUpdate(
-            withTenant(req, { id: req.params.id }),
+            withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }),
             { html_content, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
             { new: true }
         );
@@ -162,7 +162,7 @@ const updateTemplateContent = async (req, res) => {
  */
 const setDefaultTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
+        const template = await Template.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -175,7 +175,7 @@ const setDefaultTemplate = async (req, res) => {
 
         // Set this one as default
         const updated = await Template.findOneAndUpdate(
-            withTenant(req, { id: req.params.id }),
+            withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }),
             { is_default: true, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
             { new: true }
         );
@@ -194,7 +194,7 @@ const setDefaultTemplate = async (req, res) => {
  */
 const deleteTemplate = async (req, res) => {
     try {
-        const template = await Template.findOneAndDelete(withTenant(req, { id: req.params.id }));
+        const template = await Template.findOneAndDelete(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -211,7 +211,7 @@ const deleteTemplate = async (req, res) => {
  */
 const previewTemplate = async (req, res) => {
     try {
-        const template = await Template.findOne(withTenant(req, { id: req.params.id }));
+        const template = await Template.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
         }
@@ -234,8 +234,8 @@ const previewTemplate = async (req, res) => {
 const generateTemplate = async (req, res) => {
     try {
         // Get template and alert
-        const template = await Template.findOne(withTenant(req, { id: req.params.templateId }));
-        const alert = await Alert.findOne(withTenant(req, { id: req.params.alertId }));
+        const template = await Template.findOne(withTenant(req, { id: req.params.templateId, ...scopedDistrictQuery(req) }));
+        const alert = await Alert.findOne(withTenant(req, { id: req.params.alertId, ...scopedDistrictQuery(req) }));
 
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });

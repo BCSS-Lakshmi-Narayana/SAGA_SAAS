@@ -7,6 +7,7 @@ import api from '../lib/api';
 import { useTenant } from '../context/TenantContext';
 import DistrictMultiSelect from '../components/DistrictMultiSelect';
 import { useRbac } from '../contexts/RbacContext';
+import { useScopedLocation } from '../hooks/useScopedLocation';
 
 // role value -> display label. 'level-1' stays as the underlying role value
 // (route-level authorize() checks elsewhere still key off it) — only the label
@@ -32,8 +33,15 @@ const AccessManagement = () => {
     const { user } = useAuth();
     const { hasFeatureAccess } = useRbac();
     const { districts: tenantDistricts, state: tenantState } = useTenant();
+    const { districtOptions: ownScopedDistricts } = useScopedLocation();
     const location = useLocation();
     const navigate = useNavigate();
+
+    // Non-admins who reach this page via a granted `access_management_tab_access`
+    // permission must only be able to assign users to their OWN district(s), not
+    // every district in the tenant — true admins keep the full tenant list.
+    const isAdmin = user?.role === 'admin';
+    const assignableDistricts = isAdmin ? tenantDistricts : ownScopedDistricts;
 
     // State
     const [users, setUsers] = useState([]);
@@ -757,7 +765,7 @@ const AccessManagement = () => {
                                     <div>
                                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Districts</label>
                                         <DistrictMultiSelect
-                                            options={tenantDistricts}
+                                            options={assignableDistricts}
                                             value={newUserForm.districts}
                                             onChange={(v) => setNewUserForm({ ...newUserForm, districts: v })}
                                         />
@@ -865,7 +873,7 @@ const AccessManagement = () => {
                                         <div>
                                             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Districts</label>
                                             <DistrictMultiSelect
-                                                options={tenantDistricts}
+                                                options={assignableDistricts}
                                                 value={editUserForm.districts}
                                                 onChange={(v) => setEditUserForm({ ...editUserForm, districts: v })}
                                             />
