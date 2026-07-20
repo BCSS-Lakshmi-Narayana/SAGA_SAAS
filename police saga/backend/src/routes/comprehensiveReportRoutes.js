@@ -3,14 +3,19 @@ const router = express.Router();
 const service = require('../services/comprehensiveReportService');
 const { generateComprehensiveReportPdf } = require('../services/comprehensiveReportPdfService');
 const { protect } = require('../middleware/authMiddleware');
-const { loadUserPermissions, hasPageAccess, denyPageAccess } = require('../middleware/rbacMiddleware');
+const { loadUserPermissions, hasPageAccess, denyPageAccess, authorize } = require('../middleware/rbacMiddleware');
 
 const requireAccess = (req, res, next) => {
   if (hasPageAccess(req, '/reports') || hasPageAccess(req, '/unified-reports') || hasPageAccess(req, '/intelligence-dashboard')) return next();
   return denyPageAccess(res, ['/reports', '/unified-reports', '/intelligence-dashboard']);
 };
 
-router.use(protect, loadUserPermissions, requireAccess);
+// Comprehensive/Soceye reports are whole-tenant (state-wide) summary artifacts,
+// cached/persisted per tenant+date — there is no per-district variant of these
+// documents. Restricted to admin (the State Admin role) so a district officer
+// can never pull tenant-wide data through this endpoint; officers use the
+// already district-scoped reportService.js reports instead.
+router.use(protect, loadUserPermissions, requireAccess, authorize('admin'));
 
 router.post('/generate', async (req, res) => {
   try {

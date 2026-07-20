@@ -1,5 +1,6 @@
 const HistoryLog = require('../models/HistoryLog');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedDistrictMatch } = require('../utils/scopedDistricts');
 
 // @desc    Get history logs (paginated)
 // @route   GET /api/history-logs
@@ -7,13 +8,18 @@ const { withTenant } = require('../utils/tenantFilter');
 const getHistoryLogs = async (req, res) => {
   try {
     const { page = 1, limit = 25, module: moduleFilter, action, user_id, state, district, start_date, end_date, search } = req.query;
-    const query = withTenant(req);
+
+    // District scoping: officers only ever see their own assigned district(s)'
+    // history, even if they pass a different ?district= value — an officer can
+    // never widen their view outside their own districts. Admins may filter to
+    // any single district or see the whole tenant when no district is picked.
+    const districtMatch = scopedDistrictMatch(req, district);
+    const query = withTenant(req, districtMatch || {});
 
     if (moduleFilter && moduleFilter !== 'all') query.module = moduleFilter;
     if (action && action !== 'all') query.action = action;
     if (user_id) query.performed_by_id = user_id;
     if (state && state !== 'all') query.state = state;
-    if (district && district !== 'all') query.districts = district;
 
     if (start_date || end_date) {
       query.created_at = {};

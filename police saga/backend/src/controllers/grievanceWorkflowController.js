@@ -6,7 +6,7 @@ const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
-const { scopedGrievanceIdsForDistrict } = require('../utils/scopedDistricts');
+const { scopedGrievanceIdsForDistrict, scopedDistrictQuery } = require('../utils/scopedDistricts');
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -14,6 +14,18 @@ const getUser = (req) => ({
   email: req.user?.email,
   name: req.user?.full_name || req.user?.name || req.user?.email
 });
+
+// GrievanceWorkflowReport has no `districts` of its own — it's scoped via the
+// linked Grievance's district. Fetch the report by id, then verify the linked
+// grievance falls within the officer's assigned district(s) before allowing any
+// action on it; returns null if the report doesn't exist or is out of scope.
+const findScopedReport = async (req, id) => {
+  const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+  if (!report) return null;
+  const linkedGrievance = await Grievance.findOne(withTenant(req, { id: report.grievance_id, ...scopedDistrictQuery(req) })).select('id').lean();
+  if (!linkedGrievance) return null;
+  return report;
+};
 
 const dedupeMediaItems = (items = []) => {
   const map = new Map();
@@ -214,7 +226,7 @@ const shareReport = async (req, res) => {
     const { id } = req.params;
     const { contact_name, contact_phone, contact_department, set_status, shared_message } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+    const report = await findScopedReport(req, id);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const prevStatus = report.status;
@@ -280,7 +292,7 @@ const closeReport = async (req, res) => {
       fir_status, fir_number, closing_media_urls, closing_media_s3_urls
     } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+    const report = await findScopedReport(req, id);
     if (!report) return res.status(404).json({ error: 'Report not found' });
     if (report.status === 'CLOSED') return res.status(400).json({ error: 'Report already closed' });
 
@@ -384,7 +396,7 @@ const updateReportStatus = async (req, res) => {
       return res.status(400).json({ error: 'Invalid status' });
     }
 
-    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+    const report = await findScopedReport(req, id);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const prevStatus = report.status || 'PENDING';
@@ -568,6 +580,11 @@ const getReport = async (req, res) => {
     const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id: req.params.id })).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
+    // District scoping: GrievanceWorkflowReport has no `districts` of its own —
+    // it's scoped via the linked Grievance's district.
+    const scopedLink = await Grievance.findOne(withTenant(req, { id: report.grievance_id, ...scopedDistrictQuery(req) })).select('id').lean();
+    if (!scopedLink) return res.status(404).json({ error: 'Report not found' });
+
     // Populate the original grievance context (thread / in_reply_to / quoted) for X thread display
     if (report.grievance_id) {
       try {
@@ -720,7 +737,7 @@ const updateReport = async (req, res) => {
     const { id } = req.params;
     const { complainant_logs, officer_logs } = req.body;
 
-    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+    const report = await findScopedReport(req, id);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (complainant_logs) report.complainant_logs = complainant_logs;
@@ -752,7 +769,7 @@ const addCommunicationLog = async (req, res) => {
       return res.status(400).json({ error: 'Message content is required' });
     }
 
-    const report = await GrievanceWorkflowReport.findOne(withTenant(req, { id }));
+    const report = await findScopedReport(req, id);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const logEntry = {

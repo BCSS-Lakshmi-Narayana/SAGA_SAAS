@@ -18,7 +18,7 @@ const cheerio = require('cheerio');
 const { v4: uuidv4 } = require('uuid');
 const Source = require('../models/Source');
 const POI = require('../models/POI');
-const { scopedDistrictMatch } = require('../utils/scopedDistricts');
+const { scopedDistrictMatch, scopedDistrictQuery } = require('../utils/scopedDistricts');
 
 const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -520,6 +520,14 @@ const updateAlert = async (req, res) => {
       return res.status(404).json({ message: 'Alert not found' });
     }
 
+    // District scoping: Alert has no `districts` field of its own — it's scoped
+    // via its linked Source's district. An officer can't act on an alert whose
+    // source falls outside their assigned district(s).
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    if (scopedSourceIds && !scopedSourceIds.includes(alert.source_id)) {
+      return res.status(404).json({ message: 'Alert not found' });
+    }
+
     const updateDoc = {};
 
     // Handle status update
@@ -803,6 +811,13 @@ const getAlertById = async (req, res) => {
     const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
 
     if (!alert) {
+      return res.status(404).json({ message: 'Alert not found' });
+    }
+
+    // District scoping: Alert has no `districts` field of its own — it's scoped
+    // via its linked Source's district.
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    if (scopedSourceIds && !scopedSourceIds.includes(alert.source_id)) {
       return res.status(404).json({ message: 'Alert not found' });
     }
 
@@ -1910,9 +1925,14 @@ const getSimilarEscalatedAlerts = async (req, res) => {
           const foundAlert = await Alert.findOne(withTenant(req, {
             content_id: matchingContent.content_id,
             status: 'escalated'
-          })).select('id created_at status title');
+          })).select('id created_at status title source_id');
 
-          if (foundAlert) {
+          // District scoping: Alert has no `districts` field of its own — it's
+          // scoped via its linked Source's district.
+          const scopedSourceIdsForSimilarity = await resolveScopedAlertSourceIds(req);
+          const inScope = !scopedSourceIdsForSimilarity || (foundAlert && scopedSourceIdsForSimilarity.includes(foundAlert.source_id));
+
+          if (foundAlert && inScope) {
             responseAlerts.push({
               id: foundAlert.id,
               text: matched_text,
@@ -1965,6 +1985,13 @@ const changeAlertCategory = async (req, res) => {
 
     const alert = await Alert.findOne(withTenant(req, { id: req.params.id }));
     if (!alert) {
+      return res.status(404).json({ message: 'Alert not found' });
+    }
+
+    // District scoping: Alert has no `districts` field of its own — it's scoped
+    // via its linked Source's district.
+    const scopedSourceIdsForCategory = await resolveScopedAlertSourceIds(req);
+    if (scopedSourceIdsForCategory && !scopedSourceIdsForCategory.includes(alert.source_id)) {
       return res.status(404).json({ message: 'Alert not found' });
     }
 

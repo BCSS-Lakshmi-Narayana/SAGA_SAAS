@@ -21,7 +21,7 @@ exports.getPolicies = async (req, res) => {
 // @access  Private (Admin)
 exports.getPolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findOne(withTenant(req, { _id: req.params.id }));
+        const policy = await PolicyMapping.findOne(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!policy) {
             return res.status(404).json({ success: false, error: 'Policy not found' });
         }
@@ -70,7 +70,7 @@ exports.updatePolicy = async (req, res) => {
         // Strip immutable/tenant fields so an update can never move a policy to another tenant.
         const { tenant_id, _id, id, ...body } = req.body || {};
         const policy = await PolicyMapping.findOneAndUpdate(
-            withTenant(req, { _id: req.params.id }),
+            withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }),
             { ...body, updated_by: req.user?.email || req.user?.id || '', updated_at: new Date() },
             { new: true, runValidators: true }
         );
@@ -91,7 +91,7 @@ exports.updatePolicy = async (req, res) => {
 // @access  Private (Admin)
 exports.deletePolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findOneAndDelete(withTenant(req, { _id: req.params.id }));
+        const policy = await PolicyMapping.findOneAndDelete(withTenant(req, { _id: req.params.id, ...scopedDistrictQuery(req) }));
         if (!policy) {
             return res.status(404).json({ success: false, error: 'Policy not found' });
         }
