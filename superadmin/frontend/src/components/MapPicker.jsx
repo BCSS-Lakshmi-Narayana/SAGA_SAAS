@@ -59,7 +59,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lockLevel, value?.level]);
   useEffect(() => {
-    if (lockState && value?.state_slug && value.state_slug !== stateSlug) setStateSlug(value.state_slug);
+    if (lockState && (value?.state_slug || '') !== stateSlug) setStateSlug(value?.state_slug || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lockState, value?.state_slug]);
 
@@ -156,10 +156,16 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
   // both times.
   const prevStateSlugRef = useRef(undefined);
   useEffect(() => {
-    if (!stateSlug) return;
-    const isUserDrivenChange = prevStateSlugRef.current !== undefined && prevStateSlugRef.current !== stateSlug;
-    if (isUserDrivenChange) setConstituency('');
-    prevStateSlugRef.current = stateSlug;
+    if (!stateSlug) {
+      // Locked selector cleared (e.g. the driving state has no map data) — drop
+      // any previously loaded map so it doesn't keep showing a stale state.
+      if (layerRef.current) { layerRef.current.remove(); layerRef.current = null; }
+      setIndex(null);
+      setConstituency('');
+      return;
+    }
+    if (didInit.current) setConstituency('');
+    else didInit.current = true;
     setIndex(null);
     loadStateMap(stateSlug);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -232,16 +238,16 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
       <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr]">
         {/* Controls */}
         <div className="p-5 space-y-4 border-r border-gray-100">
-          {!lockState && (
           <div>
-            <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Layers className="h-3 w-3" /> State</label>
-            <select value={stateSlug} onChange={(e) => setStateSlug(e.target.value)}
-              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893]">
+            <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Layers className="h-3 w-3" /> State <span className="text-red-400">*</span></label>
+            <select value={stateSlug} disabled={lockState}
+              onChange={(e) => !lockState && setStateSlug(e.target.value)}
+              className="mt-1 w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed">
               <option value="">— select state —</option>
               {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs){s.pre_delimitation ? ' ⚠' : ''}</option>)}
             </select>
+            {lockState && <p className="mt-1 text-[10px] text-gray-400">Set from the State field above.</p>}
           </div>
-          )}
 
           {!lockLevel && (
           <div>

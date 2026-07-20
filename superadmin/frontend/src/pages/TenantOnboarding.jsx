@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import Swal from 'sweetalert2';
 import {
   Landmark, ShieldCheck, CheckCircle2, Copy, ArrowLeft,
   ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check
@@ -59,26 +60,35 @@ const TenantOnboarding = () => {
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
-  // For the state product: the list of India states (from the shared map library,
-  // proxied by the orchestrator). Loaded lazily when the state type is chosen.
+  // For the state product & the political map picker: the list of India states
+  // (from the shared map library, proxied by the orchestrator). Loaded lazily
+  // when a type that needs it is chosen.
   const [states, setStates] = useState([]);
   useEffect(() => {
-    if (form.type !== 'state' || states.length) return;
-    axios.get(`${API_URL}/api/map-reference/states`, { ...auth(), params: { product: 'state' } })
+    if ((form.type !== 'state' && form.type !== 'political') || states.length) return;
+    axios.get(`${API_URL}/api/map-reference/states`, { ...auth(), params: { product: form.type } })
       .then((r) => setStates(r.data?.states || []))
       .catch(() => setStates([]));
   }, [form.type, states.length]);
 
-  // For the police product: states + their districts (from the states_districts
-  // reference collection). Loaded lazily when the police type is chosen.
+  // For the police & political products: states (+ districts, for police) from
+  // the states_districts reference collection. Loaded lazily when needed.
   const [statesDistricts, setStatesDistricts] = useState([]);
   useEffect(() => {
-    if (form.type !== 'police' || statesDistricts.length) return;
+    if ((form.type !== 'police' && form.type !== 'political') || statesDistricts.length) return;
     axios.get(`${API_URL}/api/states-districts`, auth())
       .then((r) => setStatesDistricts(r.data?.states || []))
       .catch(() => setStatesDistricts([]));
   }, [form.type, statesDistricts.length]);
   const districtOptions = statesDistricts.find((s) => s.state === form.state)?.districts || [];
+
+  // Resolve a states_districts state name to its map-reference slug, so picking
+  // the state above can drive (auto-select) the Constituency Map's own state.
+  const slugForStateName = (name) => {
+    const n = (name || '').trim().toLowerCase();
+    if (!n) return '';
+    return states.find((s) => (s.state || '').trim().toLowerCase() === n)?.slug || '';
+  };
 
   // The slug the tenant will actually get: explicit subdomain if provided, else
   // derived from the application name. baseDomain switches with the product type.
@@ -96,6 +106,10 @@ const TenantOnboarding = () => {
       if (form.subdomain.trim() && sanitizeSlug(form.subdomain).length < 3) {
         setError('Subdomain must be at least 3 characters (lowercase letters, numbers, hyphens).'); return false;
       }
+    }
+    if (step === 2 && form.type === 'political') {
+      if (!form.state.trim()) { setError('State is required.'); return false; }
+      if (!form.state_slug) { setError("Constituency Map state is required — the selected state has no constituency map data, pick a different state."); return false; }
     }
     if (step === 2 && form.type === 'police') {
       if (!form.state.trim()) { setError('State is required.'); return false; }
@@ -353,14 +367,41 @@ const TenantOnboarding = () => {
                         placeholder="e.g. Karimnagar" className={inputCls} />
                     </Field>
                   </div>
-                  <Field label="State" icon={null}>
-                    <input value={form.state} onChange={(e) => set('state', e.target.value)}
-                      placeholder="e.g. Telangana" className={inputCls} />
+                  <Field label="State" icon={null} required>
+                    <SearchableSelect
+                      options={statesDistricts.map((s) => s.state)}
+                      value={form.state}
+                      onChange={(v) => {
+                        const slug = slugForStateName(v);
+                        if (!slug) {
+                          Swal.fire({
+                            icon: 'warning',
+                            title: 'No constituency map data',
+                            text: `"${v}" has no constituency map data. You can still save the tenant, but the Constituency Map won't be able to auto-select a seat for this state.`,
+                            confirmButtonColor: DEEP_BLUE,
+                          });
+                        }
+                        setForm((f) => ({
+                          ...f,
+                          state: v,
+                          state_slug: slug,
+                          constituency: '',
+                          map_selection: null,
+                        }));
+                      }}
+                      placeholder={statesDistricts.length ? 'Select the state…' : 'Loading states…'}
+                    />
                   </Field>
 
-                  {/* Ready-made constituency map picker — assigns the map + location data */}
+                  {/* Ready-made constituency map picker — assigns the map + location data.
+                      State is driven by the dropdown above (lockState keeps the two in sync). */}
                   <MapPicker
-                    value={form.map_selection ? { state_slug: form.map_selection.state_slug, level: form.map_selection.level, constituency: form.map_selection.constituency } : undefined}
+                    lockState
+                    value={{
+                      state_slug: form.state_slug || '',
+                      level: form.map_selection?.level,
+                      constituency: form.map_selection?.constituency,
+                    }}
                     onSelect={(sel) => {
                       setForm((f) => ({
                         ...f,
@@ -370,6 +411,9 @@ const TenantOnboarding = () => {
                       }));
                     }}
                   />
+                  {!form.state && (
+                    <p className="text-xs text-gray-400">Select a state above to load its constituency map.</p>
+                  )}
                   {form.map_selection && (
                     <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1">
                       <Check className="h-3.5 w-3.5" /> Map assigned: {form.map_selection.label} · {form.map_selection.assembly_segments?.length || 0} assembly segment(s) · {form.map_selection.state}
