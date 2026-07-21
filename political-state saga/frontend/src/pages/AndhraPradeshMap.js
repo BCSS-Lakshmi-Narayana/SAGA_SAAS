@@ -6,6 +6,7 @@ import { Card } from '../components/ui/card';
 // Revamped Dashboard Component imports
 import { useDashboardData } from '../components/dashboard/apDashboard/useDashboardData';
 import APDashboardHeader from '../components/dashboard/apDashboard/APDashboardHeader';
+import APFeaturedLeaders from '../components/dashboard/apDashboard/APFeaturedLeaders';
 import APKpiRow from '../components/dashboard/apDashboard/APKpiRow';
 import APMap from '../components/dashboard/apDashboard/APMap';
 import APSentimentChart from '../components/dashboard/apDashboard/APSentimentChart';
@@ -64,6 +65,9 @@ const AndhraPradeshMap = ({ embedded = false }) => {
 
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto p-1">
+      {/* Featured Leaders — its own row, above the header */}
+      <APFeaturedLeaders />
+
       {/* Top Banner Row: Header */}
       <div className="flex flex-col gap-3 items-stretch">
         <APDashboardHeader

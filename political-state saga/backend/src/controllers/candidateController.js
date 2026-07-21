@@ -57,12 +57,13 @@ const tenantStateSlug = async (tenantId, provided) => {
 };
 
 const candidateController = {
-  // GET /api/candidates?position=&is_active=
+  // GET /api/candidates?position=&is_active=&featured=
   list: async (req, res) => {
     try {
       const q = { ...withTenant(req) };
       if (req.query.position) q.position = req.query.position;
       if (req.query.is_active !== undefined) q.is_active = req.query.is_active === 'true';
+      if (req.query.featured !== undefined) q.is_featured = req.query.featured === 'true';
       const candidates = await Candidate.find(q).sort({ created_at: -1 }).lean();
       res.status(200).json(candidates);
     } catch (error) {
@@ -86,7 +87,7 @@ const candidateController = {
   //         constituency: { level, value, state_slug? } }
   create: async (req, res) => {
     try {
-      const { name, position, party_name, aliases, photo_url, monitoring, constituency, result } = req.body;
+      const { name, position, party_name, aliases, photo_url, monitoring, constituency, result, is_featured } = req.body;
       if (!name) return res.status(400).json({ message: 'name is required' });
 
       let constituencyDoc = undefined;
@@ -105,6 +106,7 @@ const candidateController = {
         aliases: Array.isArray(aliases) ? aliases : [],
         photo_url: photo_url || '',
         monitoring: monitoring || {},
+        is_featured: !!is_featured,
         constituency: constituencyDoc,
         created_by: req.user?.email || req.user?.id || 'system'
       });
@@ -153,6 +155,7 @@ const candidateController = {
       if (Array.isArray(req.body.aliases)) candidate.aliases = req.body.aliases;
       if (req.body.monitoring) candidate.monitoring = { ...candidate.monitoring, ...req.body.monitoring };
       if (req.body.is_active !== undefined) candidate.is_active = !!req.body.is_active;
+      if (req.body.is_featured !== undefined) candidate.is_featured = !!req.body.is_featured;
 
       await candidate.save();
       await createAuditLog(req.user, 'update', 'candidate', candidate.id, null, req.tenantId);
