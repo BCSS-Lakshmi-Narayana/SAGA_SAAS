@@ -164,8 +164,9 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
       setConstituency('');
       return;
     }
-    if (didInit.current) setConstituency('');
-    else didInit.current = true;
+    const isUserDrivenChange = prevStateSlugRef.current !== undefined && prevStateSlugRef.current !== stateSlug;
+    if (isUserDrivenChange) setConstituency('');
+    prevStateSlugRef.current = stateSlug;
     setIndex(null);
     loadStateMap(stateSlug);
     // eslint-disable-next-line react-hooks/exhaustive-deps

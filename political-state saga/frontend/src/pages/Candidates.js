@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clock, Pencil, Upload, Loader2, User2 } from 'lucide-react';
 import api, { resolveMediaUrl } from '../lib/api';
@@ -50,6 +50,13 @@ const Candidates = () => {
   };
   const open = (id) => { selectCandidate(id); navigate('/dashboard'); };
 
+  // Candidates are a state-party ('state' type) concept — single-politician
+  // tenants have no Candidate docs. Guard the route itself (nav link is already
+  // hidden) in case of a stale bookmark/direct URL.
+  useEffect(() => {
+    if (tenant?.type === 'political') navigate('/dashboard', { replace: true });
+  }, [tenant?.type, navigate]);
+
   // Group candidates by party (default) or by position‑group.
   const groups = useMemo(() => {
     const map = new Map();
@@ -92,6 +99,8 @@ const Candidates = () => {
       </div>
     );
   };
+
+  if (tenant?.type === 'political') return null;
 
   return (
     <div className="p-6 max-w-6xl mx-auto">

@@ -7,8 +7,27 @@ const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
 const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
 const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
 
-const apiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
+// 'political' type viral requests can now live in either the legacy standalone
+// political-saga app (requests raised before the merge) or the merged
+// political-state saga app (all new ones, either monitoring scope). Unlike tenant
+// CRUD elsewhere, there's no tenantId/mirror handy on every one of these routes to
+// look up which backend a given request lives in, so mutation actions try the
+// merged app first and fall back to the legacy app on a 404.
+const apiFor = (type) => (type === 'political' ? STATE_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
+const legacyApiFor = (type) => (type === 'political' ? POLITICAL_SAGA_API : null);
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
+
+// Run a proxy call against the primary backend for `type`; if it 404s and a legacy
+// backend exists for this type, retry there once before giving up.
+const withLegacyFallback = async (type, fn) => {
+  try {
+    return await fn(apiFor(type));
+  } catch (err) {
+    const legacy = legacyApiFor(type);
+    if (legacy && err.response?.status === 404) return fn(legacy);
+    throw err;
+  }
+};
 
 // Map a saga content_type → the InfluencerCampaign mediaType vocabulary.
 const toMediaType = (contentType) => {
@@ -23,9 +42,9 @@ const viralRequestController = {
   getViralRequests: async (req, res) => {
     try {
       const status = req.query.status;
-      const fetchFrom = async (type) => {
+      const fetchFrom = async (type, base = apiFor(type)) => {
         try {
-          const r = await axios.get(`${apiFor(type)}/api/super-admin/viral-campaigns`, {
+          const r = await axios.get(`${base}/api/super-admin/viral-campaigns`, {
             headers: svcHeaders(), params: { status }, timeout: 8000,
           });
           return (r.data.requests || []).map((req_) => ({ ...req_, type }));
@@ -34,8 +53,15 @@ const viralRequestController = {
           return [];
         }
       };
-      const [political, police, state] = await Promise.all([fetchFrom('political'), fetchFrom('police'), fetchFrom('state')]);
-      const requests = [...political, ...police, ...state].sort(
+      // 'political' requests can be split across the legacy app and the merged
+      // political-state saga app — fetch both and merge.
+      const [political, legacyPolitical, police, state] = await Promise.all([
+        fetchFrom('political'),
+        fetchFrom('political', POLITICAL_SAGA_API),
+        fetchFrom('police'),
+        fetchFrom('state'),
+      ]);
+      const requests = [...political, ...legacyPolitical, ...police, ...state].sort(
         (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
       );
       res.json({ ok: true, requests });
@@ -51,9 +77,9 @@ const viralRequestController = {
     try {
       const { type, id } = req.params;
       if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
-      const r = await axios.put(`${apiFor(type)}/api/super-admin/viral-campaigns/${id}`, req.body, {
+      const r = await withLegacyFallback(type, (base) => axios.put(`${base}/api/super-admin/viral-campaigns/${id}`, req.body, {
         headers: svcHeaders(), timeout: 8000,
-      });
+      }));
       res.json({ ok: true, campaign: r.data.campaign });
     } catch (error) {
       console.error('[updateViralRequest]', error.response?.data || error.message);
@@ -112,13 +138,13 @@ const viralRequestController = {
       // 2) Mark the saga request as open + back-link the auction (best-effort; the
       //    auction already exists even if this sync call fails).
       try {
-        await axios.put(`${apiFor(type)}/api/super-admin/viral-campaigns/${id}`, {
+        await withLegacyFallback(type, (base) => axios.put(`${base}/api/super-admin/viral-campaigns/${id}`, {
           status: 'open',
           linked_campaign_id: String(campaign._id),
           approved_budget: Number(budgetMax) || 0,
           offer_type: offer,
           fixed_amount: offer === 'fixed' ? Number(fixedAmount) || 0 : undefined,
-        }, { headers: svcHeaders(), timeout: 8000 });
+        }, { headers: svcHeaders(), timeout: 8000 }));
       } catch (err) {
         console.error('[approveViralRequest:sync]', err.response?.data || err.message);
       }
@@ -135,9 +161,9 @@ const viralRequestController = {
     try {
       const { type, id } = req.params;
       if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
-      const r = await axios.put(`${apiFor(type)}/api/super-admin/viral-campaigns/${id}`, {
+      const r = await withLegacyFallback(type, (base) => axios.put(`${base}/api/super-admin/viral-campaigns/${id}`, {
         status: 'rejected', rejection_reason: req.body.reason || '',
-      }, { headers: svcHeaders(), timeout: 8000 });
+      }, { headers: svcHeaders(), timeout: 8000 }));
       res.json({ ok: true, campaign: r.data.campaign });
     } catch (error) {
       console.error('[rejectViralRequest]', error.response?.data || error.message);

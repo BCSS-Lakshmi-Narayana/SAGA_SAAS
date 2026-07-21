@@ -97,9 +97,12 @@ const Layout = () => {
   };
 
   const stateName = tenant?.political_config?.state;
+  // Single-politician tenants (type 'political') have no Candidate docs — the
+  // Candidates page/selector is a state-party ('state' type) concept only.
+  const isSinglePolitician = tenant?.type === 'political';
   const allNavigation = [
     { name: 'Dashboard', href: '/constituency-map', icon: LayoutDashboard },
-    { name: 'Candidates', href: '/candidates', icon: UserSearch },
+    { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Overview', href: '/dashboard', icon: Globe },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
@@ -110,7 +113,7 @@ const Layout = () => {
     { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings }
-  ];
+  ].filter((item) => !item.stateOnly || !isSinglePolitician);
 
   const roleFilteredNavigation = user?.role === 'dial100'
     ? allNavigation.filter((item) => item.href === '/dial-100-incident-reporting')
