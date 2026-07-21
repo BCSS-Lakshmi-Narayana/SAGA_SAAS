@@ -132,6 +132,8 @@ eventSchema.set('toJSON', { virtuals: true });
 
 eventSchema.index({ start_date: 1, end_date: 1 });
 eventSchema.index({ origin: 1, origin_calendar_id: 1, origin_year: 1 });
+// District-scoped officer list: { tenant_id, districts: { $in } } sorted by start_date desc
+eventSchema.index({ tenant_id: 1, districts: 1, start_date: -1 });
 
 eventSchema.pre('save', function (next) {
   this.updated_at = new Date();

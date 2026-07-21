@@ -8,6 +8,10 @@ const {
 const { protect } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
+// Analytics are district-scoped per domain in the controller (Source/Content/
+// Analysis/Report by `districts`, Alert via its Source, grievance-derived reports
+// via their grievance). Officers see only their own district's aggregates; admins
+// see the whole tenant.
 router.use(protect, requireAnyPageAccess(['/analytics', '/unified-reports', '/intel-processed']));
 
 router.get('/overview', getAnalyticsOverview);

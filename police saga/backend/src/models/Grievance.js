@@ -349,6 +349,8 @@ grievanceSchema.index({ is_active: 1, 'grievance_workflow.status': 1, post_date:
 grievanceSchema.index({ 'query_workflow.unique_code': 1 }, { sparse: true });
 grievanceSchema.index({ 'query_workflow.status': 1, post_date: -1 });
 grievanceSchema.index({ 'suggestion.unique_code': 1 }, { sparse: true });
+// District-scoped officer list: { tenant_id, districts: { $in }, ... } sorted by post_date desc, id desc
+grievanceSchema.index({ tenant_id: 1, districts: 1, post_date: -1, id: -1 });
 
 // Virtual for generating report number
 grievanceSchema.methods.generateReportNumber = async function () {

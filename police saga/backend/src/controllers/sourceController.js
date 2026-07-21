@@ -1017,6 +1017,10 @@ const createSourcesBulk = async (req, res) => {
                 name: src.display_name,
                 realName: src.display_name,
                 profileImage: src.profile_image_url || '',
+                // Inherit district(s) from the source so this POI is visible only
+                // to officers of that district.
+                districts: src.districts || [],
+                state: src.state || '',
                 socialMedia: [{
                   platform: src.platform,
                   sourceId: src.id,

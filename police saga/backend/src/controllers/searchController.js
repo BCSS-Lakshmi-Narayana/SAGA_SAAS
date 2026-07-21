@@ -14,6 +14,7 @@ const Content = require('../models/Content');
 const SearchHistory = require('../models/SearchHistory');
 const openaiGlanceService = require('../services/openaiGlanceService');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedDistrictQuery } = require('../utils/scopedDistricts');
 
 const getRetryAfterSeconds = (error) => {
     const header = error?.response?.headers?.['retry-after'];
@@ -739,7 +740,10 @@ const glanceSearch = async (req, res) => {
 
         const baseFilter = {
             platform: { $in: platformList },
-            published_at: { $gte: window.start, $lte: window.end }
+            published_at: { $gte: window.start, $lte: window.end },
+            // District scoping: officers' glance search only sees their own
+            // district's content (Content carries districts from its source).
+            ...scopedDistrictQuery(req)
         };
 
         const textOrFilter = [];

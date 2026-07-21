@@ -86,4 +86,15 @@ const scopedDistrictMatch = (req, requestedDistrict) => {
   return { districts: { $in: officerDistricts } };
 };
 
-module.exports = { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, scopedGrievanceIdsForDistrict, scopedDistrictMatch };
+// A stable per-request signature of the caller's district scope, for use in
+// shared cache keys. Without it, a per-tenant cache can serve an officer a
+// cached payload computed for the admin (or another district) — a cross-district
+// leak through the cache. Admins share one signature; each officer's key is
+// bound to their exact assigned-district set (+ any explicit ?district=).
+const districtScopeSignature = (req, requestedDistrict) => {
+  const explicit = requestedDistrict && requestedDistrict !== 'all' ? `:req=${requestedDistrict}` : '';
+  if (req?.user?.role === 'admin') return `admin${explicit}`;
+  return `officer:${(req?.user?.districts || []).slice().sort().join(',')}${explicit}`;
+};
+
+module.exports = { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, scopedGrievanceIdsForDistrict, scopedDistrictMatch, districtScopeSignature };

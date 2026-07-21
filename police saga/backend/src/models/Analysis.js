@@ -17,6 +17,12 @@ const analysisSchema = new mongoose.Schema({
     required: true,
     ref: 'Content'
   },
+  // Inherited from the analyzed content's source at creation, for per-district
+  // officer scoping of analytics/risk aggregations.
+  districts: {
+    type: [String],
+    default: []
+  },
   risk_score: {
     type: Number,
     min: 0,
@@ -117,6 +123,7 @@ const analysisSchema = new mongoose.Schema({
 });
 
 analysisSchema.index({ content_id: 1 });
+analysisSchema.index({ tenant_id: 1, districts: 1, risk_level: 1 }); // district-scoped risk aggregation
 
 module.exports = mongoose.model('Analysis', analysisSchema);
 

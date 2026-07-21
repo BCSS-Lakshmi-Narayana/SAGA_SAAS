@@ -65,6 +65,8 @@ const keywordSchema = new mongoose.Schema({
 // scripts/migrate-keyword-tenant-unique-index.js).
 keywordSchema.index({ tenant_id: 1, keyword: 1 }, { unique: true });
 keywordSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
+// District-scoped officer list
+keywordSchema.index({ tenant_id: 1, districts: 1 });
 
 module.exports = mongoose.model('Keyword', keywordSchema);
 

@@ -74,6 +74,8 @@ const PolicyMappingSchema = new mongoose.Schema({
 // own set of policy/section mappings. (The legacy global `category_id_1` unique
 // index is dropped by scripts/seed_policy_mappings.js.)
 PolicyMappingSchema.index({ tenant_id: 1, category_id: 1 }, { unique: true });
+// District-scoped officer list: { tenant_id, districts: { $in } } sorted by category_id asc
+PolicyMappingSchema.index({ tenant_id: 1, districts: 1, category_id: 1 });
 
 // Update timestamp on save
 PolicyMappingSchema.pre('save', function (next) {

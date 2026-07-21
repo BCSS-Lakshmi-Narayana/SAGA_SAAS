@@ -553,7 +553,7 @@ const getPoiBySourceId = async (req, res) => {
     try {
         const { sourceId } = req.params;
         // Try matching by sourceId first
-        let poi = await POI.findOne(withTenant(req, { 'socialMedia.sourceId': sourceId })).lean();
+        let poi = await POI.findOne(withTenant(req, { 'socialMedia.sourceId': sourceId, ...scopedDistrictQuery(req) })).lean();
         if (!poi) {
             // Fallback: try matching by handle + platform from query params
             const { handle, platform } = req.query;
@@ -561,7 +561,8 @@ const getPoiBySourceId = async (req, res) => {
                 const normalizedPlatform = platform === 'twitter' ? 'x' : platform;
                 poi = await POI.findOne(withTenant(req, {
                     'socialMedia.handle': { $regex: `^${handle.replace(/^@/, '')}$`, $options: 'i' },
-                    'socialMedia.platform': normalizedPlatform
+                    'socialMedia.platform': normalizedPlatform,
+                    ...scopedDistrictQuery(req)
                 })).lean();
             }
         }
@@ -579,7 +580,7 @@ const getPoiBySourceId = async (req, res) => {
 const getPoiStats = async (req, res) => {
     try {
         const rows = await POI.aggregate([
-            { $match: withTenant(req) },
+            { $match: withTenant(req, scopedDistrictQuery(req)) },
             {
                 $project: {
                     createdAt: '$createdAt',

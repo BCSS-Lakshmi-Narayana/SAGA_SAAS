@@ -6,19 +6,24 @@ const { protect } = require('../middleware/authMiddleware');
 const {
     loadUserPermissions,
     hasPageAccess,
-    denyPageAccess
+    denyPageAccess,
+    authorize
 } = require('../middleware/rbacMiddleware');
 
 const requireReportsAccess = (req, res, next) => {
-    if (hasPageAccess(req, '/reports') || 
-        hasPageAccess(req, '/unified-reports') || 
+    if (hasPageAccess(req, '/reports') ||
+        hasPageAccess(req, '/unified-reports') ||
         hasPageAccess(req, '/daily-intelligence')) {
         return next();
     }
     return denyPageAccess(res, ['/reports', '/unified-reports', '/daily-intelligence']);
 };
 
-router.use(protect, loadUserPermissions, requireReportsAccess);
+// The Daily Intelligence Report is a whole-tenant (state-wide) summary artifact,
+// persisted per tenant+date with no per-district variant — admin (State Admin)
+// only, so a district officer can't pull tenant-wide data through it. Officers
+// use the district-scoped grievance/criticism/suggestion/query reports instead.
+router.use(protect, loadUserPermissions, requireReportsAccess, authorize('admin'));
 
 router.post('/generate', async (req, res) => {
     try {

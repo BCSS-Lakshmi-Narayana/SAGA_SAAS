@@ -62,5 +62,7 @@ historyLogSchema.index({ tenant_id: 1, created_at: -1 });
 historyLogSchema.index({ tenant_id: 1, module: 1 });
 historyLogSchema.index({ tenant_id: 1, action: 1 });
 historyLogSchema.index({ tenant_id: 1, districts: 1 });
+// District-scoped officer read: { tenant_id, districts: { $in } } sorted by created_at desc
+historyLogSchema.index({ tenant_id: 1, districts: 1, created_at: -1 });
 
 module.exports = mongoose.model('HistoryLog', historyLogSchema);

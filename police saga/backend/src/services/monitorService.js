@@ -435,6 +435,8 @@ const monitorYoutubeSource = async (source, apiKey) => {
       const content = new Content({
         source_id: source.id,
         tenant_id: source.tenant_id,
+        districts: source.districts || [],
+        state: source.state || '',
         platform: 'youtube',
         content_id: videoId,
         content_url: `https://www.youtube.com/watch?v=${videoId}`,
@@ -727,6 +729,8 @@ const monitorXSource = async (source) => {
       const content = new Content({
         source_id: source.id,
         tenant_id: source.tenant_id,
+        districts: source.districts || [],
+        state: source.state || '',
         platform: 'x',
         content_id: tweet.id,
         content_url: tweet.url,
@@ -1335,6 +1339,8 @@ const monitorInstagramSource = async (source, accessToken) => {
           content = new Content({
             source_id: source.id,
             tenant_id: source.tenant_id,
+            districts: source.districts || [],
+            state: source.state || '',
             platform: 'instagram',
             content_id: contentId,
             content_url: contentUrl || `https://www.instagram.com/p/${shortcode || contentId}/`,
@@ -1451,6 +1457,8 @@ const monitorInstagramSource = async (source, accessToken) => {
           const storyContent = new Content({
             source_id: source.id,
             tenant_id: source.tenant_id,
+            districts: source.districts || [],
+            state: source.state || '',
             platform: 'instagram',
             content_type: 'story',
             content_id: storyId,
@@ -1943,6 +1951,8 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
         content = new Content({
           source_id: source.id,
           tenant_id: source.tenant_id,
+          districts: source.districts || [],
+          state: source.state || '',
           platform: 'facebook',
           content_id: post.id,
           content_url: post.url,
@@ -2325,6 +2335,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       id: analysisId,
       content_id: content.id,
       tenant_id: content.tenant_id,
+      districts: content.districts || [],
       risk_score: Math.round(analysisData.risk_score || 0),
       risk_level: toContentRiskLevel(analysisData.risk_level),
       intent: analysisData.intent || 'unknown',
@@ -2539,6 +2550,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     if (!options.skipAlert) {
       const alert = new Alert({
         tenant_id: content.tenant_id,
+        source_id: content.source_id || null,
         content_id: content.id,
         content_published_at: content.published_at || new Date(),
         analysis_id: analysis.id,
@@ -2638,6 +2650,7 @@ const rescanContent = async (tenantId) => {
 
       const alertData = {
         content_id: content.id,
+        source_id: content.source_id || null,
         content_published_at: content.published_at || new Date(),
         analysis_id: analysis?.analysis_id,
         alert_type: alertType,

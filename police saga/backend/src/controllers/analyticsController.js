@@ -7,18 +7,43 @@ const GrievanceWorkflowReport = require('../models/GrievanceWorkflowReport');
 const SuggestionReport = require('../models/SuggestionReport');
 const CriticismReport = require('../models/CriticismReport');
 const QueryReport = require('../models/QueryReport');
+const Grievance = require('../models/Grievance');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedDistrictQuery, scopedGrievanceIdsForDistrict } = require('../utils/scopedDistricts');
+
+// Resolve the three district-scope filters needed across analytics domains, once
+// per request. Returns match fragments to merge into each model's query:
+//  - districtScope: for models that carry `districts` (Source/Content/Analysis/Report)
+//  - alertScope:    for Alert (no districts field) — via its Source's district
+//  - reportScope:   for grievance-derived reports (GWR/Suggestion/Criticism/Query) — via grievance
+// Each is {} for admins (no extra filter) and a fail-closed filter for officers.
+const resolveScopes = async (req) => {
+  const districtScope = scopedDistrictQuery(req); // {} | {districts:{$in}} | {districts:'__none__'}
+
+  let alertScope = {};
+  if (districtScope.districts) {
+    const sourceIds = await Source.find(withTenant(req, districtScope)).distinct('id');
+    alertScope = { source_id: { $in: sourceIds } };
+  }
+
+  const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, req.query.district, withTenant);
+  const reportScope = scopedGrievanceIds ? { grievance_id: { $in: scopedGrievanceIds } } : {};
+
+  return { districtScope, alertScope, reportScope };
+};
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ALERT_STATUSES = ['generated', 'printed', 'sent', 'sent_to_intermediary', 'awaiting_reply', 'closed'];
 const DOMAIN_KEYS = ['alerts', 'grievance', 'suggestion', 'criticism', 'query'];
 
+// `scope` names which resolved filter (from resolveScopes) applies to each domain:
+// Report carries `districts` directly; the grievance-derived reports scope via grievance.
 const domainConfigs = {
-  alerts: { model: Report, dateField: 'generated_at' },
-  grievance: { model: GrievanceWorkflowReport, dateField: 'created_at' },
-  suggestion: { model: SuggestionReport, dateField: 'created_at' },
-  criticism: { model: CriticismReport, dateField: 'created_at' },
-  query: { model: QueryReport, dateField: 'created_at' }
+  alerts: { model: Report, dateField: 'generated_at', scope: 'districtScope' },
+  grievance: { model: GrievanceWorkflowReport, dateField: 'created_at', scope: 'reportScope' },
+  suggestion: { model: SuggestionReport, dateField: 'created_at', scope: 'reportScope' },
+  criticism: { model: CriticismReport, dateField: 'created_at', scope: 'reportScope' },
+  query: { model: QueryReport, dateField: 'created_at', scope: 'reportScope' }
 };
 
 const startOfDay = (date) => {
@@ -63,12 +88,12 @@ const safePctChange = (current, previous) => {
   return Number((((current - previous) / previous) * 100).toFixed(1));
 };
 
-const countByRange = (model, dateField, start, end, req) =>
-  model.countDocuments(withTenant(req, buildDateQuery(dateField, start, end)));
+const countByRange = (model, dateField, start, end, req, extra = {}) =>
+  model.countDocuments(withTenant(req, { ...buildDateQuery(dateField, start, end), ...extra }));
 
-const getDailySeries = async (model, dateField, start, end, req) => {
+const getDailySeries = async (model, dateField, start, end, req, extra = {}) => {
   const rows = await model.aggregate([
-    { $match: withTenant(req, buildDateQuery(dateField, start, end)) },
+    { $match: withTenant(req, { ...buildDateQuery(dateField, start, end), ...extra }) },
     {
       $group: {
         _id: {
@@ -86,9 +111,9 @@ const getDailySeries = async (model, dateField, start, end, req) => {
   return Object.fromEntries(rows.map((row) => [row._id, row.count]));
 };
 
-const getAlertsStatus = async (req) => {
+const getAlertsStatus = async (req, extra = {}) => {
   const grouped = await Report.aggregate([
-    { $match: withTenant(req) },
+    { $match: withTenant(req, extra) },
     {
       $group: {
         _id: '$status',
@@ -106,30 +131,30 @@ const getAlertsStatus = async (req) => {
   return status;
 };
 
-const getGrievanceStatus = async (req) => {
+const getGrievanceStatus = async (req, extra = {}) => {
   const [pending, escalated, closed, fir] = await Promise.all([
-    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'PENDING' })),
-    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'ESCALATED' })),
-    GrievanceWorkflowReport.countDocuments(withTenant(req, { status: 'CLOSED' })),
-    GrievanceWorkflowReport.countDocuments(withTenant(req, { fir_status: { $nin: ['', 'No', null] } }))
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { ...extra, status: 'PENDING' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { ...extra, status: 'ESCALATED' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { ...extra, status: 'CLOSED' })),
+    GrievanceWorkflowReport.countDocuments(withTenant(req, { ...extra, fir_status: { $nin: ['', 'No', null] } }))
   ]);
 
   return { pending, escalated, closed, fir };
 };
 
-const getQueryStatus = async (req) => {
+const getQueryStatus = async (req, extra = {}) => {
   const [pending, closed] = await Promise.all([
-    QueryReport.countDocuments(withTenant(req, { status: 'PENDING' })),
-    QueryReport.countDocuments(withTenant(req, { status: 'CLOSED' }))
+    QueryReport.countDocuments(withTenant(req, { ...extra, status: 'PENDING' })),
+    QueryReport.countDocuments(withTenant(req, { ...extra, status: 'CLOSED' }))
   ]);
 
   return { pending, closed };
 };
 
-const getActionedStatus = async (model, req) => {
+const getActionedStatus = async (model, req, extra = {}) => {
   const [total, actionTaken] = await Promise.all([
-    model.countDocuments(withTenant(req)),
-    model.countDocuments(withTenant(req, { action_taken_at: { $exists: true, $ne: null } }))
+    model.countDocuments(withTenant(req, extra)),
+    model.countDocuments(withTenant(req, { ...extra, action_taken_at: { $exists: true, $ne: null } }))
   ]);
 
   return {
@@ -138,27 +163,27 @@ const getActionedStatus = async (model, req) => {
   };
 };
 
-const getAlertPlatformBreakdown = async (req) => {
+const getAlertPlatformBreakdown = async (req, extra = {}) => {
   const grouped = await Report.aggregate([
-    { $match: withTenant(req) },
+    { $match: withTenant(req, extra) },
     { $group: { _id: '$platform', count: { $sum: 1 } } }
   ]);
   return Object.fromEntries(grouped.map(({ _id, count }) => [_id || 'unknown', count]));
 };
 
-const getGrievanceCategoryBreakdown = async (req) => {
+const getGrievanceCategoryBreakdown = async (req, extra = {}) => {
   const grouped = await GrievanceWorkflowReport.aggregate([
-    { $match: withTenant(req) },
+    { $match: withTenant(req, extra) },
     { $group: { _id: '$category', count: { $sum: 1 } } }
   ]);
   return Object.fromEntries(grouped.map(({ _id, count }) => [_id || 'Uncategorized', count]));
 };
 
-const getWeeklyHourlyActivity = async (req) => {
+const getWeeklyHourlyActivity = async (req, extra = {}) => {
   const now = new Date();
   const weekAgo = addDays(startOfDay(now), -6);
   const rows = await Report.aggregate([
-    { $match: withTenant(req, { generated_at: { $gte: weekAgo } }) },
+    { $match: withTenant(req, { ...extra, generated_at: { $gte: weekAgo } }) },
     {
       $group: {
         _id: { $dayOfWeek: '$generated_at' },
@@ -179,6 +204,7 @@ const getWeeklyHourlyActivity = async (req) => {
 // @access  Private
 const getAnalyticsOverview = async (req, res) => {
   try {
+    const { districtScope, alertScope } = await resolveScopes(req);
     const [
       totalSources,
       activeSources,
@@ -187,13 +213,13 @@ const getAnalyticsOverview = async (req, res) => {
       totalAlerts,
       riskDist
     ] = await Promise.all([
-      Source.countDocuments(withTenant(req)),
-      Source.countDocuments(withTenant(req, { is_active: true })),
-      Content.countDocuments(withTenant(req)),
-      Alert.countDocuments(withTenant(req, { status: 'active' })),
-      Alert.countDocuments(withTenant(req)),
+      Source.countDocuments(withTenant(req, districtScope)),
+      Source.countDocuments(withTenant(req, { ...districtScope, is_active: true })),
+      Content.countDocuments(withTenant(req, districtScope)),
+      Alert.countDocuments(withTenant(req, { ...alertScope, status: 'active' })),
+      Alert.countDocuments(withTenant(req, alertScope)),
       Analysis.aggregate([
-        { $match: withTenant(req) },
+        { $match: withTenant(req, districtScope) },
         {
           $group: {
             _id: '$risk_level',
@@ -225,8 +251,10 @@ const getTrends = async (req, res) => {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
+    const { districtScope, alertScope } = await resolveScopes(req);
+
     const contentTrend = await Content.aggregate([
-      { $match: withTenant(req, { created_at: { $gte: startDate } }) },
+      { $match: withTenant(req, { ...districtScope, created_at: { $gte: startDate } }) },
       {
         $group: {
           _id: { $dateToString: { format: "%Y-%m-%d", date: "$created_at" } },
@@ -237,7 +265,7 @@ const getTrends = async (req, res) => {
     ]);
 
     const alertTrend = await Alert.aggregate([
-      { $match: withTenant(req, { created_at: { $gte: startDate } }) },
+      { $match: withTenant(req, { ...alertScope, created_at: { $gte: startDate } }) },
       {
         $group: {
           _id: {
@@ -264,6 +292,7 @@ const getTrends = async (req, res) => {
 // @access  Private
 const getUnifiedReportsAnalytics = async (req, res) => {
   try {
+    const scopes = await resolveScopes(req);
     const now = new Date();
     const todayStart = startOfDay(now);
     const nowEnd = endOfDay(now);
@@ -321,7 +350,8 @@ const getUnifiedReportsAnalytics = async (req, res) => {
 
     await Promise.all(
       DOMAIN_KEYS.map(async (domainKey) => {
-        const { model, dateField } = domainConfigs[domainKey];
+        const { model, dateField, scope } = domainConfigs[domainKey];
+        const dScope = scopes[scope] || {};
 
         const [
           weeklyCount,
@@ -333,14 +363,14 @@ const getUnifiedReportsAnalytics = async (req, res) => {
           previousCustomCount,
           dailySeries
         ] = await Promise.all([
-          countByRange(model, dateField, windows.weekly.start, windows.weekly.end, req),
-          countByRange(model, dateField, windows.monthly.start, windows.monthly.end, req),
-          countByRange(model, dateField, windows.overall.start, windows.overall.end, req),
-          hasCustomRange ? countByRange(model, dateField, windows.custom.start, windows.custom.end, req) : Promise.resolve(0),
-          countByRange(model, dateField, previousWeeklyStart, previousWeeklyEnd, req),
-          countByRange(model, dateField, previousMonthStart, previousMonthlyEnd, req),
-          hasCustomRange ? countByRange(model, dateField, previousCustomStart, previousCustomEnd, req) : Promise.resolve(0),
-          getDailySeries(model, dateField, trendStart, trendEnd, req)
+          countByRange(model, dateField, windows.weekly.start, windows.weekly.end, req, dScope),
+          countByRange(model, dateField, windows.monthly.start, windows.monthly.end, req, dScope),
+          countByRange(model, dateField, windows.overall.start, windows.overall.end, req, dScope),
+          hasCustomRange ? countByRange(model, dateField, windows.custom.start, windows.custom.end, req, dScope) : Promise.resolve(0),
+          countByRange(model, dateField, previousWeeklyStart, previousWeeklyEnd, req, dScope),
+          countByRange(model, dateField, previousMonthStart, previousMonthlyEnd, req, dScope),
+          hasCustomRange ? countByRange(model, dateField, previousCustomStart, previousCustomEnd, req, dScope) : Promise.resolve(0),
+          getDailySeries(model, dateField, trendStart, trendEnd, req, dScope)
         ]);
 
         totals.weekly[domainKey] = weeklyCount;
@@ -393,14 +423,14 @@ const getUnifiedReportsAnalytics = async (req, res) => {
       grievanceCategoryBreakdown,
       weeklyActivity
     ] = await Promise.all([
-      getAlertsStatus(req),
-      getGrievanceStatus(req),
-      getActionedStatus(SuggestionReport, req),
-      getActionedStatus(CriticismReport, req),
-      getQueryStatus(req),
-      getAlertPlatformBreakdown(req),
-      getGrievanceCategoryBreakdown(req),
-      getWeeklyHourlyActivity(req)
+      getAlertsStatus(req, scopes.districtScope),
+      getGrievanceStatus(req, scopes.reportScope),
+      getActionedStatus(SuggestionReport, req, scopes.reportScope),
+      getActionedStatus(CriticismReport, req, scopes.reportScope),
+      getQueryStatus(req, scopes.reportScope),
+      getAlertPlatformBreakdown(req, scopes.districtScope),
+      getGrievanceCategoryBreakdown(req, scopes.reportScope),
+      getWeeklyHourlyActivity(req, scopes.districtScope)
     ]);
 
     res.status(200).json({

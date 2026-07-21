@@ -17,6 +17,18 @@ const contentSchema = new mongoose.Schema({
     required: false,
     ref: 'Source'
   },
+  // District(s) this content belongs to — inherited from the Source it was
+  // fetched from at ingestion. Drives per-district officer isolation the same
+  // way Grievance/Source/POI carry districts. Empty for source-less content
+  // (e.g. event/keyword-search) — such content is tenant-wide (admin-only view).
+  districts: {
+    type: [String],
+    default: []
+  },
+  state: {
+    type: String,
+    default: ''
+  },
   platform: {
     type: String,
     enum: ['youtube', 'x', 'instagram', 'facebook'],
@@ -283,6 +295,8 @@ contentSchema.index({ source_id: 1, risk_level: 1 });
 contentSchema.index({ platform: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ platform: 1, source_id: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ event_ids: 1, published_at: -1 }); // Event dashboard pagination
+// District-scoped officer reads (content feeds/analytics): { tenant_id, districts: { $in } } sorted by published_at desc
+contentSchema.index({ tenant_id: 1, districts: 1, published_at: -1 });
 contentSchema.index({ is_deleted: 1 });
 contentSchema.index({ published_at: -1 }); // General sort index for unfiltered listings
 
