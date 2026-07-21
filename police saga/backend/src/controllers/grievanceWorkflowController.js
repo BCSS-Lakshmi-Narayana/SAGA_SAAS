@@ -614,8 +614,11 @@ const getReport = async (req, res) => {
 
 const exportReports = async (req, res) => {
   try {
-    const { platform, from, to, status } = req.query;
+    const { platform, from, to, status, district } = req.query;
     const query = withTenant(req);
+    // District scoping: officers only export their own district(s)' workflow reports.
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, district, withTenant);
+    if (scopedGrievanceIds) query.grievance_id = { $in: scopedGrievanceIds };
     const normalizedStatus = String(status || '').trim().toUpperCase();
     if (platform && platform !== 'all') query.platform = platform;
     if (normalizedStatus && normalizedStatus !== 'ALL') {
@@ -1324,23 +1327,29 @@ ${(firConverted === 'Yes' || firNumber) ? `
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 const getDashboardStats = async (req, res) => {
   try {
+    // District scoping: GrievanceWorkflowReport has no `districts` of its own —
+    // scope via the officer's visible grievance ids. `dScope` is null for admins
+    // (no extra filter) or an object adding grievance_id: { $in } for officers.
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, req.query.district, withTenant);
+    const dScope = scopedGrievanceIds ? { grievance_id: { $in: scopedGrievanceIds } } : {};
+
     // Count ALL GrievanceWorkflowReport documents (the "G flow" reports) per platform,
     // plus per-status breakdowns using case-insensitive regex to match buildStatusFilter logic.
     const [totalRows, pendingRows, escalatedRows, closedRows] = await Promise.all([
       GrievanceWorkflowReport.aggregate([
-        { $match: withTenant(req) },
+        { $match: withTenant(req, { ...dScope }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: withTenant(req, { status: { $regex: /^\s*pending\s*$/i } }) },
+        { $match: withTenant(req, { ...dScope, status: { $regex: /^\s*pending\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: withTenant(req, { status: { $regex: /^\s*(escalated|escaled)\s*$/i } }) },
+        { $match: withTenant(req, { ...dScope, status: { $regex: /^\s*(escalated|escaled)\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ]),
       GrievanceWorkflowReport.aggregate([
-        { $match: withTenant(req, { status: { $regex: /^\s*closed\s*$/i } }) },
+        { $match: withTenant(req, { ...dScope, status: { $regex: /^\s*closed\s*$/i } }) },
         { $group: { _id: '$platform', count: { $sum: 1 } } }
       ])
     ]);

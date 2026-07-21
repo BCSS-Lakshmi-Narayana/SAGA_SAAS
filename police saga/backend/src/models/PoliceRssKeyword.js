@@ -18,5 +18,7 @@ const policeRssKeywordSchema = new mongoose.Schema({
 // index.js migration drops the stale keyword_1 at startup).
 policeRssKeywordSchema.index({ tenant_id: 1, keyword: 1 }, { unique: true });
 policeRssKeywordSchema.index({ tenant_id: 1, is_active: 1 });
+// District-scoped officer list (user-added keywords; config keywords are tenant-wide)
+policeRssKeywordSchema.index({ tenant_id: 1, districts: 1 });
 
 module.exports = mongoose.model('PoliceRssKeyword', policeRssKeywordSchema);

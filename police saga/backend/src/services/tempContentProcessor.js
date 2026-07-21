@@ -168,6 +168,10 @@ async function upsertContent(item, source) {
   const baseFields = {
     source_id: source?.id || item.source_id || null,
     tenant_id: source?.tenant_id || item.tenant_id || null,
+    // Inherit district(s) from the source so district officers only see content
+    // fetched from their own monitoring profiles. Source-less content stays [].
+    districts: source?.districts || [],
+    state: source?.state || '',
     platform: item.platform,
     content_id: normalized.content_id,
     content_url: normalized.content_url || `https://${item.platform}.com`,

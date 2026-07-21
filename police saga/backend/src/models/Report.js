@@ -22,6 +22,12 @@ const reportSchema = new mongoose.Schema({
         ref: 'Alert',
         required: true
     },
+    // Inherited from the report's content/source district at creation, for
+    // per-district officer scoping of report analytics.
+    districts: {
+        type: [String],
+        default: []
+    },
     title: {
         type: String,
         default: 'NOTICE: U/Sec:69(A) & 79(3) Information Technology Amendment Act 2008 and 94 BNSS'
@@ -79,6 +85,7 @@ const reportSchema = new mongoose.Schema({
 
 
 reportSchema.index({ alert_id: 1 });
+reportSchema.index({ tenant_id: 1, districts: 1, generated_at: -1 }); // district-scoped report analytics
 reportSchema.index({ generated_at: -1, id: -1 });
 reportSchema.index({ status: 1, generated_at: -1, id: -1 });
 reportSchema.index({ platform: 1, status: 1, generated_at: -1, id: -1 });

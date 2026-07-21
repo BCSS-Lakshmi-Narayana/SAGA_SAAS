@@ -55,6 +55,9 @@ const createReportFromAlert = async (alertId, tenantId) => {
         tenant_id: alert.tenant_id,
         serial_number: serialNumber,
         alert_id: alertId,
+        // Inherit district(s) from the underlying content/source for per-district
+        // scoping of report analytics.
+        districts: content?.districts || [],
         platform: alert.platform,
         target_user_details: {
             name: alert.author || 'Unknown',

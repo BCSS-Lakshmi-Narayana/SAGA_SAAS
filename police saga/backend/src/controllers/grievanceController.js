@@ -15,7 +15,7 @@ const {
 } = require('../services/grievanceWorkflowService');
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
-const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, districtScopeSignature } = require('../utils/scopedDistricts');
 const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const crypto = require('crypto');
@@ -584,7 +584,7 @@ const getGrievances = async (req, res) => {
             : null;
 
         const grievances = pageRows.map(normalizeGrievanceForList);
-        const total = cursor ? undefined : await Grievance.countDocuments(withTenant(req, query));
+        const total = cursor ? undefined : await Grievance.countDocuments(withTenant(req, { ...query, ...scopedDistrictQuery(req) }));
 
         res.status(200).json({
             grievances,
@@ -1099,7 +1099,7 @@ const recordShare = async (req, res) => {
  */
 const getStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:scope=${districtScopeSignature(req)}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1107,7 +1107,7 @@ const getStats = async (req, res) => {
 
         const [facetRows, activeSources] = await Promise.all([
             Grievance.aggregate([
-                { $match: withTenant(req, baseQuery) },
+                { $match: withTenant(req, { ...baseQuery, ...scopedDistrictQuery(req) }) },
                 {
                     $facet: {
                         total: [{ $count: 'count' }],
@@ -1139,6 +1139,7 @@ const getStats = async (req, res) => {
             ]),
             GrievanceSource.countDocuments(withTenant(req, {
                 is_active: true,
+                ...scopedDistrictQuery(req),
                 ...(req.query.platform && req.query.platform !== 'all' ? { platform: normalizePlatform(req.query.platform) } : {})
             }))
         ]);
@@ -1191,12 +1192,12 @@ const getStats = async (req, res) => {
 
 const getDashboardStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}`;
+        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:scope=${districtScopeSignature(req)}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const rows = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true } },
+            { $match: { ...withTenant(req, scopedDistrictQuery(req)), is_active: true } },
             {
                 $group: {
                     _id: '$platform',

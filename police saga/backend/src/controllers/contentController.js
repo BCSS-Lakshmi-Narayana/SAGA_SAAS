@@ -1,6 +1,7 @@
 const Content = require('../models/Content');
 const Analysis = require('../models/Analysis');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedDistrictQuery } = require('../utils/scopedDistricts');
 
 // @desc    Get content feed with alerts (Paginated)
 // @route   GET /api/content/feed
@@ -23,7 +24,7 @@ const getContentFeed = async (req, res) => {
       category // Added support for category filtering
     } = req.query;
 
-    const matchStage = withTenant(req);
+    const matchStage = withTenant(req, scopedDistrictQuery(req));
     if (platform && platform !== 'all') matchStage.platform = platform;
 
     const mongoose = require('mongoose');
@@ -373,7 +374,7 @@ const getContent = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const basePipeline = [];
-    const matchStage = withTenant(req);
+    const matchStage = withTenant(req, scopedDistrictQuery(req));
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -498,7 +499,7 @@ const getContent = async (req, res) => {
 const getContentStats = async (req, res) => {
   try {
     const { platform, source_id, media_type } = req.query;
-    const matchStage = withTenant(req);
+    const matchStage = withTenant(req, scopedDistrictQuery(req));
 
     if (platform && platform !== 'all') matchStage.platform = platform;
     if (source_id) matchStage.source_id = source_id;
@@ -529,7 +530,7 @@ const getContentStats = async (req, res) => {
 const getContentDetail = async (req, res) => {
   try {
     const pipeline = [
-      { $match: withTenant(req, { id: req.params.id }) },
+      { $match: withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }) },
       {
         $lookup: {
           from: 'analyses',
@@ -597,7 +598,7 @@ const checkContentAvailability = async (req, res) => {
 const getUnavailableContent = async (req, res) => {
   try {
     const { platform, status = 'all', limit = 50, page = 1 } = req.query;
-    const filter = withTenant(req);
+    const filter = withTenant(req, scopedDistrictQuery(req));
 
     if (platform && platform !== 'all') filter.platform = platform;
 

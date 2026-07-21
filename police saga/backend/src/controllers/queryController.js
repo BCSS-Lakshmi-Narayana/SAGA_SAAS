@@ -4,6 +4,16 @@ const { generateQueryCode } = require('../services/queryCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
 const ExcelJS = require('exceljs');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopedGrievanceIdsForDistrict, scopedDistrictQuery } = require('../utils/scopedDistricts');
+
+// QueryReport has no `districts` of its own — it's scoped via its linked
+// Grievance's district. Verify a single report's grievance is in the officer's
+// district before returning it; null = out of scope / not found.
+const queryReportInScope = async (req, report) => {
+  if (!report) return false;
+  const linked = await Grievance.findOne(withTenant(req, { id: report.grievance_id, ...scopedDistrictQuery(req) })).select('id').lean();
+  return !!linked;
+};
 
 /* ─── Helpers ─── */
 const getUser = (req) => ({
@@ -284,8 +294,13 @@ const closeReport = async (req, res) => {
  */
 const getReports = async (req, res) => {
   try {
-    const { page = 1, limit = 50, platform, from, to, unique_code, sort, order, status } = req.query;
+    const { page = 1, limit = 50, platform, from, to, unique_code, sort, order, status, district } = req.query;
     const query = withTenant(req);
+
+    // District scoping: officers only see reports whose grievance falls in their
+    // own district(s); an explicit ?district= can't widen past that.
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, district, withTenant);
+    if (scopedGrievanceIds) query.grievance_id = { $in: scopedGrievanceIds };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (status && status !== 'all') query.status = status;
@@ -347,7 +362,7 @@ const getReports = async (req, res) => {
 const getReport = async (req, res) => {
   try {
     const report = await QueryReport.findOne(withTenant(req, { id: req.params.id })).lean();
-    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (!report || !(await queryReportInScope(req, report))) return res.status(404).json({ error: 'Report not found' });
     res.json(report);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch report' });
@@ -360,8 +375,12 @@ const getReport = async (req, res) => {
  */
 const exportReports = async (req, res) => {
   try {
-    const { platform, from, to, unique_code } = req.query;
+    const { platform, from, to, unique_code, district } = req.query;
     const query = withTenant(req);
+
+    // District scoping: officers only export reports for their own district(s).
+    const scopedGrievanceIds = await scopedGrievanceIdsForDistrict(req, Grievance, district, withTenant);
+    if (scopedGrievanceIds) query.grievance_id = { $in: scopedGrievanceIds };
 
     if (platform && platform !== 'all') query.platform = platform;
     if (unique_code) {
@@ -473,7 +492,7 @@ const generateReportPdf = async (req, res) => {
 
     const report = await QueryReport.findOne(withTenant(req, query)).lean();
 
-    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (!report || !(await queryReportInScope(req, report))) return res.status(404).json({ error: 'Report not found' });
 
     // On-prem, tenant-isolated storage. The PDF embeds a QR of its own URL, so
     // build an ABSOLUTE url from the request (its subdomain resolves to this tenant).

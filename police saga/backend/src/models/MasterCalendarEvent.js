@@ -24,6 +24,8 @@ const masterCalendarEventSchema = new mongoose.Schema({
 });
 
 masterCalendarEventSchema.index({ isRecurring: 1, slNo: 1 });
+// District-scoped officer list: { tenant_id, districts: { $in } } sorted by slNo asc
+masterCalendarEventSchema.index({ tenant_id: 1, districts: 1, slNo: 1 });
 
 masterCalendarEventSchema.pre('save', function (next) {
   this.updatedAt = new Date();

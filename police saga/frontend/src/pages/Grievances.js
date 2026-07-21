@@ -500,13 +500,13 @@ const Grievances = () => {
     const [navbarStatus, setNavbarStatus] = useState('total');
 
     const grievanceStatusFeatureMap = useMemo(() => ({
-        total: 'all ',
+        total: 'all',
         pending: 'pending',
         escalated: 'pending',
         closed: 'closed',
         fir: 'fir',
-        criticism: 'all ',
-        suggestion: 'all ',
+        criticism: 'all',
+        suggestion: 'all',
         reports: 'reports',
     }), []);
 
@@ -522,7 +522,12 @@ const Grievances = () => {
     // Enforce feature access on navbarStatus.
     useEffect(() => {
         if (allowedNavbarStatuses.length === 0) {
+            // No accessible grievance tab — clear the spinner and show an empty
+            // state instead of leaving the initial loading=true stuck forever.
             setNavbarStatus('');
+            setGrievances([]);
+            setLoading(false);
+            setLoadingMore(false);
             return;
         }
         if (!allowedNavbarStatuses.includes(navbarStatus)) {

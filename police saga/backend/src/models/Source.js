@@ -139,6 +139,8 @@ sourceSchema.index({ platform: 1, is_active: 1 }); // Platform + active filter
 sourceSchema.index({ tenant_id: 1, created_at: -1 }); // tenant list sorted (paginated)
 sourceSchema.index({ tenant_id: 1, platform: 1, created_at: -1 }); // tenant + platform list (paginated)
 sourceSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
+// District-scoped officer list: { tenant_id, districts: { $in } } sorted by created_at desc
+sourceSchema.index({ tenant_id: 1, districts: 1, created_at: -1 });
 
 // Auto-normalize display_name before save
 sourceSchema.pre('save', function (next) {

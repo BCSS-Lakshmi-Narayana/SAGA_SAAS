@@ -198,6 +198,7 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
 
         const alertData = {
             tenant_id: content.tenant_id,
+            source_id: content.source_id || null,
             content_id: content.id,
             content_published_at: content.published_at || new Date(),
             alert_type: 'velocity',
@@ -292,6 +293,7 @@ const createNewPostAlert = async (content, settings) => {
 
         const alert = new Alert({
             tenant_id: content.tenant_id,
+            source_id: content.source_id || null,
             content_id: content.id,
             content_published_at: content.published_at || new Date(),
             alert_type: 'new_post',
