@@ -20,6 +20,10 @@ const candidateSchema = new mongoose.Schema(
     party_name: { type: String, default: '' },
     aliases: { type: [String], default: [] },
     is_active: { type: Boolean, default: true },
+    // Shows this candidate's photo/name/position in the dashboard header's small
+    // "featured leaders" row. Off by default — a tenant can have many candidates
+    // but the header only has room for a handful of highlighted leaders.
+    is_featured: { type: Boolean, default: false },
     // Election result — lets a tenant track their own party's winners AND losers, plus
     // winning MLAs/MPs of OTHER parties (shown party‑wise on the dashboard).
     result: { type: String, enum: ['won', 'lost', 'contesting'], default: 'won' },

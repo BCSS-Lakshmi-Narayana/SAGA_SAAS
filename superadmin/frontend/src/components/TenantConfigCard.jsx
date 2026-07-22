@@ -141,7 +141,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
     <div className="bg-[#FFFAFA] rounded-2xl border border-gray-100 p-6">
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100">
         <h2 className="font-bold text-gray-800 text-sm">
-          {type === 'political' ? 'Political Configuration' : type === 'state' ? 'Political-State Configuration' : 'Police Configuration'}
+          {type === 'political' ? 'Political Configuration (Single politician)' : type === 'state' ? 'Political Configuration (State party)' : 'Police Configuration'}
         </h2>
         {!editing ? (
           <button onClick={startEdit} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-[#033A66] border border-gray-200 hover:bg-gray-50 transition">

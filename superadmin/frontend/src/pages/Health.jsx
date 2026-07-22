@@ -13,8 +13,8 @@ const ORANGE = '#E05F27';
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
 const SYSTEMS = [
-  { key: 'political', label: 'Political Saga', icon: Landmark, color: DEEP_BLUE, desc: 'Social media monitoring for political clients' },
-  { key: 'state', label: 'Political-State Saga', icon: Landmark, color: DEEP_BLUE, desc: 'State party monitoring for all candidates' },
+  { key: 'political', label: 'Political Saga (Single)', icon: Landmark, color: DEEP_BLUE, desc: 'Single politician / campaign monitoring' },
+  { key: 'state', label: 'Political Saga (Multiple)', icon: Landmark, color: DEEP_BLUE, desc: 'State party monitoring for all candidates' },
   { key: 'police', label: 'Police Saga', icon: ShieldCheck, color: MED_BLUE, desc: 'Intelligence monitoring for law enforcement' },
   { key: 'super_admin', label: 'Super Admin API', icon: Server, color: ORANGE, desc: 'This control center backend' },
 ];
