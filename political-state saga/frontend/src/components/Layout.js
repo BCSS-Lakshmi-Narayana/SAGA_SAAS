@@ -170,6 +170,36 @@ const Layout = () => {
     location.pathname === '/telegram' ||
     location.pathname === '/settings';
 
+  // Right after login, TenantContext clears its cache and refetches the
+  // tenant's real branding, so `tenant` is briefly null and `primaryColor`
+  // falls back to the default navy blue. Painting the header/sidebar with
+  // that default and then transitioning to the tenant's real color once the
+  // fetch resolves is what produces the blue-then-orange flash. Holding off
+  // on the colored chrome until the fetch settles avoids the flash entirely.
+  if (tenantLoading && !tenant) {
+    return (
+      <div className="h-screen w-full flex items-center justify-center bg-gradient-to-br from-[hsl(217,71%,14%)] via-[hsl(217,71%,18%)] to-[hsl(217,71%,14%)] relative overflow-hidden">
+        <div className="absolute inset-0 opacity-5">
+          <div className="absolute inset-0" style={{ backgroundImage: 'repeating-linear-gradient(45deg, transparent, transparent 35px, rgba(255,255,255,.1) 35px, rgba(255,255,255,.1) 70px)' }} />
+        </div>
+        <div className="absolute top-0 left-0 w-72 h-72 bg-[hsl(43,96%,50%)] rounded-full filter blur-[120px] opacity-10" />
+        <div className="absolute bottom-0 right-0 w-72 h-72 bg-[hsl(217,71%,25%)] rounded-full filter blur-[120px] opacity-25" />
+
+        <div className="relative z-10 flex flex-col items-center gap-5">
+          <div className="relative h-16 w-16">
+            <div className="absolute inset-0 rounded-full border-2 border-white/10" />
+            <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-[hsl(43,96%,50%)] animate-spin" />
+            <div className="absolute inset-2 rounded-full border-2 border-transparent border-t-white/40 animate-spin [animation-direction:reverse] [animation-duration:1.2s]" />
+          </div>
+          <div className="text-center">
+            <p className="text-white/90 text-sm font-bold tracking-widest uppercase">Preparing your dashboard</p>
+            <p className="text-white/40 text-xs mt-1">Loading…</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen w-full flex flex-col bg-background overflow-hidden relative print:h-auto print:overflow-visible">
       {isMobile && sidebarOpen && (
