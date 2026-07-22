@@ -76,7 +76,10 @@ const { rescanContent } = require('../services/monitorService');
 
 const triggerRescan = async (req, res) => {
   try {
-    const result = await rescanContent(req.tenantId);
+    // An officer may only rescan their OWN district's content; admins rescan the
+    // whole tenant (empty list = no district restriction).
+    const districts = req.user?.role === 'admin' ? [] : (req.user?.districts || ['__none__']);
+    const result = await rescanContent(req.tenantId, districts);
     await createAuditLog(req.user, 'scan', 'content', 'retroactive', { count: result.scanned });
     res.status(200).json({ message: 'Retroactive scan started', result });
   } catch (error) {

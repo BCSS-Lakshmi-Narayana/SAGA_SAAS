@@ -60,7 +60,7 @@ const isAuthKeyDuplicatedError = (err) => {
 
 const clearSavedTelegramSession = async (tenantId) => {
     await Settings.findOneAndUpdate(
-        { tenant_id: requireTenant(tenantId) },
+        { tenant_id: requireTenant(tenantId), district: '' },
         { $unset: { telegram_session: "" } },
         { upsert: true }
     );
@@ -128,7 +128,7 @@ const initClient = async (tenantId, sessionString = '') => {
 const getClient = async (tenantId) => {
     const state = getState(tenantId);
     if (!state.client) {
-        const settings = await Settings.findOne({ tenant_id: tenantId });
+        const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
         await initClient(tenantId, settings?.telegram_session || '');
     }
 
@@ -179,7 +179,7 @@ const saveSession = async (tenantId) => {
     if (state.client) {
         const sessionString = state.client.session.save();
         await Settings.findOneAndUpdate(
-            { tenant_id: tenantId },
+            { tenant_id: tenantId, district: '' },
             { $set: { telegram_session: sessionString } },
             { upsert: true }
         );
@@ -1641,7 +1641,7 @@ const logout = async (tenantId) => {
 
     // Clear this tenant's session from their Settings
     await Settings.findOneAndUpdate(
-        { tenant_id: tenantId },
+        { tenant_id: tenantId, district: '' },
         { $unset: { telegram_session: "" } }
     );
 
@@ -1704,7 +1704,7 @@ const runSyncCycleForTenant = async (tenantId, force = false) => {
 
     // Respect this tenant's own telegram-enabled flag.
     try {
-        const settings = await Settings.findOne({ tenant_id: tenantId });
+        const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
         if (settings?.api_config?.telegram?.enabled === false) return;
         if (!settings?.telegram_session) return; // tenant hasn't logged in their account yet
     } catch (_) { /* proceed */ }

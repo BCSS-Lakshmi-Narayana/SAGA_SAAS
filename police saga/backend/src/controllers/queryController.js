@@ -86,7 +86,7 @@ const createReport = async (req, res) => {
       return res.status(400).json({ error: 'grievance_id is required' });
     }
 
-    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id, ...scopedDistrictQuery(req) }));
     if (!grievanceDoc) {
       return res.status(404).json({ error: 'Grievance not found' });
     }
@@ -209,7 +209,7 @@ const shareReport = async (req, res) => {
     const { contact_name, contact_phone, contact_department } = req.body;
 
     const report = await QueryReport.findOne(withTenant(req, { id }));
-    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (!report || !(await queryReportInScope(req, report))) return res.status(404).json({ error: 'Report not found' });
 
     report.informed_to = {
       name: contact_name || '',
@@ -249,7 +249,7 @@ const closeReport = async (req, res) => {
     const { closing_remarks, operator_reply, final_reply_to_user, closing_media_s3_urls } = req.body;
 
     const report = await QueryReport.findOne(withTenant(req, { id }));
-    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (!report || !(await queryReportInScope(req, report))) return res.status(404).json({ error: 'Report not found' });
 
     report.status = 'CLOSED';
     report.closing_remarks = closing_remarks || '';

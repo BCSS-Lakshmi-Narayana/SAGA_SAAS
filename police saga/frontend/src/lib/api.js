@@ -72,6 +72,17 @@ export const OSINT_BASE_URL = getServiceUrl(
   process.env.REACT_APP_OSINT_API_URL, 8100, '/osint'
 );
 
+// localStorage key holding the State Admin's globally-selected district.
+// Exported so the navbar selector and any consumer use the same key.
+export const DISTRICT_FILTER_KEY = 'districtFilter';
+
+// Alerts.js caches its list response here for fast tab-switching. It has no
+// user/tenant/district component (keyed only by UI filter state), so it MUST
+// be cleared on every login/logout — otherwise the next person to log in on
+// this browser (e.g. a different district officer) can see the previous
+// session's cached alerts before the page ever calls the API.
+export const ALERTS_CACHE_KEY = 'alertsCache_v2';
+
 const api = axios.create({
   baseURL: API_URL,
 });
@@ -87,6 +98,14 @@ api.interceptors.request.use(
     const tenantSlug = localStorage.getItem('tenantSlug');
     if (tenantSlug) {
       config.headers['X-Tenant-Slug'] = tenantSlug;
+    }
+    // Global district filter (State Admin navbar selection). Sent on EVERY
+    // request so all modules are filtered consistently — the backend's scoping
+    // helpers read this header, so no per-module wiring is needed. Officers are
+    // clamped server-side and can never widen their scope with it.
+    const districtFilter = localStorage.getItem(DISTRICT_FILTER_KEY);
+    if (districtFilter && districtFilter !== 'all') {
+      config.headers['X-District-Filter'] = districtFilter;
     }
     config.headers['ngrok-skip-browser-warning'] = '69420';
     return config;

@@ -3,11 +3,12 @@ const Report = require('../models/Report');
 const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Settings = require('../models/Settings');
+const Source = require('../models/Source');
 const templateService = require('../services/templateService');
 const { format } = require('date-fns');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
-const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, resolveScopedSourceIds } = require('../utils/scopedDistricts');
 
 /**
  * Parse DOCX file to HTML
@@ -58,10 +59,12 @@ const uploadTemplate = async (req, res) => {
 
         const html = await templateService.parseDocxToHtml(req.file.buffer);
 
-        // If setting as default, unset other defaults for this platform
+        // If setting as default, unset other defaults for this platform — scoped
+        // to this officer's own district(s), so setting a district default can
+        // never flip off another district's default template.
         if (is_default) {
             await Template.updateMany(
-                withTenant(req, { platform }),
+                withTenant(req, { platform, ...scopedDistrictQuery(req) }),
                 { is_default: false }
             );
         }
@@ -167,9 +170,10 @@ const setDefaultTemplate = async (req, res) => {
             return res.status(404).json({ error: 'Template not found' });
         }
 
-        // Unset all other defaults for this platform
+        // Unset all other defaults for this platform — scoped to this officer's
+        // own district(s), so this can never touch another district's default.
         await Template.updateMany(
-            withTenant(req, { platform: template.platform }),
+            withTenant(req, { platform: template.platform, ...scopedDistrictQuery(req) }),
             { is_default: false }
         );
 
@@ -233,9 +237,15 @@ const previewTemplate = async (req, res) => {
  */
 const generateTemplate = async (req, res) => {
     try {
-        // Get template and alert
+        // Get template and alert. Alert has no `districts` field of its own —
+        // it's scoped via its linked Source's district, NOT scopedDistrictQuery
+        // (which would fail-closed to zero results for every officer, since
+        // Alert documents never carry a `districts` key at all).
         const template = await Template.findOne(withTenant(req, { id: req.params.templateId, ...scopedDistrictQuery(req) }));
-        const alert = await Alert.findOne(withTenant(req, { id: req.params.alertId, ...scopedDistrictQuery(req) }));
+        const scopedSourceIds = await resolveScopedSourceIds(req, Source, withTenant);
+        const alertQuery = { id: req.params.alertId };
+        if (scopedSourceIds) alertQuery.source_id = { $in: scopedSourceIds };
+        const alert = await Alert.findOne(withTenant(req, alertQuery));
 
         if (!template) {
             return res.status(404).json({ error: 'Template not found' });
@@ -248,7 +258,7 @@ const generateTemplate = async (req, res) => {
         // Get report, content, and settings
         const report = await Report.findOne(withTenant(req, { alert_id: alert.id }));
         const content = await Content.findOne(withTenant(req, { id: alert.content_id }));
-        const settings = await Settings.findOne({ tenant_id: req.tenantId });
+        const settings = await Settings.findOne({ tenant_id: req.tenantId, district: '' });
 
         if (!report) {
             return res.status(404).json({ error: 'Report not found' });

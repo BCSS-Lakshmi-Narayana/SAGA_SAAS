@@ -18,7 +18,7 @@ const cheerio = require('cheerio');
 const { v4: uuidv4 } = require('uuid');
 const Source = require('../models/Source');
 const POI = require('../models/POI');
-const { scopedDistrictMatch, scopedDistrictQuery } = require('../utils/scopedDistricts');
+const { scopedDistrictMatch, scopedDistrictQuery, districtScopeSignature } = require('../utils/scopedDistricts');
 
 const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -36,10 +36,9 @@ const resolveScopedAlertSourceIds = async (req) => {
 // Cache keys below are shared per-tenant, not per-user — without this signature,
 // an officer scoped to one district could be served another user's cached
 // (differently-scoped, e.g. admin's unrestricted) response for the same params.
-const districtScopeSignature = (req) => {
-  if (req.user?.role === 'admin') return `admin:${req.query?.district || 'all'}`;
-  return `officer:${(req.user?.districts || []).slice().sort().join(',')}:${req.query?.district || 'all'}`;
-};
+// Uses the SHARED helper so it also reflects the State Admin's global navbar
+// district selection (a local copy here would miss the X-District-Filter header
+// and serve the previously-selected district's cached payload).
 
 const normalizeIdentifier = (platform, identifier) => {
   if (!identifier) return '';
@@ -1534,6 +1533,10 @@ const investigateLink = async (req, res) => {
       analysis = await enqueueInvestigation(async () => {
         return analyzeInvestigationText(metadata.text || metadata.description || metadata.title, {
           tenant_id: req.tenantId,
+          // District-scope the categories/keywords used for this investigation
+          // to the officer's own district(s), same as the monitoring path —
+          // admin (or no districts assigned) gets the unrestricted tenant set.
+          districts: req.user?.role === 'admin' ? null : (req.user?.districts || null),
           platform,
           content_id: contentId,
           content: {
@@ -2103,8 +2106,14 @@ const getAlertsByIds = async (req, res) => {
     }
     const safeIds = ids.slice(0, 100); // cap at 100
 
+    // District scoping: Alert has no districts field of its own — it's scoped
+    // via its linked Source's district, same as getAlerts/getAlertById.
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    const idMatch = { id: { $in: safeIds } };
+    if (scopedSourceIds) idMatch.source_id = { $in: scopedSourceIds };
+
     const results = await Alert.aggregate([
-      { $match: withTenant(req, { id: { $in: safeIds } }) },
+      { $match: withTenant(req, idMatch) },
       { $lookup: { from: 'contents', localField: 'content_id', foreignField: 'id', as: 'content_data' } },
       { $unwind: { path: '$content_data', preserveNullAndEmptyArrays: true } },
       { $lookup: { from: 'sources', localField: 'content_data.source_id', foreignField: 'id', as: 'source_data' } },
@@ -2160,7 +2169,10 @@ const TRACKED_TRANSITIONS = ['acknowledged', 'escalated', 'resolved', 'false_pos
 const getWorkflowKpi = async (req, res) => {
   try {
     if (!req.tenantId) return res.status(403).json({ message: 'tenant context required' });
-    const tenantMatch = { tenant_id: req.tenantId };
+    // District scoping: Alert has no districts field of its own — it's scoped
+    // via its linked Source's district, same as getAlerts/getAlertStats.
+    const scopedSourceIds = await resolveScopedAlertSourceIds(req);
+    const tenantMatch = { tenant_id: req.tenantId, ...(scopedSourceIds ? { source_id: { $in: scopedSourceIds } } : {}) };
     const format = String(req.query.format || 'json').toLowerCase();
 
     // Default range = today (IST). Users can widen via the date pickers.

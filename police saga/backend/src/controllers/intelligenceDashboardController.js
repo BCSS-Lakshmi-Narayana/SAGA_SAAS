@@ -10,7 +10,7 @@ const SuggestionReport = require('../models/SuggestionReport');
 const CriticismReport = require('../models/CriticismReport');
 const POI = require('../models/POI');
 const { withTenant } = require('../utils/tenantFilter');
-const { scopedDistrictMatch, scopedGrievanceIdsForDistrict } = require('../utils/scopedDistricts');
+const { scopedDistrictMatch, scopedGrievanceIdsForDistrict, scopedDistrictQuery } = require('../utils/scopedDistricts');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -181,7 +181,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Keywords analytics ──
     const keywordStats = await Keyword.aggregate([
-      { $match: withTenant(req) },
+      { $match: { ...withTenant(req), ...scopedDistrictQuery(req) } },
       {
         $group: {
           _id: '$category',
@@ -193,7 +193,7 @@ const getAlertsIntelligence = async (req, res) => {
     ]);
 
     const keywordsByLanguage = await Keyword.aggregate([
-      { $match: withTenant(req) },
+      { $match: { ...withTenant(req), ...scopedDistrictQuery(req) } },
       { $group: { _id: '$language', count: { $sum: 1 } } }
     ]);
 

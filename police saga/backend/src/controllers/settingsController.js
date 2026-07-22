@@ -1,14 +1,45 @@
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
+const { requestedDistrictFrom, scopedDistrictQuery } = require('../utils/scopedDistricts');
+const settingsResolver = require('../services/settingsResolver');
 
 // In-memory cache for settings (avoids DB round-trip on every GET).
-// Keyed per-tenant to prevent serving one tenant's settings to another.
-const _settingsCache = new Map(); // tenantId -> { doc, time }
+// Keyed per tenant AND district — a district officer and the State Admin must
+// never be served each other's configuration from the cache.
+const _settingsCache = new Map(); // `${tenantId}::${district}` -> { doc, time }
 const SETTINGS_CACHE_TTL = 30000; // 30 seconds
 
-const invalidateSettingsCache = (tenantId) => {
-  if (tenantId) _settingsCache.delete(tenantId);
-  else _settingsCache.clear();
+const settingsCacheKey = (tenantId, district) => `${tenantId || ''}::${district || ''}`;
+
+const invalidateSettingsCache = (tenantId, district) => {
+  if (!tenantId) { _settingsCache.clear(); settingsResolver.invalidate(); return; }
+  if (district === undefined) {
+    for (const key of _settingsCache.keys()) {
+      if (key.startsWith(`${tenantId}::`)) _settingsCache.delete(key);
+    }
+  } else {
+    _settingsCache.delete(settingsCacheKey(tenantId, district));
+  }
+  settingsResolver.invalidate(tenantId, district);
+};
+
+/**
+ * Which settings document this caller owns / is viewing.
+ *   admin   -> the globally-selected district (navbar) if set, else '' = the
+ *              tenant-wide DEFAULT that every district inherits.
+ *   officer -> their OWN district. An officer can never read or write another
+ *              district's configuration, nor the tenant default.
+ * Returns '' for the tenant default.
+ */
+const effectiveSettingsDistrict = (req) => {
+  const requested = requestedDistrictFrom(req);
+  if (req.user?.role === 'admin') return requested || '';
+
+  const own = req.user?.districts || [];
+  if (!own.length) return '';
+  // Honour an explicit selection only when it's one of the officer's own.
+  if (requested && own.includes(requested)) return requested;
+  return own[0];
 };
 
 // @desc    Get settings
@@ -16,17 +47,21 @@ const invalidateSettingsCache = (tenantId) => {
 // @access  Private
 const getSettings = async (req, res) => {
   try {
-    // Return cached response if fresh (per-tenant)
-    const _cached = _settingsCache.get(req.tenantId);
+    // Per tenant AND district — see effectiveSettingsDistrict.
+    const district = effectiveSettingsDistrict(req);
+    const _cached = _settingsCache.get(settingsCacheKey(req.tenantId, district));
     if (_cached && (Date.now() - _cached.time) < SETTINGS_CACHE_TTL) {
       return res.status(200).json(_cached.doc);
     }
 
-    let settings = await Settings.findOne({ tenant_id: req.tenantId }).lean();
+    // District override if this district has customised anything, else the
+    // tenant-wide default (so a district inherits state config until it edits).
+    let settings = await settingsResolver.getSettingsForDistrict(req.tenantId, district);
 
     if (!settings) {
-      const created = await Settings.create({ tenant_id: req.tenantId });
+      const created = await Settings.create({ tenant_id: req.tenantId, district: '' });
       settings = created.toObject();
+      invalidateSettingsCache(req.tenantId);
     }
 
     // Ensure UI-facing fields are present even for older docs
@@ -91,8 +126,8 @@ const getSettings = async (req, res) => {
       }
     }
 
-    // Cache the built response (per-tenant)
-    _settingsCache.set(req.tenantId, { doc, time: Date.now() });
+    // Cache the built response (per tenant + district)
+    _settingsCache.set(settingsCacheKey(req.tenantId, district), { doc, time: Date.now() });
 
     res.status(200).json(doc);
   } catch (error) {
@@ -105,20 +140,32 @@ const getSettings = async (req, res) => {
 // @access  Private (Admin/Analyst only)
 const updateSettings = async (req, res) => {
   try {
-    // 'admin' is the tenant's full-access role (per rbacMiddleware) and MUST be able to
-    // edit its own settings; 'superadmin' is the orchestrator/legacy alias; 'analyst' retained.
-    if (!['superadmin', 'admin', 'analyst'].includes(req.user.role)) {
+    // 'admin' is the tenant's full-access role (per rbacMiddleware) and edits the
+    // tenant default (or a selected district). 'level-1' officers may edit ONLY
+    // their own district's configuration — enforced by effectiveSettingsDistrict
+    // below, which never returns another district for an officer.
+    if (!['superadmin', 'admin', 'analyst', 'level-1'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Insufficient permissions' });
+    }
+
+    const district = effectiveSettingsDistrict(req);
+
+    // An officer must always write to a district document, never the tenant-wide
+    // default — otherwise their edit would change configuration for every district.
+    if (req.user.role === 'level-1' && !district) {
+      return res.status(403).json({ message: 'No district assigned — cannot edit configuration' });
     }
 
     const updateDoc = { ...req.body, updated_at: new Date() };
 
-    // Never let the request body reassign identity / tenant ownership. The doc is
-    // always located by req.tenantId; tenant_id/id/_id must not be overwritten
-    // (defense-in-depth — matters for the super-admin delegated update path too).
+    // Never let the request body reassign identity / tenant ownership or hop to
+    // another district. The doc is always located by req.tenantId + the resolved
+    // district; these must not be overwritten (defense-in-depth — matters for the
+    // super-admin delegated update path too).
     delete updateDoc.tenant_id;
     delete updateDoc._id;
     delete updateDoc.id;
+    delete updateDoc.district;
 
     // Normalize threshold field names (UI uses risk_threshold_*; backend uses *_risk_threshold)
     if (updateDoc.risk_threshold_high !== undefined) {
@@ -136,16 +183,19 @@ const updateSettings = async (req, res) => {
       updateDoc.risk_threshold_medium = updateDoc.medium_risk_threshold;
     }
 
+    // Upsert the (tenant, district) document. The first time a district saves,
+    // this creates its override; before that the district inherited the default.
     const settings = await Settings.findOneAndUpdate(
-      { tenant_id: req.tenantId },
-      updateDoc,
+      { tenant_id: req.tenantId, district },
+      { $set: updateDoc, $setOnInsert: { tenant_id: req.tenantId, district } },
       { new: true, upsert: true }
     );
 
-    // Invalidate cache so next GET fetches fresh data (this tenant only)
+    // Invalidate every cached view for this tenant: a change to the tenant default
+    // also changes what districts without an override resolve to.
     invalidateSettingsCache(req.tenantId);
 
-    await createAuditLog(req.user, 'update', 'settings', 'global_settings', updateDoc);
+    await createAuditLog(req.user, 'update', 'settings', district || 'tenant_default', updateDoc);
 
     res.status(200).json(settings);
   } catch (error) {
@@ -162,17 +212,21 @@ const getAllSettingsData = async (req, res) => {
     const AlertThreshold = require('../models/AlertThreshold');
     const Template = require('../models/Template');
 
+    // Same per-tenant + per-district scoping as getSettings.
+    const district = effectiveSettingsDistrict(req);
+
     // If settings cache is fresh, use it; otherwise fetch from DB
     let settingsDoc;
-    const _cachedAll = _settingsCache.get(req.tenantId);
+    const _cachedAll = _settingsCache.get(settingsCacheKey(req.tenantId, district));
     if (_cachedAll && (Date.now() - _cachedAll.time) < SETTINGS_CACHE_TTL) {
       settingsDoc = _cachedAll.doc;
     } else {
       // Fetch settings and build the doc (same logic as getSettings)
-      let settings = await Settings.findOne({ tenant_id: req.tenantId }).lean();
+      let settings = await settingsResolver.getSettingsForDistrict(req.tenantId, district);
       if (!settings) {
-        const created = await Settings.create({ tenant_id: req.tenantId });
+        const created = await Settings.create({ tenant_id: req.tenantId, district: '' });
         settings = created.toObject();
+        invalidateSettingsCache(req.tenantId);
       }
       const doc = settings;
       if (doc.risk_threshold_high === undefined) doc.risk_threshold_high = doc.high_risk_threshold ?? 70;
@@ -207,15 +261,20 @@ const getAllSettingsData = async (req, res) => {
           else { for (const key of Object.keys(defaultApiConfig[mod])) { if (doc.api_config[mod][key] === undefined) doc.api_config[mod][key] = defaultApiConfig[mod][key]; } }
         }
       }
-      _settingsCache.set(req.tenantId, { doc, time: Date.now() });
+      _settingsCache.set(settingsCacheKey(req.tenantId, district), { doc, time: Date.now() });
       settingsDoc = doc;
     }
 
-    // Fetch keywords, thresholds, templates in parallel (single DB round-trip batch)
+    // Fetch keywords, thresholds, templates in parallel (single DB round-trip batch).
+    // Keywords and Templates are district-owned, so they must be scoped the same way
+    // their own module endpoints scope them — otherwise this bulk endpoint would
+    // hand an officer every district's keywords/templates. AlertThreshold has no
+    // district concept (tenant-wide viral thresholds), so it stays tenant-scoped.
+    const districtScope = scopedDistrictQuery(req);
     const [keywords, thresholds, templates] = await Promise.all([
-      Keyword.find({ tenant_id: req.tenantId }).limit(1000).lean(),
+      Keyword.find({ tenant_id: req.tenantId, ...districtScope }).limit(1000).lean(),
       AlertThreshold.find({ tenant_id: req.tenantId }).sort({ platform: 1 }).lean(),
-      Template.find({ tenant_id: req.tenantId }).sort({ created_at: -1 }).lean()
+      Template.find({ tenant_id: req.tenantId, ...districtScope }).sort({ created_at: -1 }).lean()
     ]);
 
     res.status(200).json({

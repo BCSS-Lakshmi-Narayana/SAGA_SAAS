@@ -24,7 +24,7 @@ const MAX_TEXT_LENGTH = Math.max(800, Number(process.env.OLLAMA_MAX_TEXT_LENGTH 
  * Shares the SAME global Ollama concurrency semaphore as the monitoring path, so
  * investigations and multi-tenant monitoring never exceed one global concurrency cap.
  */
-const classifyDirect = async (text, tenantId = null) => {
+const classifyDirect = async (text, tenantId = null, districts = null) => {
   const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
   const model = process.env.OLLAMA_MODEL || 'llama3.1:latest';
   const timeoutMs = Math.max(5000, Number(process.env.OLLAMA_TIMEOUT_MS || 20000));
@@ -42,7 +42,7 @@ const classifyDirect = async (text, tenantId = null) => {
     classificationPrompt = ctx?.aiContext?.classification_prompt || null;
   } catch (_) { /* fall back to default template */ }
 
-  const { prompt } = buildClassificationPrompt(text, { tenantId, classificationPrompt });
+  const { prompt } = buildClassificationPrompt(text, { tenantId, districts, classificationPrompt });
 
   // Acquire a slot on the SAME shared Ollama semaphore the monitoring path uses, so
   // investigation and multi-tenant monitoring share ONE global concurrency ceiling.
@@ -74,7 +74,7 @@ const classifyDirect = async (text, tenantId = null) => {
       if (!parsed) throw new Error('Invalid JSON from Ollama');
 
       // ── Validate (same logic as categorizeText) ──
-      const availableCategories = (mappingService.getTenantCategories(tenantId) || []).map(c => c.category_id);
+      const availableCategories = (mappingService.getTenantCategories(tenantId, districts) || []).map(c => c.category_id);
       let category = String(parsed.category || 'Normal').trim();
       if (!availableCategories.includes(category)) {
         const match = availableCategories.find(c => String(c).toLowerCase() === category.toLowerCase());
@@ -134,9 +134,20 @@ const analyzeInvestigationText = async (text, options = {}) => {
   const matchedKeywords = [];
   let keywordRiskScore = 0;
   try {
-    const keywords = options.tenant_id
+    const rawKeywords = options.tenant_id
       ? await Keyword.find({ tenant_id: options.tenant_id, is_active: true }).lean()
       : [];
+    // District-aware, same as monitorService's performFullAnalysis: a keyword
+    // with no districts is tenant-wide and always applies; one WITH districts
+    // only applies when it overlaps the investigating officer's own districts.
+    const wantedDistricts = Array.isArray(options.districts) ? options.districts.filter(Boolean) : null;
+    const keywords = (!wantedDistricts || wantedDistricts.length === 0)
+      ? rawKeywords
+      : rawKeywords.filter((k) => {
+          const kd = Array.isArray(k.districts) ? k.districts.filter(Boolean) : [];
+          if (kd.length === 0) return true;
+          return kd.some((d) => wantedDistricts.includes(d));
+        });
     const normalize = (str) => String(str || '').toLowerCase().trim();
     const normalizedText = normalize(input);
 
@@ -168,7 +179,7 @@ const analyzeInvestigationText = async (text, options = {}) => {
     : input;
 
   console.log(`[Investigation] Layer 2: Direct Ollama call (bypasses shared queue)...`);
-  const llmResult = await classifyDirect(analysisText, options.tenant_id);
+  const llmResult = await classifyDirect(analysisText, options.tenant_id, options.districts || null);
 
   if (!llmResult) {
     console.warn(`[Investigation] LLM failed — using keyword-only fallback`);
@@ -198,7 +209,7 @@ const analyzeInvestigationText = async (text, options = {}) => {
   const country = options.country || 'IN';
 
   supportedPlatforms.forEach(p => {
-    const result = mappingService.resolveMapping(llmResult.category, analysisText, p, country, options.tenant_id);
+    const result = mappingService.resolveMapping(llmResult.category, analysisText, p, country, options.tenant_id, options.districts || null);
     if (result.platform_policies && result.platform_policies.length > 0) {
       allViolatedPolicies.push(...result.platform_policies);
     }

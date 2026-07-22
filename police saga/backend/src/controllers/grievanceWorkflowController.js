@@ -94,7 +94,7 @@ const createReport = async (req, res) => {
 
     if (!grievance_id) return res.status(400).json({ error: 'grievance_id is required' });
 
-    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id, ...scopedDistrictQuery(req) }));
     if (!grievanceDoc) return res.status(404).json({ error: 'Grievance not found' });
 
     // Re-use existing report for same grievance
@@ -544,7 +544,9 @@ const getReports = async (req, res) => {
     }
 
     // Build a matching query for the Grievance collection to get total received
-    const grievanceTotalQuery = withTenant(req);
+    // (district-scoped — this feeds the "Total" stat badge, which must match the
+    // same district isolation as the reports list itself, not the whole tenant).
+    const grievanceTotalQuery = withTenant(req, scopedDistrictQuery(req));
     if (platform && platform !== 'all') grievanceTotalQuery.platform = platform;
     if (from || to) {
       grievanceTotalQuery.post_date = {};
@@ -814,6 +816,11 @@ const generateReportPdf = async (req, res) => {
     const report = await GrievanceWorkflowReport.findOne(withTenant(req, query)).lean();
 
     if (!report) return res.status(404).json({ error: 'Report not found' });
+
+    // GrievanceWorkflowReport has no `districts` of its own — it's scoped via
+    // the linked Grievance's district, same check as findScopedReport().
+    const linkedGrievanceInScope = await Grievance.findOne(withTenant(req, { id: report.grievance_id, ...scopedDistrictQuery(req) })).select('id').lean();
+    if (!linkedGrievanceInScope) return res.status(404).json({ error: 'Report not found' });
 
     // ── Fetch linked grievance context for thread display ──
     if (report.grievance_id) {

@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from datetime import datetime, timezone, timedelta, time as dtime
-from typing import Optional
+from typing import Optional, List
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -108,6 +108,11 @@ class QueryRequest(BaseModel):
     # every Mongo read + vector search below is scoped to it so one tenant can
     # never see another tenant's data. Required for all data-backed answers.
     tenant_id: str | None = None
+    # SECOND-level isolation on top of tenant_id. The Node proxy sets this to
+    # the caller's own assigned districts for a District Officer, or omits it
+    # (null) for a State Admin — never both. When set, every Mongo read + vector
+    # search below additionally excludes any other district's data.
+    districts: List[str] | None = None
 
 
 class IngestRequest(BaseModel):
@@ -130,6 +135,82 @@ def _tenant_filter(tenant_id: Optional[str]) -> dict:
     """Return a Mongo filter fragment that scopes a query to one tenant.
     Empty dict when no tenant_id (should only happen on non-data/admin paths)."""
     return {"tenant_id": tenant_id} if tenant_id else {}
+
+
+def _with_district_scope(query: dict, districts: Optional[List[str]]) -> dict:
+    """Merge a district-scope clause into `query` (mutates and returns it), for
+    collections that carry their OWN `districts` array field (grievances,
+    contents, pois, keywords, sources, templates, policymappings). A doc with
+    no `districts` is tenant-wide data and always visible; one WITH districts
+    only matches if it overlaps the caller's own districts.
+
+    IMPORTANT: `districts=None` and `districts=[]` are NOT the same thing —
+    None means "State Admin / no district scoping requested" (no-op, full
+    tenant visible); an empty list means "District Officer with ZERO districts
+    assigned" and must fail CLOSED (match nothing), exactly like the Node
+    backend's scopedDistrictQuery convention. Conflating the two would let a
+    districtless officer silently see the whole tenant.
+
+    Merged via `$and` (not a top-level `$or` key) so this composes safely even
+    when the caller's query already has — or later sets — its own `$or` clause
+    (e.g. a handle/keyword search condition) without either clobbering the
+    other.
+    """
+    if districts is None:
+        return query
+    if not districts:
+        query["districts"] = {"$in": []}  # officer has no districts — match nothing
+        return query
+    query.setdefault("$and", []).append({
+        "$or": [
+            {"districts": {"$in": districts}},
+            {"districts": {"$exists": False}},
+            {"districts": {"$size": 0}},
+        ]
+    })
+    return query
+
+
+def _scoped_source_ids(tenant_id: Optional[str], districts: Optional[List[str]]) -> Optional[List[str]]:
+    """Resolve the Source `id`s visible to this district scope, for collections
+    (like Alert) that link to a monitored profile by `source_id` but carry no
+    `districts` field of their own. Returns None when unrestricted (districts
+    is None = admin/no scoping requested) — the caller should treat None as
+    "don't filter". Returns [] (not None) for an officer with zero districts
+    assigned, which callers merge as `{"$in": []}` — correctly matching
+    nothing rather than falling through unrestricted."""
+    if districts is None:
+        return None
+    try:
+        client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+        db = client[DB_NAME]
+        q = _with_district_scope(_tenant_filter(tenant_id), districts)
+        ids = [d.get("id") for d in db["sources"].find(q, {"id": 1}) if d.get("id")]
+        client.close()
+        return ids
+    except Exception as e:
+        logger.warning("scoped source id resolution failed: %s", e)
+        return []
+
+
+def _scoped_grievance_ids(tenant_id: Optional[str], districts: Optional[List[str]]) -> Optional[List[str]]:
+    """Resolve the Grievance `id`s visible to this district scope, for
+    collections (CriticismReport/SuggestionReport) that link by
+    `grievance_id` but carry no `districts` field of their own. Returns None
+    when unrestricted (districts is None); returns [] (fail-closed, not None)
+    for an officer with zero districts assigned."""
+    if districts is None:
+        return None
+    try:
+        client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+        db = client[DB_NAME]
+        q = _with_district_scope(_tenant_filter(tenant_id), districts)
+        ids = [d.get("id") for d in db["grievances"].find(q, {"id": 1}) if d.get("id")]
+        client.close()
+        return ids
+    except Exception as e:
+        logger.warning("scoped grievance id resolution failed: %s", e)
+        return []
 
 
 def _require_tenant(tenant_id: Optional[str]) -> str:
@@ -295,9 +376,12 @@ _COUNT_TIME_PATTERNS = [
 ]
 
 
-def _count_fast_path(question: str, default_window_days: Optional[int], tenant_id: Optional[str] = None) -> Optional[dict]:
+def _count_fast_path(question: str, default_window_days: Optional[int], tenant_id: Optional[str] = None, districts: Optional[List[str]] = None) -> Optional[dict]:
     """Detect 'how many <thing> in last N days/hours' and answer with a real Mongo count.
-    Returns None if the question doesn't fit the count template. Counts are scoped to tenant_id."""
+    Returns None if the question doesn't fit the count template. Counts are scoped to
+    tenant_id, and additionally to districts when given (a District Officer's own
+    assigned districts) — this is what stops "how many alerts today" from answering
+    with the whole tenant's count for an officer who should only see their district's."""
     q = question.lower().strip()
     if not re.search(r"\bhow\s+many\b|\bcount\b|\bnumber\s+of\b|\btotal\s+(number\s+of\s+)?\b", q):
         return None
@@ -330,6 +414,12 @@ def _count_fast_path(question: str, default_window_days: Optional[int], tenant_i
                     "sources": [], "question": question, "scope": "count"}
         col = db[target_col]
         tfilt = _tenant_filter(tenant_id)
+        if target_col == "alerts":
+            src_ids = _scoped_source_ids(tenant_id, districts)
+            if src_ids is not None:
+                tfilt["source_id"] = {"$in": src_ids}
+        else:
+            _with_district_scope(tfilt, districts)
         total = col.count_documents(tfilt) if tfilt else col.estimated_document_count()
         if delta is None:
             client.close()
@@ -337,6 +427,20 @@ def _count_fast_path(question: str, default_window_days: Optional[int], tenant_i
                 "answer": f"**{total:,}** {matched_kw} in total (all time) in `{target_col}`.",
                 "sources": [], "question": question, "scope": "count",
                 "count": total, "collection": target_col,
+            }
+        # Zero matching docs (very common for a District Officer whose district
+        # has no data yet, e.g. no monitored profiles added) — answer 0
+        # immediately. Without this, find_one() below returns nothing, no
+        # timestamp field can be sampled from an empty {}, and the code used to
+        # silently fall through to the full LLM+vector-search path — which is
+        # dramatically slower and pointless when we already KNOW the count is 0.
+        if total == 0:
+            client.close()
+            nice_window = matched_phrase or "the selected window"
+            return {
+                "answer": f"**Bottom line:** 0 {matched_kw} in `{target_col}` over the {nice_window}.",
+                "sources": [], "question": question, "scope": "count",
+                "count": 0, "collection": target_col, "window": nice_window,
             }
         cutoff = datetime.now(timezone.utc) - delta
         sample = col.find_one(tfilt, sort=[("_id", DESCENDING)]) or {}
@@ -955,9 +1059,12 @@ def _detect_extra_collections(question: str) -> list:
     return list(extra)
 
 
-def _build_db_context(question: str, window_days: Optional[int], limit_per: int = 15, tenant_id: Optional[str] = None) -> tuple:
+def _build_db_context(question: str, window_days: Optional[int], limit_per: int = 15, tenant_id: Optional[str] = None, districts: Optional[List[str]] = None) -> tuple:
     """
-    Pull data from ALL relevant modules in Mongo (scoped to tenant_id).
+    Pull data from ALL relevant modules in Mongo (scoped to tenant_id, and
+    additionally to districts when given — a District Officer's own assigned
+    districts, so their AI answers never surface another district's alerts,
+    grievances, content, POIs etc within the same tenant).
     Returns (snippets_list, total_docs_pulled).
     Always returns data — this is the backbone of every non-count answer.
     """
@@ -971,6 +1078,10 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
             cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
             base_q["created_at"] = {"$gte": cutoff}
 
+        # Alert has no `districts` field of its own — resolve the officer's
+        # visible Source ids once and filter alerts by `source_id` below.
+        scoped_source_ids = _scoped_source_ids(tenant_id, districts)
+
         # Keyword/category hint filter
         extra_q: dict = {}
         for pat, filt in _CATEGORY_HINTS:
@@ -979,6 +1090,8 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
                 break
 
         alert_q = {**base_q, **extra_q}
+        if scoped_source_ids is not None:
+            alert_q["source_id"] = {"$in": scoped_source_ids}
 
         # Extract named handles/keywords from question for targeted search
         handle_match = re.findall(r"@([\w]+)", question)
@@ -1019,6 +1132,7 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
 
         # Grievances — also try keyword match on content text
         grievance_q = {**base_q}
+        _with_district_scope(grievance_q, districts)
         if handle_match:
             handle_re = "|".join(re.escape(h) for h in handle_match)
             grievance_q["$or"] = [
@@ -1042,6 +1156,12 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
         extra_cols = _detect_extra_collections(question)
         existing_cols = set(db.list_collection_names())
 
+        # CriticismReport/SuggestionReport have no `districts` field of their
+        # own — they're scoped via their linked Grievance's district instead
+        # (same as the grievance-family Node controllers). Resolved once, lazily,
+        # only if one of those collections is actually being queried this round.
+        scoped_grievance_ids = None
+
         for col_name in extra_cols:
             if col_name not in existing_cols:
                 continue
@@ -1055,6 +1175,17 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
             if window_days and window_days > 0 and ts_field:
                 cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
                 col_q[ts_field] = {"$gte": cutoff}
+
+            if col_name in ("criticismreports", "suggestionreports"):
+                if scoped_grievance_ids is None:
+                    scoped_grievance_ids = _scoped_grievance_ids(tenant_id, districts)
+                if scoped_grievance_ids is not None:
+                    col_q["grievance_id"] = {"$in": scoped_grievance_ids}
+            else:
+                # Native `districts` field (contents/pois/keywords/sources); a
+                # safe no-op for collections with none (events/dial100/etc —
+                # tenant-wide by design).
+                _with_district_scope(col_q, districts)
 
             # For text-searchable collections, apply keyword filter if present
             if handle_match and col_name == "contents":
@@ -1094,7 +1225,7 @@ def _build_db_context(question: str, window_days: Optional[int], limit_per: int 
         return [], 0
 
 
-def _global_query(question: str, top_k: int, time_window_days: Optional[int], tenant_id: Optional[str] = None) -> dict:
+def _global_query(question: str, top_k: int, time_window_days: Optional[int], tenant_id: Optional[str] = None, districts: Optional[List[str]] = None) -> dict:
     """
     Unified query engine — architecture:
 
@@ -1110,13 +1241,13 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int], te
     if smalltalk is not None:
         return {"answer": smalltalk, "sources": [], "question": question, "smalltalk": True}
 
-    fast = _count_fast_path(question, time_window_days, tenant_id=tenant_id)
+    fast = _count_fast_path(question, time_window_days, tenant_id=tenant_id, districts=districts)
     if fast is not None:
         return fast
 
     # ── Step 3: Universal DB context (ALWAYS runs) ───────────────────────────
     days = time_window_days if time_window_days else 7
-    db_snippets, db_doc_count = _build_db_context(question, window_days=days, limit_per=20, tenant_id=tenant_id)
+    db_snippets, db_doc_count = _build_db_context(question, window_days=days, limit_per=20, tenant_id=tenant_id, districts=districts)
 
     # ── Step 4: Vector enrichment (bonus — only if embeddings exist) ─────────
     vec_extra_parts = []
@@ -1130,8 +1261,9 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int], te
             for vc in vec_cols:
                 try:
                     store = _get_store(vc)
-                    # tenant_id scopes retrieval to this tenant's chunks only.
-                    results = store.cosine_search(query_vector=q_vec, top_k=per_store_k, query_text=question, tenant_id=tenant_id)
+                    # tenant_id scopes retrieval to this tenant's chunks only;
+                    # districts additionally excludes another district's chunks.
+                    results = store.cosine_search(query_vector=q_vec, top_k=per_store_k, query_text=question, tenant_id=tenant_id, districts=districts)
                     vec_hits.extend(results)
                 except Exception:
                     pass
@@ -1234,7 +1366,7 @@ def query(req: QueryRequest):
     _require_tenant(req.tenant_id)
     raw_col = (req.collection or "").strip().lower()
     if raw_col in ("", "all", "*", "global", "everything"):
-        out = _global_query(req.question, req.top_k, req.time_window_days, tenant_id=req.tenant_id)
+        out = _global_query(req.question, req.top_k, req.time_window_days, tenant_id=req.tenant_id, districts=req.districts)
         out["time_window_days"] = req.time_window_days
         return out
     collection = req.collection
@@ -1263,6 +1395,7 @@ def query(req: QueryRequest):
         top_k=req.top_k,
         source_collection=collection if use_source_filter else None,
         tenant_id=req.tenant_id,
+        districts=req.districts,
     )
 
     allow_ids = _allow_ids_within_window(collection, req.time_window_days or 0, tenant_id=req.tenant_id)
@@ -1410,7 +1543,7 @@ def _auto_ingest_if_needed(collection: str) -> tuple:
 
 def _process_job(job_id: str, question: str, collection: str, top_k: int,
                  vec_col: str, use_source_filter: bool, time_window_days: Optional[int] = 7,
-                 tenant_id: Optional[str] = None):
+                 tenant_id: Optional[str] = None, districts: Optional[List[str]] = None):
     """Background worker — runs the actual RAG query and stores the result."""
     col = _jobs_col()
     started = datetime.now(timezone.utc)
@@ -1485,6 +1618,7 @@ def _process_job(job_id: str, question: str, collection: str, top_k: int,
             top_k=top_k,
             source_collection=collection if use_source_filter else None,
             tenant_id=tenant_id,
+            districts=districts,
         )
         allow_ids = _allow_ids_within_window(collection, time_window_days or 0, tenant_id=tenant_id)
         result = bot.ask(question, doc_id_filter=allow_ids)
@@ -1566,7 +1700,7 @@ def query_async(req: QueryRequest):
 
     t = threading.Thread(
         target=_process_job,
-        args=(job_id, req.question, collection, req.top_k, vec_col, use_source_filter, req.time_window_days, req.tenant_id),
+        args=(job_id, req.question, collection, req.top_k, vec_col, use_source_filter, req.time_window_days, req.tenant_id, req.districts),
         daemon=True,
     )
     t.start()
@@ -1658,6 +1792,48 @@ def _record_run(doc: dict):
         logger.warning("Could not persist ingest run record: %s", e)
 
 
+# Collections that carry NO `districts` field of their own but link to a
+# parent doc that does — resolved once (bulk) per ingestion run so their
+# chunks get correctly district-tagged even at the vector-search layer, not
+# just via the direct-Mongo _build_db_context join done at query time.
+_INGEST_LINK_FIELDS = {
+    "alerts": ("source_id", "sources"),
+    "criticismreports": ("grievance_id", "grievances"),
+    "suggestionreports": ("grievance_id", "grievances"),
+    "grievanceworkflowreports": ("grievance_id", "grievances"),
+    "queryreports": ("grievance_id", "grievances"),
+}
+
+
+def _resolve_ingest_link_districts(collection: str, tenant_id: Optional[str]):
+    """For a linked collection (see _INGEST_LINK_FIELDS), bulk-fetch
+    {parent_id: districts} once. Returns (link_field, id_to_districts_map) or
+    (None, None) if this collection carries its own `districts` field (or none
+    at all — tenant-wide by design) and needs no link resolution."""
+    entry = _INGEST_LINK_FIELDS.get(collection)
+    if not entry:
+        return None, None
+    link_field, parent_collection = entry
+    try:
+        client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+        db = client[DB_NAME]
+        q = {"tenant_id": tenant_id} if tenant_id else {}
+        id_map = {
+            d.get("id"): d.get("districts", [])
+            for d in db[parent_collection].find(q, {"id": 1, "districts": 1})
+            if d.get("id")
+        }
+        client.close()
+        logger.info(
+            "Ingest link-districts resolved: '%s' → '%s' via %s (%d parents mapped)",
+            collection, parent_collection, link_field, len(id_map),
+        )
+        return link_field, id_map
+    except Exception as e:
+        logger.warning("Ingest link-districts resolution failed for '%s': %s", collection, e)
+        return link_field, {}
+
+
 def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = False) -> dict:
     """Incrementally ingest new docs from a source collection into its vector store.
 
@@ -1690,6 +1866,8 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
     already_done = set() if force else store.get_embedded_doc_ids()
     total_docs = streamer.count_documents(tenant_q)
 
+    link_field, link_districts_map = _resolve_ingest_link_districts(collection, tenant_id)
+
     docs_processed = 0
     chunks_stored = 0
     embed_failures = 0
@@ -1717,6 +1895,17 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
                     "total_chunks": chunk.metadata.total_chunks,
                     # tenant tag → cosine_search filters retrieval on this.
                     "tenant_id": doc.get("tenant_id", tenant_id),
+                    # District tag → cosine_search's `districts` param additionally
+                    # excludes another district's chunks for a District Officer.
+                    # Empty/absent = tenant-wide data, always visible (e.g. events,
+                    # Dial 100 calls, daily programmes). For collections with no
+                    # `districts` field of their own (alerts → via source_id;
+                    # criticism/suggestion/grievance-workflow/query reports → via
+                    # grievance_id), resolved from the bulk link map above instead.
+                    "districts": (
+                        link_districts_map.get(doc.get(link_field), [])
+                        if link_field else doc.get("districts", [])
+                    ),
                 },
             })
 
@@ -2492,6 +2681,23 @@ class TopAlertsByCategoryRequest(BaseModel):
     top_n_per_category: int = 50     # max per category
     categories: Optional[list] = None  # restrict to a subset; default = all
     tenant_id: str | None = None     # HARD tenant boundary (injected by Node proxy)
+    # District Officer's own assigned districts (never set for a State Admin).
+    districts: List[str] | None = None
+
+
+def _district_scope_key(districts: Optional[List[str]]) -> str:
+    """Stable signature for a district scope, for use in shared cache keys
+    (rag_top_alerts). Without this, a State Admin's whole-tenant cached run
+    would be served back to a District Officer requesting the cached version
+    (or vice versa) — the same class of cross-scope cache leak fixed on the
+    Node side via districtScopeSignature.
+
+    `None` (admin) and `[]` (officer with zero districts assigned) are
+    DELIBERATELY given distinct keys — they are different scopes (unrestricted
+    vs. fail-closed-to-nothing) and must never share a cached entry."""
+    if districts is None:
+        return "admin"
+    return ",".join(sorted(districts)) if districts else "__none__"
 
 
 def _rank_category_via_ollama(category: str, candidates: list, top_n: int, hours: int) -> list:
@@ -2604,9 +2810,14 @@ def top_alerts_by_category(req: TopAlertsByCategoryRequest):
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         db = client[DB_NAME]
+        alert_scope_q = {"created_at": {"$gte": cutoff}, **_tenant_filter(req.tenant_id)}
+        # Alert has no `districts` field of its own — scoped via linked Source.
+        scoped_source_ids = _scoped_source_ids(req.tenant_id, req.districts)
+        if scoped_source_ids is not None:
+            alert_scope_q["source_id"] = {"$in": scoped_source_ids}
         # Larger pool than the single-LLM endpoint since we're partitioning across categories
         raw_docs = list(db.alerts.find(
-            {"created_at": {"$gte": cutoff}, **_tenant_filter(req.tenant_id)},
+            alert_scope_q,
             ALERT_FIELDS,
         ).sort("created_at", DESCENDING).limit(5000))
         client.close()
@@ -2735,10 +2946,11 @@ def top_alerts_by_category(req: TopAlertsByCategoryRequest):
     try:
         client2 = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         col2 = client2[DB_NAME]["rag_top_alerts"]
-        col2.create_index([("tenant_id", 1), ("date", 1), ("hours", 1), ("mode", 1)])
+        col2.create_index([("tenant_id", 1), ("date", 1), ("hours", 1), ("mode", 1), ("district_scope", 1)])
+        district_scope = _district_scope_key(req.districts)
         col2.update_one(
-            {"date": date_key, "hours": hours, "mode": "by_category", **_tenant_filter(req.tenant_id)},
-            {"$set": {**run_doc, "tenant_id": req.tenant_id}},
+            {"date": date_key, "hours": hours, "mode": "by_category", "district_scope": district_scope, **_tenant_filter(req.tenant_id)},
+            {"$set": {**run_doc, "tenant_id": req.tenant_id, "district_scope": district_scope}},
             upsert=True,
         )
         client2.close()
@@ -3545,21 +3757,35 @@ def top_alerts_history(limit: int = 14, tenant_id: Optional[str] = None):
 
 
 @app.get("/api/rag/top-alerts/cached")
-def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optional[str] = None, tenant_id: Optional[str] = None):
-    """Return the cached top-alerts for a given date (default=today), scoped to tenant_id.
-    `mode` can be omitted (legacy single-list cache) or "by_category" for the
-    per-category cache. Returns alert_ids + alert_meta so frontend can fetch
-    full cards via /api/alerts/bulk."""
+def top_alerts_cached(date: Optional[str] = None, hours: int = 24, mode: Optional[str] = None, tenant_id: Optional[str] = None, districts: Optional[str] = None):
+    """Return the cached top-alerts for a given date (default=today), scoped to
+    tenant_id AND to districts (comma-separated) when given — a District
+    Officer's own assigned districts, so they can never be served a cached run
+    computed for the whole tenant (or another district). `mode` can be omitted
+    (legacy single-list cache) or "by_category" for the per-category cache.
+    Returns alert_ids + alert_meta so frontend can fetch full cards via
+    /api/alerts/bulk."""
     _require_tenant(tenant_id)
     date_key = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # `districts` query param: omitted entirely = admin (unrestricted). The
+    # literal sentinel "__none__" = a District Officer with ZERO districts
+    # assigned (fail-closed to nothing) — NOT the same as omitted. Otherwise a
+    # comma-joined list of the officer's own districts.
+    if districts is None:
+        district_list = None
+    elif districts == "__none__":
+        district_list = []
+    else:
+        district_list = [d.strip() for d in districts.split(",") if d.strip()]
+    district_scope = _district_scope_key(district_list)
     try:
         client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
         col = client[DB_NAME]["rag_top_alerts"]
         if mode == "by_category":
-            query = {"date": date_key, "hours": hours, "mode": "by_category", **_tenant_filter(tenant_id)}
+            query = {"date": date_key, "hours": hours, "mode": "by_category", "district_scope": district_scope, **_tenant_filter(tenant_id)}
         else:
             # Legacy cache docs were written without a `mode` field; match those.
-            query = {"date": date_key, "hours": hours, "mode": {"$exists": False}, **_tenant_filter(tenant_id)}
+            query = {"date": date_key, "hours": hours, "mode": {"$exists": False}, "district_scope": district_scope, **_tenant_filter(tenant_id)}
         doc = col.find_one(query, {"_id": 0})
         client.close()
         if not doc:

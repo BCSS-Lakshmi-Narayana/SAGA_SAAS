@@ -3,7 +3,10 @@ const router = express.Router();
 const reportService = require('../services/reportService');
 const { renderReportPdf } = require('../services/reportPdfService');
 const Alert = require('../models/Alert');
+const Source = require('../models/Source');
 const cacheService = require('../services/cacheService');
+const { withTenant } = require('../utils/tenantFilter');
+const { resolveScopedSourceIds } = require('../utils/scopedDistricts');
 const { protect } = require('../middleware/authMiddleware');
 const {
     loadUserPermissions,
@@ -58,10 +61,11 @@ router.get('/', async (req, res) => {
  */
 router.post('/escalate/:id', async (req, res) => {
     try {
-        const report = await reportService.createReportFromAlert(req.params.id, req.tenantId);
+        const report = await reportService.createReportFromAlert(req.params.id, req.tenantId, req);
         res.status(201).json(report);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        const status = error.message === 'Alert not found' ? 404 : 500;
+        res.status(status).json({ error: error.message });
     }
 });
 
@@ -73,6 +77,18 @@ router.post('/status/:id', async (req, res) => {
         const { status } = req.body;
         if (!['acknowledged', 'false_positive', 'resolved'].includes(status)) {
             return res.status(400).json({ error: 'Invalid status' });
+        }
+
+        // District scoping: Alert has no districts field of its own — it's
+        // scoped via its linked Source's district, same as alertController.js's
+        // updateAlert. This route is a second write path onto Alert.status that
+        // was bypassing that check entirely.
+        const existing = await Alert.findOne({ id: req.params.id, tenant_id: req.tenantId });
+        if (!existing) return res.status(404).json({ error: 'Alert not found' });
+
+        const scopedSourceIds = await resolveScopedSourceIds(req, Source, withTenant);
+        if (scopedSourceIds && !scopedSourceIds.includes(existing.source_id)) {
+            return res.status(404).json({ error: 'Alert not found' });
         }
 
         const alert = await Alert.findOneAndUpdate(

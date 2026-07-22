@@ -151,6 +151,7 @@ class VectorStore:
         query_text: str = "",
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Cosine similarity search.
 
@@ -163,17 +164,28 @@ class VectorStore:
         so one tenant's RAG query can never surface another tenant's chunks.
         (Chunks ingested before tenant-tagging have no tenant_id and are excluded.)
 
+        If ``districts`` is provided (a District Officer's own assigned
+        districts, never set for a State Admin), a chunk is only returned when
+        its ``metadata.districts`` is empty/absent (tenant-wide data — always
+        visible) OR overlaps the caller's districts. This is the SECOND-level
+        isolation on top of tenant_id: it stops an officer's AI answers from
+        surfacing another district's alerts/grievances/content within the same
+        tenant. Chunks ingested before district-tagging existed have no
+        ``metadata.districts`` and are treated as tenant-wide (always visible),
+        matching the same convention used by the Node backend's
+        scopedDistrictQuery.
+
         Uses local numpy cache if available, otherwise falls back to
         server-side MongoDB text pre-filter + local cosine re-rank.
         """
         # Fast path: use numpy cache if already loaded or on disk
         if self._cache_loaded or self._cache_exists_on_disk():
-            return self._search_with_cache(query_vector, top_k, source_collection=source_collection, tenant_id=tenant_id)
+            return self._search_with_cache(query_vector, top_k, source_collection=source_collection, tenant_id=tenant_id, districts=districts)
 
         # Slow path: text pre-filter + local cosine (fast) or sampled search (fallback)
         logger.info("No local cache — running server-side search...")
         return self._search_server_side(
-            query_vector, top_k, query_text=query_text, source_collection=source_collection, tenant_id=tenant_id
+            query_vector, top_k, query_text=query_text, source_collection=source_collection, tenant_id=tenant_id, districts=districts
         )
 
     def _cache_exists_on_disk(self) -> bool:
@@ -187,6 +199,7 @@ class VectorStore:
         top_k: int,
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Search using the local numpy cache."""
         self._ensure_cache()
@@ -221,6 +234,22 @@ class VectorStore:
                 return []
             scores = np.where(tmask, scores, -np.inf)
 
+        if districts is not None:
+            # District officer boundary. `districts=None` (checked above) means
+            # admin/unrestricted; `districts=[]` means an officer with ZERO
+            # districts assigned and must fail closed (no chunk visible) rather
+            # than falling through unrestricted. A chunk with no `districts` of
+            # its own is tenant-wide data (always visible); one WITH districts
+            # only matches if it overlaps the caller's own districts.
+            if not districts:
+                dmask = np.zeros(len(self._metas), dtype=bool)
+            else:
+                dmask = np.array([
+                    (not m.get("districts")) or any(d in districts for d in (m.get("districts") or []))
+                    for m in self._metas
+                ], dtype=bool)
+            scores = np.where(dmask, scores, -np.inf)
+
         top_indices = np.argsort(scores)[::-1][:top_k]
 
         results = []
@@ -241,6 +270,7 @@ class VectorStore:
         query_text: str = "",
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Search using server-side computation.
 
@@ -261,7 +291,7 @@ class VectorStore:
         if query_text.strip():
             try:
                 results = self._text_prefilter_search(
-                    col, q_normalized, top_k, query_text, source_collection=source_collection, tenant_id=tenant_id
+                    col, q_normalized, top_k, query_text, source_collection=source_collection, tenant_id=tenant_id, districts=districts
                 )
                 if results:
                     return results
@@ -270,13 +300,36 @@ class VectorStore:
 
         # Strategy 2: $sample + $function
         logger.info("Using sampled search (2K random chunks)...")
-        results = self._sampled_search(col, q_normalized.tolist(), top_k, source_collection=source_collection, tenant_id=tenant_id)
+        results = self._sampled_search(col, q_normalized.tolist(), top_k, source_collection=source_collection, tenant_id=tenant_id, districts=districts)
         if results:
             return results
 
         # Strategy 3: brute-force fetch + local cosine (reliable fallback)
         logger.info("Sampled search returned nothing — fetching chunks for local cosine...")
-        return self._brute_force_search(col, q_normalized, top_k, source_collection=source_collection, tenant_id=tenant_id)
+        return self._brute_force_search(col, q_normalized, top_k, source_collection=source_collection, tenant_id=tenant_id, districts=districts)
+
+    @staticmethod
+    def _district_mongo_filter(districts: Optional[List[str]]) -> Dict[str, Any]:
+        """Mongo filter fragment: a chunk with no metadata.districts is
+        tenant-wide (always visible); one WITH districts only matches if it
+        overlaps the caller's own districts.
+
+        `districts=None` = no restriction (admin, or a call with no district
+        scoping requested). `districts=[]` = a District Officer with ZERO
+        districts assigned, which must fail CLOSED (match nothing) — NOT the
+        same as None, even though both are "falsy" in Python.
+        """
+        if districts is None:
+            return {}
+        if not districts:
+            return {"metadata.districts": {"$in": []}}
+        return {
+            "$or": [
+                {"metadata.districts": {"$in": districts}},
+                {"metadata.districts": {"$exists": False}},
+                {"metadata.districts": {"$size": 0}},
+            ]
+        }
 
     def _text_prefilter_search(
         self,
@@ -286,6 +339,7 @@ class VectorStore:
         query_text: str,
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Use MongoDB text index to find candidate chunks, then re-rank by cosine.
 
@@ -298,6 +352,7 @@ class VectorStore:
             mongo_filter["metadata.source_collection"] = source_collection
         if tenant_id:
             mongo_filter["metadata.tenant_id"] = tenant_id
+        mongo_filter.update(self._district_mongo_filter(districts))
 
         candidates = list(
             col.find(
@@ -339,6 +394,7 @@ class VectorStore:
         top_k: int,
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """$sample random docs from MongoDB, compute cosine similarity via $function."""
         SAMPLE_SIZE = 2000
@@ -360,6 +416,7 @@ class VectorStore:
             match_stage["metadata.source_collection"] = source_collection
         if tenant_id:
             match_stage["metadata.tenant_id"] = tenant_id
+        match_stage.update(self._district_mongo_filter(districts))
         if match_stage:
             pipeline.append({"$match": match_stage})
         pipeline.extend([
@@ -399,6 +456,7 @@ class VectorStore:
         top_k: int,
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Fetch chunks from MongoDB and compute cosine similarity locally.
 
@@ -411,6 +469,7 @@ class VectorStore:
             mongo_filter["metadata.source_collection"] = source_collection
         if tenant_id:
             mongo_filter["metadata.tenant_id"] = tenant_id
+        mongo_filter.update(self._district_mongo_filter(districts))
 
         try:
             candidates = list(

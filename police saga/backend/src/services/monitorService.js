@@ -2233,6 +2233,22 @@ const toAlertRiskLevel = (analysisRiskLevel) => {
 
 const performFullAnalysis = async (content, settings, keywords, options = {}) => {
   try {
+    // District-scoped configuration: score this content against ITS district's
+    // thresholds. A district that hasn't customised anything resolves to the
+    // tenant-wide default, so behaviour is unchanged until an officer edits.
+    // Falls back to the settings passed in if resolution yields nothing.
+    let effectiveSettings = settings;
+    try {
+      if (content?.tenant_id) {
+        const { getSettingsForDistricts } = require('./settingsResolver');
+        const resolved = await getSettingsForDistricts(content.tenant_id, content.districts || []);
+        if (resolved) effectiveSettings = resolved;
+      }
+    } catch (e) {
+      console.warn('[Analysis] district settings resolution failed, using provided settings:', e.message);
+    }
+    settings = effectiveSettings;
+
     const high = settings.high_risk_threshold ?? settings.risk_threshold_high ?? 70;
     const medium = settings.medium_risk_threshold ?? settings.risk_threshold_medium ?? 40;
     console.log(`[Analysis] Thresholds from settings: medium=${medium}, high=${high}`);
@@ -2257,11 +2273,27 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     const matchedKeywords = [];
     let keywordRiskScore = 0;
 
+    // District-scoped keywords: a keyword configured by one district's officer
+    // must not drive analysis of another district's content — otherwise an
+    // officer sees alerts triggered by keywords they never configured.
+    //  * keyword with NO districts  -> tenant-wide (e.g. seeded defaults): always applies
+    //  * keyword WITH districts     -> only content from those districts
+    //  * content with NO districts  -> source-less (event/keyword-search) content is
+    //    tenant-wide anyway, so all keywords apply (keeps existing coverage).
+    const contentDistricts = Array.isArray(content.districts) ? content.districts.filter(Boolean) : [];
+    const applicableKeywords = contentDistricts.length === 0
+      ? keywords
+      : keywords.filter((k) => {
+          const kd = Array.isArray(k.districts) ? k.districts.filter(Boolean) : [];
+          if (kd.length === 0) return true; // tenant-wide keyword
+          return kd.some((d) => contentDistricts.includes(d));
+        });
+
     // Normalize text for matching
     const normalize = (str) => String(str || '').toLowerCase().trim();
     const normalizedText = normalize(textToAnalyze);
 
-    keywords.forEach(k => {
+    applicableKeywords.forEach(k => {
       if (!k.keyword) return;
       const keyLog = normalize(k.keyword);
       // Simple inclusion check, can be enhanced to regex if needed
@@ -2293,7 +2325,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       requireLLM: options.requireLLM ?? true,
       tenantContext: options.tenantContext || null,
       // Tenant scope so the mapping engine resolves THIS tenant's categories/sections.
-      tenant_id: content.tenant_id
+      tenant_id: content.tenant_id,
+      // District scope so only policies belonging to this content's district (plus
+      // tenant-wide ones) drive its classification.
+      districts: content.districts || []
     });
 
     // --- Layer 3: Hybrid Merging ---
@@ -2607,20 +2642,27 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
 };
 
 
-const rescanContent = async (tenantId) => {
+// `districts` restricts the rescan to those districts' content. Passed by the
+// controller so a district officer's "rescan" only re-analyzes their own
+// district's content — never the whole state's (which would burn LLM capacity on,
+// and regenerate alerts for, other districts). Empty/omitted = whole tenant (admin).
+const rescanContent = async (tenantId, districts = []) => {
   try {
     //console.log("Starting retroactive content scan...");
     if (!tenantId) throw new Error("tenantId is required for rescanContent");
 
     // Per-tenant settings/keywords/content — keeps the rescan fully tenant-isolated.
-    const settings = await Settings.findOne({ tenant_id: tenantId });
+    const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
     if (!settings) throw new Error("Settings not found");
 
     const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
 
     const yesterday = new Date(new Date().getTime() - (24 * 60 * 60 * 1000));
     // Only re-scan monitored-source content; event (keyword-search) content is fetch-only, never analyzed.
-    const recentContent = await Content.find({ tenant_id: tenantId, source_id: { $exists: true, $nin: [null, ''] }, created_at: { $gte: yesterday } });
+    const districtFilter = (Array.isArray(districts) && districts.length)
+      ? { districts: { $in: districts } }
+      : {};
+    const recentContent = await Content.find({ tenant_id: tenantId, source_id: { $exists: true, $nin: [null, ''] }, created_at: { $gte: yesterday }, ...districtFilter });
 
     //console.log(`Found ${recentContent.length} items to rescan.`);
 
@@ -2719,7 +2761,7 @@ const retryPendingAnalyses = async () => {
 
     for (const t of tenants) {
       const tenantId = t.id;
-      const settings = await Settings.findOne({ tenant_id: tenantId });
+      const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
       if (!settings) continue; // tenant not configured yet
       const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
 

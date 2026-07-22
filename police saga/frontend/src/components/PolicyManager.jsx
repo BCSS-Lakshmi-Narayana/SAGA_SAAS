@@ -4,7 +4,8 @@ import api from '../lib/api'; // Use configured API instance
 import { useRbac } from '../contexts/RbacContext';
 import {
     Plus, Search, Shield, AlertTriangle, CheckCircle,
-    Pencil, Trash2, X, Save, AlertOctagon, Info, Globe, Gavel, Scale, ChevronRight, ArrowLeft
+    Pencil, Trash2, X, Save, AlertOctagon, Info, Globe, Gavel, Scale, ChevronRight, ArrowLeft,
+    Upload, FileJson
 } from 'lucide-react';
 import { toast } from 'sonner';
 import DistrictField, { hasValidDistrictSelection } from './DistrictField';
@@ -339,6 +340,66 @@ const PolicyManager = () => {
 
     const handleSubmit = handleSaveClick;
 
+    // --- Bulk Upload State ---
+    const [isBulkOpen, setIsBulkOpen] = useState(false);
+    const [bulkFile, setBulkFile] = useState(null);
+    const [bulkDistricts, setBulkDistricts] = useState([]);
+    const [bulkUploading, setBulkUploading] = useState(false);
+
+    const openBulkUpload = () => {
+        setBulkFile(null);
+        setBulkDistricts([]);
+        setIsBulkOpen(true);
+    };
+
+    const handleBulkFileChange = (e) => {
+        setBulkFile(e.target.files?.[0] || null);
+    };
+
+    const handleBulkSubmit = async () => {
+        if (!bulkFile) {
+            toast.error('Please choose a JSON file');
+            return;
+        }
+        if (!hasValidDistrictSelection(bulkDistricts)) {
+            toast.error('Please select at least one district');
+            return;
+        }
+        setBulkUploading(true);
+        try {
+            const text = await bulkFile.text();
+            let parsed;
+            try {
+                parsed = JSON.parse(text);
+            } catch (e) {
+                toast.error('That file is not valid JSON');
+                setBulkUploading(false);
+                return;
+            }
+            const policies = Array.isArray(parsed) ? parsed : parsed.policies;
+            if (!Array.isArray(policies) || policies.length === 0) {
+                toast.error('No policies found in file (expected { "policies": [...] })');
+                setBulkUploading(false);
+                return;
+            }
+
+            const res = await api.post('/policies/bulk-upload', { policies, districts: bulkDistricts });
+            if (res.data.success) {
+                const { inserted, updated, skipped, errors } = res.data.data;
+                toast.success(`Bulk upload complete — ${inserted} added, ${updated} updated, ${skipped} skipped`);
+                if (errors?.length) {
+                    console.warn('Bulk upload item errors:', errors);
+                }
+                setIsBulkOpen(false);
+                fetchPolicies();
+            }
+        } catch (error) {
+            toast.error(error.response?.data?.error || 'Bulk upload failed');
+        } finally {
+            setBulkUploading(false);
+        }
+    };
+
     return (
         <div className="space-y-8 relative min-h-screen p-6 bg-background/50">
             {/* Header */}
@@ -358,10 +419,16 @@ const PolicyManager = () => {
                     </p>
                 </div>
                 {hasFeatureAccess('/settings', 'add_policy') && (
-                <Button onClick={() => handleOpenPanel()} className="shadow-lg shadow-primary/20">
-                    <Plus className="h-4 w-4 mr-2" />
-                    New Policy
-                </Button>
+                <div className="flex items-center gap-2">
+                    <Button variant="outline" onClick={openBulkUpload}>
+                        <Upload className="h-4 w-4 mr-2" />
+                        Bulk Upload
+                    </Button>
+                    <Button onClick={() => handleOpenPanel()} className="shadow-lg shadow-primary/20">
+                        <Plus className="h-4 w-4 mr-2" />
+                        New Policy
+                    </Button>
+                </div>
                 )}
             </div>
 
@@ -672,6 +739,51 @@ const PolicyManager = () => {
                             </Button>
                             <Button onClick={handleSubmit} disabled={!isDirty} className="shadow-lg shadow-primary/20 min-w-[120px]">
                                 Save Changes
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Bulk Upload Modal */}
+            {isBulkOpen && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+                    <div className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300" onClick={() => !bulkUploading && setIsBulkOpen(false)} />
+                    <div className="relative bg-background w-full max-w-md rounded-xl shadow-2xl border border-border p-6 animate-in zoom-in-95 duration-200">
+                        <div className="flex justify-between items-start mb-4">
+                            <div className="flex items-center gap-2">
+                                <FileJson className="h-5 w-5 text-primary" />
+                                <h3 className="text-lg font-bold tracking-tight">Bulk Upload Policies</h3>
+                            </div>
+                            <Button variant="ghost" size="icon" onClick={() => setIsBulkOpen(false)} className="h-8 w-8" disabled={bulkUploading}>
+                                <X className="h-4 w-4" />
+                            </Button>
+                        </div>
+                        <p className="text-sm text-muted-foreground mb-4">
+                            Upload the reference policies JSON (categories, BNS legal sections, platform policies). New categories are created for the selected district(s); categories that already exist in this tenant just get these districts added.
+                        </p>
+                        <div className="space-y-4">
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium">JSON File</label>
+                                <input
+                                    type="file"
+                                    accept=".json,application/json"
+                                    onChange={handleBulkFileChange}
+                                    disabled={bulkUploading}
+                                    className="w-full text-sm file:mr-3 file:py-2 file:px-3 file:rounded-md file:border-0 file:bg-primary file:text-primary-foreground file:text-sm file:font-medium hover:file:bg-primary/90 file:cursor-pointer cursor-pointer"
+                                />
+                            </div>
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium">Districts *</label>
+                                <DistrictField value={bulkDistricts} onChange={setBulkDistricts} disabled={bulkUploading} />
+                            </div>
+                        </div>
+                        <div className="flex gap-3 w-full mt-6">
+                            <Button variant="outline" onClick={() => setIsBulkOpen(false)} className="flex-1" disabled={bulkUploading}>
+                                Cancel
+                            </Button>
+                            <Button onClick={handleBulkSubmit} className="flex-1 shadow-lg" disabled={bulkUploading}>
+                                {bulkUploading ? 'Uploading...' : 'Upload'}
                             </Button>
                         </div>
                     </div>

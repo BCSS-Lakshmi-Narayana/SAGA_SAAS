@@ -2,7 +2,34 @@ const Report = require('../models/Report');
 const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Analysis = require('../models/Analysis');
+const Source = require('../models/Source');
 const cacheService = require('./cacheService');
+const { withTenant } = require('../utils/tenantFilter');
+const { requestedDistrictFrom, districtScopeSignature, resolveScopedSourceIds } = require('../utils/scopedDistricts');
+
+// Resolve which districts a Report query should be restricted to.
+//  - officer: their assigned districts, narrowed to the selected one when it's
+//    within their set (an officer can never widen — an out-of-scope selection
+//    resolves to a no-match sentinel).
+//  - admin:   [] (whole tenant) unless a district is globally selected.
+// Filtering happens through the source join (`source_data.districts`) so it also
+// works for reports created before Report carried its own `districts` field.
+const resolveReportDistricts = (req) => {
+    // No request/user context at all = an internal or scheduled system call
+    // (these signatures default req to null). Those are not district-scoped;
+    // treating them as "an officer with zero districts" would silently return
+    // nothing. This is NOT a security hole: every user-facing path goes through
+    // an authenticated route, so req.user is always present there.
+    if (!req || !req.user) return [];
+
+    const isAdmin = req.user.role === 'admin';
+    const requested = requestedDistrictFrom(req);
+    if (isAdmin) return requested ? [requested] : [];
+    const own = req.user.districts || [];
+    if (!own.length) return ['__none__'];
+    if (requested) return own.includes(requested) ? [requested] : ['__none__'];
+    return own;
+};
 
 const escapeRegex = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -33,12 +60,23 @@ const generateSerialNumber = async (platform, tenantId) => {
  * Create a new report based on an alert.
  * Tenant-scoped: the alert must belong to `tenantId`, so one tenant can never
  * escalate another tenant's alert (alert ids are global UUIDs).
+ * District-scoped: when `req` is a real authenticated request (not an internal/
+ * scheduled call), a District Officer may only escalate an alert whose linked
+ * Source belongs to one of their own districts — Alert has no `districts`
+ * field of its own, so this is checked via the Source it came from.
  */
-const createReportFromAlert = async (alertId, tenantId) => {
+const createReportFromAlert = async (alertId, tenantId, req = null) => {
     if (!tenantId) throw new Error('tenantId is required');
 
     const alert = await Alert.findOne({ id: alertId, tenant_id: tenantId });
     if (!alert) throw new Error('Alert not found');
+
+    if (req?.user) {
+        const scopedSourceIds = await resolveScopedSourceIds(req, Source, withTenant);
+        if (scopedSourceIds && !scopedSourceIds.includes(alert.source_id)) {
+            throw new Error('Alert not found');
+        }
+    }
 
     const content = await Content.findOne({ id: alert.content_id, tenant_id: tenantId });
     const analysis = await Analysis.findOne({ id: alert.analysis_id, tenant_id: tenantId });
@@ -127,10 +165,11 @@ const getAllReports = async (filters = {}, tenantId, req = null) => {
     const skip = (pageNum - 1) * limitNum;
 
     // Officers only see reports whose alert is linked to a Source tagged with one
-    // of their assigned districts; admins (or officers with no districts assigned,
-    // matching scopedDistrictQuery's convention) see every report in the tenant.
-    const officerDistricts = (req?.user?.role !== 'admin') ? (req?.user?.districts || []) : [];
-    const requestedDistrict = district && district !== 'all' ? district : null;
+    // of their assigned districts; admins see every report in the tenant unless a
+    // district is selected globally (navbar) or explicitly for this page.
+    // resolveReportDistricts folds both together and clamps officers.
+    const officerDistricts = resolveReportDistricts(req);
+    const requestedDistrict = requestedDistrictFrom(req, district);
     const needsDistrictJoin = officerDistricts.length > 0 || !!requestedDistrict;
 
     const needsJoinsForFiltering = (category && category !== 'all') ||
@@ -361,8 +400,9 @@ const getReportStats = async (tenantId, req = null) => {
     // Per-tenant AND per-district-scope cache key — without the scope suffix, an
     // officer scoped to one district could be served another user's cached
     // (differently-scoped) stats for the same tenant.
-    const officerDistricts = (req?.user?.role !== 'admin') ? (req?.user?.districts || []) : [];
-    const scopeSignature = req?.user?.role === 'admin' ? 'admin' : officerDistricts.slice().sort().join(',');
+    // Includes the globally-selected district, so switching districts in the
+    // navbar can't serve the previous selection's cached stats.
+    const scopeSignature = districtScopeSignature(req);
     const cacheKey = `reports:stats:v1:${tenantId}:${scopeSignature}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) return cached;
@@ -370,6 +410,7 @@ const getReportStats = async (tenantId, req = null) => {
     const matchStage = { tenant_id: tenantId };
     const pipeline = [{ $match: matchStage }];
 
+    const officerDistricts = resolveReportDistricts(req);
     if (officerDistricts.length > 0) {
         pipeline.push(
             { $lookup: { from: 'alerts', localField: 'alert_id', foreignField: 'id', as: 'alert_data' } },

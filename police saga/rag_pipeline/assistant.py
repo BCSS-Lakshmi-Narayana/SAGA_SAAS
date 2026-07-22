@@ -184,12 +184,17 @@ class Assistant:
         top_k: int = 10,
         source_collection: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        districts: Optional[list] = None,
     ):
         self.llm_model = llm_model
         self.ollama_base_url = ollama_base_url.rstrip("/")
         self.top_k = top_k
         self.source_collection = source_collection
         self.tenant_id = tenant_id
+        # District Officer's own assigned districts (never set for a State
+        # Admin) — narrows vector retrieval so this collection-specific query
+        # can't surface another district's chunks within the same tenant.
+        self.districts = districts
 
         self.embedder = OllamaEmbedder(base_url=ollama_base_url, model=embed_model)
         self.store = VectorStore(uri=mongo_uri, db_name=db_name, collection_name=vector_collection)
@@ -235,6 +240,7 @@ class Assistant:
             query_text=question,
             source_collection=self.source_collection,
             tenant_id=self.tenant_id,
+            districts=self.districts,
         )
         if doc_id_filter is not None:
             results = [r for r in results if str(r.get("metadata", {}).get("document_id", "")) in doc_id_filter][: self.top_k]

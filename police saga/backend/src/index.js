@@ -39,11 +39,24 @@ app.use(cors({
   origin: process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',').map(o => o.trim()) : '*',
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'x-requested-with', 'X-Tenant-Slug']
+  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'x-requested-with', 'X-Tenant-Slug', 'X-District-Filter']
 }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(mongoSanitize());
+
+// Never let the browser's HTTP cache serve one user's API response to another.
+// Without this, the private browser cache keys GET responses by URL alone (it
+// does not vary on the Authorization header), so switching accounts in the same
+// browser tab/session (e.g. testing multiple district officers) can silently
+// replay a previous user's tenant/district-scoped JSON for an identical GET URL
+// (e.g. GET /api/alerts?limit=20) — this looks exactly like a server-side data
+// leak but is purely a client cache-header gap. Every /api/* response is
+// per-user and must always be revalidated.
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  next();
+});
 
 // Serve static files from public directory
 app.use(express.static(require('path').join(__dirname, '../public')));

@@ -1,3 +1,30 @@
+// ── Global district filter ────────────────────────────────────────────────
+// The State Admin can pick one district in the navbar to view the whole app
+// through that district's lens. The frontend sends it on EVERY request as the
+// `X-District-Filter` header, so each helper below picks it up automatically —
+// no per-controller wiring, which means no module can be accidentally missed.
+//
+// Safety: this can only ever NARROW a result set.
+//   * Tenant isolation is unaffected — every query still goes through
+//     withTenant(), so a district filter can never reach another tenant's data.
+//     An unknown/garbage district therefore just yields zero rows (fail-closed),
+//     which is why no DB validation round-trip is needed here.
+//   * Officers cannot widen: a requested district outside their assigned set
+//     resolves to '__none__' (see the clamping in each helper below).
+//
+// An explicit per-endpoint value (e.g. a page's own ?district= dropdown) always
+// takes precedence over the global header.
+const GLOBAL_DISTRICT_HEADER = 'x-district-filter';
+
+const requestedDistrictFrom = (req, explicit) => {
+  const raw = (explicit !== undefined && explicit !== null && explicit !== '')
+    ? explicit
+    : (req?.headers?.[GLOBAL_DISTRICT_HEADER] ?? req?.query?.district);
+  const value = String(raw || '').trim();
+  if (!value || value.toLowerCase() === 'all') return null;
+  return value;
+};
+
 // Officers (role !== 'admin') may only tag records with districts already
 // assigned to their own profile (req.user.districts). Admins may use any
 // district — this mirrors the read side (useScopedLocation on the frontend).
@@ -23,10 +50,32 @@ const validateScopedDistricts = (req, districts) => {
 // NO districts assigned must see NOTHING (fail-closed) — never silently fall
 // back to unrestricted tenant-wide access.
 const scopedDistrictQuery = (req) => {
-  if (req.user?.role === 'admin') return {};
+  const requested = requestedDistrictFrom(req);
+
+  if (req.user?.role === 'admin') {
+    // Admin: whole tenant, narrowed to the globally-selected district if set.
+    return requested ? { districts: requested } : {};
+  }
+
   const districts = req.user?.districts || [];
   if (!districts.length) return { districts: '__none__' };
+  if (requested) {
+    // An officer can never widen past their own assigned districts.
+    return { districts: districts.includes(requested) ? requested : '__none__' };
+  }
   return { districts: { $in: districts } };
+};
+
+// Alert (and anything else linked by `source_id`) has no `districts` field of
+// its own — it's scoped via its linked Source's district. Shared version of
+// the pattern alertController.js uses locally, for any other controller/service
+// that needs to gate access to an Alert by district (report escalation, status
+// updates, etc). Returns null when unrestricted (admin, no filter selected);
+// an array (possibly empty) of visible source ids otherwise.
+const resolveScopedSourceIds = async (req, SourceModel, withTenant, requestedDistrict) => {
+  const districtMatch = scopedDistrictMatch(req, requestedDistrict);
+  if (!districtMatch) return null;
+  return SourceModel.find(withTenant(req, districtMatch)).distinct('id');
 };
 
 const districtErrorMessage = (districtCheck) => {
@@ -45,7 +94,7 @@ const districtErrorMessage = (districtCheck) => {
 const scopedGrievanceIdsForDistrict = async (req, GrievanceModel, requestedDistrict, withTenant) => {
   const isAdmin = req?.user?.role === 'admin';
   const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
-  const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
+  const explicitDistrict = requestedDistrictFrom(req, requestedDistrict);
 
   if (isAdmin && !explicitDistrict) return null;
   if (!isAdmin && !officerDistricts.length) return [];
@@ -73,7 +122,7 @@ const scopedGrievanceIdsForDistrict = async (req, GrievanceModel, requestedDistr
 const scopedDistrictMatch = (req, requestedDistrict) => {
   const isAdmin = req?.user?.role === 'admin';
   const officerDistricts = isAdmin ? [] : (req?.user?.districts || []);
-  const explicitDistrict = requestedDistrict && requestedDistrict !== 'all' ? requestedDistrict : null;
+  const explicitDistrict = requestedDistrictFrom(req, requestedDistrict);
 
   if (isAdmin && !explicitDistrict) return null;
   if (!isAdmin && !officerDistricts.length) return { districts: '__none__' };
@@ -92,9 +141,23 @@ const scopedDistrictMatch = (req, requestedDistrict) => {
 // leak through the cache. Admins share one signature; each officer's key is
 // bound to their exact assigned-district set (+ any explicit ?district=).
 const districtScopeSignature = (req, requestedDistrict) => {
-  const explicit = requestedDistrict && requestedDistrict !== 'all' ? `:req=${requestedDistrict}` : '';
+  // Must include the globally-selected district: otherwise an admin who switches
+  // from "All" to Hyderabad would be served the previously-cached all-district
+  // payload under the same key (a cross-district leak through the cache).
+  const resolved = requestedDistrictFrom(req, requestedDistrict);
+  const explicit = resolved ? `:req=${resolved}` : '';
   if (req?.user?.role === 'admin') return `admin${explicit}`;
   return `officer:${(req?.user?.districts || []).slice().sort().join(',')}${explicit}`;
 };
 
-module.exports = { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage, scopedGrievanceIdsForDistrict, scopedDistrictMatch, districtScopeSignature };
+module.exports = {
+  validateScopedDistricts,
+  scopedDistrictQuery,
+  districtErrorMessage,
+  scopedGrievanceIdsForDistrict,
+  scopedDistrictMatch,
+  districtScopeSignature,
+  requestedDistrictFrom,
+  resolveScopedSourceIds,
+  GLOBAL_DISTRICT_HEADER
+};
