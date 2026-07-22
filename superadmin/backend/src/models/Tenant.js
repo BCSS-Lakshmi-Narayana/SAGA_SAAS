@@ -16,6 +16,13 @@ const tenantMirrorSchema = new mongoose.Schema(
     id: { type: String, required: true, unique: true, index: true },
     slug: { type: String, index: true },
     type: { type: String, enum: ['political', 'police', 'state'], required: true, index: true },
+    // Which physical saga backend actually hosts this tenant's data. 'political' and
+    // 'state' type tenants can live in either the legacy standalone political-saga
+    // app or the merged political-state-saga app (which now serves both monitoring
+    // scopes going forward) — this flag lets routing tell them apart per-tenant
+    // instead of assuming from `type` alone. Unset on tenants created before this
+    // field existed; routing falls back to the pre-merge default for those.
+    saga_backend: { type: String, enum: ['political_saga_legacy', 'political_state_saga', 'police_saga'], index: true },
     name: { type: String },
     status: { type: String },
     plan: { type: String },

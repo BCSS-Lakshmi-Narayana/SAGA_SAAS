@@ -15,9 +15,11 @@ const LIGHT_BLUE = '#C5E7F7';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+// "political" and "state" are both the merged "Political Saga" product now —
+// they differ only by monitoring scope (single politician vs state party).
 const PRODUCT_META = {
-  political: { label: 'Political', cardLabel: 'Political Saga', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
-  state: { label: 'Political-State', cardLabel: 'Political-State Saga', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
+  political: { label: 'Political (Single)', cardLabel: 'Political Saga · Single politician', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
+  state: { label: 'Political (Multiple)', cardLabel: 'Political Saga · State party', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
   police: { label: 'Police', cardLabel: 'Police Saga', icon: ShieldCheck, color: ORANGE, domain: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in' },
 };
 const PRODUCT_TYPES = ['political', 'state', 'police'];
@@ -353,13 +355,13 @@ const Dashboard = () => {
           <div>
             <h2 className="text-lg font-bold">Welcome, Super Admin</h2>
             <p className="text-xs text-white/85 mt-1 font-bold">
-              You have {summary?.total_tenants ?? 0} tenants across {summary?.political_tenants ?? 0} Political, {summary?.state_tenants ?? 0} Political-State and {summary?.police_tenants ?? 0} Police Saga products.
+              You have {summary?.total_tenants ?? 0} tenants across {(summary?.political_tenants ?? 0) + (summary?.state_tenants ?? 0)} Political ({summary?.political_tenants ?? 0} single, {summary?.state_tenants ?? 0} state party) and {summary?.police_tenants ?? 0} Police Saga products.
             </p>
           </div>
           <div className="hidden sm:flex items-center gap-3">
             {[
-              { key: 'political', label: 'Political', up: health?.systems?.political?.status === 'up' },
-              { key: 'state', label: 'State', up: health?.systems?.state?.status === 'up' },
+              { key: 'political', label: 'Political (Single)', up: health?.systems?.political?.status === 'up' },
+              { key: 'state', label: 'Political (Multiple)', up: health?.systems?.state?.status === 'up' },
               { key: 'police', label: 'Police', up: health?.systems?.police?.status === 'up' },
               { key: 'super_admin', label: 'API', up: health?.systems?.super_admin?.status === 'up' },
             ].map(({ label, up }) => (
@@ -384,11 +386,11 @@ const Dashboard = () => {
           color={DEEP_BLUE} trend={summary?.total_tenants > 0 ? '+' + summary?.total_tenants : '0'}
         />
         <StatCard
-          icon={Landmark} label="Political Saga" value={summary?.political_tenants ?? 0}
+          icon={Landmark} label="Political (Single)" value={summary?.political_tenants ?? 0}
           color={MED_BLUE} trend="Active"
         />
         <StatCard
-          icon={Landmark} label="Political-State Saga" value={summary?.state_tenants ?? 0}
+          icon={Landmark} label="Political (Multiple)" value={summary?.state_tenants ?? 0}
           color={DEEP_BLUE} trend="Active"
         />
         <StatCard
@@ -781,8 +783,8 @@ const Dashboard = () => {
 
           <div className="space-y-3.5 flex-1 mt-2">
             {[
-              { name: 'Political Saga', val: summary?.political_tenants ?? 0, col: 'bg-[#18716D]' },
-              { name: 'Political-State Saga', val: summary?.state_tenants ?? 0, col: 'bg-[#3E4A59]' },
+              { name: 'Political Saga (Single)', val: summary?.political_tenants ?? 0, col: 'bg-[#18716D]' },
+              { name: 'Political Saga (Multiple)', val: summary?.state_tenants ?? 0, col: 'bg-[#3E4A59]' },
               { name: 'Police Saga', val: summary?.police_tenants ?? 0, col: 'bg-[#E05F27]' },
             ].map((p, idx) => {
               const totalTenants = (summary?.political_tenants ?? 0) + (summary?.state_tenants ?? 0) + (summary?.police_tenants ?? 0) || 1;

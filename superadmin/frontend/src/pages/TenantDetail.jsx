@@ -37,8 +37,8 @@ const BASE_DOMAINS = {
   police: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in',
 };
 const PRODUCT_META = {
-  political: { label: 'Political', icon: Landmark, badge: { background: '#ede7f6', color: '#5e35b1', borderColor: '#ce93d8' } },
-  state: { label: 'Political-State', icon: Landmark, badge: { background: '#e0f2fe', color: '#075985', borderColor: '#7dd3fc' } },
+  political: { label: 'Political (Single)', icon: Landmark, badge: { background: '#ede7f6', color: '#5e35b1', borderColor: '#ce93d8' } },
+  state: { label: 'Political (Multiple)', icon: Landmark, badge: { background: '#e0f2fe', color: '#075985', borderColor: '#7dd3fc' } },
   police: { label: 'Police', icon: ShieldCheck, badge: { background: '#fff3e0', color: '#ef6c00', borderColor: '#ffcc80' } },
 };
 const sanitizeSlug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

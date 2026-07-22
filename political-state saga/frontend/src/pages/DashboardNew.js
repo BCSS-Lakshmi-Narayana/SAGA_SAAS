@@ -21,6 +21,7 @@ import { useCandidate } from '../context/CandidateContext';
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
 
 import AndhraPradeshMap from './AndhraPradeshMap';
+import ConstituencyMap from './ConstituencyMap';
 
 // Platform configurations
 const PLATFORMS = [
@@ -425,7 +426,7 @@ const DroneViewStrip = () => {
 const Dashboard = () => {
   const navigate = useNavigate();
   const { selectedCandidate, selectCandidate, candidates } = useCandidate() || {};
-  const { tenant } = useTenant();
+  const { tenant, constituency, politicianName, locationKeywords } = useTenant();
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [alertType, setAlertType] = useState('active');
@@ -454,6 +455,10 @@ const Dashboard = () => {
   }, [mlaLeaderboard]);
 
   useEffect(() => {
+    // Statewide leaderboard is a 'state'-type (state-party) concept — skip the
+    // fetch entirely for single-politician tenants, where it's never rendered.
+    if (tenant && tenant.type !== 'state') { setMlaLeaderboardLoading(false); return; }
+    if (!tenant) return; // wait for tenant to resolve before deciding
     let cancelled = false;
     const fetchLeaderboard = async () => {
       setMlaLeaderboardLoading(true);
@@ -472,7 +477,7 @@ const Dashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [tenant]);
 
   // Extract data from context
   const alertData = dashboardData?.alertData || {};
@@ -556,6 +561,123 @@ const Dashboard = () => {
         </button>
       </div>
 
+            {/* Single-politician tenants get their own sentiment card + their one
+                assigned constituency's map (ported from the single-politician
+                political-saga app) instead of the statewide leaderboard/map below. */}
+            {tenant?.type === 'political' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Sentiment Analysis */}
+              <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
+                <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 bg-violet-100 rounded-lg">
+                      <Shield className="h-3.5 w-3.5 text-violet-600" />
+                    </div>
+                    <h3 className="text-[13px] font-semibold text-foreground">Sentiment Analysis</h3>
+                  </div>
+                </div>
+
+                <div className="flex-1">
+                  {sentimentAnalytics && (() => {
+                    const dist = sentimentAnalytics.distribution || {};
+                    const total = (dist.positive || 0) + (dist.neutral || 0) + (dist.negative || 0);
+
+                    if (total === 0) {
+                      return (
+                        <div className="h-full flex flex-col items-center justify-center p-8 text-center min-h-[400px]">
+                          <div className="p-4 rounded-full bg-slate-100 dark:bg-slate-800 mb-4">
+                            <Shield className="h-8 w-8 text-slate-400" />
+                          </div>
+                          <p className="text-sm font-medium text-slate-500">No grievance data available yet</p>
+                          <p className="text-[11px] text-slate-400 mt-1">Sentiment analysis will appear here once grievances are ingested.</p>
+                        </div>
+                      );
+                    }
+
+                    const pieData = [
+                      { name: 'Positive', value: dist.positive || 0, color: '#10b981' },
+                      { name: 'Moderate', value: dist.neutral || 0, color: '#f59e0b' },
+                      { name: 'Negative', value: dist.negative || 0, color: '#ef4444' }
+                    ].filter(d => d.value > 0);
+
+                    const sentimentRows = [
+                      { key: 'positive', label: 'Positive', value: dist.positive || 0, color: '#10b981', barBg: 'bg-emerald-500', trackBg: 'bg-emerald-100', sentiment: 'positive' },
+                      { key: 'medium', label: 'Moderate', value: dist.neutral || 0, color: '#f59e0b', barBg: 'bg-amber-400', trackBg: 'bg-amber-100', sentiment: 'neutral' },
+                      { key: 'negative', label: 'Negative', value: dist.negative || 0, color: '#ef4444', barBg: 'bg-red-500', trackBg: 'bg-red-100', sentiment: 'negative' }
+                    ];
+
+                    return (
+                      <div className="p-5 flex flex-col sm:flex-row items-center justify-center gap-6 sm:gap-8">
+                        <div className="relative shrink-0 w-[180px] h-[180px] sm:w-[220px] sm:h-[220px]">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <PieChart>
+                              <Pie data={pieData} dataKey="value" cx="50%" cy="50%" innerRadius="60%" outerRadius="90%" paddingAngle={3} strokeWidth={0}>
+                                {pieData.map((d, i) => <Cell key={i} fill={d.color} />)}
+                              </Pie>
+                              <RechartsTooltip
+                                formatter={(value, name) => [`${value} (${total ? Math.round(value / total * 100) : 0}%)`, name]}
+                                contentStyle={{ fontSize: '11px', borderRadius: '8px', border: 'none', boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: '6px 10px' }}
+                                wrapperStyle={{ zIndex: 1000 }}
+                              />
+                            </PieChart>
+                          </ResponsiveContainer>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
+                            <p className="text-2xl sm:text-3xl font-bold text-foreground leading-none">{total}</p>
+                            <p className="text-[8px] sm:text-[9px] text-muted-foreground uppercase tracking-widest mt-1">Analyzed</p>
+                          </div>
+                        </div>
+                        <div className="w-full sm:flex-1 space-y-3 sm:space-y-4">
+                          {sentimentRows.map(row => {
+                            const pct = total ? Math.round(row.value / total * 100) : 0;
+                            return (
+                              <Link key={row.key} to={`/grievances?sentiment=${row.sentiment}`} className="block group">
+                                <div className="flex items-center justify-between mb-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
+                                    <span className="text-[12px] font-medium text-foreground">{row.label}</span>
+                                  </div>
+                                  <div className="flex items-baseline gap-1">
+                                    <span className="text-sm font-bold tabular-nums" style={{ color: row.color }}>{row.value}</span>
+                                    <span className="text-[10px] text-muted-foreground font-medium">({pct}%)</span>
+                                  </div>
+                                </div>
+                                <div className={`h-1.5 sm:h-2 rounded-full overflow-hidden ${row.trackBg} group-hover:opacity-80 transition-opacity`}>
+                                  <div className={`h-full rounded-full transition-all duration-700 ease-out ${row.barBg}`} style={{ width: `${pct}%` }} />
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </Card>
+
+              {/* Constituency Map — Always Visible */}
+              <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden lg:col-span-1">
+                <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 bg-orange-100 rounded-lg">
+                      <BarChart3 className="h-3.5 w-3.5 text-orange-600" />
+                    </div>
+                    <h3 className="text-[13px] font-semibold text-foreground">{constituency || 'Constituency'}</h3>
+                  </div>
+                  <span className="text-[10px] text-muted-foreground font-medium">{politicianName || 'Leader'} · {locationKeywords?.length || 0} Areas</span>
+                </div>
+                <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
+                  <div className="w-full h-[480px]">
+                    <ConstituencyMap embedded />
+                  </div>
+                </div>
+              </Card>
+            </div>
+            )}
+
+            {/* Statewide leaderboard + AP constituency map are a state-party ('state'
+                type) concept — single-politician tenants have no candidates to rank
+                and this map isn't scoped to their own constituency. */}
+            {tenant?.type === 'state' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Statewide MLA Sentiment Leaderboard */}
         <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
@@ -762,6 +884,7 @@ const Dashboard = () => {
           </div>
         </Card>
       </div>
+            )}
 
       {/* Combined Analytics & Alerts Grid */}
       <TooltipProvider>

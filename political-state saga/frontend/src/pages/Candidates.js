@@ -1,6 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clock, Pencil, Upload, Loader2, User2 } from 'lucide-react';
+import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clock, Pencil, Upload, Loader2, User2, Star } from 'lucide-react';
 import api, { resolveMediaUrl } from '../lib/api';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
@@ -50,6 +50,13 @@ const Candidates = () => {
   };
   const open = (id) => { selectCandidate(id); navigate('/dashboard'); };
 
+  // Candidates are a state-party ('state' type) concept — single-politician
+  // tenants have no Candidate docs. Guard the route itself (nav link is already
+  // hidden) in case of a stale bookmark/direct URL.
+  useEffect(() => {
+    if (tenant?.type === 'political') navigate('/dashboard', { replace: true });
+  }, [tenant?.type, navigate]);
+
   // Group candidates by party (default) or by position‑group.
   const groups = useMemo(() => {
     const map = new Map();
@@ -74,7 +81,10 @@ const Candidates = () => {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-gray-800 truncate">{c.name}</h3>
+              <h3 className="font-bold text-gray-800 truncate flex items-center gap-1.5">
+                {c.name}
+                {c.is_featured && <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400 shrink-0" title="Shown in dashboard widget" />}
+              </h3>
               <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full flex items-center gap-1 ${r.cls}`}><r.Icon className="h-2.5 w-2.5" />{r.label}</span>
             </div>
             <p className="text-[11px] font-semibold uppercase text-orange-600">{posMeta(c.position).label}</p>
@@ -92,6 +102,8 @@ const Candidates = () => {
       </div>
     );
   };
+
+  if (tenant?.type === 'political') return null;
 
   return (
     <div className="p-6 max-w-6xl mx-auto">
@@ -162,6 +174,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
     result: candidate?.result || 'won',
     photo_url: candidate?.photo_url || '',
     keywords: (candidate?.monitoring?.default_keywords || []).join(', '),
+    is_featured: candidate?.is_featured || false,
   });
   const originalConst = candidate?.constituency?.selected_constituency || '';
   const [constValue, setConstValue] = useState(originalConst);
@@ -200,6 +213,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
         await api.put(`/candidates/${candidate.id}`, {
           name: form.name, position: form.position, party_name: form.party_name,
           result: form.result, photo_url: form.photo_url, monitoring,
+          is_featured: form.is_featured,
         });
         const levelChanged = (candidate?.constituency?.constituency_level || 'ac') !== level;
         if (level !== 'state' && (constValue !== originalConst || levelChanged)) {
@@ -210,7 +224,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
       } else {
         await api.post('/candidates', {
           name: form.name, position: form.position, party_name: form.party_name, result: form.result,
-          photo_url: form.photo_url, monitoring,
+          photo_url: form.photo_url, monitoring, is_featured: form.is_featured,
           constituency: { level, value: constValue, state_slug: stateSlug },
         });
       }
@@ -229,7 +243,13 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
           <h3 className="font-bold text-gray-800">{isEdit ? 'Edit' : 'Add'} candidate <span className="text-gray-400 font-normal">· {stateName || 'state'}</span></h3>
           <button type="button" onClick={onClose} className="text-gray-300 hover:text-gray-600"><X className="h-5 w-5" /></button>
         </div>
-
+         <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-gray-200 bg-gray-50/50 cursor-pointer">
+          <input type="checkbox" className="h-4 w-4 rounded border-gray-300 text-orange-600 focus:ring-orange-500"
+            checked={form.is_featured} onChange={(e) => setForm({ ...form, is_featured: e.target.checked })} />
+          <span className="text-xs font-bold text-gray-700">Show in dashboard widget</span>
+          <span className="text-[11px] text-gray-400">— features this leader's photo in the dashboard header</span>
+        </label>
+        
         <Field label="Name"><input className={inp} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
 
         {/* Candidate photo — direct upload to disk storage. */}
@@ -249,6 +269,8 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
             <p className="text-[11px] text-gray-400 mt-1.5">JPG / PNG / WebP · max 5MB.</p>
           </div>
         </div>
+
+       
 
         <div className="grid grid-cols-3 gap-3">
           <Field label="Position">

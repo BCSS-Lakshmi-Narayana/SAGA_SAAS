@@ -287,25 +287,52 @@ const TenantOnboarding = () => {
 
           {/* Step 0: Product */}
           {step === 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {[
-                { val: 'political', label: 'Political Saga', desc: 'Social media monitoring for politicians & campaigns', icon: Landmark, color: DEEP_BLUE },
-                { val: 'state', label: 'Political‑State Saga', desc: 'State party — all candidates (CM / MP / MLA) on one dashboard', icon: Landmark, color: DEEP_BLUE },
-                { val: 'police', label: 'Police Saga', desc: 'Intelligence monitoring for law enforcement departments', icon: ShieldCheck, color: ORANGE },
-              ].map(({ val, label, desc, icon: Icon, color }) => (
-                <button key={val} type="button" onClick={() => set('type', val)}
-                  className={`text-left p-5 rounded-2xl border-2 transition-all ${form.type === val ? 'shadow-md' : 'border-gray-100 hover:border-gray-200 hover:shadow-sm'}`}
-                  style={form.type === val ? { borderColor: DEEP_BLUE, background: '#FFFAFA' } : {}}>
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="h-10 w-10 rounded-xl flex items-center justify-center" style={{ background: `${color}12` }}>
-                      <Icon className="h-5 w-5" style={{ color }} />
-                    </div>
-                    <p className="font-bold text-gray-800">{label}</p>
-                    {form.type === val && <Check className="h-5 w-5 ml-auto" style={{ color: DEEP_BLUE }} />}
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {[
+                  { val: 'political', label: 'Political Saga', desc: 'Social media monitoring for politicians, campaigns & state parties', icon: Landmark, color: DEEP_BLUE },
+                  { val: 'police', label: 'Police Saga', desc: 'Intelligence monitoring for law enforcement departments', icon: ShieldCheck, color: ORANGE },
+                ].map(({ val, label, desc, icon: Icon, color }) => {
+                  // 'political' groups both monitoring scopes now — selecting it while
+                  // already on 'state' (the "State party" scope) should keep that scope
+                  // selected rather than reset to 'political' (single politician).
+                  const selected = val === 'political' ? (form.type === 'political' || form.type === 'state') : form.type === val;
+                  return (
+                    <button key={val} type="button"
+                      onClick={() => set('type', val === 'political' ? (form.type === 'state' ? 'state' : 'political') : val)}
+                      className={`text-left p-5 rounded-2xl border-2 transition-all ${selected ? 'shadow-md' : 'border-gray-100 hover:border-gray-200 hover:shadow-sm'}`}
+                      style={selected ? { borderColor: DEEP_BLUE, background: '#FFFAFA' } : {}}>
+                      <div className="flex items-center gap-3 mb-3">
+                        <div className="h-10 w-10 rounded-xl flex items-center justify-center" style={{ background: `${color}12` }}>
+                          <Icon className="h-5 w-5" style={{ color }} />
+                        </div>
+                        <p className="font-bold text-gray-800">{label}</p>
+                        {selected && <Check className="h-5 w-5 ml-auto" style={{ color: DEEP_BLUE }} />}
+                      </div>
+                      <p className="text-xs text-gray-400 leading-relaxed font-medium">{desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(form.type === 'political' || form.type === 'state') && (
+                <div>
+                  <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Monitoring scope</label>
+                  <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {[
+                      { val: 'political', label: 'Single politician', desc: 'One leader or campaign' },
+                      { val: 'state', label: 'State party', desc: 'All candidates — CM / MP / MLA' },
+                    ].map((s) => (
+                      <button key={s.val} type="button" onClick={() => set('type', s.val)}
+                        className={`text-left p-3.5 rounded-xl border-2 transition-all ${form.type === s.val ? 'shadow-sm' : 'border-gray-100 hover:border-gray-200'}`}
+                        style={form.type === s.val ? { borderColor: DEEP_BLUE, background: '#FFFAFA' } : {}}>
+                        <p className="text-sm font-bold text-gray-800">{s.label}</p>
+                        <p className="text-xs text-gray-400 font-medium">{s.desc}</p>
+                      </button>
+                    ))}
                   </div>
-                  <p className="text-xs text-gray-400 leading-relaxed font-medium">{desc}</p>
-                </button>
-              ))}
+                </div>
+              )}
             </div>
           )}
 

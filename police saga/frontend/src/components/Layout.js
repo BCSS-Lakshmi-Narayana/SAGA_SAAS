@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../context/NotificationContext';
@@ -9,7 +9,7 @@ import DistrictFilterSelect from './DistrictFilterSelect';
 import { DISTRICT_FILTER_KEY } from '../lib/api';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
-  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History
+  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -57,6 +57,26 @@ const Layout = () => {
       setDistrictFilter('all');
     }
   }, [user, isAdmin]);
+  // The icon-only nav can overflow on smaller screens once enough items are
+  // visible for a tenant. Rather than a plain (easy-to-miss) scrollbar, a single
+  // button at the bottom of the rail scrolls the list down; once fully scrolled
+  // it flips to an up-arrow that scrolls back to the top — same button, toggled
+  // by scroll position.
+  const navRef = useRef(null);
+  const [navScroll, setNavScroll] = useState({ atTop: true, atBottom: true });
+  const updateNavScroll = useCallback(() => {
+    const el = navRef.current;
+    if (!el) return;
+    setNavScroll({
+      atTop: el.scrollTop <= 1,
+      atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 1,
+    });
+  }, []);
+  const scrollNav = useCallback(() => {
+    const el = navRef.current;
+    if (!el) return;
+    el.scrollTo({ top: navScroll.atBottom ? 0 : el.scrollHeight, behavior: 'smooth' });
+  }, [navScroll.atBottom]);
 
   // Generate thick gradient from primary color
   const getGradientStyle = (color) => {
@@ -107,6 +127,24 @@ const Layout = () => {
       document.body.style.overflow = '';
     };
   }, [isMobile, sidebarOpen]);
+
+  // Track whether the nav rail can scroll further, and re-measure whenever its
+  // content changes size (e.g. once the tenant/permissions load and add/remove
+  // items) or the window resizes — not just once at mount.
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    updateNavScroll();
+    el.addEventListener('scroll', updateNavScroll, { passive: true });
+    const ro = new ResizeObserver(updateNavScroll);
+    ro.observe(el);
+    window.addEventListener('resize', updateNavScroll);
+    return () => {
+      el.removeEventListener('scroll', updateNavScroll);
+      ro.disconnect();
+      window.removeEventListener('resize', updateNavScroll);
+    };
+  }, [updateNavScroll]);
 
   const toggleDarkMode = () => {
     setDarkMode(!darkMode);
@@ -295,43 +333,65 @@ const Layout = () => {
 
       {/* Sidebar - Narrow icon-based nav */}
       <aside
-        className={`fixed top-16 lg:top-20 left-0 bottom-0 w-[82px] shadow-xl z-40 transform transition-transform duration-300 ease-in-out select-none ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`fixed top-16 lg:top-20 left-0 bottom-0 w-[82px] shadow-xl z-40 transform transition-transform duration-300 ease-in-out select-none flex flex-col ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         style={getSidebarGradientStyle(primaryColor)}
         data-testid="sidebar"
         role="navigation"
         aria-label="Main navigation"
       >
-        {/* Navigation Links */}
-        <nav className="flex flex-col items-center gap-0.5 py-3 overflow-y-auto max-h-[calc(100vh-10rem)]" style={{ scrollbarWidth: 'none' }}>
-          {navigation.map((item) => {
-            const Icon = item.icon;
-            const isActive = location.pathname === item.href;
-            return (
-              <Link
-                key={item.name}
-                to={item.href}
-                data-testid={`nav-${item.name.toLowerCase().replace(' ', '-')}`}
-                className={`relative flex flex-col items-center justify-center w-[70px] py-2.5 rounded-xl text-center transition-all duration-200 group ${
-                  isActive
-                    ? 'bg-white/[0.08] text-white'
-                    : 'text-white/50 hover:bg-white/[0.05] hover:text-white/80'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className={`h-[22px] w-[22px] mb-1 ${isActive ? 'text-white' : 'text-white/50 group-hover:text-white/80'}`} />
-                  {item.name === 'Alerts' && unreadCount > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 bg-red-500 text-white text-[9px] font-bold min-w-[18px] h-[18px] flex items-center justify-center rounded-full shadow-lg shadow-red-500/30">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  )}
-                </div>
-                <span className={`text-[10px] leading-tight font-medium ${isActive ? 'text-white' : 'text-white/40 group-hover:text-white/70'}`}>{item.name}</span>
-              </Link>
-            );
-          })}
-        </nav>
+        {/* Scroll container fills the full rail height (no magic-number max-height,
+            which used to clip items once enough of them were visible for a tenant). */}
+        <div className="relative flex-1 min-h-0">
+          <nav ref={navRef} className="h-full flex flex-col items-center gap-0.5 py-3 overflow-y-auto scrollbar-hide">
+            {navigation.map((item) => {
+              const Icon = item.icon;
+              const isActive = location.pathname === item.href;
+              return (
+                <Link
+                  key={item.name}
+                  to={item.href}
+                  data-testid={`nav-${item.name.toLowerCase().replace(' ', '-')}`}
+                  className={`relative flex flex-col items-center justify-center w-[70px] py-2.5 rounded-xl text-center transition-all duration-200 group shrink-0 ${
+                    isActive
+                      ? 'bg-white/[0.08] text-white'
+                      : 'text-white/50 hover:bg-white/[0.05] hover:text-white/80'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className={`h-[22px] w-[22px] mb-1 ${isActive ? 'text-white' : 'text-white/50 group-hover:text-white/80'}`} />
+                    {item.name === 'Alerts' && unreadCount > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 bg-red-500 text-white text-[9px] font-bold min-w-[18px] h-[18px] flex items-center justify-center rounded-full shadow-lg shadow-red-500/30">
+                        {unreadCount > 99 ? '99+' : unreadCount}
+                      </span>
+                    )}
+                  </div>
+                  <span className={`text-[10px] leading-tight font-medium ${isActive ? 'text-white' : 'text-white/40 group-hover:text-white/70'}`}>{item.name}</span>
+                </Link>
+              );
+            })}
+          </nav>
 
+          {/* Scroll toggle — a plain scrollbar on an 82px icon rail is easy for a
+              new user to miss, so a single clickable chevron scrolls the list to
+              the bottom; once there, it flips to an up-arrow that scrolls back to
+              the top (same button, direction toggles with scroll position). Only
+              shown when the list actually overflows. */}
+          {(!navScroll.atTop || !navScroll.atBottom) && (
+            <div className="pointer-events-none absolute bottom-0 inset-x-0 h-10 bg-gradient-to-t from-black/30 to-transparent flex items-end justify-center pb-1">
+              <button
+                type="button"
+                onClick={scrollNav}
+                aria-label={navScroll.atBottom ? 'Scroll navigation up' : 'Scroll navigation down'}
+                className="pointer-events-auto h-6 w-6 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
+              >
+                {navScroll.atBottom
+                  ? <ChevronUp className="h-4 w-4 text-white/90" />
+                  : <ChevronDown className="h-4 w-4 text-white/90" />}
+              </button>
+            </div>
+          )}
+        </div>
       </aside>
 
       {/* Main Content */}

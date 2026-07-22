@@ -85,6 +85,15 @@ const DashboardWrapper = () => {
   return <DashboardNew />;
 };
 
+// Single-politician tenants (type 'political') get the original single-constituency
+// map page (ported from the political-saga app: hero card + district-hover map,
+// scoped to the tenant's own location_config). State-party tenants keep the
+// statewide, multi-candidate Andhra Pradesh map.
+const ConstituencyMapWrapper = () => {
+  const { tenant } = useTenant();
+  return tenant?.type === 'political' ? <ConstituencyMap /> : <AndhraPradeshMap />;
+};
+
 function App() {
   return (
     <TenantProvider>
@@ -143,7 +152,7 @@ function App() {
                           <Route path="person-of-interest/:id" element={<POIDetail />} />
                           <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />
                           <Route path="telegram" element={<Telegram />} />
-                          <Route path="constituency-map" element={<AndhraPradeshMap />} />
+                          <Route path="constituency-map" element={<ConstituencyMapWrapper />} />
                           <Route path="mla/:constituency" element={<MlaProfile />} />
                           {/* Back-compat: old bookmarks/links to /telangana-map still work */}
                           <Route path="telangana-map" element={<Navigate to="/constituency-map" replace />} />

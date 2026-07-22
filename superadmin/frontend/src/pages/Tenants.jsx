@@ -15,9 +15,12 @@ const OFF_WHITE = '#FFFAFA';
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
+// "political" and "state" are both the merged "Political Saga" product now —
+// they differ only by monitoring scope (single politician vs state party), so
+// label them as such instead of the old, now-retired "Political-State Saga" name.
 const PRODUCT_META = {
-  political: { label: 'Political', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
-  state: { label: 'Political-State', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
+  political: { label: 'Political (Single)', icon: Landmark, color: MED_BLUE, domain: import.meta.env.VITE_POLITICAL_BASE_DOMAIN || 'saga.in' },
+  state: { label: 'Political (Multiple)', icon: Landmark, color: DEEP_BLUE, domain: import.meta.env.VITE_STATE_BASE_DOMAIN || 'saga.in' },
   police: { label: 'Police', icon: ShieldCheck, color: ORANGE, domain: import.meta.env.VITE_POLICE_BASE_DOMAIN || 'saga.in' },
 };
 const PRODUCT_TYPES = ['political', 'state', 'police'];
