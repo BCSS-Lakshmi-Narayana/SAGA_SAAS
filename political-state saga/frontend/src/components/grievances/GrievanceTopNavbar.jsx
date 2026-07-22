@@ -56,6 +56,7 @@ export const GrievanceTopNavbar = ({
     stats = {},
     grievances = [],
     sources = [],
+    canAddSource = true,
     onAddSource,
     onRemoveSource,
     onFetchSourceHistory,
@@ -288,6 +289,7 @@ export const GrievanceTopNavbar = ({
                    )}
 
                     {/* Add Account Button */}
+                    {canAddSource && (
                     <div className="flex items-center gap-2 pl-4 border-l border-slate-200">
                         <Button
                             variant="outline"
@@ -299,6 +301,7 @@ export const GrievanceTopNavbar = ({
                             Add Account
                         </Button>
                     </div>
+                    )}
                 </div>
                 )}
             </div>

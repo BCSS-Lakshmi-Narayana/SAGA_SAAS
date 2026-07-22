@@ -23,8 +23,26 @@ import Sources from './Sources';
 import { Badge } from '../components/ui/badge';
 import AccessManagement from './AccessManagement';
 import UnrestPredictor from './UnrestPredictor';
+import { useRbac } from '../contexts/RbacContext';
+import { useAuth } from '../contexts/AuthContext';
+
+const SETTINGS_TABS = [
+  { key: 'unrest', featureId: 'unrest_predictor_tab_access' },
+  { key: 'sources', featureId: 'profile_tab_access' },
+  { key: 'keywords', featureId: 'Keywords_tab_access' },
+  { key: 'access', featureId: 'access_management_tab_access' },
+  { key: 'general', featureId: 'configuration_tab_access' }
+];
 
 const Settings = () => {
+  const { user } = useAuth();
+  const { hasFeatureAccess } = useRbac();
+  const isAdmin = user?.role === 'admin';
+  const visibleSettingsTabs = SETTINGS_TABS.filter(
+    (tab) => isAdmin || hasFeatureAccess('/settings', tab.featureId)
+  );
+  const canAddProfile = isAdmin || hasFeatureAccess('/settings', 'add_profile');
+  const canAddKeywords = isAdmin || hasFeatureAccess('/settings', 'add_keywords');
   const [settings, setSettings] = useState(null);
   const [keywords, setKeywords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -36,6 +54,13 @@ const Settings = () => {
 
   const [thresholdsLoading, setThresholdsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('unrest');
+
+  useEffect(() => {
+    if (visibleSettingsTabs.length && !visibleSettingsTabs.some((tab) => tab.key === activeTab)) {
+      setActiveTab(visibleSettingsTabs[0].key);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleSettingsTabs.map((t) => t.key).join(','), activeTab]);
   const [monPlatformTab, setMonPlatformTab] = useState('x');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -211,11 +236,21 @@ const Settings = () => {
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="h-9 p-1">
-          <TabsTrigger value="unrest" className="text-xs px-4">Unrest predictor</TabsTrigger>
-          <TabsTrigger value="sources" className="text-xs px-4">Profiles</TabsTrigger>
-          <TabsTrigger value="keywords" className="text-xs px-4">Keywords</TabsTrigger>
-          <TabsTrigger value="access" className="text-xs px-4">Access Management</TabsTrigger>
-          <TabsTrigger value="general" className="text-xs px-4">Configuration</TabsTrigger>
+          {visibleSettingsTabs.some((t) => t.key === 'unrest') && (
+            <TabsTrigger value="unrest" className="text-xs px-4">Unrest predictor</TabsTrigger>
+          )}
+          {visibleSettingsTabs.some((t) => t.key === 'sources') && (
+            <TabsTrigger value="sources" className="text-xs px-4">Profiles</TabsTrigger>
+          )}
+          {visibleSettingsTabs.some((t) => t.key === 'keywords') && (
+            <TabsTrigger value="keywords" className="text-xs px-4">Keywords</TabsTrigger>
+          )}
+          {visibleSettingsTabs.some((t) => t.key === 'access') && (
+            <TabsTrigger value="access" className="text-xs px-4">Access Management</TabsTrigger>
+          )}
+          {visibleSettingsTabs.some((t) => t.key === 'general') && (
+            <TabsTrigger value="general" className="text-xs px-4">Configuration</TabsTrigger>
+          )}
         </TabsList>
 
         {/* General Settings */}
@@ -558,6 +593,7 @@ const Settings = () => {
                       catch { toast.error('Scan failed'); }
                     }}
                   >Scan</Button>
+                  {canAddKeywords && (
                   <Dialog open={dialogOpen} onOpenChange={(open) => {
                     setDialogOpen(open);
                     if (!open) { setNewKeyword({ category: 'violence', language: 'en', keyword: '' }); setTransliterationEnabled(true); setSuggestions([]); }
@@ -622,6 +658,7 @@ const Settings = () => {
                       </form>
                     </DialogContent>
                   </Dialog>
+                  )}
                 </div>
               </div>
 

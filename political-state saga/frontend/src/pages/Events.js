@@ -28,6 +28,7 @@ import ContentCard from '../components/ContentCard';
 import AddSourceModal from '../components/AddSourceModal';
 import EventMonthSidebar, { MONTH_THEMES } from '../components/EventMonthSidebar';
 import { QRCodeCanvas } from 'qrcode.react';
+import { useRbac } from '../contexts/RbacContext';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
@@ -316,6 +317,11 @@ const EVENT_POLL_INTERVALS = [
    ══════════════════════════════════════════════════════ */
 const Events = () => {
   const routeLocation = useLocation();
+  const { hasFeatureAccess } = useRbac();
+  const canHcpRecurring = hasFeatureAccess('/events', 'hcp_recurring');
+  const canHcpNonRecurring = hasFeatureAccess('/events', 'hcp_non_recurring');
+  const canApiSettings = hasFeatureAccess('/events', 'api_settings');
+  const canNewEvent = hasFeatureAccess('/events', 'new_event');
 
   // ── Core state ──
   const [events, setEvents] = useState([]);
@@ -1128,22 +1134,30 @@ const Events = () => {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {canHcpRecurring && (
               <Button variant="outline" size="sm" className="gap-1.5 h-8 text-xs text-gray-600 dark:text-gray-400 border-gray-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800 hover:border-indigo-300" onClick={openHcpCalendar}>
                 <CalendarDays className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">HCP Recurring</span>
               </Button>
+              )}
+              {canHcpNonRecurring && (
               <Button variant="outline" size="sm" className="gap-1.5 h-8 text-xs text-gray-600 dark:text-gray-400 border-gray-200 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-slate-800 hover:border-amber-300" onClick={openHcpNonRecurring}>
                 <CalendarDays className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">HCP Non-Recurring</span>
               </Button>
+              )}
+              {canApiSettings && (
               <Button variant="outline" size="sm" className="gap-1.5 h-8 text-xs text-gray-600 dark:text-gray-400 border-gray-200 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-slate-800 hover:border-amber-300" onClick={openSettingsDialog}>
                 <Settings className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">API Settings</span>
               </Button>
+              )}
+              {canNewEvent && (
               <Button size="sm" className="gap-1.5 h-8 text-xs bg-gray-900 hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 text-white shadow-md" onClick={openCreateDialog}>
                 <Plus className="h-3.5 w-3.5" />
                 New Event
               </Button>
+              )}
             </div>
           </div>
         </div>

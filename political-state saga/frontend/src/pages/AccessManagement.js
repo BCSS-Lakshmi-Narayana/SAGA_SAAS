@@ -334,7 +334,7 @@ const AccessManagement = () => {
                     </div>
                     <div>
                         <h1 className="text-2xl font-bold text-gray-900">Access Management</h1>
-                        <p className="text-sm text-gray-500">Assign page and feature-level permissions to officers</p>
+                        <p className="text-sm text-gray-500">Assign page and feature-level permissions to users</p>
                     </div>
                 </div>
             </div>
@@ -349,7 +349,7 @@ const AccessManagement = () => {
                             <div className="flex items-center justify-between mb-4">
                                 <h2 className="font-semibold text-gray-700 flex items-center gap-2">
                                     <Users size={18} className="text-gray-400" />
-                                    Officers
+                                    Users
                                 </h2>
                                 {(isAdmin || hasFeatureAccess('/settings', 'add_user')) && (
                                 <button
@@ -369,7 +369,7 @@ const AccessManagement = () => {
                                     value={selectedUserId}
                                     onChange={handleUserChange}
                                 >
-                                    <option value="">Select an officer...</option>
+                                    <option value="">Select a user...</option>
                                     {users.map(u => (
                                         <option key={u.id} value={u.id}>
                                             {u.full_name} ({u.role})
@@ -394,7 +394,7 @@ const AccessManagement = () => {
                                 </div>
                                 <div className="flex items-center gap-2 mt-3">
                                     <span className={`px-2 py-1 text-xs font-medium rounded-md border ${getRoleColor(selectedUser.role)}`}>
-                                        {selectedUser.role === 'superadmin' && <Crown size={12} className="inline mr-1" />}
+                                        {selectedUser.role === 'admin' && <Crown size={12} className="inline mr-1" />}
                                         {selectedUser.role.toUpperCase()}
                                     </span>
                                     {hasCustomPermissions && (
@@ -405,30 +405,29 @@ const AccessManagement = () => {
                                 </div>
 
                                 {/* Edit/Delete Actions — a non-admin officer can't edit/delete their
-                                    own account here even with the grant. */}
-                                {selectedUser.role !== 'superadmin' && (
-                                    <div className="flex gap-2 mt-4 pt-4 border-t border-gray-200/60">
-                                        {(isAdmin || hasFeatureAccess('/settings', 'edit_user')) && !(!isAdmin && selectedUser.id === user?.id) && (
-                                        <button
-                                            onClick={handleEditUserClick}
-                                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-md text-xs font-medium hover:bg-gray-50 transition-colors"
-                                        >
-                                            <Edit2 size={14} />
-                                            Edit Details
-                                        </button>
-                                        )}
-                                        {selectedUser.id !== user?.id && (isAdmin || hasFeatureAccess('/settings', 'delete_user')) && (
-                                        <button
-                                            onClick={handleDeleteUser}
-                                            disabled={deletingUser}
-                                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-red-200 text-red-600 rounded-md text-xs font-medium hover:bg-red-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                        >
-                                            <Trash2 size={14} />
-                                            {deletingUser ? 'Deleting...' : 'Delete Officer'}
-                                        </button>
-                                        )}
-                                    </div>
-                                )}
+                                    own account here even with the grant, and admin accounts can't be
+                                    deleted from this list at all. */}
+                                <div className="flex gap-2 mt-4 pt-4 border-t border-gray-200/60">
+                                    {(isAdmin || hasFeatureAccess('/settings', 'edit_user')) && !(!isAdmin && selectedUser.id === user?.id) && (
+                                    <button
+                                        onClick={handleEditUserClick}
+                                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-md text-xs font-medium hover:bg-gray-50 transition-colors"
+                                    >
+                                        <Edit2 size={14} />
+                                        Edit Details
+                                    </button>
+                                    )}
+                                    {selectedUser.role !== 'admin' && selectedUser.id !== user?.id && (isAdmin || hasFeatureAccess('/settings', 'delete_user')) && (
+                                    <button
+                                        onClick={handleDeleteUser}
+                                        disabled={deletingUser}
+                                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-red-200 text-red-600 rounded-md text-xs font-medium hover:bg-red-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        <Trash2 size={14} />
+                                        {deletingUser ? 'Deleting...' : 'Delete User'}
+                                    </button>
+                                    )}
+                                </div>
                             </div>
                         )}
 
@@ -474,14 +473,14 @@ const AccessManagement = () => {
                         <div className="p-4 border-b border-gray-200 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <h2 className="font-semibold text-gray-700">Module Permissions</h2>
-                                {selectedUser && selectedUser.role !== 'superadmin' && (
+                                {selectedUser && selectedUser.role !== 'admin' && (
                                     <span className="text-sm text-gray-500">
                                         {Object.values(permissions).filter(p => p.enabled).length} / {pages.filter(p => p.path !== '/access-management').length} enabled
                                     </span>
                                 )}
                             </div>
 
-                            {selectedUser && selectedUser.role !== 'superadmin' && (
+                            {selectedUser && selectedUser.role !== 'admin' && (
                                 <div className="flex items-center gap-2">
                                     <button
                                         onClick={selectAll}
@@ -508,10 +507,10 @@ const AccessManagement = () => {
                                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
                                         <Users size={28} className="text-gray-400" />
                                     </div>
-                                    <h3 className="text-gray-700 font-medium mb-1">No Officer Selected</h3>
-                                    <p className="text-sm text-gray-500 max-w-xs">Choose an officer from the left panel to manage their permissions</p>
+                                    <h3 className="text-gray-700 font-medium mb-1">No User Selected</h3>
+                                    <p className="text-sm text-gray-500 max-w-xs">Choose a user from the left panel to manage their permissions</p>
                                 </div>
-                            ) : selectedUser?.role === 'superadmin' ? (
+                            ) : selectedUser?.role === 'admin' ? (
                                 <div className="h-full flex flex-col items-center justify-center p-8 text-center">
                                     <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mb-4">
                                         <Crown size={28} className="text-purple-600" />
@@ -648,7 +647,7 @@ const AccessManagement = () => {
                                     <div className="p-2 bg-indigo-50 rounded-lg">
                                         <UserPlus size={20} className="text-indigo-600" />
                                     </div>
-                                    <h2 className="text-lg font-semibold text-gray-900">Create New Officer</h2>
+                                    <h2 className="text-lg font-semibold text-gray-900">Create New User</h2>
                                 </div>
                                 <button
                                     onClick={() => setShowCreateModal(false)}
@@ -676,7 +675,7 @@ const AccessManagement = () => {
                                         type="email"
                                         required
                                         className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="officer@example.com"
+                                        placeholder="user@example.com"
                                         value={newUserForm.email}
                                         onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
                                     />
@@ -723,7 +722,7 @@ const AccessManagement = () => {
                                                 <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
                                                 Creating...
                                             </>
-                                        ) : 'Create Officer'}
+                                        ) : 'Create User'}
                                     </button>
                                 </div>
                             </form>
@@ -742,7 +741,7 @@ const AccessManagement = () => {
                                         <div className="p-2 bg-indigo-50 rounded-lg">
                                             <Edit2 size={20} className="text-indigo-600" />
                                         </div>
-                                        <h2 className="text-lg font-semibold text-gray-900">Edit Officer</h2>
+                                        <h2 className="text-lg font-semibold text-gray-900">Edit User</h2>
                                     </div>
                                     <button
                                         onClick={() => setShowEditModal(false)}

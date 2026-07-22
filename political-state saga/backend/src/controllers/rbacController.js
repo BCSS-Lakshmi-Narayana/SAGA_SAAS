@@ -1,7 +1,15 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
+const Tenant = require('../models/Tenant');
 const { withTenant } = require('../utils/tenantFilter');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+
+// Candidates only exist for state-party tenants (type: 'state') — a single
+// politician tenant (type: 'political') has no Candidate docs and the page is
+// hidden from its nav, so it shouldn't appear as an assignable permission either.
+const pagesForTenantType = (tenantType) => (
+  tenantType === 'political' ? ALL_PAGES.filter((page) => page.path !== '/candidates') : ALL_PAGES
+);
 
 const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
 const FEATURE_IDS_BY_PAGE = Object.fromEntries(
@@ -120,7 +128,8 @@ const enabledPagesFromPermissions = (permissions = {}) => (
 // @access  Private (superadmin only)
 const getAllPages = async (req, res) => {
   try {
-    const pagesWithFeatures = ALL_PAGES.map((page) => ({
+    const tenant = await Tenant.findOne({ id: req.tenantId }).select('type').lean();
+    const pagesWithFeatures = pagesForTenantType(tenant?.type).map((page) => ({
       ...page,
       features: PAGE_FEATURES[page.path] || []
     }));
