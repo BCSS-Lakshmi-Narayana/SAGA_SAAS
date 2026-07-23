@@ -83,6 +83,12 @@ export const DISTRICT_FILTER_KEY = 'districtFilter';
 // session's cached alerts before the page ever calls the API.
 export const ALERTS_CACHE_KEY = 'alertsCache_v2';
 
+// One-shot message stashed here when the server ends this session (single-active-
+// session enforcement for District Officers). The hard redirect below unmounts
+// React, so the message is carried across it via localStorage and shown once on
+// the login screen, then cleared.
+export const SESSION_ENDED_KEY = 'sessionEndedReason';
+
 const api = axios.create({
   baseURL: API_URL,
 });
@@ -133,10 +139,26 @@ api.interceptors.response.use(
       localStorage.removeItem('tenantSlug');
     }
 
+    // Single-active-session: this officer's session was revoked because the
+    // account signed in on another device (or was logged out server-side). Stash
+    // a message to show on the login screen, then fall through to the standard
+    // 401 teardown below. Distinct from an ordinary token expiry via the code.
+    if (status === 401 && error.response?.data?.code === 'SESSION_REVOKED') {
+      try {
+        localStorage.setItem(
+          SESSION_ENDED_KEY,
+          error.response.data.message || 'You were signed out because your account was used to sign in on another device.'
+        );
+      } catch (_) { /* ignore storage errors */ }
+    }
+
     if (status === 401 && !isUploadRequest) {
       // Token expired or invalid
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      localStorage.removeItem(ALERTS_CACHE_KEY);
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }

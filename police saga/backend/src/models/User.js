@@ -1,6 +1,19 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+// Single active session for a District Officer (role 'level-1'). Populated only
+// for enforced roles; null/absent for admins and superadmins. `_id: false` — it
+// is a plain embedded record, not its own document.
+const activeSessionSchema = new mongoose.Schema({
+  session_id: { type: String, default: null },      // also embedded in the JWT as `sid`
+  device: { type: String, default: '' },            // "Chrome on Windows" (best-effort UA parse)
+  user_agent: { type: String, default: '' },        // raw UA (truncated), for support/audit
+  ip: { type: String, default: '' },
+  login_at: { type: Date, default: null },
+  last_active_at: { type: Date, default: null },
+  expires_at: { type: Date, default: null },         // mirrors the access-token 24h lifetime
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -75,6 +88,16 @@ const userSchema = new mongoose.Schema({
   },
   passwordChangedAt: {
     type: Date
+  },
+  // The user's single active session (District Officers only). `select: false`
+  // keeps it OUT of every normal query result by default — so it can never leak
+  // through getMe, admin user-lists, or any existing controller. The three
+  // places that genuinely need it (login, the refresh flow, and the auth
+  // middlewares) opt in explicitly with `.select('+active_session')`.
+  active_session: {
+    type: activeSessionSchema,
+    default: null,
+    select: false
   },
   created_at: {
     type: Date,

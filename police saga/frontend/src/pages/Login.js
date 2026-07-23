@@ -1,32 +1,84 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { Shield, Lock, Mail } from 'lucide-react';
+import { Shield, Lock, Mail, Monitor, AlertTriangle } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { SESSION_ENDED_KEY } from '../lib/api';
+
+const formatWhen = (value) => {
+  if (!value) return 'Unknown';
+  try {
+    return new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  } catch (_) {
+    return 'Unknown';
+  }
+};
 
 const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  // Single-active-session UI state.
+  const [conflict, setConflict] = useState(null);        // existing_session details, or null
+  const [takingOver, setTakingOver] = useState(false);
+  const [sessionEndedMsg, setSessionEndedMsg] = useState('');
   const { login } = useAuth();
   const navigate = useNavigate();
+
+  // If we arrived here because the server ended this session (signed in
+  // elsewhere), show the one-shot message the interceptor stashed, then clear it.
+  useEffect(() => {
+    try {
+      const msg = localStorage.getItem(SESSION_ENDED_KEY);
+      if (msg) {
+        setSessionEndedMsg(msg);
+        localStorage.removeItem(SESSION_ENDED_KEY);
+      }
+    } catch (_) { /* ignore */ }
+  }, []);
+
+  const routeAfterLogin = (userData) => {
+    if (userData?.role === 'dial100') {
+      navigate('/dial-100-incident-reporting');
+    } else {
+      navigate('/dashboard');
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
+    setSessionEndedMsg('');
     try {
-      const userData = await login(email, password);
-      if (userData?.role === 'dial100') {
-        navigate('/dial-100-incident-reporting');
-      } else {
-        navigate('/dashboard');
+      const result = await login(email, password);
+      if (result?.sessionConflict) {
+        // District Officer already has a live session elsewhere — ask before takeover.
+        setConflict(result.existingSession || {});
+      } else if (result) {
+        routeAfterLogin(result);
       }
     } catch (error) {
-      // Error is handled by AuthContext
+      // Error toast handled by AuthContext
     } finally {
       setLoading(false);
+    }
+  };
+
+  // User confirmed taking over the other session: force login.
+  const handleTakeover = async () => {
+    setTakingOver(true);
+    try {
+      const result = await login(email, password, { force: true });
+      if (result && !result.sessionConflict) {
+        setConflict(null);
+        routeAfterLogin(result);
+      }
+    } catch (error) {
+      // Error toast handled by AuthContext
+    } finally {
+      setTakingOver(false);
     }
   };
 
@@ -68,6 +120,13 @@ const Login = () => {
               <p className="text-[10px] lg:text-xs text-slate-500">Authorized Personnel Only</p>
             </div>
           </div>
+
+          {sessionEndedMsg && (
+            <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>{sessionEndedMsg}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4 lg:space-y-5">
             <div className="space-y-1.5 lg:space-y-2">
@@ -132,6 +191,63 @@ const Login = () => {
           <p className="text-[hsl(210,20%,60%)] text-[10px] lg:text-xs">© 2026 BLURA SAGA • Secure Connection</p>
         </div>
       </div>
+
+      {/* Single-active-session takeover dialog */}
+      {conflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => !takingOver && setConflict(null)} />
+          <div className="relative w-full max-w-md rounded-xl border border-gray-200 bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center gap-3">
+              <div className="rounded-full bg-amber-100 p-2.5">
+                <Monitor className="h-5 w-5 text-amber-600" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">You're already signed in</h3>
+                <p className="text-xs text-slate-500">This account has an active session on another device.</p>
+              </div>
+            </div>
+
+            <div className="mb-5 space-y-1.5 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Device</span>
+                <span className="font-medium text-slate-800">{conflict.device || 'Unknown device'}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Signed in</span>
+                <span className="font-medium text-slate-800">{formatWhen(conflict.login_at)}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">Last active</span>
+                <span className="font-medium text-slate-800">{formatWhen(conflict.last_active_at)}</span>
+              </div>
+            </div>
+
+            <p className="mb-5 text-sm text-slate-600">
+              Continuing will sign out that session and log you in here. Only one active session is allowed per officer.
+            </p>
+
+            <div className="flex gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                className="flex-1"
+                onClick={() => setConflict(null)}
+                disabled={takingOver}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="flex-1 bg-amber-500 text-slate-900 hover:bg-amber-600"
+                onClick={handleTakeover}
+                disabled={takingOver}
+              >
+                {takingOver ? 'Signing in…' : 'Log out other & continue'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
