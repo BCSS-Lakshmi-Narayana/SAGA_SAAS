@@ -87,7 +87,7 @@ const candidateController = {
   //         constituency: { level, value, state_slug? } }
   create: async (req, res) => {
     try {
-      const { name, position, party_name, aliases, photo_url, monitoring, constituency, result, is_featured } = req.body;
+      const { name, position, party_name, aliases, photo_url, monitoring, constituency, result, is_featured, voter_profile, booth_data } = req.body;
       if (!name) return res.status(400).json({ message: 'name is required' });
 
       let constituencyDoc = undefined;
@@ -108,6 +108,13 @@ const candidateController = {
         monitoring: monitoring || {},
         is_featured: !!is_featured,
         constituency: constituencyDoc,
+        // Optional verified voter/booth JSON (AP.Blura.Saga shape). Stored on the
+        // tenant-scoped candidate, so it is isolated by construction.
+        voter_profile: (voter_profile && typeof voter_profile === 'object') ? voter_profile : null,
+        booth_data: {
+          booths: Array.isArray(booth_data?.booths) ? booth_data.booths : [],
+          total_booths: Number(booth_data?.total_booths) || (Array.isArray(booth_data?.booths) ? booth_data.booths.length : 0)
+        },
         created_by: req.user?.email || req.user?.id || 'system'
       });
       await createAuditLog(req.user, 'create', 'candidate', candidate.id, { name: candidate.name }, req.tenantId);
@@ -156,6 +163,18 @@ const candidateController = {
       if (req.body.monitoring) candidate.monitoring = { ...candidate.monitoring, ...req.body.monitoring };
       if (req.body.is_active !== undefined) candidate.is_active = !!req.body.is_active;
       if (req.body.is_featured !== undefined) candidate.is_featured = !!req.body.is_featured;
+      if (req.body.voter_profile !== undefined) {
+        candidate.voter_profile = (req.body.voter_profile && typeof req.body.voter_profile === 'object') ? req.body.voter_profile : null;
+        candidate.markModified('voter_profile'); // Mixed type — force change detection
+      }
+      if (req.body.booth_data !== undefined) {
+        const bd = req.body.booth_data || {};
+        candidate.booth_data = {
+          booths: Array.isArray(bd.booths) ? bd.booths : [],
+          total_booths: Number(bd.total_booths) || (Array.isArray(bd.booths) ? bd.booths.length : 0)
+        };
+        candidate.markModified('booth_data');
+      }
 
       await candidate.save();
       await createAuditLog(req.user, 'update', 'candidate', candidate.id, null, req.tenantId);

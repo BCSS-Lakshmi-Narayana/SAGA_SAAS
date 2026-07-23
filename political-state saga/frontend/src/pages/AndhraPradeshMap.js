@@ -128,7 +128,7 @@ const AndhraPradeshMap = ({ embedded = false }) => {
 
       {/* Topics & Leaders Leaderboard (2 fill horizontally, scrollable) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <APDistrictPerformance data={data.districtPerformance} loading={loading.districtPerformance} />
+        <APDistrictPerformance data={data.districtPerformance} loading={loading.districtPerformance} filters={filters} />
         <APTopTopics data={data.topTopics} loading={loading.topTopics} />
       </div>
     </div>

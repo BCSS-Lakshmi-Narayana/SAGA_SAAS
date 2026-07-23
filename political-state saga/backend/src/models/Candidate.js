@@ -56,6 +56,22 @@ const candidateSchema = new mongoose.Schema(
       }]
     },
 
+    // Verified voter/booth reference data for THIS candidate's constituency,
+    // stored in the exact JSON shape AP.Blura.Saga serves (so a tenant can paste
+    // it in as-is). Tenant isolation is automatic — this lives on the
+    // tenant‑scoped Candidate document, so one tenant never sees another's data.
+    //   voter_profile: full demographic/election record (electors_male/female/
+    //     other/total, socio_economic, mla bio, election_2024, …).
+    //   booth_data.booths[]: { part, locality, polling_station, electors_male,
+    //     electors_female, electors_total, electors_third_gender,
+    //     electors_unclassified }; total_booths is the official booth count for
+    //     coverage reporting (defaults to booths.length).
+    voter_profile: { type: mongoose.Schema.Types.Mixed, default: null },
+    booth_data: {
+      booths: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      total_booths: { type: Number, default: 0 }
+    },
+
     created_by: { type: String, default: '' },
     created_at: { type: Date, default: Date.now },
     updated_at: { type: Date, default: Date.now }

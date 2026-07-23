@@ -182,6 +182,11 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
     photo_url: candidate?.photo_url || '',
     keywords: (candidate?.monitoring?.default_keywords || []).join(', '),
     is_featured: candidate?.is_featured || false,
+    // Verified voter/booth reference JSON (same shape as AP.Blura.Saga). Pre-fill
+    // from the stored data on edit so it round-trips cleanly.
+    voterProfileJson: candidate?.voter_profile ? JSON.stringify(candidate.voter_profile, null, 2) : '',
+    boothJson: candidate?.booth_data?.booths?.length ? JSON.stringify(candidate.booth_data.booths, null, 2) : '',
+    totalBooths: candidate?.booth_data?.total_booths ? String(candidate.booth_data.total_booths) : '',
   });
   const originalConst = candidate?.constituency?.selected_constituency || '';
   const [constValue, setConstValue] = useState(originalConst);
@@ -215,12 +220,31 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
     if (level !== 'state' && !constValue) { setErr('Please select a constituency on the map.'); return; }
     setSaving(true); setErr('');
     const monitoring = { default_keywords: form.keywords.split(',').map((s) => s.trim()).filter(Boolean) };
+
+    // Optional verified voter/booth JSON (AP.Blura.Saga shape). Parse + validate
+    // here so a typo shows a friendly message instead of failing server-side.
+    let voter_profile = null;
+    if (form.voterProfileJson.trim()) {
+      try { voter_profile = JSON.parse(form.voterProfileJson); }
+      catch { setErr('Voter Profile JSON is not valid JSON — please check and try again.'); setSaving(false); return; }
+    }
+    let booth_data = { booths: [], total_booths: 0 };
+    if (form.boothJson.trim()) {
+      let parsed;
+      try { parsed = JSON.parse(form.boothJson); }
+      catch { setErr('Booth Data JSON is not valid JSON — please check and try again.'); setSaving(false); return; }
+      // Accept either the raw booth array (AP file format) or { booths, total_booths }.
+      const booths = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.booths) ? parsed.booths : []);
+      const total = Number(form.totalBooths) || Number(parsed?.total_booths) || booths.length;
+      booth_data = { booths, total_booths: total };
+    }
+
     try {
       if (isEdit) {
         await api.put(`/candidates/${candidate.id}`, {
           name: form.name, position: form.position, party_name: form.party_name,
           result: form.result, photo_url: form.photo_url, monitoring,
-          is_featured: form.is_featured,
+          is_featured: form.is_featured, voter_profile, booth_data,
         });
         const levelChanged = (candidate?.constituency?.constituency_level || 'ac') !== level;
         if (level !== 'state' && (constValue !== originalConst || levelChanged)) {
@@ -232,6 +256,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
         await api.post('/candidates', {
           name: form.name, position: form.position, party_name: form.party_name, result: form.result,
           photo_url: form.photo_url, monitoring, is_featured: form.is_featured,
+          voter_profile, booth_data,
           constituency: { level, value: constValue, state_slug: stateSlug },
         });
       }
@@ -317,6 +342,40 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
           <input className={inp} placeholder="candidate name, aliases…" value={form.keywords} onChange={(e) => setForm({ ...form, keywords: e.target.value })} />
         </Field>
 
+        {level !== 'state' && (
+          <div className="space-y-3 rounded-xl border border-gray-200 bg-gray-50/40 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-gray-500 uppercase tracking-widest">Voter &amp; Booth Data (optional)</span>
+              <span className="text-[10px] text-gray-400">same JSON format as AP.Blura.Saga</span>
+            </div>
+            <p className="text-[11px] text-gray-400 leading-relaxed">
+              Paste verified voter/booth JSON for this candidate's constituency. It powers the Demographic Overview
+              and the booth-level drill-down on their profile, and is stored privately for your organisation only.
+            </p>
+            <Field label="Voter Profile JSON">
+              <textarea
+                className={ta}
+                rows={5}
+                placeholder={'{ "electors_total": 225977, "electors_male": 112707, "electors_female": 113252, "electors_other": 18, "socio_economic": { … }, "election_2024": { … } }'}
+                value={form.voterProfileJson}
+                onChange={(e) => setForm({ ...form, voterProfileJson: e.target.value })}
+              />
+            </Field>
+            <Field label="Booth Data JSON (array of booths)">
+              <textarea
+                className={ta}
+                rows={5}
+                placeholder={'[ { "part": 1, "locality": "…", "polling_station": "…", "electors_male": 330, "electors_female": 301, "electors_total": 680, "electors_third_gender": null, "electors_unclassified": 49 } ]'}
+                value={form.boothJson}
+                onChange={(e) => setForm({ ...form, boothJson: e.target.value })}
+              />
+            </Field>
+            <Field label="Total official booths (for coverage %)">
+              <input className={inp} type="number" min="0" placeholder="e.g. 240" value={form.totalBooths} onChange={(e) => setForm({ ...form, totalBooths: e.target.value })} />
+            </Field>
+          </div>
+        )}
+
         {err && <p className="text-sm text-red-500">{err}</p>}
         <button type="submit" disabled={saving} className="w-full h-10 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-60">
           {saving ? 'Saving…' : (isEdit ? 'Save changes' : 'Add candidate')}
@@ -327,6 +386,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
 };
 
 const inp = 'w-full h-10 px-3 text-sm border border-gray-200 rounded-xl bg-gray-50/50 focus:outline-none focus:ring-2 focus:ring-orange-500/20';
+const ta = 'w-full px-3 py-2 text-[11px] font-mono leading-relaxed border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 resize-y';
 const Field = ({ label, children }) => (
   <div className="space-y-1.5">
     <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">{label}</label>
