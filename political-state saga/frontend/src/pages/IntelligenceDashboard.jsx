@@ -62,6 +62,7 @@ import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { exportAsPNG } from '../lib/chartExportUtils';
 import { useTenant } from '../context/TenantContext';
+import { useRbac } from '../contexts/RbacContext';
 
 const EventsReportEmbed = lazy(() => import('./EventsReport'));
 const XBulkActionsEmbed = lazy(() => import('../components/reports/XBulkActions'));
@@ -82,11 +83,11 @@ import { FrequentEngagersDialog } from '../components/AlertCards';
    CONSTANTS & UTILITIES
    ═══════════════════════════════════════════════════════════════════ */
 const TABS = [
-  { key: 'alerts', label: 'Alerts Reports', icon: AlertTriangle, color: '#3b82f6', bg: 'bg-blue-50', border: 'border-blue-100', text: 'text-blue-700' },
-  { key: 'grievances', label: 'Grievances Reports', icon: MessageSquare, color: '#f59e0b', bg: 'bg-amber-50', border: 'border-amber-100', text: 'text-amber-700' },
-  { key: 'profiles', label: 'Profiles Reports', icon: UserSearch, color: '#8b5cf6', bg: 'bg-violet-50', border: 'border-violet-100', text: 'text-violet-700' },
-  { key: 'events', label: 'Events Report', icon: CalendarDays, color: '#10b981', bg: 'bg-emerald-50', border: 'border-emerald-100', text: 'text-emerald-700' },
-  { key: 'xactions', label: 'anti-campaign', icon: Twitter, color: '#0ea5e9', bg: 'bg-sky-50', border: 'border-sky-100', text: 'text-sky-700' }
+  { key: 'alerts', featureId: 'alerts_reports', label: 'Alerts Reports', icon: AlertTriangle, color: '#3b82f6', bg: 'bg-blue-50', border: 'border-blue-100', text: 'text-blue-700' },
+  { key: 'grievances', featureId: 'grievances_reports', label: 'Grievances Reports', icon: MessageSquare, color: '#f59e0b', bg: 'bg-amber-50', border: 'border-amber-100', text: 'text-amber-700' },
+  { key: 'profiles', featureId: 'profiles_reports', label: 'Profiles Reports', icon: UserSearch, color: '#8b5cf6', bg: 'bg-violet-50', border: 'border-violet-100', text: 'text-violet-700' },
+  { key: 'events', featureId: 'events_report', label: 'Events Report', icon: CalendarDays, color: '#10b981', bg: 'bg-emerald-50', border: 'border-emerald-100', text: 'text-emerald-700' },
+  { key: 'xactions', featureId: 'anti_campaign_reports', label: 'anti-campaign', icon: Twitter, color: '#0ea5e9', bg: 'bg-sky-50', border: 'border-sky-100', text: 'text-sky-700' }
 ];
 
 const PLATFORM_COLORS = { x: '#000000', youtube: '#FF0000', facebook: '#1877F2', instagram: '#E4405F', whatsapp: '#25D366', unknown: '#94a3b8' };
@@ -2828,6 +2829,11 @@ const ProfilesIntelligence = ({ data, dateFrom, dateTo }) => {
    ═══════════════════════════════════════════════════════════════════ */
 const IntelligenceDashboard = () => {
   const { tenant } = useTenant();
+  const { hasFeatureAccess } = useRbac();
+  const visibleTabs = useMemo(
+    () => TABS.filter((tab) => hasFeatureAccess('/intelligence-dashboard', tab.featureId)),
+    [hasFeatureAccess]
+  );
   const [activeTab, setActiveTab] = useState('alerts');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -2838,6 +2844,12 @@ const IntelligenceDashboard = () => {
   const [profilesData, setProfilesData] = useState(null);
 
   const activeTabMeta = useMemo(() => TABS.find(t => t.key === activeTab) || TABS[0], [activeTab]);
+
+  useEffect(() => {
+    if (visibleTabs.length && !visibleTabs.some((tab) => tab.key === activeTab)) {
+      setActiveTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, activeTab]);
 
   const fetchData = useCallback(async (tab, customFrom = dateFrom, customTo = dateTo) => {
     if (tab === 'events' || tab === 'xactions') { setLoading(false); return; }
@@ -2961,7 +2973,7 @@ const IntelligenceDashboard = () => {
           className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm"
         >
           <div className="flex gap-2">
-            {TABS.map((tab) => {
+            {visibleTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.key;
               return (

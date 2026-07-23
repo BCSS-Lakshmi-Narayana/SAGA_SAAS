@@ -724,6 +724,10 @@ const Grievances = () => {
     );
 
     const canAccessGrievanceReports = hasFeatureAccess('/grievances', 'reports');
+    const canAccessSentimentLeaders = hasFeatureAccess('/grievances', 'sentiment_leaders');
+    const canAccessAddTweet = hasFeatureAccess('/grievances', 'add_tweet');
+    const canAccessKeywords = hasFeatureAccess('/grievances', 'keywords');
+    const canAccessAddAccount = hasFeatureAccess('/grievances', 'add_account');
 
     useEffect(() => {
         if (navbarStatuses.length === 0) {
@@ -1833,15 +1837,21 @@ const Grievances = () => {
                     <Button variant="outline" size="sm" onClick={() => { fetchGrievances(); fetchDashboardStats(); fetchLocationStats(); }} className="h-7 gap-1 text-xs px-2">
                         <RefreshCw className="h-3 w-3" /> Refresh
                     </Button>
+                    {canAccessSentimentLeaders && (
                     <Button variant="outline" size="sm" onClick={() => { setSentimentLeadersSearch(''); setSentimentLeadersTab('positive'); setSentimentLeadersOpen(true); }} className="h-7 gap-1 text-xs px-2 border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-400">
                         <Users className="h-3 w-3" /> Sentiment Leaders
                     </Button>
+                    )}
+                    {canAccessAddTweet && (
                     <Button variant="outline" size="sm" onClick={() => setAddTweetOpen(true)} className="h-7 gap-1 text-xs px-2 border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 hover:border-blue-400">
                         <Download className="h-3 w-3" /> Add Tweet
                     </Button>
+                    )}
+                    {canAccessKeywords && (
                     <Button variant="outline" size="sm" onClick={() => { fetchTrackedKeywords(); setKeywordsOpen(true); }} className="h-7 gap-1 text-xs px-2 border-orange-300 bg-orange-50 text-orange-700 hover:bg-orange-100 hover:border-orange-400">
                         <Tag className="h-3 w-3" /> Keywords
                     </Button>
+                    )}
                 </div>
             </div>
 
@@ -2011,6 +2021,7 @@ const Grievances = () => {
                 stats={stats}
                 grievances={grievances}
                 sources={sources}
+                canAddSource={canAccessAddAccount}
                 onAddSource={() => {
                     if (navbarPlatform !== 'all') {
                         setAddSourcePlatform(navbarPlatform);

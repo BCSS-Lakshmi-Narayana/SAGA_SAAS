@@ -4,9 +4,27 @@ import { Navigate } from 'react-router-dom';
 import { ShieldCheck, Check, Users, Crown, Plus, X, Save, UserPlus, ChevronDown, Edit2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
+import { useRbac } from '../contexts/RbacContext';
+
+// Clusters a page's features by their optional `group` (e.g. Settings' features
+// carry group: 'Configuration' | 'Profiles' | ... to mirror Settings.js's own
+// tabs). Ungrouped features come first as a single unlabeled bucket.
+const groupFeatures = (features = []) => {
+    const order = [];
+    const byGroup = {};
+    features.forEach((feat) => {
+        const key = feat.group || '';
+        if (!byGroup[key]) { byGroup[key] = []; order.push(key); }
+        byGroup[key].push(feat);
+    });
+    return order.map((group) => ({ group: group || null, features: byGroup[group] }));
+};
 
 const AccessManagement = () => {
     const { user } = useAuth();
+    const { hasFeatureAccess } = useRbac();
+    const isAdmin = user?.role === 'admin';
+    const canAssignPermissions = isAdmin || hasFeatureAccess('/settings', 'assign_permissions');
 
     // State
     const [users, setUsers] = useState([]);
@@ -66,6 +84,7 @@ const AccessManagement = () => {
     // Fetch permissions when a user is selected
     const fetchUserPermissions = useCallback(async (userId) => {
         if (!userId) return;
+        if (!canAssignPermissions) return;
         try {
             setLoadingPerms(true);
             const res = await api.get(`/rbac/permissions/${userId}`);
@@ -78,7 +97,7 @@ const AccessManagement = () => {
         } finally {
             setLoadingPerms(false);
         }
-    }, []);
+    }, [canAssignPermissions]);
 
     const handleUserChange = (e) => {
         const userId = e.target.value;
@@ -300,8 +319,8 @@ const AccessManagement = () => {
         }
     };
 
-    // Only admin can access this page
-    if (user?.role !== 'admin') {
+    // Admins always have access; officers need the Access Management tab granted.
+    if (!isAdmin && !hasFeatureAccess('/settings', 'access_management_tab_access')) {
         return <Navigate to="/dashboard" replace />;
     }
 
@@ -315,7 +334,7 @@ const AccessManagement = () => {
                     </div>
                     <div>
                         <h1 className="text-2xl font-bold text-gray-900">Access Management</h1>
-                        <p className="text-sm text-gray-500">Assign page and feature-level permissions to officers</p>
+                        <p className="text-sm text-gray-500">Assign page and feature-level permissions to users</p>
                     </div>
                 </div>
             </div>
@@ -330,8 +349,9 @@ const AccessManagement = () => {
                             <div className="flex items-center justify-between mb-4">
                                 <h2 className="font-semibold text-gray-700 flex items-center gap-2">
                                     <Users size={18} className="text-gray-400" />
-                                    Officers
+                                    Users
                                 </h2>
+                                {(isAdmin || hasFeatureAccess('/settings', 'add_user')) && (
                                 <button
                                     onClick={() => setShowCreateModal(true)}
                                     className="flex items-center gap-1 px-3 py-1.5 bg-indigo-50 text-indigo-600 rounded-lg hover:bg-indigo-100 transition-colors text-sm font-medium"
@@ -339,6 +359,7 @@ const AccessManagement = () => {
                                     <Plus size={16} />
                                     New
                                 </button>
+                                )}
                             </div>
 
                             {/* Search/Select */}
@@ -348,7 +369,7 @@ const AccessManagement = () => {
                                     value={selectedUserId}
                                     onChange={handleUserChange}
                                 >
-                                    <option value="">Select an officer...</option>
+                                    <option value="">Select a user...</option>
                                     {users.map(u => (
                                         <option key={u.id} value={u.id}>
                                             {u.full_name} ({u.role})
@@ -373,7 +394,7 @@ const AccessManagement = () => {
                                 </div>
                                 <div className="flex items-center gap-2 mt-3">
                                     <span className={`px-2 py-1 text-xs font-medium rounded-md border ${getRoleColor(selectedUser.role)}`}>
-                                        {selectedUser.role === 'superadmin' && <Crown size={12} className="inline mr-1" />}
+                                        {selectedUser.role === 'admin' && <Crown size={12} className="inline mr-1" />}
                                         {selectedUser.role.toUpperCase()}
                                     </span>
                                     {hasCustomPermissions && (
@@ -383,26 +404,30 @@ const AccessManagement = () => {
                                     )}
                                 </div>
 
-                                {/* Edit/Delete Actions */}
-                                {selectedUser.role !== 'superadmin' && (
-                                    <div className="flex gap-2 mt-4 pt-4 border-t border-gray-200/60">
-                                        <button
-                                            onClick={handleEditUserClick}
-                                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-md text-xs font-medium hover:bg-gray-50 transition-colors"
-                                        >
-                                            <Edit2 size={14} />
-                                            Edit Details
-                                        </button>
-                                        <button
-                                            onClick={handleDeleteUser}
-                                            disabled={deletingUser}
-                                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-red-200 text-red-600 rounded-md text-xs font-medium hover:bg-red-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                        >
-                                            <Trash2 size={14} />
-                                            {deletingUser ? 'Deleting...' : 'Delete Officer'}
-                                        </button>
-                                    </div>
-                                )}
+                                {/* Edit/Delete Actions — a non-admin officer can't edit/delete their
+                                    own account here even with the grant, and admin accounts can't be
+                                    deleted from this list at all. */}
+                                <div className="flex gap-2 mt-4 pt-4 border-t border-gray-200/60">
+                                    {(isAdmin || hasFeatureAccess('/settings', 'edit_user')) && !(!isAdmin && selectedUser.id === user?.id) && (
+                                    <button
+                                        onClick={handleEditUserClick}
+                                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-md text-xs font-medium hover:bg-gray-50 transition-colors"
+                                    >
+                                        <Edit2 size={14} />
+                                        Edit Details
+                                    </button>
+                                    )}
+                                    {selectedUser.role !== 'admin' && selectedUser.id !== user?.id && (isAdmin || hasFeatureAccess('/settings', 'delete_user')) && (
+                                    <button
+                                        onClick={handleDeleteUser}
+                                        disabled={deletingUser}
+                                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-red-200 text-red-600 rounded-md text-xs font-medium hover:bg-red-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        <Trash2 size={14} />
+                                        {deletingUser ? 'Deleting...' : 'Delete User'}
+                                    </button>
+                                    )}
+                                </div>
                             </div>
                         )}
 
@@ -448,14 +473,14 @@ const AccessManagement = () => {
                         <div className="p-4 border-b border-gray-200 flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <h2 className="font-semibold text-gray-700">Module Permissions</h2>
-                                {selectedUser && selectedUser.role !== 'superadmin' && (
+                                {selectedUser && selectedUser.role !== 'admin' && (
                                     <span className="text-sm text-gray-500">
                                         {Object.values(permissions).filter(p => p.enabled).length} / {pages.filter(p => p.path !== '/access-management').length} enabled
                                     </span>
                                 )}
                             </div>
 
-                            {selectedUser && selectedUser.role !== 'superadmin' && (
+                            {selectedUser && selectedUser.role !== 'admin' && (
                                 <div className="flex items-center gap-2">
                                     <button
                                         onClick={selectAll}
@@ -482,16 +507,24 @@ const AccessManagement = () => {
                                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mb-4">
                                         <Users size={28} className="text-gray-400" />
                                     </div>
-                                    <h3 className="text-gray-700 font-medium mb-1">No Officer Selected</h3>
-                                    <p className="text-sm text-gray-500 max-w-xs">Choose an officer from the left panel to manage their permissions</p>
+                                    <h3 className="text-gray-700 font-medium mb-1">No User Selected</h3>
+                                    <p className="text-sm text-gray-500 max-w-xs">Choose a user from the left panel to manage their permissions</p>
                                 </div>
-                            ) : selectedUser?.role === 'superadmin' ? (
+                            ) : selectedUser?.role === 'admin' ? (
                                 <div className="h-full flex flex-col items-center justify-center p-8 text-center">
                                     <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mb-4">
                                         <Crown size={28} className="text-purple-600" />
                                     </div>
                                     <h3 className="text-gray-700 font-medium mb-1">Super Admin Access</h3>
                                     <p className="text-sm text-gray-500 max-w-xs">Super admins have unrestricted access to all modules and features</p>
+                                </div>
+                            ) : !canAssignPermissions ? (
+                                <div className="h-full flex flex-col items-center justify-center p-8 text-center">
+                                    <div className="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mb-4">
+                                        <ShieldCheck size={28} className="text-red-400" />
+                                    </div>
+                                    <h3 className="text-gray-700 font-medium mb-1">Access Denied</h3>
+                                    <p className="text-sm text-gray-500 max-w-xs">You don't have permission to assign module permissions.</p>
                                 </div>
                             ) : loadingPerms ? (
                                 <div className="h-full flex items-center justify-center">
@@ -534,29 +567,39 @@ const AccessManagement = () => {
                                                                 </div>
                                                             </div>
 
-                                                            {/* Features */}
+                                                            {/* Features — grouped under sub-headers when the page
+                                                                (e.g. Settings) clusters permissions by tab via feat.group */}
                                                             {hasSubFeatures && isActive && (
-                                                                <div className="px-3 pb-3 pl-11 grid grid-cols-2 gap-2">
-                                                                    {page.features.map(feat => {
-                                                                        const isFeatSelected = perm.features.includes(feat.id);
-                                                                        return (
-                                                                            <label
-                                                                                key={feat.id}
-                                                                                className="flex items-center gap-2 cursor-pointer group"
-                                                                            >
-                                                                                <button
-                                                                                    onClick={() => toggleFeature(page.path, feat.id)}
-                                                                                    className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isFeatSelected
-                                                                                        ? 'bg-indigo-600 border-indigo-600 text-white'
-                                                                                        : 'border-gray-300 group-hover:border-indigo-400'
-                                                                                        }`}
-                                                                                >
-                                                                                    {isFeatSelected && <Check size={10} />}
-                                                                                </button>
-                                                                                <span className="text-sm text-gray-600">{feat.label}</span>
-                                                                            </label>
-                                                                        );
-                                                                    })}
+                                                                <div className="px-3 pb-3 pl-11 space-y-3">
+                                                                    {groupFeatures(page.features).map(({ group, features }) => (
+                                                                        <div key={group || '_ungrouped'}>
+                                                                            {group && (
+                                                                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">{group}</p>
+                                                                            )}
+                                                                            <div className="grid grid-cols-2 gap-2">
+                                                                                {features.map(feat => {
+                                                                                    const isFeatSelected = perm.features.includes(feat.id);
+                                                                                    return (
+                                                                                        <label
+                                                                                            key={feat.id}
+                                                                                            className="flex items-center gap-2 cursor-pointer group"
+                                                                                        >
+                                                                                            <button
+                                                                                                onClick={() => toggleFeature(page.path, feat.id)}
+                                                                                                className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isFeatSelected
+                                                                                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                                                                                    : 'border-gray-300 group-hover:border-indigo-400'
+                                                                                                    }`}
+                                                                                            >
+                                                                                                {isFeatSelected && <Check size={10} />}
+                                                                                            </button>
+                                                                                            <span className="text-sm text-gray-600">{feat.label}</span>
+                                                                                        </label>
+                                                                                    );
+                                                                                })}
+                                                                            </div>
+                                                                        </div>
+                                                                    ))}
                                                                 </div>
                                                             )}
                                                         </div>
@@ -576,7 +619,7 @@ const AccessManagement = () => {
                                             )}
                                             <button
                                                 onClick={handleSave}
-                                                disabled={saving || !isDirty}
+                                                disabled={saving || !isDirty || !canAssignPermissions}
                                                 className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${saving || !isDirty
                                                     ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
                                                     : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm hover:shadow'
@@ -604,7 +647,7 @@ const AccessManagement = () => {
                                     <div className="p-2 bg-indigo-50 rounded-lg">
                                         <UserPlus size={20} className="text-indigo-600" />
                                     </div>
-                                    <h2 className="text-lg font-semibold text-gray-900">Create New Officer</h2>
+                                    <h2 className="text-lg font-semibold text-gray-900">Create New User</h2>
                                 </div>
                                 <button
                                     onClick={() => setShowCreateModal(false)}
@@ -632,7 +675,7 @@ const AccessManagement = () => {
                                         type="email"
                                         required
                                         className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="officer@example.com"
+                                        placeholder="user@example.com"
                                         value={newUserForm.email}
                                         onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
                                     />
@@ -679,7 +722,7 @@ const AccessManagement = () => {
                                                 <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
                                                 Creating...
                                             </>
-                                        ) : 'Create Officer'}
+                                        ) : 'Create User'}
                                     </button>
                                 </div>
                             </form>
@@ -698,7 +741,7 @@ const AccessManagement = () => {
                                         <div className="p-2 bg-indigo-50 rounded-lg">
                                             <Edit2 size={20} className="text-indigo-600" />
                                         </div>
-                                        <h2 className="text-lg font-semibold text-gray-900">Edit Officer</h2>
+                                        <h2 className="text-lg font-semibold text-gray-900">Edit User</h2>
                                     </div>
                                     <button
                                         onClick={() => setShowEditModal(false)}

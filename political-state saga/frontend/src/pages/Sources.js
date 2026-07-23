@@ -18,6 +18,8 @@ import { Label } from '../components/ui/label';
 import { Checkbox } from '../components/ui/checkbox';
 import { Switch } from '../components/ui/switch';
 import { Badge } from '../components/ui/badge';
+import { useRbac } from '../contexts/RbacContext';
+import { useAuth } from '../contexts/AuthContext';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { toast } from 'sonner';
@@ -411,6 +413,13 @@ const RiskBadge = ({ level, score }) => {
 
 const Sources = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const { hasFeatureAccess } = useRbac();
+  // Embedded under Settings > Profiles: gate "Add Profile" by the granular
+  // settings feature. Standalone /sources route: page-level access already
+  // covers it, so admins/anyone reaching the page can add.
+  const isEmbeddedInSettings = window.location.pathname.includes('/settings');
+  const canAddProfile = !isEmbeddedInSettings || user?.role === 'admin' || hasFeatureAccess('/settings', 'add_profile');
   const [sources, setSources] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -1246,9 +1255,11 @@ const Sources = () => {
             <div><h1 className="text-2xl font-semibold text-slate-800 tracking-tight">Profile Management</h1></div>
             <div className="flex items-center gap-2">
               <Tooltip><TooltipTrigger asChild><Button variant="outline" size="sm" onClick={() => fetchSources(true)} disabled={isRefreshing} className="gap-2"><RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh</Button></TooltipTrigger><TooltipContent>Sync latest data</TooltipContent></Tooltip>
+              {canAddProfile && (
               <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
                 <Plus className="h-4 w-4" /> Add Profile
               </Button>
+              )}
             </div>
           </header>
 
@@ -1404,7 +1415,7 @@ const Sources = () => {
                 <div className="p-4 bg-slate-100 rounded-full mb-4"><Users className="h-8 w-8 text-slate-400" /></div>
                 <h3 className="text-lg font-semibold text-slate-700">No sources found</h3>
                 <p className="text-sm text-slate-500 mt-1 max-w-sm">{sources.length === 0 ? 'Get started by adding your first source.' : 'Try adjusting your search or filters.'}</p>
-                {sources.length === 0 && <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2"><Plus className="h-4 w-4" /> Add First Source</Button>}
+                {sources.length === 0 && canAddProfile && <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="mt-4 gap-2"><Plus className="h-4 w-4" /> Add First Source</Button>}
               </div>
             ) : (
               <Table className="min-w-[900px]">
