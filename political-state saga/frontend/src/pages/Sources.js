@@ -8,7 +8,7 @@ import {
   ChevronLeft, ChevronRight, Globe, Activity, BarChart2,
   Users, FileText, ShieldAlert, ShieldCheck, ChevronDown, Loader2,
   Filter, Eye, User, MessageSquare, ThumbsUp, MessageCircle,
-  Circle, Share2, Zap, Pencil, LayoutGrid, PlayCircle
+  Circle, Share2, Zap, Pencil, LayoutGrid, PlayCircle, Upload, Download
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
@@ -37,6 +37,33 @@ import InstagramReelCard from '../components/InstagramReelCard';
 import StoryViewer from '../components/StoryViewer';
 import AddSourceModal from '../components/AddSourceModal';
 import { VideoModal } from '../components/YoutubeVideoModal';
+import * as XLSX from 'xlsx';
+
+// Bulk-import template: one monitored profile per row. Platform/Handle/Display
+// Name are required by the backend; the rest are optional. Mobile/Email/WhatsApp
+// accept multiple values separated by comma or semicolon.
+const BULK_TEMPLATE_COLUMNS = [
+  'Platform', 'Handle', 'Display Name', 'Category', 'Priority', 'Followers',
+  'Real Name', 'Mobile Number', 'Email IDs', 'WhatsApp'
+];
+const BULK_TEMPLATE_SAMPLE_ROWS = [
+  { Platform: 'x', Handle: '@example_handle', 'Display Name': 'Example Person', Category: 'Political', Priority: 'medium', Followers: '10K', 'Real Name': 'Example Person', 'Mobile Number': '9876543210', 'Email IDs': 'person@example.com', WhatsApp: '9876543210' },
+  { Platform: 'youtube', Handle: '@example_channel', 'Display Name': 'Example Channel', Category: 'Others', Priority: 'low', Followers: '5K', 'Real Name': '', 'Mobile Number': '9876500000; 9876511111', 'Email IDs': 'a@x.com, b@x.com', WhatsApp: '' },
+];
+
+// Normalize free-text platform labels from the sheet to backend platform ids.
+const normalizeBulkPlatform = (raw) => {
+  const v = String(raw || '').trim().toLowerCase();
+  if (['x', 'twitter', 'x (twitter)', 'twitter/x'].includes(v)) return 'x';
+  if (['facebook', 'fb'].includes(v)) return 'facebook';
+  if (['instagram', 'insta', 'ig'].includes(v)) return 'instagram';
+  if (['youtube', 'yt'].includes(v)) return 'youtube';
+  return '';
+};
+
+// Split a cell holding multiple values (comma/semicolon/newline separated).
+const splitMulti = (raw) => String(raw ?? '')
+  .split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
@@ -420,6 +447,8 @@ const Sources = () => {
   // covers it, so admins/anyone reaching the page can add.
   const isEmbeddedInSettings = window.location.pathname.includes('/settings');
   const canAddProfile = !isEmbeddedInSettings || user?.role === 'admin' || hasFeatureAccess('/settings', 'add_profile');
+  const bulkFileInputRef = useRef(null);
+  const [bulkImporting, setBulkImporting] = useState(false);
   const [sources, setSources] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -470,6 +499,94 @@ const Sources = () => {
       window.scrollTo(0, 0);
     }
   }, [selectedSource]);
+
+  // ─── Bulk profile import (Excel) ────────────────────────────
+  // Download a ready-to-fill .xlsx with the expected columns + example rows.
+  const downloadSampleExcel = () => {
+    const ws = XLSX.utils.json_to_sheet(BULK_TEMPLATE_SAMPLE_ROWS, { header: BULK_TEMPLATE_COLUMNS });
+    ws['!cols'] = BULK_TEMPLATE_COLUMNS.map((c) => ({ wch: Math.max(14, c.length + 4) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Profiles');
+    XLSX.writeFile(wb, 'profiles-bulk-template.xlsx');
+  };
+
+  // Parse the uploaded sheet and create one monitored profile per row via the
+  // same POST /sources endpoint the Add Profile modal uses. Rows are validated
+  // client-side; a summary reports how many were added / skipped / failed.
+  const handleBulkFile = async (file) => {
+    if (!file) return;
+    setBulkImporting(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      if (!rows.length) { toast.error('The file has no data rows.'); return; }
+
+      let added = 0;
+      const skipped = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const rowNo = i + 2; // +1 header, +1 for 1-based
+        const platform = normalizeBulkPlatform(r.Platform ?? r.platform);
+        const handle = String(r.Handle ?? r.handle ?? '').trim();
+        const displayName = String(r['Display Name'] ?? r.display_name ?? '').trim();
+
+        if (!platform) { skipped.push(`Row ${rowNo}: invalid/blank Platform`); continue; }
+        if (!handle) { skipped.push(`Row ${rowNo}: missing Handle`); continue; }
+        if (!displayName) { skipped.push(`Row ${rowNo}: missing Display Name`); continue; }
+
+        const category = String(r.Category ?? r.category ?? 'others').trim().toLowerCase() || 'others';
+        const priority = String(r.Priority ?? r.priority ?? 'medium').trim().toLowerCase() || 'medium';
+        const followers = String(r.Followers ?? r.followers ?? '').trim();
+
+        const payload = {
+          platform,
+          identifier: handle,
+          display_name: displayName,
+          category,
+          priority,
+          follower_count: followers,
+          is_active: true,
+          poiData: {
+            realName: String(r['Real Name'] ?? '').trim(),
+            aliasNames: [],
+            mobileNumbers: splitMulti(r['Mobile Number']),
+            emailIds: splitMulti(r['Email IDs']),
+            whatsappNumbers: splitMulti(r.WhatsApp),
+            socialMedia: [{
+              platform, handle, displayName,
+              category: category.charAt(0).toUpperCase() + category.slice(1),
+              priority, is_active: true, _isPrimary: true,
+            }],
+            previouslyDeletedProfiles: { x: [], facebook: [], instagram: [], youtube: [], whatsapp: [] },
+          },
+        };
+
+        try {
+          await api.post('/sources', payload);
+          added += 1;
+        } catch (err) {
+          skipped.push(`Row ${rowNo}: ${err.response?.data?.message || 'failed to add'}`);
+        }
+      }
+
+      if (added) toast.success(`${added} profile${added !== 1 ? 's' : ''} imported`);
+      if (skipped.length) {
+        toast.error(`${skipped.length} row${skipped.length !== 1 ? 's' : ''} skipped`, {
+          description: skipped.slice(0, 6).join('\n') + (skipped.length > 6 ? `\n…and ${skipped.length - 6} more` : ''),
+          duration: 8000,
+        });
+      }
+      if (added) fetchSources(true);
+    } catch (err) {
+      toast.error('Could not read the file. Use the sample template (.xlsx).');
+    } finally {
+      setBulkImporting(false);
+      if (bulkFileInputRef.current) bulkFileInputRef.current.value = '';
+    }
+  };
 
   // ─── API Handlers ───────────────────────────────────────────
   const fetchSources = async (showRefreshState = false) => {
@@ -1256,9 +1373,30 @@ const Sources = () => {
             <div className="flex items-center gap-2">
               <Tooltip><TooltipTrigger asChild><Button variant="outline" size="sm" onClick={() => fetchSources(true)} disabled={isRefreshing} className="gap-2"><RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh</Button></TooltipTrigger><TooltipContent>Sync latest data</TooltipContent></Tooltip>
               {canAddProfile && (
-              <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
-                <Plus className="h-4 w-4" /> Add Profile
-              </Button>
+                <>
+                  {/* Hidden picker driven by the Import button below */}
+                  <input
+                    ref={bulkFileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    onChange={(e) => handleBulkFile(e.target.files?.[0])}
+                  />
+                  <Tooltip><TooltipTrigger asChild>
+                    <Button variant="outline" size="sm" onClick={downloadSampleExcel} className="gap-2">
+                      <Download className="h-4 w-4" /> Sample
+                    </Button>
+                  </TooltipTrigger><TooltipContent>Download the bulk-import Excel template</TooltipContent></Tooltip>
+                  <Tooltip><TooltipTrigger asChild>
+                    <Button variant="outline" size="sm" onClick={() => bulkFileInputRef.current?.click()} disabled={bulkImporting} className="gap-2">
+                      {bulkImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                      {bulkImporting ? 'Importing…' : 'Import Excel'}
+                    </Button>
+                  </TooltipTrigger><TooltipContent>Bulk-add profiles from a filled template</TooltipContent></Tooltip>
+                  <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
+                    <Plus className="h-4 w-4" /> Add Profile
+                  </Button>
+                </>
               )}
             </div>
           </header>
