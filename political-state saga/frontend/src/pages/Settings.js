@@ -43,6 +43,12 @@ const Settings = () => {
   );
   const canAddProfile = isAdmin || hasFeatureAccess('/settings', 'add_profile');
   const canAddKeywords = isAdmin || hasFeatureAccess('/settings', 'add_keywords');
+  // Configuration-tab card sub-permissions — each card is hidden unless granted.
+  const canSeeProfileMonitoring = isAdmin || hasFeatureAccess('/settings', 'profile_monitoring');
+  const canSeeRiskLevels = isAdmin || hasFeatureAccess('/settings', 'risk_levels');
+  const canSeeViralAlerts = isAdmin || hasFeatureAccess('/settings', 'viral_alerts');
+  const canSeeEventsMonitoring = isAdmin || hasFeatureAccess('/settings', 'events_monitoring');
+  const canSeeGrievanceMonitoring = isAdmin || hasFeatureAccess('/settings', 'grievance_monitoring');
   const [settings, setSettings] = useState(null);
   const [keywords, setKeywords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -258,6 +264,7 @@ const Settings = () => {
           {/* ── Row 1: Profile Monitoring + Risk Levels + Viral Alerts ── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* Profile Monitoring (per-platform × per-category frequency, in hours) */}
+            {canSeeProfileMonitoring && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -338,8 +345,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Risk Levels */}
+            {canSeeRiskLevels && (
             <Card className="border shadow-sm">
               <div className="flex items-center gap-2 px-4 py-2.5 border-b">
                 <ShieldAlert className="h-4 w-4 text-red-500" />
@@ -384,8 +393,10 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
 
             {/* Viral Alerts */}
+            {canSeeViralAlerts && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -458,11 +469,13 @@ const Settings = () => {
                 </div>
               </div>
             </Card>
+            )}
           </div>
 
           {/* ── Row 2: Events Monitoring + Grievance Monitoring ── */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {/* Events Monitoring (per-platform interval, in hours) */}
+            {canSeeEventsMonitoring && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -510,8 +523,10 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
 
             {/* Grievance Monitoring (per-platform interval, in hours) */}
+            {canSeeGrievanceMonitoring && (
             <Card className="border shadow-sm">
               <div className="flex items-center justify-between px-4 py-2.5 border-b">
                 <div className="flex items-center gap-2">
@@ -557,6 +572,7 @@ const Settings = () => {
                 ))}
               </div>
             </Card>
+            )}
           </div>
 
           {/* Save all configuration (settings api_config + risk levels) and viral thresholds */}

@@ -20,6 +20,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
+import { useRbac } from '../contexts/RbacContext';
 
 // Reddit SVG icon (official Snoo shape)
 const RedditIcon = ({ size = 24, className = '', ...props }) => (
@@ -318,6 +319,8 @@ const ContentCard = memo(({ item, index, getContentUrl, onMonitor, highlightQuer
 const GlobalSearch = () => {
     const location = useLocation();
     const navigate = useNavigate();
+    const { hasFeatureAccess } = useRbac();
+    const canViewSearchHistory = hasFeatureAccess('/global-search', 'search_history');
     const [platform, setPlatform] = useState('all');
     const [searchType, setSearchType] = useState('profiles');
     const [resultLimit, setResultLimit] = useState('20');
@@ -1126,7 +1129,7 @@ const GlobalSearch = () => {
                             </div>
                         </div>
                         <div className="flex gap-2 items-center">
-                                {viewMode === 'search' && (
+                                {viewMode === 'search' && canViewSearchHistory && (
                                     <Button
                                         variant="outline"
                                         size="sm"

@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { Download, Search, Loader2, FileSpreadsheet, FileText, ChevronDown, CalendarDays, BarChart3, CheckCircle2, Clock, QrCode, RefreshCw } from 'lucide-react';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
+import { useRbac } from '../contexts/RbacContext';
 
 /* ── Month config ───────────────────────────────── */
 const MONTHS = [
@@ -70,6 +71,11 @@ const getReportUrl = (event) => {
    Events Report Page
    ══════════════════════════════════════════════ */
 const EventsReport = () => {
+  // Events Report is shown as a tab inside the Reports page, so its export is
+  // gated by the same Reports export sub-permissions.
+  const { hasFeatureAccess } = useRbac();
+  const canExportPdf = hasFeatureAccess('/intelligence-dashboard', 'export_pdf');
+  const canExportExcel = hasFeatureAccess('/intelligence-dashboard', 'export_excel');
   const [enrichedEvents, setEnrichedEvents] = useState([]);
   const [calendarEvents, setCalendarEvents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -442,6 +448,7 @@ const EventsReport = () => {
             <FileText className="h-3.5 w-3.5" />
             Generate All
           </Button>
+          {(canExportPdf || canExportExcel) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" className="h-9 bg-blue-600 hover:bg-blue-700 text-white gap-2 rounded-lg px-4 shadow-sm shadow-blue-200 dark:shadow-blue-900/30">
@@ -451,16 +458,21 @@ const EventsReport = () => {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
+              {canExportExcel && (
               <DropdownMenuItem onClick={exportToExcel} className="gap-2 cursor-pointer">
                 <FileSpreadsheet className="h-4 w-4 text-green-600" />
                 Export as Excel
               </DropdownMenuItem>
+              )}
+              {canExportPdf && (
               <DropdownMenuItem onClick={exportToPDF} className="gap-2 cursor-pointer">
                 <FileText className="h-4 w-4 text-red-600" />
                 Export as PDF
               </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
+          )}
         </div>
       </div>
 

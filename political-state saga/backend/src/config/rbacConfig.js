@@ -1,21 +1,25 @@
+// Only pages that are real sidebar nav destinations are assignable permissions.
+// Non-nav routes (monitors, campaign-suggestions, unified-reports, announcements,
+// standalone sources, person-of-interest) were removed — they cluttered the
+// Access Management checklist without corresponding to anything the officer can
+// navigate to. /access-management stays (it's filtered out of the checklist in
+// the UI, but the permission plumbing still references it).
+// Order mirrors the tenant sidebar (Layout.js allNavigation) so the Access
+// Management checklist reads top-to-bottom in the same sequence the officer
+// sees in the nav. /access-management stays last (it's filtered out of the
+// checklist in the UI, but the permission plumbing still references it).
 const ALL_PAGES = [
-  { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
   { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
+  { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
+  { path: '/grievances', name: 'Mentions', icon: 'MessageSquare' },
   { path: '/alerts', name: 'Alerts', icon: 'AlertTriangle' },
-  { path: '/monitors', name: 'Profiles Live Monitor', icon: 'Monitor' },
-  { path: '/grievances', name: 'Grievances', icon: 'MessageSquare' },
-  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
+  { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
-  { path: '/campaign-suggestions', name: 'AI Campaign Suggestions', icon: 'Sparkles' },
-  { path: '/unified-reports', name: 'Unified Reports', icon: 'FileText' },
-  { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
+  { path: '/global-search', name: 'Search', icon: 'Globe' },
+  { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
-  // { path: '/help', name: 'Help Guide', icon: 'HelpCircle' },
-  { path: '/announcements', name: 'Announcements', icon: 'Megaphone' },
-  { path: '/sources', name: 'Sources', icon: 'Rss' },
-  { path: '/person-of-interest', name: 'Profile', icon: 'UserSearch' },
   { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }
 ];
 
@@ -25,28 +29,31 @@ const ALL_PAGES = [
 // Storage stays a flat feature-id list per page; `group` only drives grouped
 // rendering in the Access Management UI.
 const PAGE_FEATURES = {
-  '/alerts': [
-    { id: 'active', label: 'Active' },
-    { id: 'false_positive', label: 'False Positive' },
-    { id: 'acknowledged', label: 'Acknowledged' },
-    { id: 'escalated', label: 'Escalated' },
-    { id: 'reports', label: 'Reports' }
+  // Candidates page (state-party tenants only) — add/edit/delete a tracked
+  // candidate. Viewing a candidate's data is the page's core purpose, so it's
+  // covered by page-level access, not a sub-permission.
+  '/candidates': [
+    { id: 'add_candidate', label: 'Add Candidate' },
+    { id: 'edit_candidate', label: 'Edit Candidate' },
+    { id: 'delete_candidate', label: 'Delete Candidate' }
   ],
-  '/monitors': [
-    { id: 'x', label: 'X Monitor' },
-    { id: 'facebook', label: 'Facebook Monitor' },
-    { id: 'instagram', label: 'Instagram Monitor' },
-    { id: 'youtube', label: 'YouTube Monitor' }
-  ],
-  // Political-state saga's Grievances page is a social-media monitoring board
-  // (platforms/keywords/tweet-tracking), not police saga's status-pipeline
-  // (pending/closed/FIR) — these ids match the actual buttons on the page.
+  // The Alerts page's visible filter tabs are sentiment/risk categories, so the
+  // sub-permissions mirror those tabs: an officer only sees alerts (and the chip)
+  // for the categories granted to them. 'negative'/'moderate'/'positive' map to
+  // risk_level high/medium/low; 'viral' is the velocity/high-engagement bucket.
   '/grievances': [
     { id: 'sentiment_leaders', label: 'Sentiment Leaders' },
     { id: 'add_tweet', label: 'Add Tweet' },
     { id: 'keywords', label: 'Keywords' },
     { id: 'add_account', label: 'Add Account' },
-    { id: 'reports', label: 'Reports' }
+  ],
+  '/alerts': [
+    { id: 'negative', label: 'Negative' },
+    { id: 'moderate', label: 'Moderate' },
+    { id: 'positive', label: 'Positive' },
+    { id: 'viral', label: 'Viral' },
+    { id: 'add_resource', label: 'Add Resource' },
+    { id: 'frequent_engagers', label: 'Frequent Engagers' }
   ],
   '/events': [
     { id: 'hcp_recurring', label: 'HCP Recurring' },
@@ -57,14 +64,19 @@ const PAGE_FEATURES = {
   '/viral-campaigns': [
     { id: 'raise_request', label: 'Raise Request' }
   ],
+  '/global-search': [
+    { id: 'search_history', label: 'History' }
+  ],
   // Political's Reports page has the same 4 report tabs as police's, plus a
   // 5th ("anti-campaign") tab police has no equivalent of.
   '/intelligence-dashboard': [
-    { id: 'alerts_reports', label: 'Alerts Reports' },
-    { id: 'grievances_reports', label: 'Grievances Reports' },
-    { id: 'profiles_reports', label: 'Profiles Reports' },
-    { id: 'events_report', label: 'Events Report' },
-    { id: 'anti_campaign_reports', label: 'Anti-Campaign Reports' }
+    { id: 'alerts_reports', label: 'Alerts Reports', group: 'Report Tabs' },
+    { id: 'grievances_reports', label: 'Grievances Reports', group: 'Report Tabs' },
+    { id: 'profiles_reports', label: 'Profiles Reports', group: 'Report Tabs' },
+    { id: 'events_report', label: 'Events Report', group: 'Report Tabs' },
+    { id: 'anti_campaign_reports', label: 'Anti-Campaign Reports', group: 'Report Tabs' },
+    { id: 'export_pdf', label: 'Export PDF', group: 'Export' },
+    { id: 'export_excel', label: 'Export Excel', group: 'Export' }
   ],
   // Political's Settings tabs are Unrest Predictor / Profiles / Keywords /
   // Access Management / Configuration — no Report Templates or Policy Manager
