@@ -1,6 +1,23 @@
 const NewsArticle = require('../models/NewsArticle');
 const RssKeyword  = require('../models/RssKeyword');
+const RssLanguage = require('../models/RssLanguage');
+const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
+
+// Default language BUCKETS seeded once per tenant (English + Telugu, matching
+// AP.Blura.Saga). These are empty sections only — NO keywords are ever seeded.
+// A tenant adds/deletes both languages and keywords freely at runtime.
+const DEFAULT_LANGUAGES = [
+  { code: 'en', label: 'English' },
+  { code: 'te', label: 'Telugu' },
+];
+
+// Script-based language detection for the one-time keyword seed.
+const detectLanguage = (text) => {
+  if (/[ఀ-౿]/.test(text)) return 'te'; // Telugu
+  if (/[ऀ-ॿ]/.test(text)) return 'hi'; // Devanagari (Hindi)
+  return 'en';
+};
 
 const CONFIG_KEYWORDS = [
   // Bandi Sanjay
@@ -118,19 +135,71 @@ exports.deleteArticle = async (req, res) => {
   }
 };
 
+// ── one-time per-tenant bootstrap helpers ────────────────────────────────────
+// Seed the shipped starter set into an EMPTY set exactly once per tenant,
+// guarded by a persistent RssSeedMeta marker. After this runs, keywords and
+// languages are fully DB-managed: deleting one never brings it back, because the
+// defaults are never merged in again. This replaces the old behaviour where the
+// config list was re-seeded on every fetch, so deleted keywords kept reappearing
+// at the end of the list.
+async function ensureLanguagesSeeded(req) {
+  const already = await RssSeedMeta.findOne(withTenant(req, { scope: 'languages' })).lean();
+  if (already) return;
+  const count = await RssLanguage.countDocuments(withTenant(req));
+  if (count === 0) {
+    const now = Date.now();
+    const docs = DEFAULT_LANGUAGES.map((l, i) => ({
+      tenant_id: req.tenantId,
+      code: l.code,
+      label: l.label,
+      is_active: true,
+      created_at: new Date(now + i), // preserve intended ordering
+    }));
+    await RssLanguage.insertMany(docs, { ordered: false }).catch(() => {});
+  }
+  await RssSeedMeta.updateOne(
+    withTenant(req, { scope: 'languages' }),
+    { $setOnInsert: { created_at: new Date() } },
+    { upsert: true }
+  ).catch(() => {});
+}
+
+// Keywords are FULLY DYNAMIC and per-tenant — NOTHING is ever auto-seeded, so a
+// tenant that has added no keywords sees an empty list. An earlier build seeded a
+// hardcoded starter list (source:'config'), which was wrong for a multi-tenant
+// product: every tenant got the same irrelevant keywords (a previous
+// deployment's leftovers). This purges any such auto-seeded defaults exactly
+// once per tenant, and backfills a language on any older user keyword that
+// predates the language field. It never adds anything.
+async function purgeSeededKeywordsOnce(req) {
+  const done = await RssSeedMeta.findOne(withTenant(req, { scope: 'config_purged' })).lean();
+  if (done) return;
+  // Remove every auto-seeded default; keep only what the tenant actually added.
+  await RssKeyword.deleteMany(withTenant(req, { source: 'config' })).catch(() => {});
+  // Backfill a language on any remaining (user-added) keyword that lacks one, so
+  // it still lands in a language section.
+  const missing = await RssKeyword.find(
+    withTenant(req, { $or: [{ language: { $exists: false } }, { language: null }, { language: '' }] })
+  ).select('keyword').lean();
+  if (missing.length) {
+    const ops = missing.map((m) => ({
+      updateOne: { filter: { _id: m._id }, update: { $set: { language: detectLanguage(m.keyword) } } },
+    }));
+    await RssKeyword.bulkWrite(ops, { ordered: false }).catch(() => {});
+  }
+  await RssSeedMeta.updateOne(
+    withTenant(req, { scope: 'config_purged' }),
+    { $setOnInsert: { created_at: new Date() } },
+    { upsert: true }
+  ).catch(() => {});
+}
+
 // ── GET /api/news/keywords ────────────────────────────────────────────────────
 exports.getKeywords = async (req, res) => {
   try {
-    // Seed any config keywords not yet in DB — for THIS tenant.
-    const existing = await RssKeyword.find(withTenant(req), { keyword: 1 }).lean();
-    const existingSet = new Set(existing.map(k => k.keyword));
-    const toInsert = CONFIG_KEYWORDS
-      .filter(kw => !existingSet.has(kw))
-      .map(kw => ({ tenant_id: req.tenantId, keyword: kw, is_active: true, source: 'config' }));
-    if (toInsert.length > 0) {
-      await RssKeyword.insertMany(toInsert, { ordered: false }).catch(() => {});
-    }
-    const keywords = await RssKeyword.find(withTenant(req)).sort({ source: 1, keyword: 1 }).lean();
+    await ensureLanguagesSeeded(req);    // empty English/Telugu buckets only
+    await purgeSeededKeywordsOnce(req);  // drop any legacy auto-seeded defaults
+    const keywords = await RssKeyword.find(withTenant(req)).sort({ created_at: 1, keyword: 1 }).lean();
     res.json(keywords);
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch RSS keywords' });
@@ -139,14 +208,27 @@ exports.getKeywords = async (req, res) => {
 
 // ── POST /api/news/keywords ───────────────────────────────────────────────────
 exports.addKeyword = async (req, res) => {
-  const { keyword } = req.body;
+  const { keyword, language } = req.body;
   if (!keyword || !keyword.trim()) {
     return res.status(400).json({ message: 'Keyword is required' });
   }
   try {
+    await ensureLanguagesSeeded(req);
+    // File under a language that actually exists for this tenant. Honour an
+    // explicit valid code; otherwise fall back to the first available language.
+    let lang = String(language || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (lang) {
+      const known = await RssLanguage.findOne(withTenant(req, { code: lang })).lean();
+      if (!known) lang = '';
+    }
+    if (!lang) {
+      const [first] = await RssLanguage.find(withTenant(req)).sort({ created_at: 1 }).limit(1).lean();
+      lang = first?.code || 'en';
+    }
     const kw = await RssKeyword.create({
       tenant_id: req.tenantId,
       keyword:   keyword.trim().toLowerCase(),
+      language:  lang,
       is_active: true,
       source:    'user',
       added_by:  req.user?.email || '',
@@ -181,5 +263,69 @@ exports.deleteKeyword = async (req, res) => {
     res.json({ message: 'Keyword deleted' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to delete keyword' });
+  }
+};
+
+// ── GET /api/news/languages ───────────────────────────────────────────────────
+// The set of language buckets the keyword UI renders — fully DB-managed and
+// tenant-scoped, seeded once with English/Telugu/Hindi then freely editable.
+exports.getLanguages = async (req, res) => {
+  try {
+    await ensureLanguagesSeeded(req);
+    const languages = await RssLanguage.find(withTenant(req)).sort({ created_at: 1 }).lean();
+    res.json(languages);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to fetch languages' });
+  }
+};
+
+// ── POST /api/news/languages ──────────────────────────────────────────────────
+exports.addLanguage = async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (!name) {
+    return res.status(400).json({ message: 'Language name is required' });
+  }
+  try {
+    // The code is the identifier stored on each keyword, so it must be stable,
+    // lowercase and space-free. Use an explicit code if given, else derive one.
+    let code = String(req.body.code || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!code) code = name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+    if (!code) {
+      return res.status(400).json({ message: 'Could not derive a language code — please provide one (e.g. "hi").' });
+    }
+    const existing = await RssLanguage.findOne(withTenant(req, { code })).lean();
+    if (existing) {
+      return res.status(409).json({ message: 'A language with this code already exists' });
+    }
+    const lang = await RssLanguage.create({
+      tenant_id: req.tenantId,
+      code,
+      label: name,
+      is_active: true,
+    });
+    res.status(201).json(lang);
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'A language with this code already exists' });
+    }
+    res.status(500).json({ message: 'Failed to add language' });
+  }
+};
+
+// ── DELETE /api/news/languages/:code ──────────────────────────────────────────
+exports.deleteLanguage = async (req, res) => {
+  try {
+    const code = String(req.params.code || '').trim().toLowerCase();
+    if (!code) {
+      return res.status(400).json({ message: 'Language code is required' });
+    }
+    const lang = await RssLanguage.findOneAndDelete(withTenant(req, { code }));
+    if (!lang) return res.status(404).json({ message: 'Language not found' });
+    // Cascade: remove this tenant's keywords filed under the language so none
+    // are orphaned under a bucket that no longer exists.
+    const del = await RssKeyword.deleteMany(withTenant(req, { language: code }));
+    res.json({ message: 'Language deleted', keywordsRemoved: del.deletedCount || 0 });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to delete language' });
   }
 };

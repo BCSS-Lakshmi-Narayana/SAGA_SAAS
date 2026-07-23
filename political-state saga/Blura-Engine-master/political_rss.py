@@ -32,19 +32,24 @@ from DB.mongo_similarity import check_duplicate
 # ── Load user-managed keywords from MongoDB ───────────────────────────────────
 
 def load_relevance_keywords() -> List[str]:
-    """Merge config defaults with user-added keywords from DB. Respect disabled ones."""
-    base = list(POLITICAL_RELEVANCE_KEYWORDS)
+    """Load user-managed keywords from the DB (fully dynamic).
+
+    Reads the active keywords straight from the `rsskeywords` collection — the
+    same set the backend seeds once and the UI manages. The static config list is
+    only a fallback for a brand-new/empty or unreachable DB; it is NOT merged in
+    anymore. That merge was why deleting a default keyword had no effect on
+    ingestion — it kept coming back from the config. Now, once the DB is seeded,
+    deleting a keyword removes it from scraping too.
+    """
     try:
         col = get_db()['rsskeywords']
         docs = list(col.find({}, {'keyword': 1, 'is_active': 1, '_id': 0}))
-        user_active   = {d['keyword'] for d in docs if d.get('is_active', True)}
-        user_disabled = {d['keyword'] for d in docs if not d.get('is_active', True)}
-        merged = list(dict.fromkeys(base + list(user_active)))   # dedup, preserve order
-        merged = [k for k in merged if k not in user_disabled]
-        return merged
+        if docs:
+            user_active = {d['keyword'] for d in docs if d.get('is_active', True)}
+            return list(user_active)
     except Exception as e:
         print(f"[WARN] Could not load keywords from DB: {e}. Using config defaults.")
-        return base
+    return list(POLITICAL_RELEVANCE_KEYWORDS)
 
 # Optional Cohere — only used when COHERE_API_KEY is set in .env.political
 _cohere_client = None

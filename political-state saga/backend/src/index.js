@@ -73,6 +73,7 @@ app.use(tenantValidationMiddleware);
 // Routes
 app.use('/api/dashboard', require('./routes/apDashboardRoutes'));
 app.use('/api/constituency-intel', require('./routes/constituencyIntelligenceRoutes'));
+app.use('/api/voter-profiles', require('./routes/voterProfileRoutes'));
 app.use('/api/deepfake', require('./routes/deepfakeRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/sources', require('./routes/sourceRoutes'));

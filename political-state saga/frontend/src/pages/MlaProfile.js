@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, MapPin, Loader2, Calendar, ExternalLink } from 'lucide-react';
+import { ArrowLeft, MapPin, Loader2, Calendar, ExternalLink, Swords } from 'lucide-react';
 import VoterProfilePanel from '../components/VoterProfilePanel';
 import SocialNarrativePanel from '../components/SocialNarrativePanel';
+import CompareModal from '../components/compare/CompareModal';
+import { getMlaByConstituency } from '../data/apMLAs';
 import api from '../lib/api';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -102,10 +104,15 @@ const MlaProfile = () => {
   const mla = useMemo(() => {
     const cand = candidates?.find(c => c.constituency?.selected_constituency?.toLowerCase() === decoded?.toLowerCase());
     if (cand) {
+      // Static AP_MLAS reference supplies the canonical constituency name + key
+      // that the head-to-head compare picker/endpoint match on.
+      const ref = getMlaByConstituency(decoded);
       return {
         mla: cand.name,
         party: cand.party_name,
         alliance: cand.party_name === tenant?.political_config?.party_name ? 'Ruling' : 'Opposition',
+        constituency: ref?.constituency || decoded,
+        key: ref?.key || null,
       };
     }
     return null;
@@ -186,6 +193,7 @@ const MlaProfile = () => {
 
   const [analysisGrievance, setAnalysisGrievance] = useState(null);
   const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const handleAction = useCallback(async (action, payload) => {
     const g = payload?.grievance;
@@ -287,6 +295,13 @@ const MlaProfile = () => {
             <div className="flex items-center gap-2">
               <Badge className={`border ${partyStyle}`}>{mla.party}</Badge>
               <Badge variant="outline" className="border-slate-300 text-slate-600">{mla.alliance}</Badge>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white px-3 py-1.5 text-sm font-semibold shadow-sm hover:from-indigo-500 hover:to-violet-500 transition-all active:scale-95"
+              >
+                <Swords className="h-4 w-4" /> Draw Comparison
+              </button>
             </div>
           )}
         </div>
@@ -425,6 +440,14 @@ const MlaProfile = () => {
         onRiskLevelChange={canManageSpecialGrievanceUi ? handleRiskLevelChange : undefined}
         onSentimentChange={canManageSpecialGrievanceUi ? handleSentimentChange : undefined}
       />
+
+      {mla && (
+        <CompareModal
+          open={compareOpen}
+          onClose={() => setCompareOpen(false)}
+          me={mla}
+        />
+      )}
     </div>
   );
 };
