@@ -296,7 +296,9 @@ const getMyPermissions = async (req, res) => {
 // @desc    Create a new user for THIS tenant (officer)
 // @route   POST /api/rbac/users
 // @access  Private (admin only) — tenant resolved from the authenticated context
-const ALLOWED_CREATE_ROLES = ['admin', 'level-1', 'level-2'];
+// Only two tenant-assignable roles: 'admin' and 'level-1' (shown as "Officer" in
+// the UI). Legacy 'level-2' users keep working but the role is no longer offered.
+const ALLOWED_CREATE_ROLES = ['admin', 'level-1'];
 const createUser = async (req, res) => {
   try {
     const bcrypt = require('bcryptjs');

@@ -7,6 +7,7 @@ import { DashboardProvider } from './contexts/DashboardContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
 import Login from './pages/Login';
+import FullPageLoader from './components/FullPageLoader';
 
 import { useTenant } from './context/TenantContext';
 
@@ -57,18 +58,10 @@ const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
 
 // Super Admin Pages
 
-// Loading fallback
-const PageLoader = () => (
-  <div className="flex items-center justify-center min-h-screen">
-    <div className="flex flex-col items-center gap-4">
-      <div className="relative w-12 h-12">
-        <div className="absolute inset-0 rounded-full border-4 border-gray-200"></div>
-        <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-blue-500 animate-spin"></div>
-      </div>
-      <p className="text-sm text-gray-500">Loading...</p>
-    </div>
-  </div>
-);
+// Loading fallback shown while a lazy-loaded route chunk downloads. Uses the
+// same branded loader as the tenant/RBAC gate in Layout so every page load
+// looks identical.
+const PageLoader = () => <FullPageLoader label="Loading" subLabel="Please wait…" />;
 
 import { NotificationProvider } from './context/NotificationContext';
 import { InstagramCacheProvider } from './contexts/InstagramCacheContext';

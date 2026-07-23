@@ -6,6 +6,12 @@ import { toast } from 'sonner';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
 
+// role value -> display label. 'level-1' stays the stored role value (route-level
+// authorize() checks elsewhere still key off it) — only the label shown to admins
+// changed to "Officer". Legacy 'level-2' users also display as "Officer".
+const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer', 'level-2': 'Officer' };
+const roleLabel = (role) => ROLE_LABELS[role] || role;
+
 // Clusters a page's features by their optional `group` (e.g. Settings' features
 // carry group: 'Configuration' | 'Profiles' | ... to mirror Settings.js's own
 // tabs). Ungrouped features come first as a single unlabeled bucket.
@@ -314,7 +320,6 @@ const AccessManagement = () => {
     const getRoleColor = (role) => {
         switch (role) {
             case 'admin': return 'bg-purple-100 text-purple-700 border-purple-200';
-            case 'level-2': return 'bg-blue-100 text-blue-700 border-blue-200';
             default: return 'bg-gray-100 text-gray-700 border-gray-200';
         }
     };
@@ -372,7 +377,7 @@ const AccessManagement = () => {
                                     <option value="">Select a user...</option>
                                     {users.map(u => (
                                         <option key={u.id} value={u.id}>
-                                            {u.full_name} ({u.role})
+                                            {u.full_name} ({roleLabel(u.role)})
                                         </option>
                                     ))}
                                 </select>
@@ -395,7 +400,7 @@ const AccessManagement = () => {
                                 <div className="flex items-center gap-2 mt-3">
                                     <span className={`px-2 py-1 text-xs font-medium rounded-md border ${getRoleColor(selectedUser.role)}`}>
                                         {selectedUser.role === 'admin' && <Crown size={12} className="inline mr-1" />}
-                                        {selectedUser.role.toUpperCase()}
+                                        {roleLabel(selectedUser.role).toUpperCase()}
                                     </span>
                                     {hasCustomPermissions && (
                                         <span className="px-2 py-1 text-xs font-medium rounded-md bg-amber-50 text-amber-700 border border-amber-200">
@@ -700,8 +705,7 @@ const AccessManagement = () => {
                                         onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
                                     >
                                         <option value="admin">Admin</option>
-                                        <option value="level-1">Level 1</option>
-                                        <option value="level-2">Level 2</option>
+                                        <option value="level-1">Officer</option>
                                     </select>
                                 </div>
                                 <div className="flex gap-3 pt-4">
@@ -791,8 +795,8 @@ const AccessManagement = () => {
                                             onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
                                         >
                                             <option value="admin">Admin</option>
-                                            <option value="level-1">Level 1</option>
-                                            <option value="level-2">Level 2</option>
+                                            <option value="level-1">Officer</option>
+                                            {editUserForm.role === 'level-2' && <option value="level-2">Officer (legacy)</option>}
                                         </select>
                                     </div>
                                     <div className="flex gap-3 pt-4">

@@ -4,6 +4,7 @@ import { Users, Plus, Trash2, MapPin, X, CheckCircle2, Trophy, TrendingDown, Clo
 import api, { resolveMediaUrl } from '../lib/api';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import { useRbac } from '../contexts/RbacContext';
 import MapPicker from '../components/MapPicker';
 
 // Read a File as a base64 data-URL for the disk-storage upload endpoint.
@@ -35,6 +36,10 @@ const Candidates = () => {
   const navigate = useNavigate();
   const { tenant } = useTenant();
   const { candidates, refreshCandidates, selectCandidate, selectedId } = useCandidate();
+  const { hasFeatureAccess } = useRbac();
+  const canAddCandidate = hasFeatureAccess('/candidates', 'add_candidate');
+  const canEditCandidate = hasFeatureAccess('/candidates', 'edit_candidate');
+  const canDeleteCandidate = hasFeatureAccess('/candidates', 'delete_candidate');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null); // candidate being edited (null = add)
   const [groupBy, setGroupBy] = useState('party'); // 'party' | 'position'
@@ -96,8 +101,8 @@ const Candidates = () => {
             className="flex-1 h-9 rounded-lg text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 flex items-center justify-center gap-1">
             <CheckCircle2 className="h-4 w-4" /> {selectedId === c.id ? 'Selected' : 'View data'}
           </button>
-          <button title="Edit" onClick={() => { setEditing(c); setShowForm(true); }} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-orange-600 flex items-center justify-center"><Pencil className="h-4 w-4" /></button>
-          <button title="Delete" onClick={() => remove(c.id)} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-red-500 flex items-center justify-center"><Trash2 className="h-4 w-4" /></button>
+          {canEditCandidate && <button title="Edit" onClick={() => { setEditing(c); setShowForm(true); }} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-orange-600 flex items-center justify-center"><Pencil className="h-4 w-4" /></button>}
+          {canDeleteCandidate && <button title="Delete" onClick={() => remove(c.id)} className="h-9 w-9 rounded-lg border border-gray-200 text-gray-400 hover:text-red-500 flex items-center justify-center"><Trash2 className="h-4 w-4" /></button>}
         </div>
       </div>
     );
@@ -124,10 +129,12 @@ const Candidates = () => {
               </button>
             ))}
           </div>
+          {canAddCandidate && (
           <button onClick={() => { setEditing(null); setShowForm(true); }}
             className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 flex items-center gap-2">
             <Plus className="h-4 w-4" /> Add candidate
           </button>
+          )}
         </div>
       </div>
 

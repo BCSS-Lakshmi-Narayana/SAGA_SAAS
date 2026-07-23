@@ -363,6 +363,9 @@ const EmptyState = ({ message }) => (
    ALERTS INTELLIGENCE TAB
    ═══════════════════════════════════════════════════════════════════ */
 const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
+  const { hasFeatureAccess } = useRbac();
+  const canExportPdf = hasFeatureAccess('/intelligence-dashboard', 'export_pdf');
+  const canExportExcel = hasFeatureAccess('/intelligence-dashboard', 'export_excel');
   const refs = {
     riskTrend: useRef(null),
     riskDist: useRef(null),
@@ -1034,12 +1037,16 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
                     />
                     Content Details
                   </label>
+                  {canExportPdf && (
                   <button type="button" onClick={exportAlertsReportsPDF} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-all hover:bg-blue-100 disabled:opacity-40">
                     <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'PDF'}
                   </button>
+                  )}
+                  {canExportExcel && (
                   <button type="button" onClick={exportAlertsReportsExcel} disabled={(alertsViewMode === 'profiles' ? displayAlertRows.length === 0 : alertsPagination.total === 0) || alertsExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
                     <Download className="h-3.5 w-3.5" /> {alertsExporting ? 'Exporting...' : 'Excel'}
                   </button>
+                  )}
                   <span className="text-[11px] font-medium text-slate-400">{alertsViewMode === 'profiles' ? `${displayAlertRows.length} profile${displayAlertRows.length !== 1 ? 's' : ''}` : `${alertsPagination.total} alert${alertsPagination.total !== 1 ? 's' : ''}`}</span>
                 </div>
               </div>
@@ -1335,12 +1342,16 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
                     </button>
                   </div>
                   <div className="flex items-center gap-2">
+                    {canExportPdf && (
                     <button type="button" onClick={modalView === 'overview' ? exportMatrixPDF : exportProfilesPDF} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition-all hover:border-red-300 hover:bg-red-50 hover:text-red-700">
                       <Download className="h-3.5 w-3.5" /> PDF
                     </button>
+                    )}
+                    {canExportExcel && (
                     <button type="button" onClick={modalView === 'overview' ? exportMatrixExcel : exportProfilesExcel} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition-all hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700">
                       <Download className="h-3.5 w-3.5" /> Excel
                     </button>
+                    )}
                   </div>
                 </div>
 
@@ -1541,12 +1552,16 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
               </p>
               {newProfilesInRange.length > 0 && (
                 <div className="flex items-center gap-2">
+                  {canExportPdf && (
                   <button type="button" onClick={exportNewProfilesPDF} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition-all hover:border-red-300 hover:bg-red-50 hover:text-red-700">
                     <Download className="h-3 w-3" /> PDF
                   </button>
+                  )}
+                  {canExportExcel && (
                   <button type="button" onClick={exportNewProfilesExcel} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm transition-all hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700">
                     <Download className="h-3 w-3" /> Excel
                   </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1710,6 +1725,9 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
    GRIEVANCES INTELLIGENCE TAB
    \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550 */
 const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
+  const { hasFeatureAccess } = useRbac();
+  const canExportPdf = hasFeatureAccess('/intelligence-dashboard', 'export_pdf');
+  const canExportExcel = hasFeatureAccess('/intelligence-dashboard', 'export_excel');
   const refs = {
     trend: useRef(null),
     classification: useRef(null),
@@ -2223,12 +2241,16 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
                   />
                   Content Details
                 </label>
+                {canExportPdf && (
                 <button type="button" onClick={exportGrievancesPDF} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 transition-all hover:bg-amber-100 disabled:opacity-40">
                   <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'PDF'}
                 </button>
+                )}
+                {canExportExcel && (
                 <button type="button" onClick={exportGrievancesExcel} disabled={(grievancesViewMode === 'profiles' ? displayGrievanceRows.length === 0 : grievancePagination.total === 0) || grievancesExporting} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40">
                   <Download className="h-3.5 w-3.5" /> {grievancesExporting ? 'Exporting...' : 'Excel'}
                 </button>
+                )}
                 <span className="text-[11px] font-medium text-slate-400">{grievancesViewMode === 'profiles' ? `${displayGrievanceRows.length} profile${displayGrievanceRows.length !== 1 ? 's' : ''}` : `${grievancePagination.total} report${grievancePagination.total !== 1 ? 's' : ''}`}</span>
               </div>
               <div className="mb-4 flex items-center gap-2">
@@ -2435,6 +2457,7 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {canExportPdf && (
                 <button
                   type="button"
                   onClick={exportModalPDF}
@@ -2443,6 +2466,8 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
                 >
                   <Download className="h-3.5 w-3.5" /> PDF
                 </button>
+                )}
+                {canExportExcel && (
                 <button
                   type="button"
                   onClick={exportModalExcel}
@@ -2451,6 +2476,7 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
                 >
                   <Download className="h-3.5 w-3.5" /> Excel
                 </button>
+                )}
               </div>
             </div>
           </div>

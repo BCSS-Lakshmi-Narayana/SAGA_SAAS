@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../context/NotificationContext';
@@ -7,6 +7,7 @@ import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
 import { resolveMediaUrl } from '../lib/api';
 import AccessDenied from './AccessDenied';
+import FullPageLoader from './FullPageLoader';
 import {
   LayoutDashboard,
   AlertTriangle,
@@ -29,6 +30,19 @@ import {
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
+
+// In-content loader for page-to-page navigation — fills the main area (sidebar
+// and header stay put). Dual-ring spinner mirrors the full-page FullPageLoader.
+const ContentLoader = () => (
+  <div className="w-full h-full min-h-[60vh] flex flex-col items-center justify-center gap-4">
+    <div className="relative h-14 w-14">
+      <div className="absolute inset-0 rounded-full border-2 border-slate-200 dark:border-slate-700" />
+      <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-[hsl(43,96%,50%)] animate-spin" />
+      <div className="absolute inset-2 rounded-full border-2 border-transparent border-t-slate-400 animate-spin [animation-direction:reverse] [animation-duration:1.2s]" />
+    </div>
+    <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Loading…</p>
+  </div>
+);
 
 const Layout = () => {
   const { user, logout } = useAuth();
@@ -142,9 +156,9 @@ const Layout = () => {
   // Candidates page/selector is a state-party ('state' type) concept only.
   const isSinglePolitician = tenant?.type === 'political';
   const allNavigation = [
-    { name: 'Dashboard', href: '/constituency-map', icon: LayoutDashboard },
-    { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Overview', href: '/dashboard', icon: Globe },
+    { name: 'Constituency Map', href: '/constituency-map', icon: LayoutDashboard },
+    { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
@@ -170,34 +184,15 @@ const Layout = () => {
     location.pathname === '/telegram' ||
     location.pathname === '/settings';
 
-  // Right after login, TenantContext clears its cache and refetches the
-  // tenant's real branding, so `tenant` is briefly null and `primaryColor`
-  // falls back to the default navy blue. Painting the header/sidebar with
-  // that default and then transitioning to the tenant's real color once the
-  // fetch resolves is what produces the blue-then-orange flash. Holding off
-  // on the colored chrome until the fetch settles avoids the flash entirely.
-  if (tenantLoading && !tenant) {
-    return (
-      <div className="h-screen w-full flex items-center justify-center bg-gradient-to-br from-[hsl(217,71%,14%)] via-[hsl(217,71%,18%)] to-[hsl(217,71%,14%)] relative overflow-hidden">
-        <div className="absolute inset-0 opacity-5">
-          <div className="absolute inset-0" style={{ backgroundImage: 'repeating-linear-gradient(45deg, transparent, transparent 35px, rgba(255,255,255,.1) 35px, rgba(255,255,255,.1) 70px)' }} />
-        </div>
-        <div className="absolute top-0 left-0 w-72 h-72 bg-[hsl(43,96%,50%)] rounded-full filter blur-[120px] opacity-10" />
-        <div className="absolute bottom-0 right-0 w-72 h-72 bg-[hsl(217,71%,25%)] rounded-full filter blur-[120px] opacity-25" />
-
-        <div className="relative z-10 flex flex-col items-center gap-5">
-          <div className="relative h-16 w-16">
-            <div className="absolute inset-0 rounded-full border-2 border-white/10" />
-            <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-[hsl(43,96%,50%)] animate-spin" />
-            <div className="absolute inset-2 rounded-full border-2 border-transparent border-t-white/40 animate-spin [animation-direction:reverse] [animation-duration:1.2s]" />
-          </div>
-          <div className="text-center">
-            <p className="text-white/90 text-sm font-bold tracking-widest uppercase">Preparing your dashboard</p>
-            <p className="text-white/40 text-xs mt-1">Loading…</p>
-          </div>
-        </div>
-      </div>
-    );
+  // Hold off on rendering the app chrome until BOTH are ready:
+  //  1. Tenant branding — else the header/sidebar paints with the default navy
+  //     and then transitions to the tenant's real colour (blue→orange flash).
+  //  2. RBAC permissions — else the sidebar renders ALL nav items (hasAccess
+  //     returns true while loading) and then filters them out once permissions
+  //     arrive, making menu items visibly appear and disappear. Waiting here
+  //     shows one clean loader instead of that flicker.
+  if ((tenantLoading && !tenant) || rbacLoading) {
+    return <FullPageLoader label="Loading" subLabel="Please wait…" />;
   }
 
   return (
@@ -389,7 +384,12 @@ const Layout = () => {
         className={`flex-1 flex flex-col min-h-0 pt-16 lg:pt-20 transition-all duration-300 print:pt-0 print:pl-0 print:h-auto print:overflow-visible ${sidebarOpen && !isMobile ? 'lg:pl-[82px]' : 'pl-0'}`}
       >
         <main className={`flex-1 min-h-0 ${isFullWidthPage ? 'p-0' : 'p-4 lg:p-8'} overflow-auto scroll-smooth print:h-auto print:overflow-visible`}>
-          {showAccessDenied ? <AccessDenied /> : <Outlet />}
+          {/* Inner Suspense so navigating between pages keeps the sidebar/header
+              mounted and shows the page loader only in the content area, instead
+              of the whole screen flashing to the full-page loader on first visit. */}
+          <Suspense fallback={<ContentLoader />}>
+            {showAccessDenied ? <AccessDenied /> : <Outlet />}
+          </Suspense>
         </main>
       </div>
     </div>

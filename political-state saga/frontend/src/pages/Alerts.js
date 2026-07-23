@@ -19,7 +19,18 @@ import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
 
-const ALERT_STATUS_VALUES = ['active', 'false_positive', 'acknowledged', 'escalated'];
+// Alert category tabs, gated per-officer via RBAC sub-permissions. Each visible
+// filter chip maps to a feature id; the alert list is filtered to the union of
+// the categories the officer is granted. 'viral' is a cross-cutting bucket
+// (high engagement/velocity) alongside the risk_level-based categories.
+const ALERT_CATEGORY_CHIPS = [
+  { value: 'all', label: 'All' },                       // always shown; means "all granted categories"
+  { value: 'high', label: 'Negative', feature: 'negative' },
+  { value: 'medium', label: 'Moderate', feature: 'moderate' },
+  { value: 'low', label: 'Positive', feature: 'positive' },
+  { value: 'viral', label: 'Viral', feature: 'viral' },
+];
+const ALERT_CATEGORY_FEATURES = ['negative', 'moderate', 'positive', 'viral'];
 const ALERTS_CACHE_KEY = 'alertsCache_v2';
 const ALERTS_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const ENGAGER_AUTO_QUEUE_TRIGGER_KEY = 'engagerAutoQueueLastTriggerAt';
@@ -79,12 +90,20 @@ const Alerts = () => {
 
   const { markAllRead } = useNotification();
   const { hasFeatureAccess } = useRbac();
-
-  const accessibleAlertStatuses = useMemo(
-    () => ALERT_STATUS_VALUES.filter((status) => hasFeatureAccess('/alerts', status)),
+  const canAddResource = hasFeatureAccess('/alerts', 'add_resource');
+  const canViewFrequentEngagers = hasFeatureAccess('/alerts', 'frequent_engagers');
+  // Category sub-permissions granted to this officer (negative/moderate/positive/viral).
+  const accessibleAlertFeatures = useMemo(
+    () => ALERT_CATEGORY_FEATURES.filter((feature) => hasFeatureAccess('/alerts', feature)),
     [hasFeatureAccess]
   );
-  const hasAnyAlertFeature = accessibleAlertStatuses.length > 0;
+  // Only the category chips the officer can access are shown (plus the always-on
+  // "All", which resolves to "all granted categories").
+  const visibleCategoryChips = useMemo(
+    () => ALERT_CATEGORY_CHIPS.filter((chip) => chip.value === 'all' || accessibleAlertFeatures.includes(chip.feature)),
+    [accessibleAlertFeatures]
+  );
+  const hasAnyAlertFeature = accessibleAlertFeatures.length > 0;
   const isCapturedStoriesView = platformFilter === 'instagram' && instagramContentFilter === 'captured_stories';
 
   const SOURCE_CATEGORY_OPTIONS = [
@@ -965,8 +984,17 @@ const Alerts = () => {
         }
       }
 
-      const alertStatus = alert.status || 'active';
-      if (!accessibleAlertStatuses.includes(alertStatus)) {
+      // Category permission filter: an alert belongs to its risk-level category
+      // (negative/moderate/positive) and, if high-engagement, also to 'viral'.
+      // Show it only if the officer is granted at least one of those categories.
+      const riskCat = (alert.risk_level?.toLowerCase() || alert.severity?.toLowerCase() || '');
+      const isViralAlert = (alert.viral_score > 70 || alert.engagement_velocity > 100);
+      const alertMemberships = [];
+      if (riskCat === 'high') alertMemberships.push('negative');
+      else if (riskCat === 'medium') alertMemberships.push('moderate');
+      else if (riskCat === 'low') alertMemberships.push('positive');
+      if (isViralAlert) alertMemberships.push('viral');
+      if (alertMemberships.length > 0 && !alertMemberships.some((m) => accessibleAlertFeatures.includes(m))) {
         return false;
       }
 
@@ -982,7 +1010,7 @@ const Alerts = () => {
 
       return true;
     });
-  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, dateRange, topicClassificationFilter, accessibleAlertStatuses]);
+  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, dateRange, topicClassificationFilter, accessibleAlertFeatures]);
 
 
   const allFilteredAlerts = useMemo(() => {
@@ -1247,6 +1275,7 @@ const Alerts = () => {
             <p className="text-sm text-muted-foreground mt-1">Monitor, triage, and respond to threat alerts in real-time</p>
           </div>
           <div className="flex items-center gap-2">
+            {canViewFrequentEngagers && (
             <Button
               variant="outline"
               className="gap-2 shadow-sm h-9 px-3 text-xs border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 hover:border-blue-400"
@@ -1255,6 +1284,9 @@ const Alerts = () => {
               <Users className="h-3.5 w-3.5" />
               Frequent Engagers
             </Button>
+            )}
+
+            {canAddResource && (
             <Button
               onClick={() => {
                 setInitialSourceData(null);
@@ -1265,6 +1297,7 @@ const Alerts = () => {
               <Plus className="h-4 w-4" />
               Add Resource
             </Button>
+            )}
           </div>
         </div>
 
@@ -1390,15 +1423,9 @@ const Alerts = () => {
             </div>
           )}
 
-          {/* Category Quick Filters */}
+          {/* Category Quick Filters — only the categories this officer is granted. */}
           <div className="flex items-center gap-1.5 text-sm overflow-x-auto no-scrollbar">
-            {[
-              { value: 'all', label: 'All' },
-              { value: 'high', label: 'Negative' },
-              { value: 'medium', label: 'Moderate' },
-              { value: 'low', label: 'Positive' },
-              { value: 'viral', label: 'Viral' }
-            ].map((cat) => (
+            {visibleCategoryChips.map((cat) => (
               <button
                 key={cat.value}
                 onClick={() => setAlertCategory(cat.value)}
