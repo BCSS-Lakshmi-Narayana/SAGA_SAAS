@@ -5,15 +5,24 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { sendPasswordResetEmail } = require('../utils/mailer');
+const { isEnforcedRole, parseUserAgent } = require('../utils/sessionSecurity');
 
-const generateToken = (user) => {
+const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+// `sessionId`, when provided, is embedded as the `sid` claim so single-session
+// enforcement can match this token against the user's stored active_session.
+// It is only ever passed for enforced roles (District Officers); admin/superadmin
+// tokens are minted exactly as before (no sid), so their behaviour is unchanged.
+const generateToken = (user, sessionId = null) => {
+  const payload = {
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    tenantId: user.tenant_id
+  };
+  if (sessionId) payload.sid = sessionId;
   return jwt.sign(
-    {
-      sub: user.id,
-      email: user.email,
-      role: user.role,
-      tenantId: user.tenant_id
-    },
+    payload,
     process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production',
     { expiresIn: '24h' }
   );
@@ -124,14 +133,18 @@ const register = async (req, res) => {
 const login = async (req, res) => {
   try {
     const { password } = req.body;
+    // A truthy `force` means the user has seen the "already signed in elsewhere"
+    // prompt and chosen to take over the session — revoke the old one and log in.
+    const force = req.body.force === true || req.body.force === 'true';
     // Normalize email to match how users are stored (createUser/register store it
     // lowercased + trimmed), so login is NOT case/whitespace sensitive. Without this,
     // an officer created via Access Management can't log in unless the email is typed
     // in the exact lowercase form.
     const email = String(req.body.email || '').toLowerCase().trim();
 
-    // Check for user email
-    const user = await User.findOne({ email });
+    // Check for user email. `+active_session` opts the normally-hidden session
+    // field into this query so we can detect an existing live session.
+    const user = await User.findOne({ email }).select('+active_session');
 
     if (user && (await bcrypt.compare(password, user.password))) {
       if (!user.is_active) {
@@ -148,16 +161,62 @@ const login = async (req, res) => {
         return res.status(403).json({ message: 'Tenant inactive or not found' });
       }
 
+      const now = new Date();
+      const enforced = isEnforcedRole(user.role);
+      const prevSession = user.active_session;
+
+      // Single-session gate (District Officers only). If a live session already
+      // exists and this is NOT a deliberate takeover, tell the client about it
+      // WITHOUT issuing a token, so it can show the "sign out other session?" prompt.
+      if (enforced && !force) {
+        const live = prevSession
+          && prevSession.session_id
+          && (!prevSession.expires_at || new Date(prevSession.expires_at).getTime() > now.getTime());
+        if (live) {
+          return res.status(409).json({
+            code: 'SESSION_CONFLICT',
+            message: 'You are already signed in on another device.',
+            existing_session: {
+              device: prevSession.device || 'Unknown device',
+              login_at: prevSession.login_at,
+              last_active_at: prevSession.last_active_at || prevSession.login_at,
+            }
+          });
+        }
+      }
+
       await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
 
-      const access_token = generateToken(user);
-      const refresh_token = generateRefreshToken(user);
-      const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      // Mint a session id + JWT sid ONLY for enforced roles. For admins/superadmins
+      // this stays null, so their token shape and behaviour are byte-for-byte as before.
+      let sessionId = null;
+      const update = {};
+      if (enforced) {
+        sessionId = crypto.randomUUID();
+        update.active_session = {
+          session_id: sessionId,
+          device: parseUserAgent(req.headers['user-agent']),
+          user_agent: String(req.headers['user-agent'] || '').slice(0, 512),
+          ip: req.ip || '',
+          login_at: now,
+          last_active_at: now,
+          expires_at: new Date(now.getTime() + ACCESS_TOKEN_TTL_MS),
+        };
+        // If we're overwriting a DIFFERENT live session (a takeover), record it.
+        if (force && prevSession && prevSession.session_id && prevSession.session_id !== sessionId) {
+          createAuditLog(user, 'session_forced_logout', 'user', user.id, {
+            ip: req.ip,
+            revoked_device: prevSession.device || null,
+          }).catch(() => {});
+        }
+      }
 
-      await User.findByIdAndUpdate(user._id, {
-        refreshToken: refresh_token,
-        refreshTokenExpiresAt: refreshExpiresAt
-      });
+      const access_token = generateToken(user, sessionId);
+      const refresh_token = generateRefreshToken(user);
+      update.refreshToken = refresh_token;
+      update.refreshTokenExpiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      await User.findByIdAndUpdate(user._id, update);
 
       res.json({
         access_token,
@@ -202,7 +261,7 @@ const refreshToken = async (req, res) => {
     }
 
     const userId = decoded.sub || decoded.user_id;
-    const user = await User.findOne({ id: userId });
+    const user = await User.findOne({ id: userId }).select('+active_session');
     if (!user || !user.refreshToken || user.refreshToken !== token) {
       return res.status(401).json({ message: 'Refresh token not recognized' });
     }
@@ -211,12 +270,30 @@ const refreshToken = async (req, res) => {
       return res.status(401).json({ message: 'Refresh token expired' });
     }
 
-    const access_token = generateToken(user);
+    // Single-session (District Officers): a refresh must NOT create a new session
+    // — it re-issues an access token bound to the SAME active session id. If that
+    // session was revoked (logout / taken over on another device), refresh fails
+    // closed rather than reviving a dead session.
+    let sessionId = null;
+    if (isEnforcedRole(user.role)) {
+      const active = user.active_session;
+      if (!active || !active.session_id) {
+        return res.status(401).json({ code: 'SESSION_REVOKED', message: 'Your session has ended. Please sign in again.' });
+      }
+      sessionId = active.session_id;
+    }
+
+    const access_token = generateToken(user, sessionId);
     const refresh_token = generateRefreshToken(user);
     const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
     user.refreshToken = refresh_token;
     user.refreshTokenExpiresAt = refreshExpiresAt;
+    // Keep the active session's sliding fields fresh while the user keeps refreshing.
+    if (sessionId && user.active_session) {
+      user.active_session.last_active_at = new Date();
+      user.active_session.expires_at = new Date(Date.now() + ACCESS_TOKEN_TTL_MS);
+    }
     await user.save();
 
     res.json({
@@ -226,6 +303,26 @@ const refreshToken = async (req, res) => {
       expires_in: 24 * 60 * 60,
       refresh_expires_in: 7 * 24 * 60 * 60
     });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Log out — end the current server-side session
+// @route   POST /api/auth/logout
+// @access  Private (protect)
+// Clears the user's active_session + refresh token so the token in hand (and any
+// other copy of it) is immediately rejected on its next request. Safe for every
+// role: for non-enforced roles active_session was already null, so this just
+// revokes the refresh token. Idempotent and best-effort by design.
+const logout = async (req, res) => {
+  try {
+    await User.findOneAndUpdate(
+      { id: req.user.id },
+      { $set: { active_session: null, refreshToken: '', refreshTokenExpiresAt: null } }
+    );
+    createAuditLog(req.user, 'logout', 'user', req.user.id, { ip: req.ip }).catch(() => {});
+    res.status(200).json({ message: 'Logged out' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -372,6 +469,7 @@ const verifyResetToken = async (req, res) => {
 module.exports = {
   register,
   login,
+  logout,
   refreshToken,
   getMe,
   forgotPassword,

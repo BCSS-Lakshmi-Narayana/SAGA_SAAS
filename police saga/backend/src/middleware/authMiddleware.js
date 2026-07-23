@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { validateSingleSession } = require('../utils/sessionSecurity');
 
 const getTokenFromHeader = (req) => {
   if (req.headers.authorization) {
@@ -22,11 +23,25 @@ const protect = async (req, res, next) => {
       const decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
 
       // Get user from the token (use 'sub' for new JWT format, fallback to 'user_id' for backward compatibility)
+      // `+active_session` opts the normally-hidden session field into THIS query
+      // so the single-session check below costs no extra DB round-trip. It is
+      // stripped from req.user immediately after, so no downstream code ever sees it.
       const userId = decoded.sub || decoded.user_id;
-      req.user = await User.findOne({ id: userId }).select('-password').lean();
+      req.user = await User.findOne({ id: userId }).select('-password +active_session').lean();
 
       if (!req.user) {
         return res.status(401).json({ message: 'Not authorized, user not found' });
+      }
+
+      // Single-active-session enforcement (District Officers only). This layer
+      // covers routes that mount protect() directly ahead of the global gate —
+      // notably GET /api/auth/me, which the frontend calls on app load to
+      // validate the token. A no-op for admins/superadmins.
+      const activeSession = req.user.active_session;
+      delete req.user.active_session; // never expose the session record downstream
+      const sessionCheck = validateSingleSession(req.user.role, decoded.sid, activeSession);
+      if (!sessionCheck.ok) {
+        return res.status(401).json({ code: sessionCheck.code, message: sessionCheck.message });
       }
 
       // Set tenantId from JWT payload
