@@ -11,7 +11,16 @@ const settingsSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
     required: true,
-    unique: true,
+    index: true
+  },
+  // Per-district configuration.
+  //   ''  (empty) = the tenant-wide DEFAULT, owned by the State Admin.
+  //   'X'         = an override owned by district X's officer.
+  // Resolution is "district override, else tenant default" (see settingsResolver),
+  // so existing tenant-level docs keep working unchanged as the default.
+  district: {
+    type: String,
+    default: '',
     index: true
   },
   // UI compatibility fields (kept in sync in controller)
@@ -142,5 +151,10 @@ const settingsSchema = new mongoose.Schema({
     default: Date.now
   }
 });
+
+// One settings document per (tenant, district). district='' is the tenant-wide
+// default. Replaces the old unique-on-tenant_id index, which allowed only a
+// single settings doc per tenant.
+settingsSchema.index({ tenant_id: 1, district: 1 }, { unique: true });
 
 module.exports = mongoose.model('Settings', settingsSchema);

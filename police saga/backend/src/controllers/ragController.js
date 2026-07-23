@@ -14,6 +14,24 @@ const ragApi = axios.create({
 // Sent both as a header (X-Tenant-Id) and in the body/query for robustness.
 const tenantHeaders = (req) => ({ headers: { 'X-Tenant-Id': req.tenantId || '' } });
 
+// SECOND-level isolation on top of tenant_id: a District Officer's own
+// assigned districts (null for a State Admin, or an officer with no districts
+// assigned — the Python service treats null/empty as "unrestricted", so this
+// must never be sent as [] for an admin). The Python service additionally
+// excludes any other district's alerts/grievances/content/etc from RAG answers.
+const districtsFor = (req) => (req.user?.role === 'admin' ? null : (req.user?.districts || []));
+
+// Encode districtsFor(req) for a GET query param: omitted (undefined) = admin
+// (unrestricted); the literal "__none__" = an officer with ZERO districts
+// assigned (fail-closed, NOT the same as admin); otherwise a comma-joined list.
+// Distinguishing [] from null matters — conflating them would let a
+// districtless officer see the whole tenant instead of nothing.
+const districtsQueryParam = (req) => {
+  const d = districtsFor(req);
+  if (d === null) return undefined;
+  return d.length ? d.join(',') : '__none__';
+};
+
 // GET /api/rag/health
 exports.health = async (req, res) => {
   try {
@@ -55,6 +73,7 @@ exports.query = async (req, res) => {
       time_window_days: time_window_days ?? 7,
       use_db: use_db ?? true,
       tenant_id: req.tenantId,
+      districts: districtsFor(req),
     }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
@@ -79,6 +98,7 @@ exports.queryAsync = async (req, res) => {
       top_k: top_k || 12,
       time_window_days: time_window_days ?? 7,
       tenant_id: req.tenantId,
+      districts: districtsFor(req),
     }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
@@ -173,7 +193,7 @@ exports.topAlertsByCategory = async (req, res) => {
   try {
     if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.post('/api/rag/top-alerts/by-category',
-      { ...(req.body || {}), tenant_id: req.tenantId }, { ...tenantHeaders(req) });
+      { ...(req.body || {}), tenant_id: req.tenantId, districts: districtsFor(req) }, { ...tenantHeaders(req) });
     res.json(data);
   } catch (error) {
     console.error('[RAG] Top alerts by category failed:', error.message);
@@ -188,7 +208,7 @@ exports.topAlertsCached = async (req, res) => {
   try {
     if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
     const { data } = await ragApi.get('/api/rag/top-alerts/cached', {
-      params: { ...req.query, tenant_id: req.tenantId }, ...tenantHeaders(req)
+      params: { ...req.query, tenant_id: req.tenantId, districts: districtsQueryParam(req) }, ...tenantHeaders(req)
     });
     res.json(data);
   } catch (error) {

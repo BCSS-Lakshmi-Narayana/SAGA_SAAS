@@ -37,8 +37,11 @@ const DEFAULT_TIMEOUT_CAP_MS = Math.max(5000, Number(process.env.OLLAMA_TIMEOUT_
  * @param {string} [opts.classificationPrompt]  per-tenant override template (falsy = default)
  * @returns {{ prompt: string, categoryCount: number }}
  */
-function buildClassificationPrompt(text, { tenantId = null, classificationPrompt = null } = {}) {
-  const categories = mappingService.getTenantCategories(tenantId) || [];
+function buildClassificationPrompt(text, { tenantId = null, districts = null, classificationPrompt = null } = {}) {
+  // districts (when given) restricts the offered categories to policies owned by
+  // that district plus tenant-wide ones, so one district's policy can't classify
+  // another district's content.
+  const categories = mappingService.getTenantCategories(tenantId, districts) || [];
   const categoryListStr = categories.map(c => `- ${c.category_id}`).join('\n');
   const definitionsStr = categories.map(c => `- ${c.category_id}\n  ${c.definition || 'No definition provided.'}`).join('\n');
 
@@ -117,6 +120,7 @@ async function categorizeText(text, options = {}) {
   // the shared placeholder engine with this tenant's categories + the post text.
   const { prompt, categoryCount } = buildClassificationPrompt(analysisText, {
     tenantId: options.tenant_id,
+    districts: options.districts || null,
     classificationPrompt: options.tenantContext?.classification_prompt,
   });
   console.log(`[LLM] Constructing prompt with ${categoryCount} allowed categories${options.tenantContext?.classification_prompt ? ' (custom tenant prompt)' : ''}.`);

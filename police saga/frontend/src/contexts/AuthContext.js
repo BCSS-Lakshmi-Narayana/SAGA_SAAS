@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react';
-import api from '../lib/api';
+import api, { ALERTS_CACHE_KEY } from '../lib/api';
 import { toast } from 'sonner';
 
 const AuthContext = createContext(null);
@@ -52,6 +52,12 @@ export const AuthProvider = ({ children }) => {
       }
       const { access_token, user: userData } = response.data;
 
+      // This browser may have a previous session's cached alerts (Alerts.js's
+      // localStorage cache has no user/tenant/district scoping of its own) —
+      // clear it so the new session never renders another user's stale data
+      // before its first API call lands.
+      localStorage.removeItem(ALERTS_CACHE_KEY);
+
       localStorage.setItem('token', access_token);
       setToken(access_token);
       setUser(userData);
@@ -81,6 +87,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = () => {
     localStorage.removeItem('token');
+    localStorage.removeItem(ALERTS_CACHE_KEY);
     setToken(null);
     setUser(null);
 

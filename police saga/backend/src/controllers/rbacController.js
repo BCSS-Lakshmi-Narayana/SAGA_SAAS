@@ -5,6 +5,38 @@ const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
 
+// Capabilities a newly-created officer must NOT get by default. Access Management
+// is not a page — it's the "Access Management" group of features inside /settings.
+// It lists every user in the tenant and allows creating/editing/deleting them and
+// reassigning permissions, so granting it to a district officer would expose other
+// districts' officers — the exact thing the district isolation model prevents
+// everywhere else. An admin can still grant these deliberately afterwards.
+const OFFICER_DEFAULT_EXCLUDED_PAGES = new Set([]);
+const OFFICER_DEFAULT_EXCLUDED_FEATURES = new Set([
+  'access_management_tab_access', // the Access Management tab in Settings
+  'add_user',
+  'edit_user',
+  'delete_user',
+  'assign_permissions'
+]);
+
+// Default permission set for a new officer: every module enabled with all of its
+// features, minus the excluded capabilities above. Without this a new officer
+// lands with only /dashboard and the admin has to tick every box by hand.
+const buildDefaultOfficerPermissions = () => {
+  const permissions = {};
+  ALL_PAGES.forEach((page) => {
+    if (OFFICER_DEFAULT_EXCLUDED_PAGES.has(page.path)) return;
+    permissions[page.path] = {
+      enabled: true,
+      features: (PAGE_FEATURES[page.path] || [])
+        .map((f) => f.id)
+        .filter((id) => !OFFICER_DEFAULT_EXCLUDED_FEATURES.has(id))
+    };
+  });
+  return permissions;
+};
+
 // The officer's districts must be ones the tenant is actually assigned (from
 // Super Admin onboarding) — admins aren't district-scoped, so [] is always valid.
 const validDistrictsForTenant = async (req, districts) => {
@@ -242,6 +274,24 @@ const createUser = async (req, res) => {
       tenant_id: req.tenantId,
       created_by: req.user.id,
     });
+
+    // Seed default module permissions for officers (admins get everything via
+    // their role and need no PagePermission doc). Best-effort: a failure here must
+    // not roll back the created user — the admin can still assign permissions.
+    if (normalizedRole !== 'admin') {
+      try {
+        const defaultPermissions = buildDefaultOfficerPermissions();
+        await PagePermission.create({
+          tenant_id: req.tenantId,
+          user_id: user.id,
+          permissions: defaultPermissions,
+          allowed_pages: Object.keys(defaultPermissions),
+          updated_by: req.user?.email || req.user?.id || ''
+        });
+      } catch (permErr) {
+        console.error(`[rbac] Failed to seed default permissions for ${user.email}:`, permErr.message);
+      }
+    }
 
     logHistory(req, { module: 'users', action: 'create', recordId: user.id, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role, state: user.state, districts: user.districts } });
 

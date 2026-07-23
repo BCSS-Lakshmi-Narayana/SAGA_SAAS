@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useNotification } from '../context/NotificationContext';
-import api from '../lib/api';
+import api, { ALERTS_CACHE_KEY } from '../lib/api';
 import { AlertTriangle, CheckCircle, Flag, XCircle, Zap, Activity, MessageSquare, Filter, ExternalLink, Search, Calendar, Download, Loader2, ArrowUpCircle, Plus, LayoutGrid, LayoutList, Twitter, Youtube, Facebook, Instagram, Users, X, Sparkles } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -25,7 +25,6 @@ const ALERT_STATUS_TABS = [
   { value: 'reports', label: 'Reports' }
 ];
 
-const ALERTS_CACHE_KEY = 'alertsCache_v2';
 const ALERTS_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 const SOURCE_CATEGORY_OPTIONS = [

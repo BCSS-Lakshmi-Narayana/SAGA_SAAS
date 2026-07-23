@@ -43,8 +43,11 @@ const requireWorkflowReportFeature = (req, res, next) => {
   return next();
 };
 
-/* ── Dashboard stats (lightweight, no feature gate needed) ── */
-router.get('/dashboard-stats', getDashboardStats);
+/* ── Dashboard stats (lightweight, no page/feature gate needed — but MUST still
+   run protect+loadUserPermissions so req.user.districts is populated; without
+   it, only the bare jwtMiddleware had run, so district officers had no
+   districts context here at all and scoped stats silently came back empty). ── */
+router.get('/dashboard-stats', protect, loadUserPermissions, getDashboardStats);
 
 router.use(protect, loadUserPermissions, requireWorkflowPageAccess, requireWorkflowReportFeature);
 

@@ -140,7 +140,7 @@ const createEvent = async (req, res) => {
     if (event.status === 'active') {
       (async () => {
         try {
-          const settings = await Settings.findOne({ tenant_id: req.tenantId });
+          const settings = await Settings.findOne({ tenant_id: req.tenantId, district: '' });
           await scanEventOnce({ event, settings });
         } catch (err) {
           console.warn(`[Events] Initial scan failed for ${event.id}: ${err.message}`);
@@ -315,7 +315,7 @@ module.exports = {
       const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
-      const settings = await Settings.findOne({ tenant_id: req.tenantId });
+      const settings = await Settings.findOne({ tenant_id: req.tenantId, district: '' });
       const result = await scanEventOnce({ event, settings });
 
       await createAuditLog(req.user, 'run', 'event', req.params.id, { action: 'manual_scan', result });
@@ -376,7 +376,7 @@ module.exports = {
   // ── Monitoring interval (accessible from Events page) ──
   getMonitoringInterval: async (req, res) => {
     try {
-      let settings = await Settings.findOne({ tenant_id: req.tenantId });
+      let settings = await Settings.findOne({ tenant_id: req.tenantId, district: '' });
       if (!settings) settings = await Settings.create({ tenant_id: req.tenantId });
       const events = settings.api_config?.events || {};
       res.status(200).json({
@@ -403,7 +403,7 @@ module.exports = {
       update.updated_at = new Date();
 
       const settings = await Settings.findOneAndUpdate(
-        { tenant_id: req.tenantId },
+        { tenant_id: req.tenantId, district: '' },
         { $set: update },
         { new: true, upsert: true }
       );

@@ -5,6 +5,8 @@ import { useNotification } from '../context/NotificationContext';
 import { useRbac } from '../contexts/RbacContext';
 import { useTenant } from '../context/TenantContext';
 import AccessDenied from './AccessDenied';
+import DistrictFilterSelect from './DistrictFilterSelect';
+import { DISTRICT_FILTER_KEY } from '../lib/api';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
   Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
@@ -20,13 +22,41 @@ const Layout = () => {
   const { user, logout } = useAuth();
   const { hasAccess, normalizeRoutePath, loading: rbacLoading } = useRbac();
   const { unreadCount, markAllRead } = useNotification();
-  const { tenant, loading: tenantLoading, departmentName, state, appName, logoUrl, primaryColor } = useTenant();
+  const { tenant, loading: tenantLoading, departmentName, state, appName, logoUrl, primaryColor, districts: tenantDistricts } = useTenant();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [isMobile, setIsMobile] = useState(false);
 
+  // ── Global district filter (State Admin only) ───────────────────────────
+  // Persisted so it survives reloads; the axios interceptor reads the same key
+  // and sends it as X-District-Filter on every request. Changing it bumps the
+  // <Outlet> key below, which remounts the active page so EVERY module refetches
+  // with the new district — no per-page wiring, so no module can be missed.
+  const isAdmin = user?.role === 'admin';
+  const [districtFilter, setDistrictFilter] = useState(
+    () => localStorage.getItem(DISTRICT_FILTER_KEY) || 'all'
+  );
+
+  const handleDistrictFilterChange = (next) => {
+    const value = next || 'all';
+    if (value === 'all') {
+      localStorage.removeItem(DISTRICT_FILTER_KEY);
+    } else {
+      localStorage.setItem(DISTRICT_FILTER_KEY, value);
+    }
+    setDistrictFilter(value);
+  };
+
+  // A non-admin must never carry a stale district filter (e.g. an admin and an
+  // officer using the same browser). Clear it as soon as a non-admin is active.
+  useEffect(() => {
+    if (user && !isAdmin && localStorage.getItem(DISTRICT_FILTER_KEY)) {
+      localStorage.removeItem(DISTRICT_FILTER_KEY);
+      setDistrictFilter('all');
+    }
+  }, [user, isAdmin]);
   // The icon-only nav can overflow on smaller screens once enough items are
   // visible for a tenant. Rather than a plain (easy-to-miss) scrollbar, a single
   // button at the bottom of the rail scrolls the list down; once fully scrolled
@@ -122,6 +152,8 @@ const Layout = () => {
   };
 
   const handleLogout = () => {
+    // Never let a district selection carry over to the next user on this browser.
+    localStorage.removeItem(DISTRICT_FILTER_KEY);
     logout();
     navigate('/login');
   };
@@ -235,6 +267,14 @@ const Layout = () => {
 
           {/* Right: Logo + Theme + User */}
           <div className="flex items-center gap-2 lg:gap-4">
+            {isAdmin && (
+              <DistrictFilterSelect
+                value={districtFilter}
+                onChange={handleDistrictFilterChange}
+                districts={tenantDistricts || []}
+              />
+            )}
+
             <img src="/Logo.png" alt="BCSS Logo" className="h-8 lg:h-10 w-auto object-contain" />
 
             
@@ -360,7 +400,10 @@ const Layout = () => {
           }`}
       >
         <main className={`flex-1 min-h-0 ${isFullWidthPage ? 'p-0' : 'p-4 lg:p-8'} overflow-auto scroll-smooth print:h-auto print:overflow-visible`}>
-          {showAccessDenied ? <AccessDenied /> : <Outlet />}
+          {/* Keying on the district filter remounts the active page whenever the
+              State Admin switches district, so every module refetches its data
+              through the new scope automatically. */}
+          {showAccessDenied ? <AccessDenied /> : <Outlet key={`district-${districtFilter}`} />}
         </main>
       </div>
     </div>

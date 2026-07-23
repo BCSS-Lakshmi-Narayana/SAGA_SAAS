@@ -4,7 +4,8 @@ const {
     getPolicy,
     createPolicy,
     updatePolicy,
-    deletePolicy
+    deletePolicy,
+    bulkUploadPolicies
 } = require('../controllers/policyController');
 const { protect } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
@@ -20,6 +21,10 @@ router
     .route('/')
     .get(getPolicies)
     .post(createPolicy);
+
+router
+    .route('/bulk-upload')
+    .post(bulkUploadPolicies);
 
 router
     .route('/:id')

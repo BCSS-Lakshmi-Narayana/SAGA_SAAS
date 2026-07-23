@@ -293,7 +293,7 @@ const getTenantCfg = async (tenantId) => {
   const hit = tenantCfgCache.get(tenantId);
   if (hit && Date.now() < hit.expiresAt) return hit.value;
   const [settings, keywords] = await Promise.all([
-    Settings.findOne({ tenant_id: tenantId }),
+    Settings.findOne({ tenant_id: tenantId, district: '' }),
     Keyword.find({ tenant_id: tenantId, is_active: true })
   ]);
   const cfg = { settings, keywords };

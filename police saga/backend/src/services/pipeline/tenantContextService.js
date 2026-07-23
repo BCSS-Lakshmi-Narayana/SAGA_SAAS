@@ -50,7 +50,7 @@ const buildAIContext = (tenant) => {
 const loadContext = async (tenantId) => {
   const [tenant, settings, keywordDocs, sourceDocs] = await Promise.all([
     Tenant.findOne({ id: tenantId }).lean(),
-    Settings.findOne({ tenant_id: tenantId }).lean(),
+    Settings.findOne({ tenant_id: tenantId, district: '' }).lean(),
     Keyword.find({ tenant_id: tenantId, is_active: true }).lean(),
     Source.find({ tenant_id: tenantId, is_active: true }).lean(),
   ]);
@@ -62,6 +62,9 @@ const loadContext = async (tenantId) => {
     category: k.category,
     language: k.language,
     weight: k.weight,
+    // Needed so analysis can apply a district's keywords only to that district's
+    // content (performFullAnalysis filters on this). Empty = tenant-wide keyword.
+    districts: k.districts || [],
   }));
 
   return {

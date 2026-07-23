@@ -37,6 +37,9 @@ class MappingService {
                     category_id: m.category_id,
                     definition: m.definition,
                     severity_level: m.severity_level || 'Medium',
+                    // Kept so analysis can apply a district's policies only to that
+                    // district's content. Empty = tenant-wide policy.
+                    districts: m.districts || [],
                     keywords: m.keywords || [],
                     country: 'IN', // Default
                     legal_sections: m.legal_sections,
@@ -90,11 +93,30 @@ class MappingService {
      * @param {string} tenantId
      * @returns {Array} category_mappings for that tenant ([] if none)
      */
-    getTenantCategories(tenantId) {
-        if (tenantId && this.byTenant.has(tenantId)) return this.byTenant.get(tenantId);
-        if (this.loadFailed) return this.fallbackCategories; // DB-down startup resilience only
-        if (!tenantId) console.warn('[MappingService] getTenantCategories called without tenantId — returning empty (no cross-tenant fallback).');
-        return [];
+    /**
+     * @param {string} tenantId
+     * @param {string[]} [districts] - when provided, restricts to policies that apply
+     *   to those districts: a policy with NO districts is tenant-wide and always
+     *   applies; one WITH districts only applies to those. Omit (default) to get
+     *   every policy in the tenant — keeps existing callers behaving as before.
+     */
+    getTenantCategories(tenantId, districts = null) {
+        let list = null;
+        if (tenantId && this.byTenant.has(tenantId)) list = this.byTenant.get(tenantId);
+        else if (this.loadFailed) list = this.fallbackCategories; // DB-down startup resilience only
+        else {
+            if (!tenantId) console.warn('[MappingService] getTenantCategories called without tenantId — returning empty (no cross-tenant fallback).');
+            return [];
+        }
+
+        const wanted = Array.isArray(districts) ? districts.filter(Boolean) : null;
+        if (!wanted || wanted.length === 0) return list;
+
+        return list.filter((m) => {
+            const md = Array.isArray(m.districts) ? m.districts.filter(Boolean) : [];
+            if (md.length === 0) return true; // tenant-wide policy
+            return md.some((d) => wanted.includes(d));
+        });
     }
 
     // Method to force refresh (e.g., after Admin API update). Reloads every tenant.
@@ -112,11 +134,12 @@ class MappingService {
      * @param {string} tenantId - The tenant whose mappings to use (REQUIRED for isolation)
      * @returns {object} { legal_sections: [], platform_policies: [], triggered_keywords: [] }
      */
-    resolveMapping(category, text, platform = 'x', country = 'IN', tenantId = null) {
+    resolveMapping(category, text, platform = 'x', country = 'IN', tenantId = null, districts = null) {
         const platformKey = platform.toLowerCase();
 
-        // Find mapping for category and country WITHIN this tenant's mappings only.
-        const categories = this.getTenantCategories(tenantId);
+        // Find mapping for category and country WITHIN this tenant's mappings only,
+        // further restricted to the content's district(s) when provided.
+        const categories = this.getTenantCategories(tenantId, districts);
         const mapping = categories.find(
             m => m.category_id === category && m.country === country
         );

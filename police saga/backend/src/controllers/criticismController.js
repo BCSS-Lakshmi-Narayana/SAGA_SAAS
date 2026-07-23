@@ -84,7 +84,7 @@ const createReport = async (req, res) => {
       return res.status(400).json({ error: 'grievance_id is required' });
     }
 
-    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id }));
+    const grievanceDoc = await Grievance.findOne(withTenant(req, { id: grievance_id, ...scopedDistrictQuery(req) }));
     if (!grievanceDoc) {
       return res.status(404).json({ error: 'Grievance not found' });
     }
@@ -208,7 +208,7 @@ const shareReport = async (req, res) => {
     const { contact_id, contact_name, contact_phone, contact_department } = req.body;
 
     const report = await CriticismReport.findOne(withTenant(req, { id }));
-    if (!report) {
+    if (!report || !(await reportGrievanceInScope(req, report, Grievance))) {
       return res.status(404).json({ error: 'Report not found' });
     }
 
@@ -259,7 +259,7 @@ const generateReportPdf = async (req, res) => {
       : { $or: [{ id }, { unique_code: id }] };
 
     const report = await CriticismReport.findOne(withTenant(req, query)).lean();
-    if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (!report || !(await reportGrievanceInScope(req, report, Grievance))) return res.status(404).json({ error: 'Report not found' });
 
     // On-prem, tenant-isolated storage. The PDF embeds a QR of its own URL, so
     // build an ABSOLUTE url from the request (its subdomain resolves to this

@@ -138,7 +138,7 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- PASS A: LLM FULL ANALYSIS (Category + Intent + Sentiment + Risk) ---
     log("Running Pass A (LLM Full Analysis)...");
-    let llmResult = await categorizeText(text, { tenantContext: options.tenantContext || null, tenant_id: options.tenant_id });
+    let llmResult = await categorizeText(text, { tenantContext: options.tenantContext || null, tenant_id: options.tenant_id, districts: options.districts || null });
 
     if (!llmResult) {
       if (options.requireLLM) {
@@ -175,7 +175,8 @@ const analyzeContent = async (text, options = {}) => {
         text,
         p,
         options.country || 'IN',
-        options.tenant_id
+        options.tenant_id,
+        options.districts || null
       );
       if (result.platform_policies && result.platform_policies.length > 0) {
         allViolatedPolicies.push(...result.platform_policies);
