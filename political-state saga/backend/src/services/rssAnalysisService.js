@@ -62,6 +62,12 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
         platform: 'rss',
         skipForensics: true,
         tenantContext,
+        // Shared-Ollama scheduling: this is a continuous background backfill, so
+        // it runs in the 'bulk' lane and can never sit in front of a user's live
+        // request or routine mention/alert monitoring. Bucketed per tenant so one
+        // tenant's news backlog cannot starve another's.
+        tenantId,
+        priority: 'bulk',
       });
       if (result) {
         $set['analysis.sentiment'] = result.sentiment || result.client_sentiment || 'neutral';

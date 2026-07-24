@@ -9,23 +9,33 @@ const SAGA_TYPE = 'state';
 // ── LLM helper ───────────────────────────────────────────────────────────────
 // Priority: Ollama (PRIMARY_LLM_PROVIDER=ollama) → OpenAI → Gemini.
 // If none is configured throws a 503-safe error — never crashes startup.
-async function callLLM(systemPrompt, userPrompt) {
+// `sched` = { tenantId, constituency, priority } for the shared Ollama queue.
+// Campaign suggestions are an on-demand user action, so they default to the
+// 'live' lane and jump ahead of routine monitoring / bulk backfills.
+async function callLLM(systemPrompt, userPrompt, sched = {}) {
   const provider = process.env.PRIMARY_LLM_PROVIDER || 'ollama';
 
   if (provider === 'ollama') {
-    const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
-    const model = process.env.OLLAMA_MODEL || 'llama3.1:latest';
+    const ollamaQueue = require('./pipeline/ollamaQueue');
+    // Shared config — same server/model as every other LLM path (this used to
+    // default to 'llama3.1:latest' and fought the analysis model for VRAM).
+    const { BASE_URL: baseURL, MODEL: model } = require('./pipeline/ollamaConfig');
     const timeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '300000', 10);
-    const res = await axios.post(`${baseURL}/api/chat`, {
-      model,
-      stream: false,
-      options: { temperature: 0.4 },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }, { timeout });
-    return res.data?.message?.content || '';
+    return ollamaQueue.run(async () => {
+      const res = await axios.post(`${baseURL}/api/chat`, {
+        model,
+        stream: false,
+        options: { temperature: 0.4 },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }, { timeout });
+      return res.data?.message?.content || '';
+    }, {
+      key: `${sched.tenantId || 'none'}::${sched.constituency || '_tenant'}`,
+      priority: sched.priority || 'live',
+    });
   }
 
   if (process.env.OPENAI_API_KEY) {

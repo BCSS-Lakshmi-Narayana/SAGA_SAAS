@@ -25,8 +25,10 @@
  */
 const axios = require('axios');
 
-const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
-const OLLAMA_MODEL    = process.env.OLLAMA_MODEL    || 'llama3.1:latest';
+// Shared config — MUST be the same model/server as every other LLM path, else
+// the two models evict each other from VRAM on a shared GPU. (This file used to
+// default to 'llama3.1:latest' while the analysis path used qwen2.5:14b.)
+const { BASE_URL: OLLAMA_BASE_URL, MODEL: OLLAMA_MODEL } = require('./pipeline/ollamaConfig');
 const OLLAMA_TIMEOUT  = parseInt(process.env.BSK_FILTER_TIMEOUT_MS || '15000', 10);
 
 // ─── Heuristic tokens — case-insensitive substring match ───────────
@@ -77,7 +79,7 @@ function extractJson(blob) {
 }
 
 /* ─── Ollama call ─────────────────────────────────────────────── */
-async function askOllama(tweetText) {
+async function askOllama(tweetText, sched = {}) {
   const prompt = `You are filtering tweets for a Bandi Sanjay Kumar (BSK) media-monitoring system.
 BSK is the BJP MP from Karimnagar Lok Sabha (Telangana, India), former BJP Telangana state president,
 and currently Minister of State for Home Affairs. His son Bandi Bhageerath (also spelt
@@ -96,18 +98,27 @@ Reply with EXACTLY one JSON object on a single line, no prose, no markdown:
 {"is_bsk": true|false, "confidence": 0.0-1.0, "stance": "positive"|"negative"|"neutral"|"unknown", "target": "bsk"|"bsk_son"|"bjp_telangana"|"unrelated", "topic": "short label", "reason": "one short sentence"}`;
 
   try {
-    const res = await axios.post(
-      `${OLLAMA_BASE_URL}/api/chat`,
-      {
-        model: OLLAMA_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-        stream: false,
-        options: { temperature: 0.1, num_predict: 220 },
-        format: 'json',
-      },
-      { timeout: OLLAMA_TIMEOUT }
-    );
-    const content = res.data?.message?.content || '';
+    // Routed through the shared fair/priority Ollama queue like every other LLM
+    // call. This is a high-volume ingestion pre-filter, so it runs in the
+    // 'routine' lane — behind live user-facing work, ahead of bulk backfills.
+    const ollamaQueue = require('./pipeline/ollamaQueue');
+    const content = await ollamaQueue.run(async () => {
+      const res = await axios.post(
+        `${OLLAMA_BASE_URL}/api/chat`,
+        {
+          model: OLLAMA_MODEL,
+          messages: [{ role: 'user', content: prompt }],
+          stream: false,
+          options: { temperature: 0.1, num_predict: 220 },
+          format: 'json',
+        },
+        { timeout: OLLAMA_TIMEOUT }
+      );
+      return res.data?.message?.content || '';
+    }, {
+      key: `${sched.tenantId || 'none'}::${sched.constituency || '_tenant'}`,
+      priority: sched.priority || 'routine',
+    });
     return extractJson(content);
   } catch (err) {
     return { __error: err.message || 'ollama call failed' };
@@ -115,7 +126,7 @@ Reply with EXACTLY one JSON object on a single line, no prose, no markdown:
 }
 
 /* ─── public API ─────────────────────────────────────────────── */
-async function checkRelevance(tweetText, { allowOllama = true } = {}) {
+async function checkRelevance(tweetText, { allowOllama = true, sched = {} } = {}) {
   const text = String(tweetText || '').trim();
   if (!text) {
     return { is_bsk: false, confidence: 0, stance: 'unknown', target: 'unrelated', topic: '', reason: 'empty text' };
@@ -142,7 +153,7 @@ async function checkRelevance(tweetText, { allowOllama = true } = {}) {
       : { is_bsk: false, confidence: 0.05, stance: 'unknown', target: 'unrelated', topic: '', reason: 'no token, ollama skipped', heuristic: true };
   }
 
-  const llm = await askOllama(text);
+  const llm = await askOllama(text, sched);
   if (!llm || llm.__error) {
     // Fall back to heuristic if Ollama broken
     return heur.matched
