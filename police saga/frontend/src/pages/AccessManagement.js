@@ -15,6 +15,107 @@ import { useScopedLocation } from '../hooks/useScopedLocation';
 const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
 const roleLabel = (role) => ROLE_LABELS[role] || role;
 
+// Monitoring volume limits: defaults shown as input placeholders (blank = use
+// default). Kept in sync with backend utils/monitoringLimits.js DEFAULT_LIMITS.
+const LIMIT_DEFAULTS = { platform: 100, events: 10, keywords: 50 };
+const LIMIT_PLATFORMS = [
+    { key: 'x', label: 'X (Twitter)' },
+    { key: 'instagram', label: 'Instagram' },
+    { key: 'facebook', label: 'Facebook' },
+    { key: 'youtube', label: 'YouTube' },
+];
+
+// A fresh, empty monitoring_limits form object (blank fields = "use default").
+const emptyLimits = () => ({
+    per_platform: { x: '', instagram: '', facebook: '', youtube: '' },
+    max_active_events: '',
+    max_keywords_per_event: '',
+});
+
+// Convert a stored monitoring_limits doc (or null) into the form shape, mapping
+// null/undefined to '' so inputs render blank (i.e. "using default").
+const limitsToForm = (ml) => {
+    const base = emptyLimits();
+    if (!ml || typeof ml !== 'object') return base;
+    const pp = ml.per_platform || {};
+    const s = (v) => (v === null || v === undefined ? '' : String(v));
+    return {
+        per_platform: {
+            x: s(pp.x), instagram: s(pp.instagram), facebook: s(pp.facebook), youtube: s(pp.youtube),
+        },
+        max_active_events: s(ml.max_active_events),
+        max_keywords_per_event: s(ml.max_keywords_per_event),
+    };
+};
+
+// The "Monitoring Volume Configuration" fields, reused by the Create and Edit
+// officer modals. Only rendered for District Officers (role 'level-1'). `form`
+// is the parent modal's form object; `setForm` its setter.
+const MonitoringLimitsFields = ({ form, setForm }) => {
+    const ml = form.monitoring_limits || emptyLimits();
+    const setPlatform = (key, value) => {
+        const clean = value.replace(/[^0-9]/g, '');
+        setForm((prev) => ({
+            ...prev,
+            monitoring_limits: {
+                ...(prev.monitoring_limits || emptyLimits()),
+                per_platform: { ...((prev.monitoring_limits || emptyLimits()).per_platform), [key]: clean },
+            },
+        }));
+    };
+    const setField = (field, value) => {
+        const clean = value.replace(/[^0-9]/g, '');
+        setForm((prev) => ({
+            ...prev,
+            monitoring_limits: { ...(prev.monitoring_limits || emptyLimits()), [field]: clean },
+        }));
+    };
+    const numInput = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500';
+
+    return (
+        <div className="mt-5 pt-5 border-t border-gray-200">
+            <h4 className="text-sm font-semibold text-gray-800">Monitoring Volume Configuration</h4>
+            <p className="text-xs text-gray-500 mt-0.5 mb-3">
+                Caps how much this officer can actively monitor (rations the shared API quota). Officers may add unlimited profiles, but only this many can be <span className="font-medium">active</span> per platform. Leave blank to use the default.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {LIMIT_PLATFORMS.map((p) => (
+                    <div key={p.key}>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">{p.label} — active profiles</label>
+                        <input
+                            type="number" min="0" inputMode="numeric"
+                            value={ml.per_platform?.[p.key] ?? ''}
+                            onChange={(e) => setPlatform(p.key, e.target.value)}
+                            placeholder={`Default ${LIMIT_DEFAULTS.platform}`}
+                            className={numInput}
+                        />
+                    </div>
+                ))}
+                <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Active manual events</label>
+                    <input
+                        type="number" min="0" inputMode="numeric"
+                        value={ml.max_active_events ?? ''}
+                        onChange={(e) => setField('max_active_events', e.target.value)}
+                        placeholder={`Default ${LIMIT_DEFAULTS.events}`}
+                        className={numInput}
+                    />
+                </div>
+                <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Keywords per event</label>
+                    <input
+                        type="number" min="0" inputMode="numeric"
+                        value={ml.max_keywords_per_event ?? ''}
+                        onChange={(e) => setField('max_keywords_per_event', e.target.value)}
+                        placeholder={`Default ${LIMIT_DEFAULTS.keywords}`}
+                        className={numInput}
+                    />
+                </div>
+            </div>
+        </div>
+    );
+};
+
 // Clusters a page's features by their optional `group` (e.g. Settings' features
 // carry group: 'Configuration' | 'Profiles' | ... to mirror Settings.js's own
 // tabs). Ungrouped features come first as a single unlabeled bucket.
@@ -27,6 +128,40 @@ const groupFeatures = (features = []) => {
         byGroup[key].push(feat);
     });
     return order.map((group) => ({ group: group || null, features: byGroup[group] }));
+};
+
+// Read-only summary of an officer's EFFECTIVE monitoring limits, shown in the
+// selected-officer panel so the admin sees the defined caps at a glance without
+// opening the edit modal. Unset fields fall back to the system default and are
+// shown greyed; custom (admin-set) values are highlighted.
+const MonitoringLimitsSummary = ({ user }) => {
+    const ml = (user && user.monitoring_limits) || {};
+    const pp = ml.per_platform || {};
+    const eff = (stored, def) => {
+        const v = (stored === null || stored === undefined || stored === '') ? null : Number(stored);
+        return v === null ? { value: def, isDefault: true } : { value: v, isDefault: false };
+    };
+    const rows = [
+        ...LIMIT_PLATFORMS.map((p) => ({ label: p.label, ...eff(pp[p.key], LIMIT_DEFAULTS.platform) })),
+        { label: 'Active events', ...eff(ml.max_active_events, LIMIT_DEFAULTS.events) },
+        { label: 'Keywords / event', ...eff(ml.max_keywords_per_event, LIMIT_DEFAULTS.keywords) },
+    ];
+    return (
+        <div className="mt-3 pt-3 border-t border-gray-200/60 dark:border-slate-700/60">
+            <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1.5">Monitoring Limits</p>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                {rows.map((r) => (
+                    <div key={r.label} className="flex justify-between gap-2">
+                        <span className="text-gray-500 dark:text-gray-400 truncate">{r.label}</span>
+                        <span className={r.isDefault ? 'text-gray-400 dark:text-gray-500' : 'font-semibold text-indigo-600 dark:text-indigo-400'}>{r.value}</span>
+                    </div>
+                ))}
+            </div>
+            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1.5">
+                Grey = default · <span className="text-indigo-600 dark:text-indigo-400 font-medium">colour</span> = custom
+            </p>
+        </div>
+    );
 };
 
 const AccessManagement = () => {
@@ -62,7 +197,8 @@ const AccessManagement = () => {
         email: '',
         password: '',
         role: 'level-1',
-        districts: []
+        districts: [],
+        monitoring_limits: emptyLimits()
     });
     const [creatingUser, setCreatingUser] = useState(false);
 
@@ -73,7 +209,8 @@ const AccessManagement = () => {
         email: '',
         password: '',
         role: 'level-1',
-        districts: []
+        districts: [],
+        monitoring_limits: emptyLimits()
     });
     const [updatingUser, setUpdatingUser] = useState(false);
     const [deletingUser, setDeletingUser] = useState(false);
@@ -245,7 +382,8 @@ const AccessManagement = () => {
                 email: '',
                 password: '',
                 role: 'level-1',
-                districts: []
+                districts: [],
+                monitoring_limits: emptyLimits()
             });
         } catch (error) {
             const msg = error.response?.data?.message || 'Failed to create user. Email may already exist.';
@@ -262,7 +400,8 @@ const AccessManagement = () => {
             email: selectedUser.email,
             password: '', // Blank password means don't change it
             role: selectedUser.role,
-            districts: selectedUser.districts || []
+            districts: selectedUser.districts || [],
+            monitoring_limits: limitsToForm(selectedUser.monitoring_limits)
         });
         setShowEditModal(true);
     };
@@ -283,8 +422,14 @@ const AccessManagement = () => {
                 delete payload.password;
             }
 
-            await api.put(`/rbac/users/${selectedUser.id}`, payload);
+            const updRes = await api.put(`/rbac/users/${selectedUser.id}`, payload);
             toast.success(`User updated successfully!`);
+            // Surface auto-pause reconciliation so it's never silent.
+            const rec = updRes.data?.reconciled;
+            const paused = (rec?.paused_profiles || 0) + (rec?.paused_events || 0);
+            if (paused > 0) {
+                toast.info(`Paused ${rec.paused_profiles || 0} profile(s) and ${rec.paused_events || 0} event(s) to fit the new limits.`);
+            }
 
             // Refresh user list
             const usersRes = await api.get('/rbac/users');
@@ -453,6 +598,11 @@ const AccessManagement = () => {
                                     <p className="text-[11px] text-gray-400 mt-2">
                                         Added by {users.find(u => u.id === selectedUser.created_by)?.full_name || 'a former officer'}
                                     </p>
+                                )}
+
+                                {/* Defined monitoring volume limits (officers only) — visible at a glance. */}
+                                {selectedUser.role !== 'admin' && (
+                                    <MonitoringLimitsSummary user={selectedUser} />
                                 )}
 
                                 {/* Edit/Delete Actions — a non-admin officer can't edit/delete their own
@@ -690,8 +840,8 @@ const AccessManagement = () => {
             {/* Create User Modal */}
             {showCreateModal && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white dark:bg-slate-900 rounded-xl max-w-md w-full shadow-xl animate-in fade-in zoom-in duration-200">
-                        <div className="p-6">
+                    <div className="bg-white dark:bg-slate-900 rounded-xl max-w-2xl w-full shadow-xl animate-in fade-in zoom-in duration-200">
+                        <div className="p-6 max-h-[88vh] overflow-y-auto">
                             <div className="flex items-center justify-between mb-6">
                                 <div className="flex items-center gap-3">
                                     <div className="p-2 bg-indigo-50 dark:bg-indigo-950 rounded-lg">
@@ -707,7 +857,7 @@ const AccessManagement = () => {
                                 </button>
                             </div>
 
-                            <form onSubmit={handleCreateUser} className="space-y-4">
+                            <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-4">
                                 <div>
                                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Full Name</label>
                                     <input
@@ -735,9 +885,9 @@ const AccessManagement = () => {
                                     <input
                                         type="password"
                                         required
-                                        minLength={6}
+                                        minLength={8}
                                         className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm dark:bg-slate-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="Minimum 6 characters"
+                                        placeholder="Minimum 8 characters"
                                         value={newUserForm.password}
                                         onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
                                     />
@@ -771,7 +921,12 @@ const AccessManagement = () => {
                                         />
                                     </div>
                                 )}
-                                <div className="flex gap-3 pt-4">
+                                {newUserForm.role !== 'admin' && (
+                                    <div className="sm:col-span-2">
+                                        <MonitoringLimitsFields form={newUserForm} setForm={setNewUserForm} />
+                                    </div>
+                                )}
+                                <div className="flex gap-3 pt-4 sm:col-span-2">
                                     <button
                                         type="button"
                                         onClick={() => setShowCreateModal(false)}
@@ -801,8 +956,8 @@ const AccessManagement = () => {
             {
                 showEditModal && (
                     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                        <div className="bg-white dark:bg-slate-900 rounded-xl max-w-md w-full shadow-xl animate-in fade-in zoom-in duration-200">
-                            <div className="p-6">
+                        <div className="bg-white dark:bg-slate-900 rounded-xl max-w-2xl w-full shadow-xl animate-in fade-in zoom-in duration-200">
+                            <div className="p-6 max-h-[88vh] overflow-y-auto">
                                 <div className="flex items-center justify-between mb-6">
                                     <div className="flex items-center gap-3">
                                         <div className="p-2 bg-indigo-50 dark:bg-indigo-950 rounded-lg">
@@ -818,7 +973,7 @@ const AccessManagement = () => {
                                     </button>
                                 </div>
 
-                                <form onSubmit={handleUpdateUser} className="space-y-4">
+                                <form onSubmit={handleUpdateUser} className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-4">
                                     <div>
                                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Full Name</label>
                                         <input
@@ -843,7 +998,7 @@ const AccessManagement = () => {
                                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">New Password (Optional)</label>
                                         <input
                                             type="password"
-                                            minLength={6}
+                                            minLength={8}
                                             className="w-full px-3 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm dark:bg-slate-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                                             placeholder="Leave blank to keep current password"
                                             value={editUserForm.password}
@@ -879,7 +1034,12 @@ const AccessManagement = () => {
                                             />
                                         </div>
                                     )}
-                                    <div className="flex gap-3 pt-4">
+                                    {editUserForm.role !== 'admin' && (
+                                        <div className="sm:col-span-2">
+                                            <MonitoringLimitsFields form={editUserForm} setForm={setEditUserForm} />
+                                        </div>
+                                    )}
+                                    <div className="flex gap-3 pt-4 sm:col-span-2">
                                         <button
                                             type="button"
                                             onClick={() => setShowEditModal(false)}

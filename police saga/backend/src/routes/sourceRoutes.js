@@ -13,7 +13,8 @@ const {
   createSourcesBulk, 
   getInstagramProfile,
   resolveSourceIdentity,
-  refreshSourceIdentity
+  refreshSourceIdentity,
+  getMonitoringUsage
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
@@ -67,6 +68,9 @@ router.get('/escalation-counts', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
+// Officer's monitoring volume usage vs limits (fixed path — before '/:id').
+router.get('/monitoring-usage', getMonitoringUsage);
 
 router.route('/:id')
   .put(updateSource)
