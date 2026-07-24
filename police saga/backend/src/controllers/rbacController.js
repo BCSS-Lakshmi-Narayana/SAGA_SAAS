@@ -4,6 +4,7 @@ const Tenant = require('../models/Tenant');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { sanitizeLimitsInput, reconcileActiveToLimits, limitsEqual } = require('../utils/monitoringLimits');
 
 // Capabilities a newly-created officer must NOT get by default. Access Management
 // is not a page — it's the "Access Management" group of features inside /settings.
@@ -182,7 +183,7 @@ const getAllPages = async (req, res) => {
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role state districts is_active created_by created_at')
+      .select('id email full_name role state districts is_active created_by created_at monitoring_limits')
       .sort({ full_name: 1 });
     res.json(users);
   } catch (error) {
@@ -195,7 +196,7 @@ const getAllUsers = async (req, res) => {
 // @access  Private (superadmin only)
 const createUser = async (req, res) => {
   try {
-    const { full_name, email, password, role, state, districts } = req.body;
+    const { full_name, email, password, role, state, districts, monitoring_limits } = req.body;
 
     if (!full_name || !email || !password || !role) {
       return res.status(400).json({ message: 'Please add all fields' });
@@ -273,6 +274,9 @@ const createUser = async (req, res) => {
       districts: normalizedRole === 'admin' ? [] : normalizedDistricts,
       tenant_id: req.tenantId,
       created_by: req.user.id,
+      // Per-officer monitoring volume caps (District Officers only). Absent =>
+      // system defaults apply. Admins are never capped, so never store it for them.
+      monitoring_limits: normalizedRole === 'admin' ? null : sanitizeLimitsInput(monitoring_limits),
     });
 
     // Seed default module permissions for officers (admins get everything via
@@ -470,7 +474,7 @@ const getMyPermissions = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { full_name, email, role, password, state, districts } = req.body;
+    const { full_name, email, role, password, state, districts, monitoring_limits } = req.body;
 
     const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
@@ -529,6 +533,27 @@ const updateUser = async (req, res) => {
     if (email) user.email = String(email).toLowerCase().trim();
     user.role = role || user.role;
 
+    // Per-officer monitoring caps. Only meaningful for District Officers; if the
+    // account is (or becomes) an admin, clear any stored caps since admins are
+    // never enforced. Only touch the field when the admin actually submitted it.
+    let limitsChanged = false;
+    if (monitoring_limits !== undefined) {
+      if (effectiveRole === 'admin') {
+        user.monitoring_limits = null;
+      } else {
+        const nextLimits = sanitizeLimitsInput(monitoring_limits);
+        // Only treat this as a change (and thus run auto-pause reconciliation)
+        // when the submitted caps actually DIFFER from what's stored. The edit
+        // modal always includes monitoring_limits in the payload, so without
+        // this an unrelated edit (e.g. renaming the officer) would spuriously
+        // reconcile active profiles/events down to defaults.
+        if (!limitsEqual(nextLimits, user.monitoring_limits)) {
+          user.monitoring_limits = nextLimits;
+          limitsChanged = true;
+        }
+      }
+    }
+
     // Only update password if provided
     if (password && password.trim() !== '') {
       const bcrypt = require('bcryptjs');
@@ -540,10 +565,24 @@ const updateUser = async (req, res) => {
     user.updated_at = new Date();
     await user.save();
 
+    // Auto-pause reconciliation: if the admin lowered a cap below what's already
+    // active for this officer, bring the active count under the new cap by
+    // pausing the newest excess. Best-effort — a failure here must not fail the
+    // save (the caps are still persisted and enforced on the next activation).
+    let reconciled = { paused_profiles: 0, paused_events: 0 };
+    if (limitsChanged) {
+      try {
+        reconciled = await reconcileActiveToLimits(req, user);
+      } catch (reconcileErr) {
+        console.error(`[rbac] monitoring-limit reconciliation failed for ${user.email}:`, reconcileErr.message);
+      }
+    }
+
     logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role, state: user.state, districts: user.districts } });
 
     res.json({
       message: 'User updated successfully',
+      reconciled,
       user: {
         id: user.id,
         email: user.email,

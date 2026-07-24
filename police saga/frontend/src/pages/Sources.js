@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
+import MonitoringUsageBar from '../components/MonitoringUsageBar';
 import {
   Plus, Trash2, Youtube, Twitter, Instagram, Facebook,
   ExternalLink, Play, Pause, RefreshCw, Search, Clock,
@@ -1377,6 +1378,9 @@ const Sources = () => {
               );
             })}
           </div>
+
+          {/* District Officer monitoring-limit indicator (renders nothing for admins) */}
+          <MonitoringUsageBar />
 
           {/* Dynamic Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
