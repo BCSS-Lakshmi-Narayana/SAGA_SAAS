@@ -762,6 +762,13 @@ const startServer = async () => {
     startMonitoring();
   }
 
+  // RSS news enrichment — sentiment (Ollama, per-tenant AI context) + dynamic
+  // constituency tagging for articles the Blura engine ingests. Tenant-scoped;
+  // runs in both engine and legacy modes. Disable with RSS_ANALYSIS_ENABLED=false.
+  if (String(process.env.RSS_ANALYSIS_ENABLED || 'true').toLowerCase() === 'true') {
+    require('./services/rssAnalysisService').start();
+  }
+
   // Start Grievance Auto-Fetch Scheduler only in legacy mode.
   if (!useEngine) {
     startGrievanceScheduler();
