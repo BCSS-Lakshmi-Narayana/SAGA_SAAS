@@ -179,16 +179,9 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
     const { politicianName, constituency, locationConfig } = useTenant();
-    // Districts for the news filter come from THIS tenant's configured region
-    // (super-admin map), never a hardcoded state list.
-    const tenantDistricts = useMemo(() => {
-        const fromCfg = Array.isArray(locationConfig?.districts) ? locationConfig.districts.filter(Boolean) : [];
-        if (fromCfg.length) return fromCfg;
-        const fromSegments = Array.isArray(locationConfig?.assembly_segments)
-            ? [...new Set(locationConfig.assembly_segments.map((s) => s?.district).filter(Boolean))]
-            : [];
-        return fromSegments;
-    }, [locationConfig]);
+    // NOTE: the news Location filter no longer uses the tenant's configured
+    // district list — it is built from the locations the pipeline actually
+    // detected in this tenant's articles (see rssFacets / GET /news/facets).
     const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
     // Get logged-in user from AuthContext (full_name is the canonical field)
@@ -623,9 +616,16 @@ const Grievances = () => {
     const [rssLoadingMore, setRssLoadingMore] = useState(false);
     const [rssPagination, setRssPagination] = useState({ page: 1, pages: 1, total: 0, limit: 20 });
     const [rssSearch, setRssSearch] = useState('');
-    const [rssDistrict, setRssDistrict] = useState('all');
+    const [rssLocation, setRssLocation] = useState('all');
     const [rssCategory, setRssCategory] = useState('all');
     const [rssSourceType, setRssSourceType] = useState('all');
+    // Sentiment facet for news — same positive/negative/neutral buckets as the
+    // mentions feed ('neutral' is labelled "Moderate" in the UI).
+    const [rssSentiment, setRssSentiment] = useState('all');
+    // Filter options derived from THIS tenant's actual articles (locations the
+    // pipeline detected in the content + categories they were classified into).
+    // Never a hardcoded district/category list.
+    const [rssFacets, setRssFacets] = useState({ locations: [], categories: [] });
     const rssSearchTimer = useRef(null);
     const rssPollTimer   = useRef(null);
     const rssLatestIdRef = useRef(null);
@@ -1086,9 +1086,10 @@ const Grievances = () => {
                     page,
                     limit: 20,
                     search:      rssSearch   || undefined,
-                    district:    rssDistrict  !== 'all' ? rssDistrict  : undefined,
+                    location:    rssLocation  !== 'all' ? rssLocation  : undefined,
                     category:    rssCategory  !== 'all' ? rssCategory  : undefined,
                     source_type: rssSourceType !== 'all' ? rssSourceType : undefined,
+                    sentiment:   rssSentiment  !== 'all' ? rssSentiment  : undefined,
                 },
             });
             const { articles = [], pagination, can_delete } = res.data;
@@ -1102,14 +1103,32 @@ const Grievances = () => {
             setRssLoading(false);
             setRssLoadingMore(false);
         }
-    }, [rssSearch, rssDistrict, rssCategory, rssSourceType]);
+    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
+
+    // Filter options come from the tenant's own articles, so they stay in step
+    // with whatever the pipeline has actually detected/classified.
+    const fetchRssFacets = useCallback(async () => {
+        try {
+            const res = await api.get('/news/facets');
+            setRssFacets({
+                locations: Array.isArray(res.data?.locations) ? res.data.locations : [],
+                categories: Array.isArray(res.data?.categories) ? res.data.categories : [],
+            });
+        } catch (err) {
+            setRssFacets({ locations: [], categories: [] });
+        }
+    }, []);
 
     useEffect(() => {
         if (navbarPlatform !== 'rss') return;
         setRssArticles([]);
         rssLatestIdRef.current = null;
         fetchNewsArticles(1, false);
-    }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType, fetchNewsArticles]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, fetchNewsArticles]);
+
+    useEffect(() => {
+        if (navbarPlatform === 'rss') fetchRssFacets();
+    }, [navbarPlatform, fetchRssFacets]);
 
     // ── Silent background poll — prepend new articles without any loader ──────
     useEffect(() => {
@@ -1123,9 +1142,10 @@ const Grievances = () => {
                     params: {
                         page: 1, limit: 20,
                         search:      rssSearch      || undefined,
-                        district:    rssDistrict    !== 'all' ? rssDistrict    : undefined,
+                        location:    rssLocation    !== 'all' ? rssLocation    : undefined,
                         category:    rssCategory    !== 'all' ? rssCategory    : undefined,
                         source_type: rssSourceType  !== 'all' ? rssSourceType  : undefined,
+                        sentiment:   rssSentiment   !== 'all' ? rssSentiment   : undefined,
                     },
                 });
                 const { articles = [], pagination, can_delete } = res.data;
@@ -1149,7 +1169,7 @@ const Grievances = () => {
             } catch (_) {}
         }, 30000); // poll every 30 seconds
         return () => clearInterval(rssPollTimer.current);
-    }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -2461,28 +2481,27 @@ const Grievances = () => {
                             />
                         </div>
 
-                        {/* District */}
+                        {/* Location — only places actually detected in this tenant's articles */}
                         <select
-                            value={rssDistrict}
-                            onChange={(e) => setRssDistrict(e.target.value)}
+                            value={rssLocation}
+                            onChange={(e) => setRssLocation(e.target.value)}
                             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
                         >
-                            <option value="all">All Districts</option>
-                            {tenantDistricts.map(d => (
-                                <option key={d} value={d}>{d}</option>
+                            <option value="all">All Locations</option>
+                            {rssFacets.locations.map(loc => (
+                                <option key={loc} value={loc}>{loc}</option>
                             ))}
                         </select>
 
-                        {/* Category */}
+                        {/* Category — only categories the articles were classified into */}
                         <select
                             value={rssCategory}
                             onChange={(e) => setRssCategory(e.target.value)}
                             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
                         >
                             <option value="all">All Categories</option>
-                            {['crime','politics','development','agriculture','health','education',
-                              'law_order','accident','sports','culture','general'].map(c => (
-                                <option key={c} value={c}>{c.replace('_',' ').replace(/\b\w/g,l=>l.toUpperCase())}</option>
+                            {rssFacets.categories.map(c => (
+                                <option key={c} value={c}>{String(c).replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</option>
                             ))}
                         </select>
 
@@ -2497,6 +2516,33 @@ const Grievances = () => {
                             <option value="keyword_search">Search</option>
                             <option value="domain">Web</option>
                         </select>
+
+                        {/* Sentiment — same buckets/labels as the mentions feed */}
+                        <div className="flex items-center gap-1">
+                            {[
+                                { id: 'all',      label: 'All',      active: 'bg-slate-900 text-white border-slate-900',     idle: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50' },
+                                { id: 'positive', label: 'Positive', active: 'bg-emerald-600 text-white border-emerald-600', idle: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
+                                { id: 'neutral',  label: 'Moderate', active: 'bg-amber-500 text-white border-amber-500',     idle: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100' },
+                                { id: 'negative', label: 'Negative', active: 'bg-rose-600 text-white border-rose-600',       idle: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                            ].map((p) => {
+                                const counts = rssPagination.sentiment_counts;
+                                const n = !counts ? null
+                                    : (p.id === 'all' ? (counts.positive + counts.neutral + counts.negative) : counts[p.id]);
+                                return (
+                                    <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() => setRssSentiment(p.id)}
+                                        className={cn(
+                                            'text-[11px] font-semibold px-2.5 py-1 rounded-full border transition-colors',
+                                            rssSentiment === p.id ? p.active : p.idle
+                                        )}
+                                    >
+                                        {p.label}{n != null ? ` ${n}` : ''}
+                                    </button>
+                                );
+                            })}
+                        </div>
 
                         {/* Count + Actions */}
                         <div className="ml-auto flex items-center gap-2">
@@ -2519,7 +2565,7 @@ const Grievances = () => {
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => fetchNewsArticles(1, false)}
+                                onClick={() => { fetchNewsArticles(1, false); fetchRssFacets(); }}
                                 disabled={rssLoading}
                                 className="h-7 gap-1.5 text-xs text-violet-600 border-violet-200 hover:bg-violet-50"
                             >
@@ -2553,13 +2599,13 @@ const Grievances = () => {
                             <Rss className="h-12 w-12 mx-auto text-slate-200 mb-3" />
                             <h3 className="text-sm font-semibold text-slate-700">No news articles found</h3>
                             <p className="text-xs text-slate-400 mt-1">
-                                {(rssDistrict !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSearch)
+                                {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch)
                                     ? 'Try clearing some filters.'
                                     : 'Start the Blura Engine to populate news. See Blura-Engine-master/telangana_main.py (entry script for Telangana data).'}
                             </p>
-                            {(rssDistrict !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSearch) && (
+                            {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch) && (
                                 <Button variant="outline" size="sm" className="mt-3 text-xs"
-                                    onClick={() => { setRssSearch(''); setRssDistrict('all'); setRssCategory('all'); setRssSourceType('all'); }}>
+                                    onClick={() => { setRssSearch(''); setRssLocation('all'); setRssCategory('all'); setRssSourceType('all'); setRssSentiment('all'); }}>
                                     Clear Filters
                                 </Button>
                             )}

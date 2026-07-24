@@ -54,7 +54,7 @@ function canDeleteNews(user) {
 // ── GET /api/news ─────────────────────────────────────────────────────────────
 exports.getArticles = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search, district, category, source_type, language } = req.query;
+    const { page = 1, limit = 20, search, district, category, source_type, language, sentiment, constituency, location } = req.query;
 
     const EXCLUDED_DOMAINS = ['indianexpress.com', 'news.google.com'];
     const filter = { ...withTenant(req), source_domain: { $nin: EXCLUDED_DOMAINS } };
@@ -70,19 +70,47 @@ exports.getArticles = async (req, res) => {
     if (category && category !== 'all')     filter.category = category;
     if (source_type && source_type !== 'all') filter.source_type = source_type;
     if (language && language !== 'all')     filter.language = language;
+    if (sentiment && sentiment !== 'all')   filter['analysis.sentiment'] = sentiment;
+    if (constituency && constituency !== 'all') filter['detected_location.constituency'] = constituency;
+    // Unified location facet — matches whichever field the pipeline tagged
+    // (constituency preferred, district fallback). Uses $and so it can never
+    // clobber the free-text search $or above.
+    if (location && location !== 'all') {
+      filter.$and = [
+        ...(filter.$and || []),
+        { $or: [
+          { 'detected_location.constituency': location },
+          { 'detected_location.district': location },
+        ] },
+      ];
+    }
 
     const pageNum  = Math.max(1, parseInt(page, 10));
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10)));
     const skip     = (pageNum - 1) * limitNum;
 
-    const [articles, total] = await Promise.all([
+    // Sentiment tallies across the same filter set MINUS the sentiment facet, so
+    // the UI pills show full totals rather than only the currently active slice.
+    const sentimentBase = { ...filter };
+    delete sentimentBase['analysis.sentiment'];
+
+    const [articles, total, sentimentAgg] = await Promise.all([
       NewsArticle.find(filter).sort({ published_date: -1 }).skip(skip).limit(limitNum).lean(),
       NewsArticle.countDocuments(filter),
+      NewsArticle.aggregate([
+        { $match: sentimentBase },
+        { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } },
+      ]),
     ]);
+
+    const sentiment_counts = { positive: 0, negative: 0, neutral: 0 };
+    for (const row of sentimentAgg) {
+      if (row._id && sentiment_counts[row._id] !== undefined) sentiment_counts[row._id] = row.count;
+    }
 
     res.json({
       articles,
-      pagination: { page: pageNum, pages: Math.ceil(total / limitNum), total, limit: limitNum },
+      pagination: { page: pageNum, pages: Math.ceil(total / limitNum), total, limit: limitNum, sentiment_counts },
       can_delete: canDeleteNews(req.user),
     });
   } catch (err) {
@@ -132,6 +160,51 @@ exports.deleteArticle = async (req, res) => {
     res.json({ message: 'Article deleted' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to delete article' });
+  }
+};
+
+// ── GET /api/news/facets ──────────────────────────────────────────────────────
+// Filter options derived from THIS tenant's actual articles — never a hardcoded
+// district/category list. Locations come from what the pipeline detected in the
+// content (constituency, falling back to district); categories come from the
+// categories the articles were actually classified into.
+exports.getFacets = async (req, res) => {
+  try {
+    const base = withTenant(req);
+    const [constituencies, districts, categories] = await Promise.all([
+      NewsArticle.distinct('detected_location.constituency', base),
+      NewsArticle.distinct('detected_location.district', base),
+      NewsArticle.distinct('category', base),
+    ]);
+
+    const clean = (arr) => [...new Set(
+      (arr || []).map((s) => String(s || '').trim()).filter(Boolean)
+    )].sort((a, b) => a.localeCompare(b));
+
+    res.json({
+      locations: clean([...constituencies, ...districts]),
+      categories: clean(categories),
+    });
+  } catch (err) {
+    console.error('[NewsController] getFacets error:', err);
+    res.status(500).json({ message: 'Failed to load news filters' });
+  }
+};
+
+// ── POST /api/news/analyze ────────────────────────────────────────────────────
+// On-demand enrichment of THIS tenant's un-analysed articles (sentiment via the
+// same Ollama pipeline as mentions + dynamic constituency tagging). The
+// background worker does this automatically; this lets a user backfill now.
+exports.analyzePending = async (req, res) => {
+  try {
+    const { analyzePendingForTenant } = require('../services/rssAnalysisService');
+    const raw = req.body?.limit ?? req.query?.limit ?? 50;
+    const limit = Math.min(200, Math.max(1, parseInt(raw, 10) || 50));
+    const result = await analyzePendingForTenant(req.tenantId, limit);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('[NewsController] analyzePending error:', err);
+    res.status(500).json({ message: 'Failed to analyse news articles' });
   }
 };
 

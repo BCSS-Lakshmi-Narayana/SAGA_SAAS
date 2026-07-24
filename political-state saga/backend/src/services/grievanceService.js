@@ -2248,6 +2248,11 @@ module.exports = {
     extractAndSaveLocation,
     invalidateTenantLocationCache,
     retagTenantGrievances,
+    // Exposed so other ingestion paths (e.g. RSS news) can reuse the SAME
+    // tenant-scoped location config + matcher instead of duplicating the logic
+    // or falling back to a static keyword list.
+    buildTenantLocationConfig,
+    detectConstituencyFromText,
     fetchKeywordGrievances,
     createGrievanceFromPost,
     textMatchesAnyKeyword,

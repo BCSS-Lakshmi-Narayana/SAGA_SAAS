@@ -25,6 +25,14 @@ const LANG_CONFIG = {
   unknown: { label: '?',  color: 'bg-slate-100  text-slate-500  border-slate-200' },
 };
 
+// Same three buckets the mentions/alerts feed uses (the model returns
+// 'neutral', which the UI labels "Moderate" everywhere the user sees it).
+const SENTIMENT_CONFIG = {
+  positive: { label: 'Positive', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  negative: { label: 'Negative', color: 'bg-rose-50    text-rose-700    border-rose-200' },
+  neutral:  { label: 'Moderate', color: 'bg-amber-50   text-amber-700   border-amber-200' },
+};
+
 function timeAgo(date) {
   if (!date) return '';
   const diff = Date.now() - new Date(date).getTime();
@@ -45,7 +53,13 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
   const catConfig     = CATEGORY_CONFIG[article.category] || CATEGORY_CONFIG.general;
   const langConfig    = LANG_CONFIG[article.language]  || LANG_CONFIG.en;
   const hasLocation   = article.detected_location?.location_found;
-  const locationLabel = article.detected_location?.district || article.detected_location?.city || '';
+  // Prefer the constituency now that news is tagged against the tenant's own
+  // assembly segments, so it lines up with the mentions/map rollups.
+  const locationLabel = article.detected_location?.constituency
+    || article.detected_location?.district
+    || article.detected_location?.city
+    || '';
+  const sentConfig    = SENTIMENT_CONFIG[article.analysis?.sentiment] || null;
 
   return (
     <div
@@ -110,11 +124,18 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
               {article.source_name || article.source_domain || 'Unknown'}
             </span>
           </div>
-          {article.scraped_at && (
-            <span className="flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
-              <Clock className="h-2.5 w-2.5" />{timeAgo(article.scraped_at)}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {sentConfig && (
+              <span className={cn('text-[9px] font-bold px-1.5 py-0.5 rounded-full border', sentConfig.color)}>
+                {sentConfig.label}
+              </span>
+            )}
+            {article.scraped_at && (
+              <span className="flex items-center gap-1 text-[10px] text-slate-400">
+                <Clock className="h-2.5 w-2.5" />{timeAgo(article.scraped_at)}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Title */}
