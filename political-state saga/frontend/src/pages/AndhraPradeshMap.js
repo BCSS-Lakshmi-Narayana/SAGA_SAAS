@@ -1,7 +1,33 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useTenant } from '../context/TenantContext';
+import api from '../lib/api';
 import { Card } from '../components/ui/card';
+
+// Standard short-form abbreviations for Indian states/UTs — used to keep the
+// dashboard title generic ("HP Political Intelligence Dashboard" etc.)
+// instead of hardcoding "AP" for every tenant regardless of their actual state.
+const STATE_ABBREVIATIONS = {
+  'andhra pradesh': 'AP', 'arunachal pradesh': 'AR', 'assam': 'AS', 'bihar': 'BR',
+  'chhattisgarh': 'CG', 'goa': 'GA', 'gujarat': 'GJ', 'haryana': 'HR',
+  'himachal pradesh': 'HP', 'jharkhand': 'JH', 'karnataka': 'KA', 'kerala': 'KL',
+  'madhya pradesh': 'MP', 'maharashtra': 'MH', 'manipur': 'MN', 'meghalaya': 'ML',
+  'mizoram': 'MZ', 'nagaland': 'NL', 'odisha': 'OD', 'punjab': 'PB',
+  'rajasthan': 'RJ', 'sikkim': 'SK', 'tamil nadu': 'TN', 'telangana': 'TG',
+  'tripura': 'TR', 'uttar pradesh': 'UP', 'uttarakhand': 'UK', 'west bengal': 'WB',
+  'delhi': 'DL', 'jammu and kashmir': 'JK', 'ladakh': 'LA', 'puducherry': 'PY',
+  'chandigarh': 'CH',
+};
+
+const abbreviateState = (stateName) => {
+  const key = String(stateName || '').trim().toLowerCase();
+  if (!key) return '';
+  if (STATE_ABBREVIATIONS[key]) return STATE_ABBREVIATIONS[key];
+  const words = key.split(/\s+/).filter(Boolean);
+  if (words.length > 1) return words.map((w) => w[0]).join('').toUpperCase();
+  return key.slice(0, 2).toUpperCase();
+};
 
 // Revamped Dashboard Component imports
 import { useDashboardData } from '../components/dashboard/apDashboard/useDashboardData';
@@ -23,6 +49,7 @@ import APConstituencyPanel from '../components/dashboard/apDashboard/APConstitue
 const AndhraPradeshMap = ({ embedded = false }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { tenant } = useTenant();
 
   // Custom dashboard data hook managing all APIs and states
   const {
@@ -34,6 +61,26 @@ const AndhraPradeshMap = ({ embedded = false }) => {
   } = useDashboardData();
 
   const [activeConstituency, setActiveConstituency] = useState(null);
+  const stateName = tenant?.state_config?.state || tenant?.political_config?.state || '';
+  const stateAbbr = abbreviateState(stateName);
+
+  // Total assembly-constituency count for the tenant's actual state (was
+  // hardcoded to AP's 175 seats) — read from the same map-reference states
+  // list the onboarding MapPicker already uses, no new backend endpoint needed.
+  const [totalConstituencies, setTotalConstituencies] = useState(null);
+  useEffect(() => {
+    const slug = tenant?.state_config?.state_slug;
+    if (!slug) return;
+    let cancelled = false;
+    api.get('/map-reference/states', { skipCandidateScope: true })
+      .then((res) => {
+        if (cancelled) return;
+        const match = (res.data?.states || []).find((s) => s.slug === slug);
+        setTotalConstituencies(match?.ac_count || null);
+      })
+      .catch(() => { if (!cancelled) setTotalConstituencies(null); });
+    return () => { cancelled = true; };
+  }, [tenant?.state_config?.state_slug]);
 
 
 
@@ -75,6 +122,9 @@ const AndhraPradeshMap = ({ embedded = false }) => {
           onFiltersChange={updateFilters}
           onRefresh={refresh}
           loading={isGlobalLoading}
+          stateName={stateName}
+          stateAbbr={stateAbbr}
+          totalConstituencies={totalConstituencies}
         />
       </div>
 

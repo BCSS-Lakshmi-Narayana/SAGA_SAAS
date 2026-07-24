@@ -49,7 +49,7 @@ const Layout = () => {
   const { hasAccess, normalizeRoutePath, loading: rbacLoading } = useRbac();
   const { unreadCount, markAllRead } = useNotification();
   const { tenant, loading: tenantLoading, politicianName, partyName, constituency, appName, primaryColor } = useTenant();
-  const { candidates, selectedId, selectCandidate } = useCandidate();
+  const { candidates, selectedId, selectCandidate, loading: candidatesLoading } = useCandidate();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -152,12 +152,17 @@ const Layout = () => {
   };
 
   const stateName = tenant?.political_config?.state;
-  // Single-politician tenants (type 'political') have no Candidate docs — the
-  // Candidates page/selector is a state-party ('state' type) concept only.
+  // Single-politician tenants (type 'political') have no Candidate docs, and a
+  // state-party tenant with exactly one candidate on record shows that
+  // candidate's profile directly on /dashboard (see DashboardNew.js) — in both
+  // cases there's nothing to manage on a dedicated Candidates page, so it's
+  // hidden from the nav (and from Access Management, see rbacConfig.js).
   const isSinglePolitician = tenant?.type === 'political';
+  const isSingleCandidateTenant = tenant?.type === 'state' && candidates?.length === 1;
+  const hideCandidatesNav = isSinglePolitician || isSingleCandidateTenant;
   const allNavigation = [
     { name: 'Overview', href: '/dashboard', icon: Globe },
-    { name: 'Constituency Map', href: '/constituency-map', icon: LayoutDashboard },
+    { name: 'Dashboard', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
@@ -168,7 +173,7 @@ const Layout = () => {
     { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings }
-  ].filter((item) => !item.stateOnly || !isSinglePolitician);
+  ].filter((item) => !item.stateOnly || !hideCandidatesNav);
 
   const roleFilteredNavigation = user?.role === 'dial100'
     ? allNavigation.filter((item) => item.href === '/dial-100-incident-reporting')
@@ -191,7 +196,7 @@ const Layout = () => {
   //     returns true while loading) and then filters them out once permissions
   //     arrive, making menu items visibly appear and disappear. Waiting here
   //     shows one clean loader instead of that flicker.
-  if ((tenantLoading && !tenant) || rbacLoading) {
+  if ((tenantLoading && !tenant) || rbacLoading || (tenant?.type === 'state' && candidatesLoading)) {
     return <FullPageLoader label="Loading" subLabel="Please wait…" />;
   }
 

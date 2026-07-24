@@ -1,14 +1,19 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
 const Tenant = require('../models/Tenant');
+const Candidate = require('../models/Candidate');
 const { withTenant } = require('../utils/tenantFilter');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 
 // Candidates only exist for state-party tenants (type: 'state') — a single
 // politician tenant (type: 'political') has no Candidate docs and the page is
-// hidden from its nav, so it shouldn't appear as an assignable permission either.
-const pagesForTenantType = (tenantType) => (
-  tenantType === 'political' ? ALL_PAGES.filter((page) => page.path !== '/candidates') : ALL_PAGES
+// hidden from its nav, so it shouldn't appear as an assignable permission
+// either. A state-party tenant with exactly one candidate on record also gets
+// the page hidden — that candidate's profile shows directly on /dashboard
+// (see DashboardNew.js), so there's nothing left to manage on a dedicated
+// Candidates page.
+const pagesForTenantType = (tenantType, hideCandidatesPage) => (
+  (tenantType === 'political' || hideCandidatesPage) ? ALL_PAGES.filter((page) => page.path !== '/candidates') : ALL_PAGES
 );
 
 const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
@@ -129,7 +134,12 @@ const enabledPagesFromPermissions = (permissions = {}) => (
 const getAllPages = async (req, res) => {
   try {
     const tenant = await Tenant.findOne({ id: req.tenantId }).select('type').lean();
-    const pagesWithFeatures = pagesForTenantType(tenant?.type).map((page) => ({
+    let hideCandidatesPage = false;
+    if (tenant?.type === 'state') {
+      const candidateCount = await Candidate.countDocuments({ tenant_id: req.tenantId });
+      hideCandidatesPage = candidateCount === 1;
+    }
+    const pagesWithFeatures = pagesForTenantType(tenant?.type, hideCandidatesPage).map((page) => ({
       ...page,
       features: PAGE_FEATURES[page.path] || []
     }));

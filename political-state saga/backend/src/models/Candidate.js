@@ -25,8 +25,9 @@ const candidateSchema = new mongoose.Schema(
     // but the header only has room for a handful of highlighted leaders.
     is_featured: { type: Boolean, default: false },
     // Election result — lets a tenant track their own party's winners AND losers, plus
-    // winning MLAs/MPs of OTHER parties (shown party‑wise on the dashboard).
-    result: { type: String, enum: ['won', 'lost', 'contesting'], default: 'won' },
+    // winning MLAs/MPs of OTHER parties (shown party‑wise on the dashboard). Empty
+    // means not yet recorded (e.g. candidates added during onboarding, before a result exists).
+    result: { type: String, enum: ['won', 'lost', 'contesting', ''], default: 'won' },
 
     // Resolved constituency geo (from the national map layer). CM = state‑wide (no
     // single constituency); MP = a PC covering several ACs; MLA = a single AC.

@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../com
 import { useDashboard } from '../contexts/DashboardContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import CandidateProfileView from '../components/dashboard/CandidateProfileView';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
@@ -425,8 +426,15 @@ const DroneViewStrip = () => {
 
 const Dashboard = () => {
   const navigate = useNavigate();
-  const { selectedCandidate, selectCandidate, candidates } = useCandidate() || {};
+  const { selectedCandidate, selectCandidate, candidates, loading: candidatesLoading } = useCandidate() || {};
   const { tenant, constituency, politicianName, locationKeywords } = useTenant();
+  // A state-party tenant with exactly one candidate on record gets that
+  // candidate's own MLA-profile view (voter profiling + social narrative +
+  // grievance/alert tabs) directly on /dashboard — the statewide leaderboard
+  // below needs multiple candidates to be meaningful and is skipped here.
+  const singleCandidate = tenant?.type === 'state' && !candidatesLoading && candidates?.length === 1
+    ? candidates[0]
+    : null;
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [alertType, setAlertType] = useState('active');
@@ -458,7 +466,10 @@ const Dashboard = () => {
     // Statewide leaderboard is a 'state'-type (state-party) concept — skip the
     // fetch entirely for single-politician tenants, where it's never rendered.
     if (tenant && tenant.type !== 'state') { setMlaLeaderboardLoading(false); return; }
-    if (!tenant) return; // wait for tenant to resolve before deciding
+    if (!tenant || candidatesLoading) return; // wait for tenant + candidates to resolve before deciding
+    // Exactly one candidate on record renders that candidate's own profile
+    // view instead — the leaderboard needs multiple candidates to rank.
+    if (candidates?.length === 1) { setMlaLeaderboardLoading(false); return; }
     let cancelled = false;
     const fetchLeaderboard = async () => {
       setMlaLeaderboardLoading(true);
@@ -477,7 +488,7 @@ const Dashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, [tenant]);
+  }, [tenant, candidatesLoading, candidates]);
 
   // Extract data from context
   const alertData = dashboardData?.alertData || {};
@@ -674,10 +685,22 @@ const Dashboard = () => {
             </div>
             )}
 
+            {/* Single-candidate state-party tenant — show that candidate's own
+                MLA-profile view (same content as the standalone /mla/:constituency
+                page) directly on the dashboard instead of a leaderboard of one. */}
+            {singleCandidate && (
+              <CandidateProfileView
+                constituencyName={singleCandidate.constituency?.selected_constituency || singleCandidate.name}
+                showBackLink={false}
+                showCompareButton={false}
+              />
+            )}
+
             {/* Statewide leaderboard + AP constituency map are a state-party ('state'
                 type) concept — single-politician tenants have no candidates to rank
-                and this map isn't scoped to their own constituency. */}
-            {tenant?.type === 'state' && (
+                and this map isn't scoped to their own constituency. Also skipped
+                when there's exactly one candidate (see singleCandidate above). */}
+            {tenant?.type === 'state' && !singleCandidate && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Statewide MLA Sentiment Leaderboard */}
         <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">

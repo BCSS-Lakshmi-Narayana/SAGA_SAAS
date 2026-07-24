@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import api from '../lib/api';
 import { Save, Plus, Trash2, TrendingUp, Wand2, Activity, ShieldAlert, Zap, Radio, MessageSquare, Youtube, Facebook, Instagram, Loader2, AlertTriangle } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -19,12 +19,23 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { toast } from 'sonner';
-import Sources from './Sources';
 import { Badge } from '../components/ui/badge';
-import AccessManagement from './AccessManagement';
-import UnrestPredictor from './UnrestPredictor';
 import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
+
+// Each tab pulls in a heavy sub-page (Sources bundles the Excel import lib,
+// AccessManagement and UnrestPredictor bring their own chart/table weight) —
+// lazy-loading them means opening Settings only pays for the tab you're on
+// (defaults to Unrest Predictor), instead of the whole Settings bundle upfront.
+const Sources = lazy(() => import('./Sources'));
+const AccessManagement = lazy(() => import('./AccessManagement'));
+const UnrestPredictor = lazy(() => import('./UnrestPredictor'));
+
+const TabLoader = () => (
+  <div className="flex items-center justify-center py-16">
+    <div className="h-6 w-6 rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground animate-spin" />
+  </div>
+);
 
 const SETTINGS_TABS = [
   { key: 'unrest', featureId: 'unrest_predictor_tab_access' },
@@ -592,7 +603,7 @@ const Settings = () => {
 
 
         <TabsContent value="sources" className="mt-2">
-          <Sources />
+          <Suspense fallback={<TabLoader />}><Sources /></Suspense>
         </TabsContent>
 
         {/* Keywords */}
@@ -715,11 +726,11 @@ const Settings = () => {
         </TabsContent>
 
         <TabsContent value="access" className="mt-2">
-          <AccessManagement />
+          <Suspense fallback={<TabLoader />}><AccessManagement /></Suspense>
         </TabsContent>
 
         <TabsContent value="unrest" className="mt-2">
-          <UnrestPredictor />
+          <Suspense fallback={<TabLoader />}><UnrestPredictor /></Suspense>
         </TabsContent>
       </Tabs>
     </div>

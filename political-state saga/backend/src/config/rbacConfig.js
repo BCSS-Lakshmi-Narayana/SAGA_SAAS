@@ -10,7 +10,7 @@
 // checklist in the UI, but the permission plumbing still references it).
 const ALL_PAGES = [
   { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
-  { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
+  { path: '/constituency-map', name: 'Dashboard', icon: 'Globe' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
   { path: '/grievances', name: 'Mentions', icon: 'MessageSquare' },
   { path: '/alerts', name: 'Alerts', icon: 'AlertTriangle' },
@@ -95,6 +95,8 @@ const PAGE_FEATURES = {
     { id: 'grievance_monitoring', label: 'Grievance Monitoring', group: 'Configuration' },
 
     { id: 'add_profile', label: 'Add Profile', group: 'Profiles' },
+    { id: 'import_profiles', label: 'Import Profiles (Excel)', group: 'Profiles' },
+    { id: 'download_sample_profile', label: 'Download Sample Template', group: 'Profiles' },
 
     { id: 'add_keywords', label: 'Add Keywords', group: 'Keywords' },
 

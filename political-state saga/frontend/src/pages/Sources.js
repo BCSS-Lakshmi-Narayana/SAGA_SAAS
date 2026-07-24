@@ -37,7 +37,8 @@ import InstagramReelCard from '../components/InstagramReelCard';
 import StoryViewer from '../components/StoryViewer';
 import AddSourceModal from '../components/AddSourceModal';
 import { VideoModal } from '../components/YoutubeVideoModal';
-import * as XLSX from 'xlsx';
+// XLSX (~900KB) is only needed for the Sample/Import Excel actions — loaded
+// on demand inside those handlers instead of bundled into this page's chunk.
 
 // Bulk-import template: one monitored profile per row. Platform/Handle/Display
 // Name are required by the backend; the rest are optional. Mobile/Email/WhatsApp
@@ -447,6 +448,8 @@ const Sources = () => {
   // covers it, so admins/anyone reaching the page can add.
   const isEmbeddedInSettings = window.location.pathname.includes('/settings');
   const canAddProfile = !isEmbeddedInSettings || user?.role === 'admin' || hasFeatureAccess('/settings', 'add_profile');
+  const canImportProfiles = !isEmbeddedInSettings || user?.role === 'admin' || hasFeatureAccess('/settings', 'import_profiles');
+  const canDownloadSample = !isEmbeddedInSettings || user?.role === 'admin' || hasFeatureAccess('/settings', 'download_sample_profile');
   const bulkFileInputRef = useRef(null);
   const [bulkImporting, setBulkImporting] = useState(false);
   const [sources, setSources] = useState([]);
@@ -502,7 +505,8 @@ const Sources = () => {
 
   // ─── Bulk profile import (Excel) ────────────────────────────
   // Download a ready-to-fill .xlsx with the expected columns + example rows.
-  const downloadSampleExcel = () => {
+  const downloadSampleExcel = async () => {
+    const XLSX = await import('xlsx');
     const ws = XLSX.utils.json_to_sheet(BULK_TEMPLATE_SAMPLE_ROWS, { header: BULK_TEMPLATE_COLUMNS });
     ws['!cols'] = BULK_TEMPLATE_COLUMNS.map((c) => ({ wch: Math.max(14, c.length + 4) }));
     const wb = XLSX.utils.book_new();
@@ -517,6 +521,7 @@ const Sources = () => {
     if (!file) return;
     setBulkImporting(true);
     try {
+      const XLSX = await import('xlsx');
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
       const sheet = wb.Sheets[wb.SheetNames[0]];
@@ -1372,31 +1377,34 @@ const Sources = () => {
             <div><h1 className="text-2xl font-semibold text-slate-800 tracking-tight">Profile Management</h1></div>
             <div className="flex items-center gap-2">
               <Tooltip><TooltipTrigger asChild><Button variant="outline" size="sm" onClick={() => fetchSources(true)} disabled={isRefreshing} className="gap-2"><RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh</Button></TooltipTrigger><TooltipContent>Sync latest data</TooltipContent></Tooltip>
-              {canAddProfile && (
-                <>
-                  {/* Hidden picker driven by the Import button below */}
-                  <input
-                    ref={bulkFileInputRef}
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    className="hidden"
-                    onChange={(e) => handleBulkFile(e.target.files?.[0])}
-                  />
-                  <Tooltip><TooltipTrigger asChild>
-                    <Button variant="outline" size="sm" onClick={downloadSampleExcel} className="gap-2">
-                      <Download className="h-4 w-4" /> Sample
-                    </Button>
-                  </TooltipTrigger><TooltipContent>Download the bulk-import Excel template</TooltipContent></Tooltip>
-                  <Tooltip><TooltipTrigger asChild>
-                    <Button variant="outline" size="sm" onClick={() => bulkFileInputRef.current?.click()} disabled={bulkImporting} className="gap-2">
-                      {bulkImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                      {bulkImporting ? 'Importing…' : 'Import Excel'}
-                    </Button>
-                  </TooltipTrigger><TooltipContent>Bulk-add profiles from a filled template</TooltipContent></Tooltip>
-                  <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
-                    <Plus className="h-4 w-4" /> Add Profile
+              {canImportProfiles && (
+                <input
+                  ref={bulkFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  className="hidden"
+                  onChange={(e) => handleBulkFile(e.target.files?.[0])}
+                />
+              )}
+              {canDownloadSample && (
+                <Tooltip><TooltipTrigger asChild>
+                  <Button variant="outline" size="sm" onClick={downloadSampleExcel} className="gap-2">
+                    <Download className="h-4 w-4" /> Sample
                   </Button>
-                </>
+                </TooltipTrigger><TooltipContent>Download the bulk-import Excel template</TooltipContent></Tooltip>
+              )}
+              {canImportProfiles && (
+                <Tooltip><TooltipTrigger asChild>
+                  <Button variant="outline" size="sm" onClick={() => bulkFileInputRef.current?.click()} disabled={bulkImporting} className="gap-2">
+                    {bulkImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                    {bulkImporting ? 'Importing…' : 'Import Excel'}
+                  </Button>
+                </TooltipTrigger><TooltipContent>Bulk-add profiles from a filled template</TooltipContent></Tooltip>
+              )}
+              {canAddProfile && (
+                <Button onClick={() => setIsAddModalOpen(true)} size="sm" className="gap-2">
+                  <Plus className="h-4 w-4" /> Add Profile
+                </Button>
               )}
             </div>
           </header>

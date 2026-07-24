@@ -102,7 +102,7 @@ const candidateController = {
         name,
         position: ['cm', 'mp', 'mla', 'mlc', 'minister', 'other'].includes(position) ? position : 'mla',
         party_name: party_name || '',
-        result: ['won', 'lost', 'contesting'].includes(result) ? result : 'won',
+        result: ['won', 'lost', 'contesting'].includes(result) ? result : '',
         aliases: Array.isArray(aliases) ? aliases : [],
         photo_url: photo_url || '',
         monitoring: monitoring || {},

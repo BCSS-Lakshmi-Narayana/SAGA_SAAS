@@ -10,7 +10,7 @@ const DISTRICTS = [
 /**
  * APDashboardHeader — Executive Filter Header with Dropdown Preset Date Range Picker.
  */
-const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => {
+const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading, stateName, stateAbbr, totalConstituencies }) => {
   const [showFilters, setShowFilters] = useState(false);
   const [showDatePickerDropdown, setShowDatePickerDropdown] = useState(false);
   const dropdownRef = useRef(null);
@@ -172,10 +172,12 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
         {/* Title */}
         <div className="flex-1 min-w-0">
           <h1 className="text-lg font-bold text-slate-900 leading-tight">
-            AP Political Intelligence Dashboard
+            {stateAbbr ? `${stateAbbr} ` : ''}Political Intelligence Dashboard
           </h1>
           <p className="text-xs text-slate-500 mt-0.5 hidden sm:block">
-            Real-time intelligence across all 175 Andhra Pradesh constituencies
+            {totalConstituencies
+              ? `Real-time intelligence across all ${totalConstituencies} ${stateName} constituencies`
+              : `Real-time intelligence across ${stateName || 'your'} constituencies`}
           </p>
         </div>
 

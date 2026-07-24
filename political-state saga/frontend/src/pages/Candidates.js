@@ -56,11 +56,14 @@ const Candidates = () => {
   const open = (id) => { selectCandidate(id); navigate('/dashboard'); };
 
   // Candidates are a state-party ('state' type) concept — single-politician
-  // tenants have no Candidate docs. Guard the route itself (nav link is already
-  // hidden) in case of a stale bookmark/direct URL.
+  // tenants have no Candidate docs, and a state tenant with exactly one
+  // candidate sees that candidate's profile directly on /dashboard instead
+  // (see DashboardNew.js). Guard the route itself (nav link + permission are
+  // already hidden) in case of a stale bookmark/direct URL.
+  const hideCandidatesPage = tenant?.type === 'political' || (tenant?.type === 'state' && candidates?.length === 1);
   useEffect(() => {
-    if (tenant?.type === 'political') navigate('/dashboard', { replace: true });
-  }, [tenant?.type, navigate]);
+    if (hideCandidatesPage) navigate('/dashboard', { replace: true });
+  }, [hideCandidatesPage, navigate]);
 
   // Group candidates by party (default) or by position‑group.
   const groups = useMemo(() => {
@@ -108,7 +111,7 @@ const Candidates = () => {
     );
   };
 
-  if (tenant?.type === 'political') return null;
+  if (hideCandidatesPage) return null;
 
   return (
     <div className="p-6 max-w-6xl mx-auto">

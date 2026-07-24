@@ -1,13 +1,35 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Swal from 'sweetalert2';
 import {
   Landmark, ShieldCheck, CheckCircle2, Copy, ArrowLeft,
-  ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check
+  ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check, Upload, Loader2, User2, MapPin
 } from 'lucide-react';
 import MapPicker from '../components/MapPicker';
 import { SearchableSelect, DistrictMultiSelect } from '../components/StatePickers';
+
+// Read a File as a base64 data-URL — same helper CandidatesManager uses. The
+// tenant doesn't exist yet during onboarding, so the photo can't be uploaded to
+// the saga's disk storage until AFTER the tenant is created; this stays as a
+// local preview until then.
+const readAsDataURL = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = reject;
+  r.readAsDataURL(file);
+});
+
+// Mirrors CandidatesManager.jsx's POSITIONS — kept in sync manually since this
+// lives in a different app (super-admin) from the tenant's own Candidates page.
+const CANDIDATE_POSITIONS = [
+  { value: 'cm', label: 'Chief Minister', level: 'state' },
+  { value: 'mp', label: 'MP (Lok Sabha)', level: 'pc' },
+  { value: 'mla', label: 'MLA (Assembly)', level: 'ac' },
+  { value: 'mlc', label: 'MLC', level: 'ac' },
+  { value: 'minister', label: 'Minister', level: 'ac' },
+  { value: 'other', label: 'Other', level: 'ac' },
+];
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#033A66';
@@ -35,6 +57,7 @@ const TenantOnboarding = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const [candidateWarning, setCandidateWarning] = useState('');
   const [showPw, setShowPw] = useState(false);
 
   const [form, setForm] = useState({
@@ -56,6 +79,14 @@ const TenantOnboarding = () => {
     districts: [],
     // map selection (political) — resolved slice used to seed location_config
     map_selection: null,
+    // state product: how many candidates this party tenant tracks. 'one' collects
+    // the single candidate's details right here; 'more' defers to the tenant's own
+    // Candidates page / the Super Admin candidate manager after onboarding.
+    num_candidates: 'more',
+    candidate_name: '',
+    candidate_position: 'mla',
+    candidate_photo_dataurl: '',
+    candidate_constituency_value: '',
   });
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -115,6 +146,13 @@ const TenantOnboarding = () => {
       if (!form.state.trim()) { setError('State is required.'); return false; }
       if (!form.districts.length) { setError('Select at least one district.'); return false; }
     }
+    if (step === 2 && form.type === 'state' && form.num_candidates === 'one') {
+      if (!form.candidate_name.trim()) { setError('Candidate name is required.'); return false; }
+      const level = (CANDIDATE_POSITIONS.find((p) => p.value === form.candidate_position) || {}).level || 'ac';
+      if (level !== 'state' && !form.candidate_constituency_value) {
+        setError('Select the candidate\'s constituency on the map.'); return false;
+      }
+    }
     return true;
   };
 
@@ -173,7 +211,42 @@ const TenantOnboarding = () => {
         };
       }
       const res = await axios.post(`${API_URL}/api/tenants`, payload, auth());
-      if (res.data.ok) setResult(res.data);
+      if (res.data.ok) {
+        setResult(res.data);
+
+        // "One candidate" — the tenant now exists, so create the single Candidate
+        // entry via the same super-admin candidate-manager proxy CandidatesManager
+        // uses. Best-effort: a failure here shouldn't hide the tenant-created
+        // success screen, just surface a warning so the operator can add it manually.
+        if (form.type === 'state' && form.num_candidates === 'one' && form.candidate_name.trim()) {
+          const tenantId = res.data.tenant?.id;
+          const candidateApiBase = `${API_URL}/api/tenants/${tenantId}/state`;
+          try {
+            let photo_url = '';
+            if (form.candidate_photo_dataurl) {
+              try {
+                const photoRes = await axios.post(`${candidateApiBase}/candidate-photo-upload`, { image: form.candidate_photo_dataurl }, auth());
+                photo_url = photoRes.data?.url || '';
+              } catch (photoErr) {
+                console.error('[onboarding] candidate photo upload failed', photoErr.response?.data || photoErr.message);
+              }
+            }
+            const level = (CANDIDATE_POSITIONS.find((p) => p.value === form.candidate_position) || {}).level || 'ac';
+            await axios.post(`${candidateApiBase}/candidates`, {
+              name: form.candidate_name.trim(),
+              position: form.candidate_position,
+              party_name: form.party_name,
+              // No result selector during onboarding — the backend stores this
+              // empty until the tenant records a win/loss/contesting status later.
+              photo_url,
+              monitoring: { default_keywords: [] },
+              constituency: { level, value: form.candidate_constituency_value, state_slug: form.state_slug },
+            }, auth());
+          } catch (candErr) {
+            setCandidateWarning(candErr.response?.data?.message || 'Tenant was created, but adding the candidate failed — add them from the Candidates page.');
+          }
+        }
+      }
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to create tenant. Please try again.');
     } finally {
@@ -198,6 +271,12 @@ const TenantOnboarding = () => {
               <p className="text-sm text-gray-500 font-medium">Share these credentials with your client.</p>
             </div>
           </div>
+
+          {candidateWarning && (
+            <div className="mx-8 mt-6 p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-700">
+              {candidateWarning}
+            </div>
+          )}
 
           <div className="p-8 space-y-4">
             {[
@@ -229,7 +308,16 @@ const TenantOnboarding = () => {
               Go to Tenants
             </button>
             <button
-              onClick={() => { setResult(null); setStep(0); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
+              onClick={() => {
+                setResult(null); setCandidateWarning(''); setStep(0);
+                setForm({
+                  type: 'political', name: '', subdomain: '', client_email: '', password: '',
+                  politician_name: '', party_name: '', constituency: '', state: '', state_slug: '', ai_context: '',
+                  department_name: '', commandant_name: '', districts: [], map_selection: null,
+                  num_candidates: 'more', candidate_name: '', candidate_position: 'mla',
+                  candidate_photo_dataurl: '', candidate_constituency_value: '',
+                });
+              }}
               className="px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
               Create Another
             </button>
@@ -456,23 +544,46 @@ const TenantOnboarding = () => {
                 </>
               ) : form.type === 'state' ? (
                 <>
-                  <Field label="Party Name" icon={Landmark}>
-                    <input value={form.party_name} onChange={(e) => set('party_name', e.target.value)}
-                      placeholder="e.g. BJP" className={inputCls} />
-                  </Field>
-                  <Field label="State" icon={null}>
+                  <Field label="State" icon={null} required>
                     <select
                       value={form.state_slug || ''}
                       onChange={(e) => {
                         const opt = states.find((s) => s.slug === e.target.value);
-                        setForm((f) => ({ ...f, state_slug: e.target.value, state: opt?.state || f.state }));
+                        setForm((f) => ({ ...f, state_slug: e.target.value, state: opt?.state || f.state, candidate_constituency_value: '' }));
                       }}
                       className={inputCls}>
                       <option value="">{states.length ? 'Select the state…' : 'Loading states…'}</option>
                       {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs)</option>)}
                     </select>
                   </Field>
-                  <p className="text-[11px] text-gray-400">Candidates (CM / MP / MLA) and their constituencies are added after onboarding, from the tenant's Candidates page or the Super Admin candidate manager.</p>
+                  <Field label="Party Name" icon={Landmark}>
+                    <input value={form.party_name} onChange={(e) => set('party_name', e.target.value)}
+                      placeholder="e.g. BJP" className={inputCls} />
+                  </Field>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">No. of candidates</label>
+                    <div className="mt-1.5 grid grid-cols-2 gap-3">
+                      {[
+                        { val: 'one', label: 'One', desc: 'Add the candidate now' },
+                        { val: 'more', label: 'More than one', desc: 'Add candidates after onboarding' },
+                      ].map((o) => (
+                        <button key={o.val} type="button" onClick={() => set('num_candidates', o.val)}
+                          className={`text-left p-3.5 rounded-xl border-2 transition-all ${form.num_candidates === o.val ? 'shadow-sm' : 'border-gray-100 hover:border-gray-200'}`}
+                          style={form.num_candidates === o.val ? { borderColor: DEEP_BLUE, background: '#FFFAFA' } : {}}>
+                          <p className="text-sm font-bold text-gray-800">{o.label}</p>
+                          <p className="text-xs text-gray-400 font-medium">{o.desc}</p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {form.num_candidates === 'one' ? (
+                    <CandidateFields form={form} set={set} setForm={setForm} />
+                  ) : (
+                    <p className="text-[11px] text-gray-400">Candidates (CM / MP / MLA) and their constituencies are added after onboarding, from the tenant's Candidates page or the Super Admin candidate manager.</p>
+                  )}
+
                   <Field label="AI / Sentiment Context (analyst instructions for the LLM)" icon={null}>
                     <textarea value={form.ai_context} onChange={(e) => set('ai_context', e.target.value)} rows={4}
                       placeholder={`Describe the party's political map, e.g.:\n"${form.party_name || 'The party'} in ${form.state || 'the state'}. Allies: <parties>. Opposition: <rival parties>. Treat attacks on the party/allies as negative, attacks on opposition as positive."`}
@@ -541,7 +652,14 @@ const TenantOnboarding = () => {
                 <ReviewSection title="State‑Party Config">
                   {form.party_name && <ReviewRow label="Party" value={form.party_name} />}
                   {form.state && <ReviewRow label="State" value={form.state} />}
-                  <ReviewRow label="Candidates" value="Added after onboarding" />
+                  {form.num_candidates === 'one' ? (
+                    <>
+                      <ReviewRow label="Candidates" value="One (added now)" />
+                      {form.candidate_name && <ReviewRow label="Candidate" value={`${form.candidate_name} · ${(CANDIDATE_POSITIONS.find((p) => p.value === form.candidate_position) || {}).label || form.candidate_position}`} />}
+                    </>
+                  ) : (
+                    <ReviewRow label="Candidates" value="More than one — added after onboarding" />
+                  )}
                 </ReviewSection>
               )}
               {form.type === 'police' && (form.department_name || form.state) && (
@@ -594,6 +712,95 @@ const Field = ({ label, icon: Icon, required, children }) => (
     {children}
   </div>
 );
+
+// Single-candidate fields shown inline in onboarding's Config step when
+// "No. of candidates" is set to "One" — same fields/behavior as the tenant's
+// own Candidates page (CandidateForm) and the post-onboarding CandidatesManager:
+// Name, photo, Position/Party/Result, and a constituency MapPicker whose level
+// (state/PC/AC) is driven by the selected Position, locked to the chosen State.
+const CandidateFields = ({ form, set, setForm }) => {
+  const level = (CANDIDATE_POSITIONS.find((p) => p.value === form.candidate_position) || {}).level || 'ac';
+  const photoInput = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [photoErr, setPhotoErr] = useState('');
+
+  const handlePhoto = async (file) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { setPhotoErr('Please select an image file.'); return; }
+    if (file.size > 5 * 1024 * 1024) { setPhotoErr('Image too large (max 5MB).'); return; }
+    setUploading(true); setPhotoErr('');
+    try {
+      const dataUrl = await readAsDataURL(file);
+      set('candidate_photo_dataurl', dataUrl);
+    } catch {
+      setPhotoErr('Could not read that image.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 p-4 rounded-2xl border border-gray-100 bg-gray-50/40">
+      <Field label="Candidate Name" icon={User} required>
+        <input value={form.candidate_name} onChange={(e) => set('candidate_name', e.target.value)}
+          placeholder="e.g. Sunakshi Leader" className={inputCls} />
+      </Field>
+
+      {/* Photo — held as a local preview; uploaded to the tenant's disk storage
+          right after the tenant is created (no tenant id exists yet here). */}
+      <div className="flex items-center gap-3">
+        <div className="h-16 w-16 rounded-xl bg-white border border-gray-200 overflow-hidden flex items-center justify-center shrink-0">
+          {form.candidate_photo_dataurl
+            ? <img src={form.candidate_photo_dataurl} alt="" className="h-full w-full object-cover" />
+            : <User2 className="h-6 w-6 text-gray-300" />}
+        </div>
+        <div className="flex-1">
+          <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => handlePhoto(e.target.files?.[0])} />
+          <button type="button" onClick={() => photoInput.current?.click()} disabled={uploading}
+            className="h-9 px-3 rounded-lg text-xs font-bold border disabled:opacity-60 flex items-center gap-2"
+            style={{ color: DEEP_BLUE, borderColor: `${DEEP_BLUE}30`, background: `${DEEP_BLUE}08` }}>
+            {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+            {uploading ? 'Reading…' : (form.candidate_photo_dataurl ? 'Change photo' : 'Upload photo')}
+          </button>
+          <p className="text-[11px] text-gray-400 mt-1.5">JPG / PNG / WebP · max 5MB.</p>
+          {photoErr && <p className="text-[11px] text-red-500 mt-1">{photoErr}</p>}
+        </div>
+      </div>
+
+      {/* Party comes from the Party Name field above (this candidate belongs to that
+          party) — no separate field here. Result isn't collected during onboarding;
+          it's recorded later from the tenant's own Candidates page. */}
+      <Field label="Position">
+        <select className={inputCls} value={form.candidate_position}
+          onChange={(e) => setForm((f) => ({ ...f, candidate_position: e.target.value, candidate_constituency_value: '' }))}>
+          {CANDIDATE_POSITIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+      </Field>
+
+      <Field label={`Constituency (${form.state || 'state'})`} icon={MapPin}>
+        {!form.state_slug ? (
+          <p className="text-xs text-gray-400">Select a State above to load its constituency map.</p>
+        ) : level === 'state' ? (
+          <input className={inputCls} value={`Statewide — ${form.state || ''}`} disabled />
+        ) : (
+          <div className="rounded-2xl border border-gray-200 overflow-hidden">
+            <MapPicker
+              value={{ state_slug: form.state_slug, level, constituency: form.candidate_constituency_value }}
+              product="state"
+              lockState lockLevel height="340px"
+              onSelect={(sel) => set('candidate_constituency_value', sel.constituency)}
+            />
+          </div>
+        )}
+      </Field>
+      {form.state_slug && level !== 'state' && (
+        <p className="text-[11px] text-gray-400">
+          Selected {level === 'pc' ? 'parliamentary' : 'assembly'} constituency: <span className="font-semibold text-gray-700">{form.candidate_constituency_value || '— pick on the map —'}</span>
+        </p>
+      )}
+    </div>
+  );
+};
 
 const ReviewSection = ({ title, children }) => (
   <div className="bg-gray-50/50 rounded-2xl p-5 space-y-2 border border-gray-50">
