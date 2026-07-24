@@ -480,7 +480,13 @@ const runGrievanceAnalysis = async (text, platform, ctx = {}) => {
         skipForensics: true,
         tenantContext,
         taggedKeyword: ctx.taggedAccount || '',
-        authorHandle: ctx.authorHandle || ''
+        authorHandle: ctx.authorHandle || '',
+        // Shared-Ollama scheduling: bucket by tenant (+seat) so no tenant starves
+        // another; normal monitoring runs 'routine'. Callers doing user-triggered
+        // work can pass ctx.priority='live' to jump the queue.
+        tenantId: ctx.tenantId || null,
+        constituency: tenantContext?.constituency || null,
+        priority: ctx.priority || 'routine'
     });
     if (!analysisData) return null;
 

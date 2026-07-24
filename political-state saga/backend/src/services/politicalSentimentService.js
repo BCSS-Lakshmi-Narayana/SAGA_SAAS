@@ -45,8 +45,13 @@
 const axios = require('axios');
 const OpenAI = require('openai');
 
-const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
-const OLLAMA_MODEL    = process.env.OLLAMA_MODEL    || 'qwen2.5:14b-instruct-q4_K_M';
+// Every Ollama call goes through the shared fair/priority queue — this path
+// (client sentiment) is used by mentions, alerts AND RSS news, so leaving it
+// ungated would let it overwhelm the GPU and starve the classification path.
+const ollamaQueue = require('./pipeline/ollamaQueue');
+
+// Shared config — single source of truth for server + model (see ollamaConfig).
+const { BASE_URL: OLLAMA_BASE_URL, MODEL: OLLAMA_MODEL } = require('./pipeline/ollamaConfig');
 const OLLAMA_TIMEOUT  = parseInt(process.env.POLITICAL_SENTIMENT_TIMEOUT_MS || '60000', 10);
 
 const GITHUB_TOKEN    = process.env.GITHUB_TOKEN;
@@ -128,19 +133,23 @@ const buildPrompt = (text, ctx, tenantContext = null) => {
 
 /* ─── provider calls ───────────────────────────────────────────────── */
 
-const callOllama = async (prompt) => {
-    const res = await axios.post(
-        `${OLLAMA_BASE_URL}/api/chat`,
-        {
-            model: OLLAMA_MODEL,
-            messages: [{ role: 'user', content: prompt }],
-            stream: false,
-            format: 'json',
-            options: { temperature: 0.1, num_predict: 700 },
-        },
-        { timeout: OLLAMA_TIMEOUT }
-    );
-    return extractJson(res.data?.message?.content);
+// `sched` = { key, priority } for the shared queue. Scheduling happens OUTSIDE
+// the HTTP call so a slow/failed request releases the GPU slot immediately.
+const callOllama = async (prompt, sched = {}) => {
+    return ollamaQueue.run(async () => {
+        const res = await axios.post(
+            `${OLLAMA_BASE_URL}/api/chat`,
+            {
+                model: OLLAMA_MODEL,
+                messages: [{ role: 'user', content: prompt }],
+                stream: false,
+                format: 'json',
+                options: { temperature: 0.1, num_predict: 700 },
+            },
+            { timeout: OLLAMA_TIMEOUT }
+        );
+        return extractJson(res.data?.message?.content);
+    }, { key: sched.key, priority: sched.priority });
 };
 
 const callGithub = async (prompt) => {
@@ -266,7 +275,11 @@ const heuristicFallback = (ctx) => {
 
 /* ─── public API ───────────────────────────────────────────────────── */
 
-const analyzePoliticalSentiment = async (text, politicalContext, tenantContext = null) => {
+/**
+ * @param {{ tenantId?: string, constituency?: string, priority?: 'live'|'routine'|'bulk' }} [opts]
+ *        Shared-queue scheduling hints (fairness bucket + priority lane).
+ */
+const analyzePoliticalSentiment = async (text, politicalContext, tenantContext = null, opts = {}) => {
     const ctx = politicalContext;
     if (!text || !String(text).trim()) {
         const v = heuristicFallback(ctx);
@@ -276,9 +289,16 @@ const analyzePoliticalSentiment = async (text, politicalContext, tenantContext =
     const prompt = buildPrompt(text, ctx, tenantContext);
     const order = PRIMARY_PROVIDER === 'github' ? ['github', 'ollama'] : ['ollama', 'github'];
 
+    // Fairness bucket = tenant + constituency (same convention as llmService), so
+    // the shared queue rotates evenly and no tenant/seat starves another.
+    const sched = {
+        key: `${opts.tenantId || 'none'}::${opts.constituency || '_tenant'}`,
+        priority: opts.priority,
+    };
+
     for (const provider of order) {
         try {
-            const raw = provider === 'ollama' ? await callOllama(prompt) : await callGithub(prompt);
+            const raw = provider === 'ollama' ? await callOllama(prompt, sched) : await callGithub(prompt);
             if (!raw) continue;
             const verdict = sanitizeRaw(raw, ctx);
 

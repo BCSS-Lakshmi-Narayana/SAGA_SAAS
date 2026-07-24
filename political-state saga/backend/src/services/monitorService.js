@@ -1753,7 +1753,11 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       media_urls: content.media ? content.media.map(m => m.url) : [],
       content: content,
       analysisId: analysisId,
-      tenantContext: options.tenantContext || null
+      tenantContext: options.tenantContext || null,
+      // Background monitoring — 'routine' lane, bucketed per tenant so one
+      // tenant's scan volume can never starve another's.
+      tenantId: options.tenantId || options.tenant_id || null,
+      priority: options.priority || 'routine'
     });
 
     // --- Layer 3: Hybrid Merging ---

@@ -762,6 +762,12 @@ const startServer = async () => {
     startMonitoring();
   }
 
+  // Keep the Ollama model resident in VRAM so real requests hit a warm model
+  // (~2s) instead of paying the ~15s cold-load tax after another process evicts
+  // it. Idle-only — it never competes with real analysis. OLLAMA_WARM_KEEPER=false
+  // disables it.
+  require('./services/pipeline/ollamaWarmKeeper').start();
+
   // RSS news enrichment — sentiment (Ollama, per-tenant AI context) + dynamic
   // constituency tagging for articles the Blura engine ingests. Tenant-scoped;
   // runs in both engine and legacy modes. Disable with RSS_ANALYSIS_ENABLED=false.

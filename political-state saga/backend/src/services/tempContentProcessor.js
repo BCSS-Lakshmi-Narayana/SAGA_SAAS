@@ -29,7 +29,7 @@ async function isOnPremReachable() {
   if (Date.now() - onPremCheckedAt < ONPREM_CHECK_INTERVAL && onPremReachable !== null) {
     return onPremReachable;
   }
-  const baseUrl = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+  const baseUrl = require('./pipeline/ollamaConfig').BASE_URL;
   try {
     await axios.get(baseUrl, { timeout: ONPREM_HEALTH_TIMEOUT });
     onPremReachable = true;
