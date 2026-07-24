@@ -22,7 +22,6 @@ import {
   BellOff,
   MessageSquare,
   UserSearch,
-  TrendingUp,
   Shield,
   Megaphone,
   ChevronDown,
@@ -161,8 +160,8 @@ const Layout = () => {
   const isSingleCandidateTenant = tenant?.type === 'state' && candidates?.length === 1;
   const hideCandidatesNav = isSinglePolitician || isSingleCandidateTenant;
   const allNavigation = [
-    { name: 'Overview', href: '/dashboard', icon: Globe },
-    { name: 'Dashboard', href: '/constituency-map', icon: LayoutDashboard },
+    { name: 'Dashboard', href: '/dashboard', icon: Globe },
+    { name: 'Overview', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
@@ -170,7 +169,6 @@ const Layout = () => {
     { name: 'Events', href: '/events', icon: CalendarDays },
     { name: 'Viral Campaign', href: '/viral-campaigns', icon: Megaphone },
     { name: 'Search', href: '/global-search', icon: Globe },
-    { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings }
   ].filter((item) => !item.stateOnly || !hideCandidatesNav);
