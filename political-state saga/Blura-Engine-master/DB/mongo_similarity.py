@@ -1,6 +1,11 @@
+import os
 from sentence_transformers import SentenceTransformer, util
 from datetime import datetime, timedelta
 from DB.mongo_connect import get_news_collection
+
+# Tenant scope — duplicate checks must stay within one tenant's own articles, so
+# one tenant's news is never suppressed as a "duplicate" of another tenant's.
+TENANT_ID = os.getenv('TENANT_ID', '').strip()
 
 _model = None
 
@@ -19,8 +24,11 @@ def check_duplicate(title: str, hours: int = 24, threshold: float = 0.78) -> boo
     col = get_news_collection()
     since = datetime.utcnow() - timedelta(hours=hours)
 
+    match = {'scraped_at': {'$gte': since}}
+    if TENANT_ID:
+        match['tenant_id'] = TENANT_ID
     recent = list(col.find(
-        {'scraped_at': {'$gte': since}},
+        match,
         {'title_english': 1, 'title': 1, '_id': 0},
     ).limit(300))
 
