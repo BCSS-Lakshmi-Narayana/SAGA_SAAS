@@ -1624,9 +1624,21 @@ const getMonitoringUsage = async (req, res) => {
       ]);
       per_platform[platform] = { active, total, limit: limits.per_platform[platform] };
     }
+
+    // Manual-event usage, counted on the SAME district basis as the profile
+    // meter and the activation gate. Calendar-origin (recurring/non-recurring)
+    // events are excluded because they are never capped.
+    const Event = require('../models/Event');
+    const eventScope = withTenant(req, { ...dscope, origin: 'manual' });
+    const [activeEvents, totalEvents] = await Promise.all([
+      Event.countDocuments({ ...eventScope, status: 'active' }),
+      Event.countDocuments(eventScope),
+    ]);
+
     res.status(200).json({
       enforced,
       per_platform,
+      events: { active: activeEvents, total: totalEvents, limit: limits.max_active_events },
       max_active_events: limits.max_active_events,
       max_keywords_per_event: limits.max_keywords_per_event,
     });

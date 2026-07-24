@@ -2328,7 +2328,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       tenant_id: content.tenant_id,
       // District scope so only policies belonging to this content's district (plus
       // tenant-wide ones) drive its classification.
-      districts: content.districts || []
+      districts: content.districts || [],
+      // Fair-queue lane: fresh monitoring defaults to 'routine'; the pending-analysis
+      // retry sweep passes 'bulk' so backlog re-analysis never blocks live/routine work.
+      priority: options.priority,
     });
 
     // --- Layer 3: Hybrid Merging ---
@@ -2801,7 +2804,10 @@ const retryPendingAnalyses = async () => {
         try {
           await performFullAnalysis(content, settings, keywords, {
             skipAlert: false,
-            requireLLM: isStrictAnalysisMode()
+            requireLLM: isStrictAnalysisMode(),
+            // Backlog re-analysis is low priority: the 'bulk' lane yields to live
+            // investigations and fresh 'routine' monitoring on the shared queue.
+            priority: 'bulk'
           });
           totalRetried += 1;
         } catch (err) {
@@ -3210,6 +3216,14 @@ const startMonitoring = async () => {
     timeoutMs: jobTimeoutMs,
   });
   startAuxMonitorTasks();
+  // Keep the LLM model resident on the shared GPU so analysis stays warm (~1.9s)
+  // instead of paying the cold-load tax (~15s) after a cross-saga eviction. Idle-
+  // only and fully disableable (OLLAMA_WARM_KEEPER=false); never blocks the app.
+  try {
+    require('./pipeline/ollamaWarmKeeper').start();
+  } catch (err) {
+    console.warn(`[Monitor] Ollama warm-keeper not started: ${err.message}`);
+  }
   console.log(`[Monitor] Tenant-aware monitoring started (tick=${(intervalMs / 60000).toFixed(1)}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 

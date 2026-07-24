@@ -92,6 +92,9 @@ const resolveLimits = (user) => {
 
 const platformLabel = (p) => ({ x: 'X (Twitter)', instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube' }[p] || p);
 
+// "1 profile" / "3 profiles"
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 // Canonicalise a limits object for equality comparison. Treats an all-null
 // object as equivalent to null (both mean "no explicit limits set / use
 // defaults"), so a form that round-trips blank fields doesn't read as a change.
@@ -140,12 +143,13 @@ const checkProfileActivation = async (req, SourceModel, platform, opts = {}) => 
   const active = await SourceModel.countDocuments(withTenant(req, filter));
 
   if (active + count > limit) {
-    return {
-      ok: false,
-      limit,
-      active,
-      message: `Monitoring limit reached for ${platformLabel(platform)}: ${active}/${limit} profiles are already active. Pause one before activating another.`,
-    };
+    // A limit of 0 means nothing was allocated for this platform. Telling the
+    // officer to "pause one" would be nonsense (there is nothing active), so
+    // explain the real cause and who to ask.
+    const message = limit === 0
+      ? `You are out of your allocated limit. No active ${platformLabel(platform)} profiles are allocated to you, so this profile cannot be activated.`
+      : `You are out of your allocated limit for ${platformLabel(platform)}. You are using all ${plural(limit, 'allowed active profile')}. Pause an active ${platformLabel(platform)} profile to free a slot.`;
+    return { ok: false, limit, active, message };
   }
   return { ok: true, limit, active };
 };
@@ -166,12 +170,12 @@ const checkEventActivation = async (req, EventModel, opts = {}) => {
   const active = await EventModel.countDocuments(withTenant(req, filter));
 
   if (active + 1 > limit) {
-    return {
-      ok: false,
-      limit,
-      active,
-      message: `Active events limit reached: ${active}/${limit} manual events are already active. Pause or archive one before activating another.`,
-    };
+    // limit 0 = no allocation at all; "pause one" would be misleading because
+    // there is nothing active to pause.
+    const message = limit === 0
+      ? `You are out of your allocated limit. No active events are allocated to you, so this event cannot be activated.`
+      : `You are out of your allocated limit. You are using all ${plural(limit, 'allowed active event')}. Pause or archive an active event to free a slot.`;
+    return { ok: false, limit, active, message };
   }
   return { ok: true, limit, active };
 };
@@ -184,11 +188,10 @@ const checkKeywordCount = (user, keywordCount) => {
   if (!isCappedRole(user && user.role)) return { ok: true };
   const limit = resolveLimits(user).max_keywords_per_event;
   if (keywordCount > limit) {
-    return {
-      ok: false,
-      limit,
-      message: `Keyword limit reached: an event may have at most ${limit} keywords (you provided ${keywordCount}). Remove ${keywordCount - limit} to continue.`,
-    };
+    const message = limit === 0
+      ? `You are out of your allocated limit. No keywords are allocated per event.`
+      : `You are out of your allocated limit. This event has ${plural(keywordCount, 'keyword')} but only ${limit} are allowed per event. Remove ${keywordCount - limit} to continue.`;
+    return { ok: false, limit, message };
   }
   return { ok: true, limit };
 };

@@ -7,6 +7,7 @@ import { useTenant } from '../context/TenantContext';
 import AccessDenied from './AccessDenied';
 import DistrictFilterSelect from './DistrictFilterSelect';
 import { DISTRICT_FILTER_KEY } from '../lib/api';
+import { DISTRICT_FILTER_EVENT } from '../hooks/useDistrictFilter';
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
   Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
@@ -47,6 +48,10 @@ const Layout = () => {
       localStorage.setItem(DISTRICT_FILTER_KEY, value);
     }
     setDistrictFilter(value);
+    // Notify state that lives ABOVE the routed page (e.g. DashboardProvider),
+    // which the <Outlet key> remount below cannot reach. Without this, such
+    // caches keep serving the previous district's data.
+    window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
   };
 
   // A non-admin must never carry a stale district filter (e.g. an admin and an
@@ -55,6 +60,7 @@ const Layout = () => {
     if (user && !isAdmin && localStorage.getItem(DISTRICT_FILTER_KEY)) {
       localStorage.removeItem(DISTRICT_FILTER_KEY);
       setDistrictFilter('all');
+      window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
     }
   }, [user, isAdmin]);
   // The icon-only nav can overflow on smaller screens once enough items are
@@ -154,6 +160,7 @@ const Layout = () => {
   const handleLogout = () => {
     // Never let a district selection carry over to the next user on this browser.
     localStorage.removeItem(DISTRICT_FILTER_KEY);
+    window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
     logout();
     navigate('/login');
   };
