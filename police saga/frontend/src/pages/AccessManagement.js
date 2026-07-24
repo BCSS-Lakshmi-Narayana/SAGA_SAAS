@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { ShieldCheck, Check, Users, Crown, Plus, X, Save, UserPlus, ChevronDown, Edit2, Trash2, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, Check, Users, Crown, Plus, X, Save, UserPlus, ChevronDown, Edit2, Trash2, ArrowLeft, Calendar, Hash } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
 import { useTenant } from '../context/TenantContext';
@@ -15,36 +15,47 @@ import { useScopedLocation } from '../hooks/useScopedLocation';
 const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer' };
 const roleLabel = (role) => ROLE_LABELS[role] || role;
 
-// Monitoring volume limits: defaults shown as input placeholders (blank = use
-// default). Kept in sync with backend utils/monitoringLimits.js DEFAULT_LIMITS.
+// Monitoring volume limits. Kept in sync with backend utils/monitoringLimits.js
+// DEFAULT_LIMITS. The form PRE-FILLS these defaults so the admin always sees the
+// concrete number in effect (rather than a blank box); they can override any
+// field. Clearing a field back to blank still falls back to the default on save.
 const LIMIT_DEFAULTS = { platform: 100, events: 10, keywords: 50 };
 const LIMIT_PLATFORMS = [
-    { key: 'x', label: 'X (Twitter)' },
-    { key: 'instagram', label: 'Instagram' },
-    { key: 'facebook', label: 'Facebook' },
-    { key: 'youtube', label: 'YouTube' },
+    { key: 'x', label: 'X (Twitter)', badge: 'X', badgeCls: 'bg-gray-900 text-white' },
+    { key: 'instagram', label: 'Instagram', badge: 'IG', badgeCls: 'bg-gradient-to-tr from-amber-500 via-pink-500 to-purple-600 text-white text-[9px]' },
+    { key: 'facebook', label: 'Facebook', badge: 'f', badgeCls: 'bg-blue-600 text-white' },
+    { key: 'youtube', label: 'YouTube', badge: '▶', badgeCls: 'bg-red-600 text-white text-[9px]' },
 ];
 
-// A fresh, empty monitoring_limits form object (blank fields = "use default").
+// A fresh monitoring_limits form object PRE-FILLED with the system defaults, so
+// new officers show 100/100/100/100 profiles, 10 events, 50 keywords by default.
 const emptyLimits = () => ({
-    per_platform: { x: '', instagram: '', facebook: '', youtube: '' },
-    max_active_events: '',
-    max_keywords_per_event: '',
+    per_platform: {
+        x: String(LIMIT_DEFAULTS.platform),
+        instagram: String(LIMIT_DEFAULTS.platform),
+        facebook: String(LIMIT_DEFAULTS.platform),
+        youtube: String(LIMIT_DEFAULTS.platform),
+    },
+    max_active_events: String(LIMIT_DEFAULTS.events),
+    max_keywords_per_event: String(LIMIT_DEFAULTS.keywords),
 });
 
-// Convert a stored monitoring_limits doc (or null) into the form shape, mapping
-// null/undefined to '' so inputs render blank (i.e. "using default").
+// Convert a stored monitoring_limits doc (or null) into the form shape. A field
+// the admin never set (null/undefined) shows its system default; an explicitly
+// stored value (including 0) is preserved exactly.
 const limitsToForm = (ml) => {
-    const base = emptyLimits();
-    if (!ml || typeof ml !== 'object') return base;
+    if (!ml || typeof ml !== 'object') return emptyLimits();
     const pp = ml.per_platform || {};
-    const s = (v) => (v === null || v === undefined ? '' : String(v));
+    const s = (v, def) => (v === null || v === undefined ? String(def) : String(v));
     return {
         per_platform: {
-            x: s(pp.x), instagram: s(pp.instagram), facebook: s(pp.facebook), youtube: s(pp.youtube),
+            x: s(pp.x, LIMIT_DEFAULTS.platform),
+            instagram: s(pp.instagram, LIMIT_DEFAULTS.platform),
+            facebook: s(pp.facebook, LIMIT_DEFAULTS.platform),
+            youtube: s(pp.youtube, LIMIT_DEFAULTS.platform),
         },
-        max_active_events: s(ml.max_active_events),
-        max_keywords_per_event: s(ml.max_keywords_per_event),
+        max_active_events: s(ml.max_active_events, LIMIT_DEFAULTS.events),
+        max_keywords_per_event: s(ml.max_keywords_per_event, LIMIT_DEFAULTS.keywords),
     };
 };
 
@@ -70,18 +81,28 @@ const MonitoringLimitsFields = ({ form, setForm }) => {
             monitoring_limits: { ...(prev.monitoring_limits || emptyLimits()), [field]: clean },
         }));
     };
-    const numInput = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500';
+    const numInput = 'w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white shadow-sm text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 transition';
+    const badge = (cls, content) => (
+        <span className={`w-6 h-6 shrink-0 rounded-lg flex items-center justify-center text-[11px] font-bold leading-none ${cls}`}>{content}</span>
+    );
+    const sectionLabel = 'text-[11px] font-semibold uppercase tracking-wider text-gray-400';
 
     return (
-        <div className="mt-5 pt-5 border-t border-gray-200">
-            <h4 className="text-sm font-semibold text-gray-800">Monitoring Volume Configuration</h4>
-            <p className="text-xs text-gray-500 mt-0.5 mb-3">
-                Caps how much this officer can actively monitor (rations the shared API quota). Officers may add unlimited profiles, but only this many can be <span className="font-medium">active</span> per platform. Leave blank to use the default.
+        <div className="mt-6 pt-6 border-t border-gray-200">
+            <h4 className="text-base font-semibold text-gray-900">Monitoring Volume Configuration</h4>
+            <p className="text-xs text-gray-500 mt-1 mb-5">
+                Caps how much this officer can actively monitor (rations the shared API quota). Officers may add unlimited profiles and events, but only the numbers below can be <span className="font-medium text-gray-700">active</span> at once. Defaults are pre-filled — adjust as needed.
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+
+            {/* ── Profile limits ── */}
+            <p className={`${sectionLabel} mb-3`}>Profile Limits <span className="normal-case font-normal text-gray-400">— active profiles per platform</span></p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-4">
                 {LIMIT_PLATFORMS.map((p) => (
                     <div key={p.key}>
-                        <label className="block text-xs font-medium text-gray-600 mb-1">{p.label} — active profiles</label>
+                        <div className="flex items-center gap-2 mb-1.5">
+                            {badge(p.badgeCls, p.badge)}
+                            <span className="text-sm font-medium text-gray-700">{p.label}</span>
+                        </div>
                         <input
                             type="number" min="0" inputMode="numeric"
                             value={ml.per_platform?.[p.key] ?? ''}
@@ -91,8 +112,16 @@ const MonitoringLimitsFields = ({ form, setForm }) => {
                         />
                     </div>
                 ))}
+            </div>
+
+            {/* ── Event limits ── */}
+            <p className={`${sectionLabel} mt-6 mb-3`}>Event Limits <span className="normal-case font-normal text-gray-400">— manual events only</span></p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-4">
                 <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Active manual events</label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                        {badge('bg-violet-100 text-violet-600', <Calendar className="w-3.5 h-3.5" />)}
+                        <span className="text-sm font-medium text-gray-700">Active manual events</span>
+                    </div>
                     <input
                         type="number" min="0" inputMode="numeric"
                         value={ml.max_active_events ?? ''}
@@ -102,7 +131,10 @@ const MonitoringLimitsFields = ({ form, setForm }) => {
                     />
                 </div>
                 <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Keywords per event</label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                        {badge('bg-emerald-100 text-emerald-600', <Hash className="w-3.5 h-3.5" />)}
+                        <span className="text-sm font-medium text-gray-700">Keywords per event</span>
+                    </div>
                     <input
                         type="number" min="0" inputMode="numeric"
                         value={ml.max_keywords_per_event ?? ''}
@@ -139,7 +171,10 @@ const MonitoringLimitsSummary = ({ user }) => {
     const pp = ml.per_platform || {};
     const eff = (stored, def) => {
         const v = (stored === null || stored === undefined || stored === '') ? null : Number(stored);
-        return v === null ? { value: def, isDefault: true } : { value: v, isDefault: false };
+        // Treat an unset field OR one explicitly equal to the system default as
+        // "default" (shown grey); only a value that differs is a custom cap.
+        if (v === null || v === def) return { value: def, isDefault: true };
+        return { value: v, isDefault: false };
     };
     const rows = [
         ...LIMIT_PLATFORMS.map((p) => ({ label: p.label, ...eff(pp[p.key], LIMIT_DEFAULTS.platform) })),

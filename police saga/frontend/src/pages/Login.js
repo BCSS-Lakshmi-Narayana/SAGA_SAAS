@@ -136,7 +136,7 @@ const Login = () => {
                 <Input
                   id="email"
                   type="email"
-                  placeholder="user@gmail.com"
+                  placeholder="Please Enter Your Email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -157,7 +157,7 @@ const Login = () => {
                 <Input
                   id="password"
                   type="password"
-                  placeholder="••••••••••"
+                  placeholder="Please Enter Your Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required

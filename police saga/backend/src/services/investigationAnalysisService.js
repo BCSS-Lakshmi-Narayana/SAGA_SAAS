@@ -1,7 +1,9 @@
 /**
  * Investigation Analysis Service
  * ================================
- * Own fast queue (bypasses congested shared LLM queue) but identical analysis steps:
+ * Runs through the SHARED fair Ollama queue at 'live' priority (user is watching),
+ * so investigations jump ahead of background monitoring without a separate queue.
+ * Identical analysis steps to the monitoring path:
  *   Layer 1 → Keyword matching (from Keyword collection, same as performFullAnalysis)
  *   Layer 2 → Direct Ollama call (same model, same prompt, same validation as categorizeText)
  *   Layer 3 → All-platform mapping (same resolveMapping across x/youtube/facebook/instagram)
@@ -10,7 +12,7 @@
  */
 const axios = require('axios');
 const { buildClassificationPrompt, extractJSON } = require('./llmService');
-const ollamaSemaphore = require('./pipeline/ollamaSemaphore');
+const ollamaQueue = require('./pipeline/ollamaQueue');
 const mappingService = require('./mappingService');
 const tenantContextService = require('./pipeline/tenantContextService');
 const Keyword = require('../models/Keyword');
@@ -21,8 +23,9 @@ const MAX_TEXT_LENGTH = Math.max(800, Number(process.env.OLLAMA_MAX_TEXT_LENGTH 
 
 /**
  * Direct Ollama call — same model, prompt, and validation as categorizeText().
- * Shares the SAME global Ollama concurrency semaphore as the monitoring path, so
- * investigations and multi-tenant monitoring never exceed one global concurrency cap.
+ * Shares the SAME fair Ollama queue as the monitoring path (one global concurrency
+ * cap for the whole app), but enqueues at 'live' priority so an officer's on-demand
+ * investigation is served ahead of background 'routine'/'bulk' analysis.
  */
 const classifyDirect = async (text, tenantId = null, districts = null) => {
   const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
@@ -44,70 +47,86 @@ const classifyDirect = async (text, tenantId = null, districts = null) => {
 
   const { prompt } = buildClassificationPrompt(text, { tenantId, districts, classificationPrompt });
 
-  // Acquire a slot on the SAME shared Ollama semaphore the monitoring path uses, so
-  // investigation and multi-tenant monitoring share ONE global concurrency ceiling.
-  return ollamaSemaphore.run(async () => {
+  // Fairness bucket = tenant + district(s), same scheme as the monitoring path,
+  // so investigations and monitoring rotate through ONE fair shared queue.
+  // Investigations are user-triggered (an officer is watching the screen), so they
+  // run at 'live' priority and jump ahead of background 'routine'/'bulk' work.
+  const districtSig = Array.isArray(districts) && districts.length
+    ? districts.filter(Boolean).slice().sort().join(',')
+    : '_tenant';
+  const fairnessKey = `${tenantId || 'none'}::${districtSig}`;
+
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await axios.post(`${baseURL}/api/generate`, {
-        model,
-        prompt,
-        stream: false,
-        format: 'json',
-        // Pin model in VRAM (same as the monitoring path) to avoid per-call reload tax.
-        keep_alive: Number(process.env.OLLAMA_KEEP_ALIVE) || process.env.OLLAMA_KEEP_ALIVE || -1,
-        options: {
-          temperature: 0,
-          num_predict: outputTokens
+      // Acquire a fair 'live' slot per attempt. Retries release the GPU and
+      // re-schedule (backoff happens OUTSIDE the slot below), so a failing
+      // investigation never holds the shared slot and starves other work.
+      return await ollamaQueue.run(async () => {
+        const response = await axios.post(`${baseURL}/api/generate`, {
+          model,
+          prompt,
+          stream: false,
+          format: 'json',
+          // Pin model in VRAM (same as the monitoring path) to avoid per-call reload tax.
+          keep_alive: Number(process.env.OLLAMA_KEEP_ALIVE) || process.env.OLLAMA_KEEP_ALIVE || -1,
+          options: {
+            temperature: 0,
+            num_predict: outputTokens
+          }
+        }, {
+          timeout: timeoutMs,
+          headers: { 'x-api-key': process.env.GATEWAY_API_KEY || '' }
+        });
+
+        const raw = response.data?.response || response.data?.message?.content;
+        if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
+          throw new Error('Ollama returned empty response');
         }
-      }, {
-        timeout: timeoutMs,
-        headers: { 'x-api-key': process.env.GATEWAY_API_KEY || '' }
-      });
+        const parsed = extractJSON(raw);
+        if (!parsed) throw new Error('Invalid JSON from Ollama');
 
-      const raw = response.data?.response || response.data?.message?.content;
-      if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
-        throw new Error('Ollama returned empty response');
-      }
-      const parsed = extractJSON(raw);
-      if (!parsed) throw new Error('Invalid JSON from Ollama');
+        // ── Validate (same logic as categorizeText) ──
+        const availableCategories = (mappingService.getTenantCategories(tenantId, districts) || []).map(c => c.category_id);
+        let category = String(parsed.category || 'Normal').trim();
+        if (!availableCategories.includes(category)) {
+          const match = availableCategories.find(c => String(c).toLowerCase() === category.toLowerCase());
+          category = match || 'Normal';
+        }
 
-      // ── Validate (same logic as categorizeText) ──
-      const availableCategories = (mappingService.getTenantCategories(tenantId, districts) || []).map(c => c.category_id);
-      let category = String(parsed.category || 'Normal').trim();
-      if (!availableCategories.includes(category)) {
-        const match = availableCategories.find(c => String(c).toLowerCase() === category.toLowerCase());
-        category = match || 'Normal';
-      }
+        const validSentiments = ['positive', 'neutral', 'negative'];
+        let sentiment = String(parsed.sentiment || 'neutral').toLowerCase().trim();
+        if (!validSentiments.includes(sentiment)) sentiment = 'neutral';
 
-      const validSentiments = ['positive', 'neutral', 'negative'];
-      let sentiment = String(parsed.sentiment || 'neutral').toLowerCase().trim();
-      if (!validSentiments.includes(sentiment)) sentiment = 'neutral';
+        let riskScore = parseInt(parsed.risk_score, 10);
+        if (isNaN(riskScore) || riskScore < 0) riskScore = 0;
+        if (riskScore > 100) riskScore = 100;
 
-      let riskScore = parseInt(parsed.risk_score, 10);
-      if (isNaN(riskScore) || riskScore < 0) riskScore = 0;
-      if (riskScore > 100) riskScore = 100;
-
-      return {
-        category,
-        intent: parsed.intent || category,
-        sentiment,
-        risk_score: riskScore,
-        reasoning: parsed.reasoning || ''
-      };
+        return {
+          category,
+          intent: parsed.intent || category,
+          sentiment,
+          risk_score: riskScore,
+          reasoning: parsed.reasoning || ''
+        };
+      }, { key: fairnessKey, priority: 'live' });
     } catch (error) {
       lastError = error;
+      // Backpressure: shared queue saturated — fail fast for this investigation
+      // rather than piling on. The caller surfaces a graceful "try again".
+      if (error.code === 'OLLAMA_QUEUE_FULL') {
+        console.warn('[Investigation-LLM] Ollama queue full — investigation deferred, ask user to retry');
+        return null;
+      }
       const isOverloaded = error.response?.status === 503 || error.response?.status === 429;
       console.warn(`[Investigation-LLM] Attempt ${attempt}/${maxAttempts} failed: ${error.message}`);
       if (attempt < maxAttempts) {
-        await new Promise(r => setTimeout(r, (isOverloaded ? 2000 : 1000) * attempt));
+        await new Promise(r => setTimeout(r, (isOverloaded ? 2000 : 1000) * attempt)); // sleep OUTSIDE the slot
       }
     }
   }
-  console.error(`[Investigation-LLM] All ${maxAttempts} attempts failed`);
+  console.error(`[Investigation-LLM] All ${maxAttempts} attempts failed: ${lastError?.message || 'unknown'}`);
   return null;
-  });
 };
 
 const analyzeInvestigationText = async (text, options = {}) => {
