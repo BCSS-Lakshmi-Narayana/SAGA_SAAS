@@ -208,18 +208,30 @@ const superAdminController = {
     try {
       const { tenantId } = req.params;
 
-      const tenant = await Tenant.findOne({ id: tenantId });
+      // Excludes the two location-tagging blobs (per-AC village vocabulary and
+      // the village→district map, ~15k entries each). They are server-side
+      // tagging inputs that no Super Admin screen reads, but they made this
+      // response ~445KB and ~10s — past the 8s timeout on the Super Admin
+      // backend's proxy call, so the tenant detail page failed to load.
+      // Editing a tenant's map re-resolves them from the bundled map library
+      // (see updateTenantLocation), so they never need to round-trip.
+      const tenant = await Tenant.findOne(
+        { id: tenantId },
+        { 'location_config.assembly_segments.villages': 0, 'location_config.city_to_district_map': 0 },
+      ).lean();
       if (!tenant) {
         return res.status(404).json({ message: 'Tenant not found' });
       }
 
-      const userCount = await User.countDocuments({ tenant_id: tenant.id });
-      const adminUsers = await User.find({ tenant_id: tenant.id, role: 'admin' }).select('email full_name');
+      const [userCount, adminUsers] = await Promise.all([
+        User.countDocuments({ tenant_id: tenant.id }),
+        User.find({ tenant_id: tenant.id, role: 'admin' }).select('email full_name').lean(),
+      ]);
 
       res.json({
         ok: true,
         tenant: {
-          ...tenant.toObject(),
+          ...tenant,
           user_count: userCount,
           admin_users: adminUsers
         }
