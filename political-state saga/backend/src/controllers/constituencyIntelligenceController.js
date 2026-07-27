@@ -42,15 +42,17 @@ const seatNameMatch = (name) => {
 };
 
 /* Tenant's own candidates, indexed by normalized constituency key. */
-const loadCandidatesByKey = async (req) => {
+const loadCandidates = async (req) => {
   const candidates = await Candidate.find(withTenant(req, {})).lean();
   const byKey = new Map();
   for (const c of candidates) {
     const key = normalizeConstituencyKey(c.constituency?.selected_constituency || '');
     if (key && !byKey.has(key)) byKey.set(key, c);
   }
-  return byKey;
+  return { candidates, byKey };
 };
+
+const loadCandidatesByKey = async (req) => (await loadCandidates(req)).byKey;
 
 const identityOf = (candidate, rulingParty) => (candidate
   ? {
@@ -134,10 +136,21 @@ const getLeaderboard = async (req, res) => {
   try {
     const { party, alliance, district, sort = 'negative', order, days, limit } = req.query;
 
-    // Cached on (tenant, window) only — the roster itself is identical whatever
+    // Two callers want two different rosters from the same aggregation:
+    //   'candidates' (default) — one row per tracked candidate. What the
+    //     dashboard's Statewide Leader Sentiment and the compare picker show,
+    //     and the historical behaviour of this endpoint.
+    //   'seats' — one row per assembly constituency the tenant monitors, from
+    //     its own location_config. Needed by Geo Intel's Constituency Explorer,
+    //     which must list every seat: a single-politician tenant has no
+    //     Candidate records at all, so a candidate roster leaves it empty.
+    // Defaulting to 'candidates' keeps every pre-existing caller unchanged.
+    const rosterMode = String(req.query.roster || '').toLowerCase() === 'seats' ? 'seats' : 'candidates';
+
+    // Cached on (tenant, window, roster) only — the rows are identical whatever
     // the caller asks to filter/sort by, so every sort order and every seat
     // click on the tab shares a single computation.
-    let rows = await cached(`consint:leaderboard:v1:tenant=${req.tenantId}:${winKey(days)}`, CACHE_TTL, async () => {
+    let rows = await cached(`consint:leaderboard:v2:tenant=${req.tenantId}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
         { $match: buildBaseMatch(req, days) },
         {
@@ -160,23 +173,33 @@ const getLeaderboard = async (req, res) => {
         statsByKey.set(normalizeConstituencyKey(row._id), row);
       }
 
-      // Roster = every seat the tenant monitors (its own configured assembly
-      // segments), so both a single-seat 'political' tenant and a whole-state
-      // 'state' tenant get a complete list even where a seat has no mentions yet.
-      // Tenants with no configured geography fall back to whatever seats the data
-      // itself contains, so nothing regresses to an empty table.
-      const [geo, candidatesByKey] = await Promise.all([
+      const [geo, { candidates, byKey: candidatesByKey }] = await Promise.all([
         resolveTenantGeo(req.tenantId),
-        loadCandidatesByKey(req),
+        loadCandidates(req),
       ]);
       const rulingParty = rulingPartyOf(geo);
-      const roster = geo.constituencies.length
-        ? geo.constituencies
-        : agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' }));
+
+      // 'seats': every constituency the tenant monitors, so a seat with no
+      // mentions (and no candidate) still appears. Tenants with no configured
+      // geography fall back to whatever seats the data itself contains.
+      // 'candidates': one row per tracked candidate, resolving each to its
+      // configured seat so the row carries the canonical name and district.
+      const roster = rosterMode === 'seats'
+        ? (geo.constituencies.length
+          ? geo.constituencies
+          : agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' })))
+        : candidates.map((c) => {
+          const rawName = c.constituency?.selected_constituency || '';
+          const key = normalizeConstituencyKey(rawName);
+          const seat = geo.constituencies.find((s) => s.key === key);
+          return { key, name: seat?.name || rawName, district: seat?.district || '', candidate: c };
+        });
 
       return roster.map((seat) => {
         const stat = statsByKey.get(seat.key) || { total: 0, positive: 0, negative: 0, neutral: 0, high_priority: 0 };
-        const identity = identityOf(candidatesByKey.get(seat.key), rulingParty);
+        // In 'candidates' mode the row IS a candidate, so use it directly —
+        // a candidate with no configured seat has no key to look up by.
+        const identity = identityOf(seat.candidate || candidatesByKey.get(seat.key), rulingParty);
         const total = stat.total || 0;
         const idx = sentimentIndex(stat.positive, stat.negative, total);
         return {

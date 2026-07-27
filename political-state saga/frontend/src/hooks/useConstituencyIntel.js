@@ -17,7 +17,11 @@ export const useConstituencyLeaderboard = (days = 90) => {
     (async () => {
       try {
         setLoading(true);
-        const res = await api.get('/constituency-intel/leaderboard', { params: { days, sort: 'negative', limit: 200 } });
+        // roster=seats: the Constituency Explorer lists every seat the tenant
+        // monitors, not just those with a tracked candidate — a
+        // single-politician tenant has no Candidate records and would
+        // otherwise get an empty tab.
+        const res = await api.get('/constituency-intel/leaderboard', { params: { days, sort: 'negative', limit: 200, roster: 'seats' } });
         if (!cancelled) setData(res.data);
       } catch (err) {
         if (!cancelled) setError(err?.response?.data?.message || 'Failed to load constituency leaderboard');
