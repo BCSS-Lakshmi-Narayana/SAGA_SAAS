@@ -19,7 +19,6 @@ const ALL_PAGES = [
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
   { path: '/global-search', name: 'Search', icon: 'Globe' },
-  { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
   { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }
 ];
