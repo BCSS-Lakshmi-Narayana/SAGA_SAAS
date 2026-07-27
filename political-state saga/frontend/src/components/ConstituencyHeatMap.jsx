@@ -104,25 +104,19 @@ const ConstituencyHeatMap = ({ currentConstituency }) => {
   const [showFull, setShowFull] = useState(false); // user override: full state map
   const target = normalize(currentConstituency);
 
-  const stateSlug = tenant?.location_config?.state_slug || tenant?.state_config?.state_slug || 'telangana';
+  // No default state here — falling back to some other state's map would draw a
+  // confidently wrong picture. An unconfigured tenant gets the empty state below.
+  const stateSlug = tenant?.location_config?.state_slug || tenant?.state_config?.state_slug || '';
 
   useEffect(() => {
     let cancelled = false;
-    
+
     const fetchGeo = async () => {
+      if (!stateSlug) return;
       try {
         const res = await api.get(`/map-reference/states/${stateSlug}/geojson`);
-        if (!cancelled && res.data) {
-          setGeo(res.data);
-        }
-      } catch (err) {
-        // Fallback to local files if API fails
-        try {
-          const res = await fetch('/andhra_pradesh_ac.geojson');
-          const parsed = await res.json();
-          if (!cancelled) setGeo(parsed);
-        } catch (_e) {}
-      }
+        if (!cancelled && res.data) setGeo(res.data);
+      } catch (_e) { /* leave geo null — the loading/empty state renders */ }
     };
 
     fetchGeo();
@@ -205,8 +199,10 @@ const ConstituencyHeatMap = ({ currentConstituency }) => {
 
   if (!geo || !path) {
     return (
-      <div className="h-[300px] flex items-center justify-center text-slate-400 text-sm">
-        <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading heat map…
+      <div className="h-[300px] flex items-center justify-center text-slate-400 text-sm text-center px-6">
+        {stateSlug
+          ? <><Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading heat map…</>
+          : 'No state map configured for this tenant — set its state in Super Admin to enable the constituency map.'}
       </div>
     );
   }

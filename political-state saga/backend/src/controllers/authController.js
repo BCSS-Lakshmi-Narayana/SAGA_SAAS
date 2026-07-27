@@ -4,6 +4,8 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { buildEmailLookup, normalizeEmail } = require('../utils/authIdentity');
+const { resolveUserPermissions } = require('../services/rbacService');
+const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const generateToken = (user) => {
   return jwt.sign(
@@ -118,7 +120,10 @@ const login = async (req, res) => {
       return res.status(403).json({ message: 'User has no tenant assigned' });
     }
 
-    const tenant = await Tenant.findOne({ id: user.tenant_id, status: { $in: ['trial', 'active'] } });
+    // Existence/active check only — use the slim cached lookup rather than
+    // pulling the tenant's full ~0.5MB location_config, which dominated the
+    // login response time.
+    const tenant = await findActiveTenantById(user.tenant_id);
     console.log('[LOGIN] Tenant found:', tenant ? tenant.slug : 'NOT FOUND');
 
     if (!tenant) {
@@ -129,6 +134,11 @@ const login = async (req, res) => {
     console.log('[LOGIN] All checks passed, generating token');
     await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
 
+    // Include allowed_pages/permissions directly so the frontend's RbacContext
+    // can use them immediately instead of costing a separate round trip to
+    // GET /api/rbac/my-permissions right after login.
+    const { allowed_pages, permissions } = await resolveUserPermissions(user);
+
     res.json({
       access_token: generateToken(user),
       token_type: 'bearer',
@@ -137,7 +147,9 @@ const login = async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
-        tenant_id: user.tenant_id
+        tenant_id: user.tenant_id,
+        allowed_pages,
+        permissions
       }
     });
   } catch (error) {
@@ -160,7 +172,11 @@ const getMe = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
     console.log('[getMe] Returning user data');
-    res.status(200).json(user);
+    // Same reasoning as login(): include allowed_pages/permissions so a page
+    // refresh (which re-hits /auth/me) doesn't also cost RbacContext a
+    // separate GET /api/rbac/my-permissions round trip.
+    const { allowed_pages, permissions } = await resolveUserPermissions(user);
+    res.status(200).json({ ...user.toObject(), allowed_pages, permissions });
   } catch (error) {
     console.error('[getMe] Error:', error.message);
     res.status(500).json({ message: error.message });

@@ -26,7 +26,8 @@ import {
   Shield,
   Megaphone,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Map
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -159,6 +160,7 @@ const Layout = () => {
     { name: 'Overview', href: '/dashboard', icon: Globe },
     { name: 'Constituency Map', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
+    { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },

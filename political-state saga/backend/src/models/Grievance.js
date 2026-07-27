@@ -432,6 +432,11 @@ grievanceSchema.index({ is_active: 1, 'detected_location.district': 1 }, { spars
 grievanceSchema.index({ is_active: 1, 'detected_location.constituency': 1 }, { sparse: true });
 // Sentiment $group during list fetch â€” speeds up the pill counts aggregation
 grievanceSchema.index({ is_active: 1, 'analysis.sentiment': 1 });
+// Geographic Intelligence: tenant-scoped, date-filtered + sentiment-filtered district/city rollups
+grievanceSchema.index({ tenant_id: 1, is_active: 1, 'detected_location.district': 1, post_date: -1 });
+grievanceSchema.index({ tenant_id: 1, is_active: 1, 'detected_location.city': 1, post_date: -1 });
+grievanceSchema.index({ tenant_id: 1, is_active: 1, 'detected_location.district': 1, 'analysis.sentiment': 1, post_date: -1 });
+grievanceSchema.index({ tenant_id: 1, is_active: 1, 'detected_location.city': 1, 'analysis.sentiment': 1, post_date: -1 });
 
 // Virtual for generating report number
 grievanceSchema.methods.generateReportNumber = async function () {

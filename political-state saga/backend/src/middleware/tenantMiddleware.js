@@ -1,4 +1,4 @@
-const Tenant = require('../models/Tenant');
+const { findTenantBySlug } = require('../services/tenantLookupService');
 
 // Resolve the tenant slug from the request host.
 //  - Real subdomain (e.g. "bsk.politicalsaga.com" -> "bsk") always wins.
@@ -24,8 +24,10 @@ const tenantMiddleware = async (req, res, next) => {
       return res.status(400).json({ error: 'Unable to resolve tenant' });
     }
 
-    // Find tenant by slug
-    const tenant = await Tenant.findOne({ slug });
+    // Slim + cached: this runs on every request and only needs the tenant's
+    // identity, so it must not pull the ~0.5MB location_config blob.
+    // See services/tenantLookupService.
+    const tenant = await findTenantBySlug(slug);
 
     if (!tenant) {
       console.log('[tenantMiddleware] Tenant not found for slug:', slug);

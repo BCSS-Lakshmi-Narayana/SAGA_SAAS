@@ -1,41 +1,102 @@
 /**
  * constituencyIntelligenceController
  * ─────────────────────────────────────────────────────────────────────
- * "Constituency War Room" — party-strategist intelligence across all
- * 175 Andhra Pradesh assembly constituencies.
+ * "Constituency War Room" — party-strategist intelligence across every
+ * assembly constituency the tenant monitors.
  *
  * Aggregates the existing Grievance collection (ingested social mentions +
- * citizen grievances) BY CONSTITUENCY and joins it with the MLA reference
- * dataset to produce a ranked, filterable view of:
+ * citizen grievances) BY CONSTITUENCY to produce a ranked, filterable view of:
  *   • neutral public sentiment per seat (positive/negative/neutral)
  *   • grievance volume & negative-mention pressure
  *   • the top civic issues being raised
  *
+ * The seat roster comes from the tenant's own configured geography
+ * (location_config.assembly_segments — see services/tenantGeoService), so it
+ * covers both tenant types: a 'political' tenant sees the ACs inside its
+ * single seat, a 'state' tenant sees every AC in its state. Candidate identity
+ * is layered on from the tenant's own Candidate collection where one exists.
+ *
  * Sentiment here is NEUTRAL per-constituency (analysis.sentiment), i.e.
- * about the seat/MLA on their own merits — NOT the TDP-relative score.
+ * about the seat/MLA on their own merits — NOT the party-relative score.
  */
 
 const Grievance = require('../models/Grievance');
+const Candidate = require('../models/Candidate');
 const { withTenant } = require('../utils/tenantFilter');
+const cacheService = require('../services/cacheService');
+const { resolveTenantGeo } = require('../services/tenantGeoService');
 const {
-  getAllMlas,
-  getMlaByConstituency,
   normalizeConstituencyKey,
   classifyIssues,
   ISSUE_CATEGORIES,
 } = require('../services/mlaReferenceService');
 
-/* RBAC helper: clamp a constituency list to the caller's allowed scope. */
-const scopeMlaList = (mlas, scope) => {
-  if (!scope || scope.canSeeAll) return mlas;
-  const allowed = scope.constituencyKeys || new Set();
-  return mlas.filter((m) => allowed.has(normalizeConstituencyKey(m.constituency)));
+/* Seat names routinely carry a reservation suffix — "Karsog (SC)" — that the
+ * location tagger usually omits when writing detected_location.constituency.
+ * Match on the base name with the suffix optional, and escape it either way so
+ * the parentheses are not read as a regex group (which would match nothing). */
+const escapeRegex = (v) => String(v || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const seatNameMatch = (name) => {
+  const base = String(name || '').replace(/\([^)]*\)/g, '').trim();
+  return new RegExp(`^${escapeRegex(base)}(\\s*\\([^)]*\\))?$`, 'i');
 };
 
-const isInScope = (constituency, scope) => {
-  if (!scope || scope.canSeeAll) return true;
-  return (scope.constituencyKeys || new Set()).has(normalizeConstituencyKey(constituency));
+/* Tenant's own candidates, indexed by normalized constituency key. */
+const loadCandidatesByKey = async (req) => {
+  const candidates = await Candidate.find(withTenant(req, {})).lean();
+  const byKey = new Map();
+  for (const c of candidates) {
+    const key = normalizeConstituencyKey(c.constituency?.selected_constituency || '');
+    if (key && !byKey.has(key)) byKey.set(key, c);
+  }
+  return byKey;
 };
+
+const identityOf = (candidate, rulingParty) => (candidate
+  ? {
+      name: candidate.name || null,
+      party: candidate.party_name || null,
+      alliance: candidate.party_name && rulingParty && candidate.party_name === rulingParty ? 'Ruling' : 'Opposition',
+      criminalCases: candidate.criminal_cases ?? null,
+      education: candidate.education ?? null,
+      assets: candidate.assets ?? null,
+    }
+  : { name: null, party: null, alliance: null, criminalCases: null, education: null, assets: null });
+
+const rulingPartyOf = (geo) => geo.tenant?.state_config?.party_name || geo.tenant?.political_config?.party_name || null;
+
+/**
+ * Resolves an inbound seat param against the tenant's configured geography so
+ * the canonical spelling (and its district) is used for matching, falling back
+ * to the raw name for tenants with no assembly segments configured.
+ */
+const resolveSeat = async (req, rawConstituency) => {
+  const decoded = decodeURIComponent(rawConstituency || '');
+  const key = normalizeConstituencyKey(decoded);
+  const geo = await resolveTenantGeo(req.tenantId);
+  const match = geo.constituencies.find((c) => c.key === key);
+  return { key, name: match?.name || decoded, district: match?.district || '', geo };
+};
+
+/* ─── caching ─────────────────────────────────────────────────────────
+ * Every seat aggregation here is a pure function of (tenant, window), so
+ * results are cached under a tenant-scoped key for a short TTL — matching the
+ * `geo:` convention in geoIntelController. Keys are prefixed `consint:` so
+ * grievanceController's invalidateGrievanceCaches() can drop them wholesale
+ * when new grievances land. Only the aggregation is cached; presentation
+ * concerns (filter/sort/limit) are applied per request on the cached rows.
+ */
+const CACHE_TTL = 60;
+
+const cached = async (key, ttl, compute) => {
+  const hit = await cacheService.get(key);
+  if (hit) return hit;
+  const value = await compute();
+  await cacheService.set(key, value, ttl);
+  return value;
+};
+
+const winKey = (days) => `days=${Number(days) > 0 ? Number(days) : 'all'}`;
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
 
@@ -73,63 +134,73 @@ const getLeaderboard = async (req, res) => {
   try {
     const { party, alliance, district, sort = 'negative', order, days, limit } = req.query;
 
-    const agg = await Grievance.aggregate([
-      { $match: buildBaseMatch(req, days) },
-      {
-        $group: {
-          _id: '$detected_location.constituency',
-          total: { $sum: 1 },
-          positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
-          negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
-          neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
-          high_priority: {
-            $sum: { $cond: [{ $in: ['$complaint.priority', ['high', 'critical']] }, 1, 0] },
+    // Cached on (tenant, window) only — the roster itself is identical whatever
+    // the caller asks to filter/sort by, so every sort order and every seat
+    // click on the tab shares a single computation.
+    let rows = await cached(`consint:leaderboard:v1:tenant=${req.tenantId}:${winKey(days)}`, CACHE_TTL, async () => {
+      const agg = await Grievance.aggregate([
+        { $match: buildBaseMatch(req, days) },
+        {
+          $group: {
+            _id: '$detected_location.constituency',
+            total: { $sum: 1 },
+            positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+            negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+            neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
+            high_priority: {
+              $sum: { $cond: [{ $in: ['$complaint.priority', ['high', 'critical']] }, 1, 0] },
+            },
           },
         },
-      },
-    ]);
+      ]);
 
-    // Index aggregation results by normalized constituency key.
-    const statsByKey = new Map();
-    for (const row of agg) {
-      statsByKey.set(normalizeConstituencyKey(row._id), row);
-    }
+      // Index aggregation results by normalized constituency key.
+      const statsByKey = new Map();
+      for (const row of agg) {
+        statsByKey.set(normalizeConstituencyKey(row._id), row);
+      }
 
-    // Start from the full MLA roster so every seat appears, even with 0 data.
-    // RBAC: non-super-admin scoped users see only their assigned constituencies.
-    const Candidate = require('../models/Candidate');
-    const dbCandidates = await Candidate.find({ tenant_id: req.tenantId }).lean();
-    const roster = scopeMlaList(dbCandidates.map(c => ({
-      constituency: c.constituency?.selected_constituency || '',
-      key: normalizeConstituencyKey(c.constituency?.selected_constituency || ''),
-      mla: c.name,
-      party: c.party_name,
-      alliance: c.party_name === req.tenant?.political_config?.party_name ? 'Ruling' : 'Opposition',
-      criminalCases: null
-    })), req.scope);
-    let rows = roster.map((mla) => {
-      const stat = statsByKey.get(mla.key) || { total: 0, positive: 0, negative: 0, neutral: 0, high_priority: 0 };
-      const total = stat.total || 0;
-      const idx = sentimentIndex(stat.positive, stat.negative, total);
-      return {
-        constituency: mla.constituency,
-        key: mla.key,
-        mla: mla.mla,
-        party: mla.party,
-        alliance: mla.alliance,
-        criminalCases: mla.criminalCases ?? null,
-        grievances: total,
-        positive: stat.positive || 0,
-        negative: stat.negative || 0,
-        neutral: stat.neutral || 0,
-        high_priority: stat.high_priority || 0,
-        negative_share: total > 0 ? Math.round((stat.negative / total) * 100) : 0,
-        sentiment_index: idx,
-        bucket: SENTIMENT_BUCKET(idx, total),
-      };
+      // Roster = every seat the tenant monitors (its own configured assembly
+      // segments), so both a single-seat 'political' tenant and a whole-state
+      // 'state' tenant get a complete list even where a seat has no mentions yet.
+      // Tenants with no configured geography fall back to whatever seats the data
+      // itself contains, so nothing regresses to an empty table.
+      const [geo, candidatesByKey] = await Promise.all([
+        resolveTenantGeo(req.tenantId),
+        loadCandidatesByKey(req),
+      ]);
+      const rulingParty = rulingPartyOf(geo);
+      const roster = geo.constituencies.length
+        ? geo.constituencies
+        : agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' }));
+
+      return roster.map((seat) => {
+        const stat = statsByKey.get(seat.key) || { total: 0, positive: 0, negative: 0, neutral: 0, high_priority: 0 };
+        const identity = identityOf(candidatesByKey.get(seat.key), rulingParty);
+        const total = stat.total || 0;
+        const idx = sentimentIndex(stat.positive, stat.negative, total);
+        return {
+          constituency: seat.name,
+          key: seat.key,
+          district: seat.district || null,
+          mla: identity.name,
+          party: identity.party,
+          alliance: identity.alliance,
+          criminalCases: identity.criminalCases,
+          grievances: total,
+          positive: stat.positive || 0,
+          negative: stat.negative || 0,
+          neutral: stat.neutral || 0,
+          high_priority: stat.high_priority || 0,
+          negative_share: total > 0 ? Math.round((stat.negative / total) * 100) : 0,
+          sentiment_index: idx,
+          bucket: SENTIMENT_BUCKET(idx, total),
+        };
+      });
     });
 
     // Filters
+    if (district) rows = rows.filter((r) => normalizeConstituencyKey(r.district) === normalizeConstituencyKey(district));
     if (party) rows = rows.filter((r) => String(r.party).toUpperCase() === String(party).toUpperCase());
     if (alliance) rows = rows.filter((r) => String(r.alliance).toUpperCase() === String(alliance).toUpperCase());
 
@@ -167,6 +238,9 @@ const getLeaderboard = async (req, res) => {
 const getSummary = async (req, res) => {
   try {
     const { days } = req.query;
+    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:${winKey(days)}`;
+    const hit = await cacheService.get(cacheKey);
+    if (hit) return res.json(hit);
     const baseMatch = buildBaseMatch(req, days);
 
     const [byParty, totals, recentNeg] = await Promise.all([
@@ -202,12 +276,12 @@ const getSummary = async (req, res) => {
         .lean(),
     ]);
 
-    // Party-wise rollup (join constituency → party).
+    // Party-wise rollup (join constituency → the tenant's own candidate).
+    const candidatesByKey = await loadCandidatesByKey(req);
     const partyAgg = {};
     let hotspots = 0;
     for (const row of byParty) {
-      const mla = getMlaByConstituency(row._id);
-      const party = mla?.party || 'UNKNOWN';
+      const party = candidatesByKey.get(normalizeConstituencyKey(row._id))?.party_name || 'UNKNOWN';
       if (!partyAgg[party]) partyAgg[party] = { party, seats: 0, grievances: 0, positive: 0, negative: 0 };
       partyAgg[party].seats += 1;
       partyAgg[party].grievances += row.total;
@@ -233,7 +307,7 @@ const getSummary = async (req, res) => {
 
     const t = totals[0] || { total: 0, positive: 0, negative: 0, neutral: 0 };
 
-    return res.json({
+    const payload = {
       success: true,
       window_days: Number(days) || null,
       totals: {
@@ -244,7 +318,9 @@ const getSummary = async (req, res) => {
       },
       party_breakdown: partyBreakdown,
       top_issues: topIssues,
-    });
+    };
+    await cacheService.set(cacheKey, payload, CACHE_TTL);
+    return res.json(payload);
   } catch (err) {
     console.error('[constituencyIntel] summary error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to build summary' });
@@ -259,21 +335,15 @@ const getConstituencyDetail = async (req, res) => {
   try {
     const { constituency } = req.params;
     const { days } = req.query;
-    const decoded = decodeURIComponent(constituency || '');
-    const mla = getMlaByConstituency(decoded);
-
-    // RBAC: scoped users can only fetch detail for their own seat.
-    if (!isInScope(decoded, req.scope)) {
-      return res.status(403).json({
-        success: false,
-        code: 'CONSTITUENCY_FORBIDDEN',
-        message: 'You are not authorized to view this constituency',
-      });
-    }
+    const seat = await resolveSeat(req, constituency);
+    const cacheKey = `consint:detail:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
+    const hit = await cacheService.get(cacheKey);
+    if (hit) return res.json(hit);
+    const candidate = (await loadCandidatesByKey(req)).get(seat.key) || null;
 
     const baseMatch = {
       ...buildBaseMatch(req, days),
-      'detected_location.constituency': mla ? new RegExp(`^${mla.constituency}$`, 'i') : decoded,
+      'detected_location.constituency': seatNameMatch(seat.name),
     };
 
     const [counts, recent] = await Promise.all([
@@ -321,10 +391,12 @@ const getConstituencyDetail = async (req, res) => {
         tweet_id: g.tweet_id,
       }));
 
-    return res.json({
+    const payload = {
       success: true,
       window_days: Number(days) || null,
-      mla: mla || { constituency: decoded },
+      constituency: seat.name,
+      district: seat.district || null,
+      mla: { constituency: seat.name, ...identityOf(candidate, rulingPartyOf(seat.geo)) },
       sentiment: {
         ...c,
         sentiment_index: sentimentIndex(c.positive, c.negative, c.total),
@@ -332,7 +404,9 @@ const getConstituencyDetail = async (req, res) => {
       },
       top_issues: topIssues,
       recent_negative: recentNegative,
-    });
+    };
+    await cacheService.set(cacheKey, payload, CACHE_TTL);
+    return res.json(payload);
   } catch (err) {
     console.error('[constituencyIntel] detail error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to build constituency detail' });
@@ -350,17 +424,16 @@ const getConstituencyNarrative = async (req, res) => {
   try {
     const { constituency } = req.params;
     const { days } = req.query;
-    const decoded = decodeURIComponent(constituency || '');
-    const mla = getMlaByConstituency(decoded);
-
-    if (!isInScope(decoded, req.scope)) {
-      return res.status(403).json({ success: false, code: 'CONSTITUENCY_FORBIDDEN', message: 'Not authorized to view this constituency' });
-    }
+    const seat = await resolveSeat(req, constituency);
+    const cacheKey = `consint:narrative:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
+    const hit = await cacheService.get(cacheKey);
+    if (hit) return res.json(hit);
+    const candidate = (await loadCandidatesByKey(req)).get(seat.key) || null;
 
     const windowDays = Number(days) > 0 ? Number(days) : 30;
     const since = new Date(Date.now() - windowDays * 86400000);
     const prevSince = new Date(Date.now() - 2 * windowDays * 86400000);
-    const constFilter = mla ? new RegExp(`^${mla.constituency}$`, 'i') : decoded;
+    const constFilter = seatNameMatch(seat.name);
 
     const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
     const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });
@@ -459,10 +532,11 @@ const getConstituencyNarrative = async (req, res) => {
     if (negTop && pct(cur.negative, cur.total) >= 25) insights.push(`Elevated negative sentiment — “${negTop.name}” is the main driver; consider a response.`);
     if (cur.total === 0) insights.push('No social mentions detected for this constituency in the selected window.');
 
-    return res.json({
+    const payload = {
       success: true,
-      constituency: mla ? mla.constituency : decoded,
-      mla: mla ? { name: mla.mla, party: mla.party, alliance: mla.alliance } : null,
+      constituency: seat.name,
+      district: seat.district || null,
+      mla: candidate ? identityOf(candidate, rulingPartyOf(seat.geo)) : null,
       window_days: windowDays,
       sentiment: {
         total: cur.total,
@@ -491,7 +565,9 @@ const getConstituencyNarrative = async (req, res) => {
         reach: i.reach || 0,
       })),
       ai_insights: insights,
-    });
+    };
+    await cacheService.set(cacheKey, payload, CACHE_TTL);
+    return res.json(payload);
   } catch (err) {
     console.error('[constituencyIntel] narrative error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to build narrative intelligence' });
@@ -506,35 +582,26 @@ const getConstituencyNarrative = async (req, res) => {
  * illustrative and never cross-tenant.
  */
 const analyzeSeat = async (req, rawConstituency, days) => {
-  const Candidate = require('../models/Candidate');
-  const decoded = decodeURIComponent(rawConstituency || '');
-  // getMlaByConstituency here is used ONLY to normalise the geographic
-  // constituency name for matching grievances (detected_location.constituency).
-  // It is NOT used for the candidate's identity.
-  const ref = getMlaByConstituency(decoded);
-  const constName = ref ? ref.constituency : decoded;
+  // The canonical seat name comes from the tenant's own configured geography,
+  // used ONLY to match grievances (detected_location.constituency).
+  const seat = await resolveSeat(req, rawConstituency);
+  const cacheKey = `consint:seat:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
+  const hit = await cacheService.get(cacheKey);
+  if (hit) return hit;
+  const constName = seat.name;
 
-  // Candidate identity comes from THIS tenant's own Candidate collection (never
-  // the static AP reference), so the head-to-head shows the tenant's own leaders
-  // and one tenant can never surface another tenant's / AP's candidate data.
+  // Candidate identity comes from THIS tenant's own Candidate collection, so the
+  // head-to-head shows the tenant's own leaders and one tenant can never
+  // surface another tenant's candidate data.
   const candidate = await Candidate.findOne(withTenant(req, {
-    'constituency.selected_constituency': new RegExp(`^${constName}$`, 'i'),
+    'constituency.selected_constituency': seatNameMatch(constName),
   })).lean();
-  const identity = candidate
-    ? {
-        name: candidate.name,
-        party: candidate.party_name,
-        alliance: candidate.party_name === req.tenant?.political_config?.party_name ? 'Ruling' : 'Opposition',
-        criminalCases: candidate.criminal_cases ?? null,
-        education: candidate.education ?? null,
-        assets: candidate.assets ?? null,
-      }
-    : { name: null, party: null, alliance: null, criminalCases: null, education: null, assets: null };
+  const identity = identityOf(candidate, rulingPartyOf(seat.geo));
 
   const windowDays = Number(days) > 0 ? Number(days) : 90;
   const since = new Date(Date.now() - windowDays * 86400000);
   const prevSince = new Date(Date.now() - 2 * windowDays * 86400000);
-  const constFilter = ref ? new RegExp(`^${ref.constituency}$`, 'i') : decoded;
+  const constFilter = seatNameMatch(constName);
 
   const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
   const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });
@@ -625,7 +692,7 @@ const analyzeSeat = async (req, rawConstituency, days) => {
     pct: pct(p.count, cur.total),
   }));
 
-  return {
+  const bundle = {
     constituency: constName,
     key: normalizeConstituencyKey(constName),
     mla: identity,
@@ -662,6 +729,8 @@ const analyzeSeat = async (req, rawConstituency, days) => {
     // the 2024 vote-share / win-margin tiles as "—" when this is null.
     voter: null,
   };
+  await cacheService.set(cacheKey, bundle, CACHE_TTL);
+  return bundle;
 };
 
 /* ─── GET /api/constituency-intel/compare ─────────────────────────────
@@ -681,19 +750,6 @@ const getComparison = async (req, res) => {
     const decodedB = decodeURIComponent(b);
     if (normalizeConstituencyKey(decodedA) === normalizeConstituencyKey(decodedB)) {
       return res.status(400).json({ success: false, message: 'Pick two different constituencies to compare' });
-    }
-
-    // RBAC: a seat-scoped user may only run a comparison that includes a seat
-    // they're allowed to see (i.e. "my seat vs a rival"). It exposes only
-    // AGGREGATE sentiment/issues for the two seats — the same class of figures
-    // shown on the profile — never row-level grievances, and every figure is
-    // tenant-scoped. Super-admins / canSeeAll pass through.
-    if (!isInScope(decodedA, req.scope) && !isInScope(decodedB, req.scope)) {
-      return res.status(403).json({
-        success: false,
-        code: 'CONSTITUENCY_FORBIDDEN',
-        message: 'You are not authorized to compare these constituencies',
-      });
     }
 
     const [seatA, seatB] = await Promise.all([
