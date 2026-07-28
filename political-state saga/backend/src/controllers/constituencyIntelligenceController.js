@@ -39,6 +39,35 @@ const isInScope = (constituency, scope) => {
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
 
+const normSeat = (s) => String(s || '')
+  .toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Build the `detected_location.constituency` filter for a requested seat.
+ *
+ * Grievances are always tagged with the ASSEMBLY SEGMENT they were detected in.
+ * A Parliamentary constituency is not itself a tag value, so matching a PC by
+ * name would find nothing — expand it to the assembly segments the tenant's
+ * location_config says it owns. Assembly-level seats keep the exact-name match.
+ */
+const buildSeatFilter = (req, decoded) => {
+  const cfg = req.tenant?.location_config || {};
+  const ownSeat = cfg.selected_constituency || cfg.region_name || '';
+  const segments = (Array.isArray(cfg.assembly_segments) ? cfg.assembly_segments : [])
+    .map((s) => (typeof s === 'string' ? s : s?.name))
+    .filter(Boolean);
+
+  const isOwnSeat = ownSeat && normSeat(ownSeat) === normSeat(decoded);
+
+  // The tenant's own seat: match every assembly segment it owns. Covers a PC
+  // (many segments) and an MLA seat (one) alike, case-insensitively.
+  if (isOwnSeat && segments.length) {
+    return { $in: segments.map((name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) };
+  }
+  const ref = getMlaByConstituency(decoded);
+  return ref ? new RegExp(`^${ref.constituency}$`, 'i') : decoded;
+};
+
 const buildBaseMatch = (req, days) => {
   const match = {
     is_active: true,
@@ -273,7 +302,7 @@ const getConstituencyDetail = async (req, res) => {
 
     const baseMatch = {
       ...buildBaseMatch(req, days),
-      'detected_location.constituency': mla ? new RegExp(`^${mla.constituency}$`, 'i') : decoded,
+      'detected_location.constituency': buildSeatFilter(req, decoded),
     };
 
     const [counts, recent] = await Promise.all([
@@ -360,7 +389,7 @@ const getConstituencyNarrative = async (req, res) => {
     const windowDays = Number(days) > 0 ? Number(days) : 30;
     const since = new Date(Date.now() - windowDays * 86400000);
     const prevSince = new Date(Date.now() - 2 * windowDays * 86400000);
-    const constFilter = mla ? new RegExp(`^${mla.constituency}$`, 'i') : decoded;
+    const constFilter = buildSeatFilter(req, decoded);
 
     const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
     const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });

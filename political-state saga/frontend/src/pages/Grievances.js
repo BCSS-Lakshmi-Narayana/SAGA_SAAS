@@ -436,6 +436,7 @@ const Grievances = () => {
     const [loadingMore, setLoadingMore] = useState(false);
     const [activeTab, setActiveTab] = useState('all');
     const [stats, setStats] = useState({ total: 0, pending: 0, escalated: 0, closed: 0, converted_to_fir: 0 });
+    const [statsLoading, setStatsLoading] = useState(true);
     const [workflowStats, setWorkflowStats] = useState({ total: 0, pending: 0, escalated: 0, closed: 0, fir: 0 });
     const [activeReportSubTab, setActiveReportSubTab] = useState('grievance'); // grievance, suggestion, criticism
     const [pagination, setPagination] = useState({ hasMore: false, nextCursor: null, total: 0 });
@@ -1184,8 +1185,16 @@ const Grievances = () => {
     };
 
     const fetchDashboardStats = async () => {
+        setStatsLoading(true);
         try {
-            const requests = [api.get('/grievances/stats')];
+            // The stat tiles must answer for the SAME slice the list shows, so the
+            // active date range goes to /grievances/stats too (it runs the same
+            // buildListQuery); otherwise the counts contradict the rows below.
+            const statsParams = {};
+            if (dateRange.from) statsParams.from = dateRange.from.toISOString();
+            if (dateRange.to) statsParams.to = dateRange.to.toISOString();
+
+            const requests = [api.get('/grievances/stats', { params: statsParams })];
             if (canAccessGrievanceReports) {
                 requests.push(api.get('/grievance-workflow/reports', { params: { page: 1, limit: 1 } }));
             }
@@ -1199,6 +1208,8 @@ const Grievances = () => {
             }
         } catch (error) {
             console.error('Failed to fetch stats', error);
+        } finally {
+            setStatsLoading(false);
         }
     };
 
@@ -1857,6 +1868,11 @@ const Grievances = () => {
     }, [sentimentLeadersTab]);
 
     const hasActiveFilters = platformFilter !== 'all' || dateRange.from || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle || locationFilter;
+
+    // Anything on the page still in flight. Changing a filter refetches several
+    // sections at once, so the header shows one indicator for all of them rather
+    // than leaving stale numbers on screen with no sign that they're updating.
+    const isPageLoading = loading || statsLoading || rssLoading || sourcesLoading;
     const isReportsTab = navbarStatus === 'reports';
 
     // No more client-side location filtering — backend handles it via location_city param
@@ -1876,6 +1892,11 @@ const Grievances = () => {
                 <div className="flex items-center gap-3 min-w-0">
                     <h1 className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">Grievance Management</h1>
                     <span className="hidden sm:inline text-xs text-muted-foreground border-l border-slate-200 pl-3">Monitor and resolve public complaints from social platforms</span>
+                    {isPageLoading && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Loading…
+                        </span>
+                    )}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                     <div className="relative">
@@ -1918,8 +1939,79 @@ const Grievances = () => {
                         <Shield className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                         <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                     </div>
+
+                    {/* ─── Date range ───
+                      * Filters on post_date. The list and the stat tiles both refetch
+                      * from this (see the filter effect), so counts and rows agree. */}
+                    <div className="flex items-center">
+                        <Popover>
+                            <PopoverTrigger asChild>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className={cn(
+                                        'h-7 gap-1 text-xs px-2 font-normal',
+                                        dateRange.from
+                                            ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 hover:border-indigo-400 rounded-r-none border-r-0'
+                                            : 'text-slate-600'
+                                    )}
+                                >
+                                    <Calendar className="h-3 w-3" />
+                                    {dateRange.from
+                                        ? (dateRange.to
+                                            ? <>{format(dateRange.from, 'LLL dd')} – {format(dateRange.to, 'LLL dd, y')}</>
+                                            : format(dateRange.from, 'LLL dd, y'))
+                                        : 'Date range'}
+                                </Button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-auto p-0" align="end">
+                                <div className="flex items-center gap-1 border-b border-slate-100 p-2">
+                                    {[
+                                        { label: 'Last 7 days', days: 6 },
+                                        { label: 'Last 30 days', days: 29 },
+                                        { label: 'Last 90 days', days: 89 },
+                                    ].map((preset) => (
+                                        <button
+                                            key={preset.days}
+                                            type="button"
+                                            onClick={() => {
+                                                const to = new Date();
+                                                const from = new Date();
+                                                from.setDate(from.getDate() - preset.days);
+                                                setDateRange({ from, to });
+                                            }}
+                                            className="px-2 py-1 text-[11px] font-semibold rounded text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
+                                        >
+                                            {preset.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <CalendarComponent
+                                    initialFocus
+                                    mode="range"
+                                    defaultMonth={dateRange.from || new Date()}
+                                    selected={{ from: dateRange.from || undefined, to: dateRange.to || undefined }}
+                                    onSelect={(range) => setDateRange({ from: range?.from || null, to: range?.to || null })}
+                                    numberOfMonths={2}
+                                    disabled={{ after: new Date() }}
+                                />
+                            </PopoverContent>
+                        </Popover>
+                        {dateRange.from && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setDateRange({ from: null, to: null })}
+                                title="Clear date range"
+                                className="h-7 px-1.5 rounded-l-none border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 hover:border-indigo-400"
+                            >
+                                <X className="h-3 w-3" />
+                            </Button>
+                        )}
+                    </div>
+
                     <Button variant="outline" size="sm" onClick={() => { fetchGrievances(); fetchDashboardStats(); fetchLocationStats(); }} className="h-7 gap-1 text-xs px-2">
-                        <RefreshCw className="h-3 w-3" /> Refresh
+                        <RefreshCw className={cn('h-3 w-3', isPageLoading && 'animate-spin')} /> Refresh
                     </Button>
                     {canAccessSentimentLeaders && (
                     <Button variant="outline" size="sm" onClick={() => { setSentimentLeadersSearch(''); setSentimentLeadersTab('positive'); setSentimentLeadersOpen(true); }} className="h-7 gap-1 text-xs px-2 border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-400">

@@ -33,6 +33,8 @@ const AndhraPradeshMap = ({ embedded = false }) => {
     refresh
   } = useDashboardData();
 
+  // { name, level } — level is 'ac' | 'district', so the side panel can label
+  // itself with the unit the user actually clicked.
   const [activeConstituency, setActiveConstituency] = useState(null);
 
 
@@ -91,13 +93,14 @@ const AndhraPradeshMap = ({ embedded = false }) => {
                 mapData={data.mapData}
                 loading={loading.mapData}
                 filters={filters}
-                onConstituencyClick={(name) => setActiveConstituency(name)}
+                onConstituencyClick={(name, level) => setActiveConstituency({ name, level })}
               />
             </div>
             {/* Slide-in side panel on click */}
             {activeConstituency && (
               <APConstituencyPanel
-                constituencyName={activeConstituency}
+                constituencyName={activeConstituency.name}
+                level={activeConstituency.level}
                 fromDate={filters.from}
                 toDate={filters.to}
                 onClose={() => setActiveConstituency(null)}

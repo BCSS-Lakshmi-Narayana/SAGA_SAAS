@@ -9,7 +9,6 @@ import Layout from './components/Layout';
 import Login from './pages/Login';
 import FullPageLoader from './components/FullPageLoader';
 
-import { useTenant } from './context/TenantContext';
 
 // Lazy load heavy pages
 const PartyDashboard = lazy(() => import('./pages/PartyDashboard'));
@@ -50,7 +49,6 @@ const POIDetail = lazy(() => import('./pages/POI/POIDetail'));
 const AccessManagement = lazy(() => import('./pages/AccessManagement'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
-const ConstituencyMap = lazy(() => import('./pages/ConstituencyMap'));
 const MlaProfile = lazy(() => import('./pages/MlaProfile'));
 const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
@@ -78,14 +76,11 @@ const DashboardWrapper = () => {
   return <DashboardNew />;
 };
 
-// Single-politician tenants (type 'political') get the original single-constituency
-// map page (ported from the political-saga app: hero card + district-hover map,
-// scoped to the tenant's own location_config). State-party tenants keep the
-// statewide, multi-candidate Andhra Pradesh map.
-const ConstituencyMapWrapper = () => {
-  const { tenant } = useTenant();
-  return tenant?.type === 'political' ? <ConstituencyMap /> : <AndhraPradeshMap />;
-};
+// Both tenant types get the same intelligence dashboard on /constituency-map.
+// It reads the tenant's location_config, so a state party sees its whole state
+// while a single-politician tenant sees only its own PC / AC and the districts
+// that seat covers — same widgets, data cut to its geography.
+const ConstituencyMapWrapper = () => <AndhraPradeshMap />;
 
 function App() {
   return (
