@@ -22,11 +22,11 @@ import {
   BellOff,
   MessageSquare,
   UserSearch,
-  TrendingUp,
   Shield,
   Megaphone,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Map
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -159,13 +159,13 @@ const Layout = () => {
     { name: 'Dashboard', href: '/dashboard', icon: Globe },
     { name: 'Overview', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
+    { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
     { name: 'Events', href: '/events', icon: CalendarDays },
     { name: 'Viral Campaign', href: '/viral-campaigns', icon: Megaphone },
     { name: 'Search', href: '/global-search', icon: Globe },
-    { name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings }
   ].filter((item) => !item.stateOnly || !isSinglePolitician);

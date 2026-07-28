@@ -1,7 +1,6 @@
-const Tenant = require('../models/Tenant');
+const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const tenantValidationMiddleware = async (req, res, next) => {
-  console.log(`[tenantValidation] ${req.method} ${req.path} - TenantId: ${req.tenantId}`);
   try {
     const tenantId = req.tenantId;
 
@@ -10,17 +9,16 @@ const tenantValidationMiddleware = async (req, res, next) => {
       return res.status(401).json({ error: 'No tenant ID in request' });
     }
 
-    const tenant = await Tenant.findOne({
-      id: tenantId,
-      status: { $in: ['trial', 'active'] }
-    });
+    // Slim + cached — this is the second per-request tenant read in the chain
+    // and, like the first, only needs identity + status. Pulling the full
+    // document here cost ~6s per request on its own.
+    const tenant = await findActiveTenantById(tenantId);
 
     if (!tenant) {
       console.log('[tenantValidation] Tenant not found or inactive:', tenantId);
       return res.status(403).json({ error: 'Tenant not found or inactive' });
     }
 
-    console.log('[tenantValidation] Tenant validated:', tenant.name);
     req.tenant = tenant;
     next();
   } catch (error) {

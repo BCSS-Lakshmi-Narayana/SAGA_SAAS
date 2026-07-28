@@ -11,6 +11,8 @@ const FALLBACK_DISTRICTS = [
   'YSR Kadapa', 'Kurnool', 'Ananthapuramu'
 ];
 
+const titleCase = (v) => String(v || '').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+
 /**
  * APDashboardHeader — Executive Filter Header with Dropdown Preset Date Range Picker.
  * Titles and the district filter follow the tenant's own geography: a state party
@@ -191,7 +193,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
         {/* Title */}
         <div className="flex-1 min-w-0">
           <h1 className="text-lg font-bold text-slate-900 leading-tight">
-            {title}
+            {stateName ? `${stateName} Political Intelligence Dashboard` : 'Political Intelligence Dashboard'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5 hidden sm:block">
             {subtitle}
@@ -296,7 +298,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
               className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 outline-none focus:border-yellow-400 min-w-[160px]"
             >
               <option value="">All Districts</option>
-              {districtOptions.map(d => <option key={d} value={d}>{d}</option>)}
+              {districts.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
 

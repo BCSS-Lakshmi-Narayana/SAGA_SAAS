@@ -172,4 +172,26 @@ tenantSchema.pre('save', function (next) {
   next();
 });
 
+// Tenant documents are read on every request through slim, cached lookups
+// (services/tenantLookupService, services/tenantGeoService). Invalidating here
+// rather than at each of the dozen-odd write sites means a status change or a
+// geography edit can never be served stale because one call site forgot.
+// Required lazily: those services require this model, so a top-level import
+// would be circular.
+const invalidateTenantCaches = (doc) => {
+  if (!doc) return;
+  try { require('../services/tenantLookupService').invalidateTenant(doc); } catch (_) { /* non-fatal */ }
+  try { require('../services/tenantGeoService').invalidateTenantGeo(doc.id); } catch (_) { /* non-fatal */ }
+};
+
+tenantSchema.post('save', function (doc) { invalidateTenantCaches(doc); });
+tenantSchema.post('findOneAndUpdate', function (doc) { invalidateTenantCaches(doc); });
+tenantSchema.post('findOneAndDelete', function (doc) { invalidateTenantCaches(doc); });
+// updateOne/updateMany yield a write result, not the document, so there is no
+// id/slug to target — clear everything. These are rare (bulk admin edits).
+tenantSchema.post(['updateOne', 'updateMany', 'deleteMany'], function () {
+  try { require('../services/tenantLookupService').invalidateTenant(); } catch (_) { /* non-fatal */ }
+  try { require('../services/tenantGeoService').invalidateTenantGeo(); } catch (_) { /* non-fatal */ }
+});
+
 module.exports = mongoose.model('Tenant', tenantSchema);
