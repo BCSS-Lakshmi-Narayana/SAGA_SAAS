@@ -113,22 +113,24 @@ const normSeat = (s) => String(s || '')
  * name would find nothing — expand it to the assembly segments the tenant's
  * location_config says it owns. Assembly-level seats keep the exact-name match.
  */
-const buildSeatFilter = (req, decoded) => {
+const buildSeatFilter = (req, seatName) => {
   const cfg = req.tenant?.location_config || {};
   const ownSeat = cfg.selected_constituency || cfg.region_name || '';
   const segments = (Array.isArray(cfg.assembly_segments) ? cfg.assembly_segments : [])
     .map((s) => (typeof s === 'string' ? s : s?.name))
     .filter(Boolean);
 
-  const isOwnSeat = ownSeat && normSeat(ownSeat) === normSeat(decoded);
+  const isOwnSeat = ownSeat && normSeat(ownSeat) === normSeat(seatName);
 
   // The tenant's own seat: match every assembly segment it owns. Covers a PC
-  // (many segments) and an MLA seat (one) alike, case-insensitively.
+  // (many segments), a statewide seat (every AC) and an MLA seat (one) alike.
+  // seatNameMatch keeps the "(SC)" suffix optional, which the tagger omits.
   if (isOwnSeat && segments.length) {
-    return { $in: segments.map((name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) };
+    return { $in: segments.map(seatNameMatch) };
   }
-  const ref = getMlaByConstituency(decoded);
-  return ref ? new RegExp(`^${ref.constituency}$`, 'i') : decoded;
+  // Any other seat: match that one constituency by name. resolveSeat has already
+  // canonicalised the spelling against the tenant's own geography.
+  return seatNameMatch(seatName);
 };
 
 const buildBaseMatch = (req, days) => {
@@ -395,7 +397,10 @@ const getConstituencyDetail = async (req, res) => {
 
     const baseMatch = {
       ...buildBaseMatch(req, days),
-      'detected_location.constituency': buildSeatFilter(req, decoded),
+      // seat.name is the canonical spelling resolved against the tenant's own
+      // geography; buildSeatFilter then expands a whole seat (PC / statewide)
+      // into the assembly segments grievances are actually tagged with.
+      'detected_location.constituency': buildSeatFilter(req, seat.name),
     };
 
     const [counts, recent] = await Promise.all([
@@ -485,7 +490,7 @@ const getConstituencyNarrative = async (req, res) => {
     const windowDays = Number(days) > 0 ? Number(days) : 30;
     const since = new Date(Date.now() - windowDays * 86400000);
     const prevSince = new Date(Date.now() - 2 * windowDays * 86400000);
-    const constFilter = buildSeatFilter(req, decoded);
+    const constFilter = buildSeatFilter(req, seat.name);
 
     const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
     const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });

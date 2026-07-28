@@ -289,8 +289,14 @@ const MlaProfile = () => {
   }, []);
 
   const partyStyle = mla ? PARTY_STYLES[mla.party] || 'bg-slate-100 text-slate-700 border-slate-300' : '';
-  // Head-to-head compares two seats — only offer it when there is more than one.
-  const canCompare = !!mla && (candidates?.length || 0) > 1;
+
+  // Head-to-head is a MULTI-candidate (state-party) feature only: it pits two of
+  // the tenant's tracked candidates against each other, and the opponent picker
+  // is fed from the candidate roster. A single-politician tenant has exactly one
+  // leader and no rival to pick, so the button stays off there by design — not
+  // merely because its candidate count happens to be zero.
+  const isSingleSeatTenant = tenant?.type === 'political' && scope.level !== 'state';
+  const canCompare = !!mla && !isSingleSeatTenant && (candidates?.length || 0) > 1;
 
   return (
     <div className="space-y-4">
