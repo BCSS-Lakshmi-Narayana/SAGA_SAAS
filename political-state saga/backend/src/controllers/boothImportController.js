@@ -744,6 +744,7 @@ module.exports = {
   abortImport,
   listImports,
   // exported for reuse by the tenant-facing read endpoints
+  resolveTenantSeats,
   normalizeConstituencyKey,
   computeBoothMetrics,
   normalizeGender,

@@ -239,6 +239,9 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('part');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  // Which assembly segment to show. '' lets the server pick the first one that
+  // holds a roll — a state/MP tenant opens this on an AREA name, not an AC.
+  const [seatKey, setSeatKey] = useState('');
   const [panelWidth, setPanelWidth] = useState(() =>
     (typeof window !== 'undefined' ? panelWidthFor(window.innerWidth) : 560));
 
@@ -269,12 +272,16 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  // A different constituency invalidates the chosen segment.
+  useEffect(() => { setSeatKey(''); }, [constituency]);
+
   useEffect(() => {
     if (!open || !constituency) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    api.get(`/voter-profiles/${encodeURIComponent(constituency)}/booths`)
+    api.get(`/voter-profiles/${encodeURIComponent(constituency)}/booths`,
+      { params: seatKey ? { ac: seatKey } : {} })
       .then((res) => { if (!cancelled) setData(res.data); })
       .catch((err) => {
         if (cancelled) return;
@@ -285,9 +292,13 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, constituency]);
+  }, [open, constituency, seatKey]);
 
   const booths = useMemo(() => data?.booths || [], [data]);
+  // Every seat in the tenant's area that holds a roll; only worth a picker
+  // when the area covers more than one.
+  const seats = useMemo(() => data?.seats || [], [data]);
+  const showSeatPicker = seats.length > 1;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -367,7 +378,10 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
             </motion.div>
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-800">Booth-Level Voter Data</div>
-              <div className="text-[11px] text-slate-500 truncate">{constituencyDisplayName || constituency}</div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {data?.selected_seat || constituencyDisplayName || constituency}
+                {data?.scope === 'area' && data?.area ? ` · ${data.area}` : ''}
+              </div>
             </div>
             {data?.coverage && (
               <motion.div
@@ -392,6 +406,31 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
               </motion.div>
             )}
           </div>
+
+          {/* Segment picker — a state or MP-seat tenant covers many ACs, and a
+              roll is per AC. Lives in the header, not the toolbar below, so it
+              stays on screen while the newly-picked seat loads. */}
+          {showSeatPicker && (
+            <div className="flex items-center gap-2 mt-2.5">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 shrink-0">
+                Segment
+              </span>
+              <select
+                value={seatKey || data?.key || ''}
+                onChange={(e) => setSeatKey(e.target.value)}
+                disabled={loading}
+                className="flex-1 min-w-0 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-violet-300 focus:ring-2 focus:ring-violet-100 disabled:opacity-60"
+              >
+                {seats.map((s) => (
+                  <option key={s.constituency_key} value={s.constituency_key}>
+                    {s.ac_no ? `${s.ac_no}. ` : ''}{s.constituency}
+                    {s.district ? ` — ${s.district}` : ''}
+                    {` · ${fmtNum(s.booths)} booths`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-hidden bg-slate-50 flex flex-col">
