@@ -193,6 +193,7 @@ const getAlerts = async (req, res) => {
       alert_type,
       keyword,
       category,
+      intent,
       page = 1,
       limit = 20
     } = req.query;
@@ -355,6 +356,42 @@ const getAlerts = async (req, res) => {
       } else {
         query.$or = kwOr;
       }
+    }
+
+    // ---------- Pre-resolve intent filter ----------
+    // Resolved through Analysis, NOT through Alert.threat_details.intent.
+    // An alert stores the intent that was current when it fired; if the post is
+    // later re-analysed the alert keeps the old wording, so the two drift apart
+    // (measured on live data: only 1 of the top 6 intents still matched).
+    // Anything showing an intent to the user reads it from Analysis, so the
+    // filter has to resolve from the same place or it would silently return
+    // the wrong alerts — or none at all.
+    //
+    // Only the LATEST analysis per post counts, matching what the dashboards
+    // display after de-duplication.
+    if (intent && String(intent).trim()) {
+      const Analysis = require('../models/Analysis');
+      const wanted = String(intent).trim();
+      const latest = await Analysis.aggregate([
+        { $match: withTenant(req, { intent: wanted }) },
+        { $sort: { analyzed_at: -1, _id: -1 } },
+        { $group: { _id: '$content_id', intent: { $first: '$intent' } } },
+        { $match: { intent: wanted } },
+        { $project: { _id: 1 } }
+      ]);
+      let intentContentIds = latest.map((r) => r._id);
+
+      // A source_id filter may already have narrowed content_id — intersect
+      // rather than replace, or one filter would silently cancel the other.
+      const existing = query.content_id?.$in;
+      if (Array.isArray(existing)) {
+        const allowed = new Set(existing);
+        intentContentIds = intentContentIds.filter((id) => allowed.has(id));
+      }
+
+      // No post currently carries this intent → no alerts, rather than falling
+      // through to an unfiltered list.
+      query.content_id = { ...(query.content_id || {}), $in: intentContentIds };
     }
 
     if (hasSearch) {

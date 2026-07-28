@@ -67,6 +67,8 @@ export default function Alerts() {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState('all');
   const [keywordFilter, setKeywordFilter] = useState('all');
+  // Detected-intent drill-down (from the Command Centre). null = no filter.
+  const [intentFilter, setIntentFilter] = useState(null);
   const [availableKeywords, setAvailableKeywords] = useState([]);
   const [sourceCategoryFilter, setSourceCategoryFilter] = useState('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
@@ -343,13 +345,16 @@ export default function Alerts() {
       'q', debouncedSearchQuery || '',
       'platform', platformFilter,
       'keyword', keywordFilter,
+      // Must be part of the key: without it a cached unfiltered page would be
+      // served for an intent drill-down.
+      'intent', intentFilter || '',
       'sourceCat', sourceCategoryFilter,
       'start', dateRange.start || '',
       'end', dateRange.end || '',
       'igContent', instagramContentFilter,
       'igStories', instagramStoriesStatusFilter
     ].join('|');
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, intentFilter, sourceCategoryFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter]);
 
   const readCache = useCallback((key) => {
     try {
@@ -383,6 +388,10 @@ export default function Alerts() {
     const searchParam = searchParams.get('search');
     const platformParam = searchParams.get('platform');
     const categoryParam = searchParams.get('category');
+    // Drill-down targets used by the Command Centre: open this page already
+    // narrowed to one watch-list keyword, or to one detected intent.
+    const keywordParam = searchParams.get('keyword');
+    const intentParam = searchParams.get('intent');
 
     if (statusParam && ALERT_STATUS_TABS.some((tab) => tab.value === statusParam)) {
       setActiveTab(statusParam);
@@ -395,6 +404,12 @@ export default function Alerts() {
     if (categoryParam) {
       setAlertCategory(categoryParam);
     }
+
+    if (keywordParam) {
+      setKeywordFilter(keywordParam);
+    }
+
+    setIntentFilter(intentParam || null);
 
     // Only populate search query if EXPLICITLY provided via 'search' param
     if (searchParam) {
@@ -552,7 +567,7 @@ export default function Alerts() {
       setNextCursor(cached.nextCursor || null);
       if (cached.alertStats) setAlertStats(cached.alertStats);
     }
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, dateRange, buildCacheKey, readCache, hasAnyAlertFeature]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, intentFilter, sourceCategoryFilter, dateRange, buildCacheKey, readCache, hasAnyAlertFeature]);
 
   useEffect(() => {
     if (platformFilter !== 'instagram') {
@@ -645,7 +660,8 @@ export default function Alerts() {
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
         startDate: dateRange.start || undefined,
         endDate: dateRange.end || undefined,
-        keyword: keywordFilter !== 'all' ? keywordFilter : undefined
+        keyword: keywordFilter !== 'all' ? keywordFilter : undefined,
+        intent: intentFilter || undefined
       };
 
       if (isLoadMore && (cursorOverride || nextCursor)) {
@@ -1155,7 +1171,8 @@ export default function Alerts() {
         startDate: dateRange.start || undefined,
         endDate: dateRange.end || undefined,
         alert_type: alertCategory === 'viral' ? 'velocity' : undefined,
-        keyword: keywordFilter !== 'all' ? keywordFilter : undefined
+        keyword: keywordFilter !== 'all' ? keywordFilter : undefined,
+        intent: intentFilter || undefined
       };
 
       if (alertCategory === 'viral') {
@@ -1186,7 +1203,11 @@ export default function Alerts() {
   // Fetch Logic Triggered by Filters (Debounced Search, Tab Switch, etc.)
   useEffect(() => {
     if (!hasAnyAlertFeature) return;
-    const key = `${activeTab}|${alertCategory}|${debouncedSearchQuery}|${platformFilter}|${keywordFilter}|${sourceCategoryFilter}|${dateRange.start}|${dateRange.end}`;
+    // intentFilter MUST be part of this key. It gates whether a refetch happens
+    // at all, so leaving it out means clearing the intent drill-down updates the
+    // state and the URL but never re-requests — the filtered list just stays on
+    // screen with no visible filter.
+    const key = `${activeTab}|${alertCategory}|${debouncedSearchQuery}|${platformFilter}|${keywordFilter}|${intentFilter || ''}|${sourceCategoryFilter}|${dateRange.start}|${dateRange.end}`;
     const keyChanged = lastFetchKeyRef.current !== key;
 
     // Always update the key ref so transitions are detected correctly
@@ -1202,7 +1223,7 @@ export default function Alerts() {
       setHasMore(true);
       fetchAlerts(false);
     }
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, dateRange, sourceCategoryFilter, fetchAlerts, hasAnyAlertFeature, isInstagramStoryView]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, intentFilter, dateRange, sourceCategoryFilter, fetchAlerts, hasAnyAlertFeature, isInstagramStoryView]);
 
   // Initial data load when component mounts or when cache is empty
   useEffect(() => {
@@ -1273,7 +1294,8 @@ export default function Alerts() {
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
         search: debouncedSearchQuery || undefined,
-        keyword: keywordFilter !== 'all' ? keywordFilter : undefined
+        keyword: keywordFilter !== 'all' ? keywordFilter : undefined,
+        intent: intentFilter || undefined
       };
 
       if (alertCategory === 'viral') params.alert_type = 'velocity';
@@ -1314,7 +1336,7 @@ export default function Alerts() {
     } catch (e) {
       console.error("Polling error:", e); // Silent fail
     }
-  }, [activeTab, loading, platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, sourceCategoryFilter, hasAnyAlertFeature, pendingNewAlerts, isInstagramStoryView]);
+  }, [activeTab, loading, platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, intentFilter, sourceCategoryFilter, hasAnyAlertFeature, pendingNewAlerts, isInstagramStoryView]);
 
   // Scroll Anchoring Effect
   React.useLayoutEffect(() => {
@@ -2184,6 +2206,41 @@ export default function Alerts() {
               {/* Refreshing indicator moved to content overlay */}
             </div>
           </>
+        )}
+
+        {/* Drill-down banner.
+            A keyword or intent arriving by URL narrows the list with no visible
+            control — the intent filter has no dropdown at all — so an officer
+            could otherwise read these as ALL the alerts. Say what is filtered
+            and give one click back to the full list. */}
+        {(intentFilter || keywordFilter !== 'all') && (
+          <div className="flex items-center justify-between gap-3 flex-wrap rounded-md border border-primary/25 bg-primary/5 px-3 py-2">
+            <span className="text-[12px] text-foreground min-w-0">
+              Showing only alerts
+              {intentFilter && <> classified <span className="font-semibold">“{intentFilter}”</span></>}
+              {intentFilter && keywordFilter !== 'all' && ' and'}
+              {keywordFilter !== 'all' && <> matching keyword <span className="font-semibold">“{keywordFilter}”</span></>}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setIntentFilter(null);
+                setKeywordFilter('all');
+                // Drop the params too, or a refresh / back-button silently
+                // reapplies the filter that was just dismissed.
+                setSearchParams((prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.delete('intent');
+                  next.delete('keyword');
+                  return next;
+                }, { replace: true });
+              }}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[11.5px] font-medium hover:bg-accent transition"
+            >
+              <X className="h-3 w-3" />
+              Clear filter · view all alerts
+            </button>
+          </div>
         )}
 
         {/* Status & Category Filter Bar */}

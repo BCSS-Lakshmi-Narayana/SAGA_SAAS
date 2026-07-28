@@ -12,7 +12,10 @@ import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 
 // Lazy load heavy pages
-const Dashboard = lazy(() => import('./pages/DashboardNew'));
+// Analytical command centre — role-aware (State Admin sees the whole tenant and
+// the district comparison; a District Officer sees only their own districts).
+// The previous dashboard remains at pages/DashboardNew.js if this needs reverting.
+const Dashboard = lazy(() => import('./pages/CommandCenter'));
 const Sources = lazy(() => import('./pages/Sources'));
 const ContentFeed = lazy(() => import('./pages/ContentFeed'));
 const YouTubeMonitor = lazy(() => import('./pages/YouTubeMonitor'));

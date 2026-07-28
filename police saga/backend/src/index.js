@@ -134,6 +134,7 @@ app.use('/api/sources', require('./routes/sourceRoutes'));
 app.use('/api/content', require('./routes/contentRoutes'));
 app.use('/api/alerts', require('./routes/alertRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
+app.use('/api/command-center', require('./routes/commandCenterRoutes'));
 app.use('/api/intelligence', require('./routes/intelligenceDashboardRoutes'));
 app.use('/api/keywords', require('./routes/keywordRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
