@@ -3,6 +3,18 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { withTenant } = require('../utils/tenantFilter');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+const {
+  PAGE_PATHS,
+  FEATURE_IDS_BY_PAGE,
+  normalizePath,
+  uniqueStrings,
+  buildPermissionsFromAllowedPages,
+  buildDefaultPermissions,
+  buildAdminPermissions,
+  normalizePermissionsForRead,
+  enabledPagesFromPermissions,
+  resolveUserPermissions
+} = require('../services/rbacService');
 
 // Candidates only exist for state-party tenants (type: 'state') — a single
 // politician tenant (type: 'political') has no Candidate docs and the page is
@@ -10,72 +22,6 @@ const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const pagesForTenantType = (tenantType) => (
   tenantType === 'political' ? ALL_PAGES.filter((page) => page.path !== '/candidates') : ALL_PAGES
 );
-
-const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
-const FEATURE_IDS_BY_PAGE = Object.fromEntries(
-  Object.entries(PAGE_FEATURES).map(([path, features]) => [path, new Set(features.map((feature) => feature.id))])
-);
-
-const normalizePath = (value) => {
-  if (!value || typeof value !== 'string') return '/';
-  const path = value.replace(/\/+$/, '') || '/';
-  return path.startsWith('/') ? path : `/${path}`;
-};
-
-const uniqueStrings = (value) => {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((entry) => typeof entry === 'string'))];
-};
-
-const buildPermissionsFromAllowedPages = (allowedPages = []) => {
-  const permissions = {};
-  uniqueStrings(allowedPages).forEach((rawPath) => {
-    const pagePath = normalizePath(rawPath);
-    if (!PAGE_PATHS.has(pagePath)) return;
-    const featureIds = PAGE_FEATURES[pagePath]?.map((feature) => feature.id) || [];
-    permissions[pagePath] = { enabled: true, features: featureIds };
-  });
-  return permissions;
-};
-
-const buildDefaultPermissions = () => ({
-  '/dashboard': { enabled: true, features: [] }
-});
-
-const buildAdminPermissions = () => {
-  const permissions = {};
-  ALL_PAGES.forEach((page) => {
-    permissions[page.path] = {
-      enabled: true,
-      features: PAGE_FEATURES[page.path]?.map((feature) => feature.id) || []
-    };
-  });
-  return permissions;
-};
-
-const normalizePermissionsForRead = (rawPermissions = {}, { fillMissingFeatures = false } = {}) => {
-  const permissions = {};
-  Object.entries(rawPermissions || {}).forEach(([rawPagePath, rawPermission]) => {
-    const pagePath = normalizePath(rawPagePath);
-    if (!PAGE_PATHS.has(pagePath)) return;
-
-    const enabled = Boolean(rawPermission?.enabled);
-    const featureSet = FEATURE_IDS_BY_PAGE[pagePath];
-    let features = uniqueStrings(rawPermission?.features);
-
-    if (featureSet && featureSet.size > 0) {
-      features = features.filter((featureId) => featureSet.has(featureId));
-      if (enabled && fillMissingFeatures && features.length === 0) {
-        features = [...featureSet];
-      }
-    } else {
-      features = [];
-    }
-
-    permissions[pagePath] = { enabled, features };
-  });
-  return permissions;
-};
 
 const validateAndNormalizePermissions = (rawPermissions = {}) => {
   const sanitized = {};
@@ -118,12 +64,6 @@ const validateAndNormalizePermissions = (rawPermissions = {}) => {
 
   return { sanitized, errors };
 };
-
-const enabledPagesFromPermissions = (permissions = {}) => (
-  Object.entries(permissions)
-    .filter(([, permission]) => permission?.enabled)
-    .map(([pagePath]) => pagePath)
-);
 
 // @access  Private (superadmin only)
 const getAllPages = async (req, res) => {
@@ -256,38 +196,8 @@ const updateUserPermissions = async (req, res) => {
 // @access  Private
 const getMyPermissions = async (req, res) => {
   try {
-    if (req.user.role === 'admin') {
-      const permissions = buildAdminPermissions();
-      return res.json({
-        allowed_pages: enabledPagesFromPermissions(permissions),
-        permissions,
-        is_admin: true
-      });
-    }
-
-    const permissionDoc = await PagePermission.findOne({ user_id: req.user.id });
-    if (!permissionDoc) {
-      const defaultPermissions = buildDefaultPermissions();
-      return res.json({
-        allowed_pages: enabledPagesFromPermissions(defaultPermissions),
-        permissions: defaultPermissions,
-        has_custom_permissions: false
-      });
-    }
-
-    let permissions = permissionDoc.permissions
-      ? normalizePermissionsForRead(permissionDoc.permissions, { fillMissingFeatures: true })
-      : buildPermissionsFromAllowedPages(permissionDoc.allowed_pages || []);
-
-    if (Object.keys(permissions).length === 0) {
-      permissions = buildDefaultPermissions();
-    }
-
-    res.json({
-      allowed_pages: enabledPagesFromPermissions(permissions),
-      permissions,
-      has_custom_permissions: true
-    });
+    const result = await resolveUserPermissions(req.user);
+    res.json(result);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -55,6 +55,8 @@ const MlaProfile = lazy(() => import('./pages/MlaProfile'));
 const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
 const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
+const GeographicIntelligence = lazy(() => import('./pages/GeographicIntelligence'));
+const GeographicIntelligenceDistrict = lazy(() => import('./pages/GeographicIntelligenceDistrict'));
 
 // Super Admin Pages
 
@@ -113,6 +115,8 @@ function App() {
                           <Route path="dashboard" element={<DashboardWrapper />} />
                           <Route path="andhra-pradesh-map" element={<AndhraPradeshMap />} />
                           <Route path="candidates" element={<Candidates />} />
+                          <Route path="geographic-intelligence" element={<GeographicIntelligence />} />
+                          <Route path="geographic-intelligence/:districtKey" element={<GeographicIntelligenceDistrict />} />
                           <Route path="sources" element={<Sources />} />
                           <Route path="content" element={<ContentFeed />} />
                           <Route path="youtube-monitor" element={<YouTubeMonitor />} />

@@ -10,7 +10,16 @@ const getTenantConfig = async (req, res) => {
       return res.status(400).json({ message: 'No tenant ID found' });
     }
 
-    const tenant = await Tenant.findOne({ id: req.tenantId });
+    // The two location-tagging blobs (per-AC village vocabulary, ~15k strings,
+    // and the village→district map, ~15k keys) are ~0.5MB combined and are
+    // server-side tagging inputs — no client code reads them. Excluding them
+    // keeps assembly_segments[].name/.district (which ConstituencyMap does use)
+    // while taking this query from ~6s to ~150ms and shrinking the app-load
+    // payload by roughly half a megabyte.
+    const tenant = await Tenant.findOne(
+      { id: req.tenantId },
+      { 'location_config.assembly_segments.villages': 0, 'location_config.city_to_district_map': 0 },
+    ).lean();
     console.log('[getTenantConfig] Found tenant:', tenant ? `${tenant.slug} (app_name: ${tenant.branding?.app_name})` : 'null');
 
     if (!tenant) {

@@ -82,6 +82,9 @@ newsArticleSchema.index({ tenant_id: 1, 'detected_location.constituency': 1 });
 // Sentiment filtering + the worker's "not yet analysed" lookup.
 newsArticleSchema.index({ tenant_id: 1, 'analysis.sentiment': 1 });
 newsArticleSchema.index({ tenant_id: 1, 'analysis.analyzed_at': 1 });
+// Geographic Intelligence: tenant-scoped district/city news counts within a date window
+newsArticleSchema.index({ tenant_id: 1, 'detected_location.district': 1, published_date: -1 });
+newsArticleSchema.index({ tenant_id: 1, 'detected_location.city': 1, published_date: -1 });
 
 module.exports = mongoose.model('NewsArticle', newsArticleSchema);
 

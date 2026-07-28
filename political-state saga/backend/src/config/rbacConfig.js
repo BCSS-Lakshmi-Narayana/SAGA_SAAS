@@ -12,13 +12,13 @@ const ALL_PAGES = [
   { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
   { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
+  { path: '/geographic-intelligence', name: 'Geographic Intelligence', icon: 'Map' },
   { path: '/grievances', name: 'Mentions', icon: 'MessageSquare' },
   { path: '/alerts', name: 'Alerts', icon: 'AlertTriangle' },
   { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
   { path: '/global-search', name: 'Search', icon: 'Globe' },
-  { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
   { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }
 ];
@@ -29,6 +29,11 @@ const ALL_PAGES = [
 // Storage stays a flat feature-id list per page; `group` only drives grouped
 // rendering in the Access Management UI.
 const PAGE_FEATURES = {
+  '/geographic-intelligence': [
+    { id: 'district_view', label: 'District View' },
+    { id: 'city_view', label: 'City View' },
+    { id: 'risk_score', label: 'Risk Score' }
+  ],
   // Candidates page (state-party tenants only) — add/edit/delete a tracked
   // candidate. Viewing a candidate's data is the page's core purpose, so it's
   // covered by page-level access, not a sub-permission.
