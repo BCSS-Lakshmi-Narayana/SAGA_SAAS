@@ -1,10 +1,10 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { RefreshCw, SlidersHorizontal, Calendar, X, ChevronDown } from 'lucide-react';
 import { useTenant } from '../../../context/TenantContext';
+import { getTenantScope, describeScope } from '../../../lib/tenantScope';
 
-// Only used for a tenant whose location_config has no districts configured —
-// every configured tenant gets its own list. Kept so the original Andhra
-// Pradesh tenants keep a populated filter if their config is ever incomplete.
+// Last-resort district list for legacy AP tenants whose location_config carries
+// no districts of its own. Tenant districts always win.
 const FALLBACK_DISTRICTS = [
   'Visakhapatnam', 'Vizianagaram', 'Srikakulam', 'East Godavari', 'West Godavari',
   'Krishna', 'Guntur', 'Prakasam', 'SPSR Nellore', 'Chittoor',
@@ -15,29 +15,32 @@ const titleCase = (v) => String(v || '').toLowerCase().replace(/\b\w/g, (c) => c
 
 /**
  * APDashboardHeader — Executive Filter Header with Dropdown Preset Date Range Picker.
- * Title, subtitle and the district filter all come from the tenant's own
- * location_config, so this renders correctly for any state — it is no longer
- * Andhra Pradesh-specific despite the name.
+ * Titles and the district filter follow the tenant's own geography: a state party
+ * sees its whole state, a single-politician tenant sees its PC / AC / district.
  */
 const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => {
   const { tenant } = useTenant() || {};
+  const scope = useMemo(() => getTenantScope(tenant), [tenant]);
+  const isSingleSeat = tenant?.type === 'political' && scope.level !== 'state';
 
-  const stateName = useMemo(() => titleCase(
-    tenant?.location_config?.state_name || tenant?.state_config?.state || tenant?.political_config?.state || '',
-  ), [tenant]);
+  // Config values are stored upper-case ("HIMACHAL PRADESH", "UNA"), so everything
+  // shown to the user is title-cased on the way out.
+  const stateName = titleCase(scope.stateName);
 
-  // Seat count is the tenant's own assembly segments — the constituencies it
-  // actually monitors — rather than a hardcoded statewide total.
-  const constituencyCount = tenant?.location_config?.assembly_segments?.length || 0;
+  const title = isSingleSeat
+    ? `${titleCase(scope.displayLabel) || 'Constituency'} Intelligence Dashboard`
+    : (stateName ? `${stateName} Political Intelligence Dashboard` : 'Political Intelligence Dashboard');
 
-  const districts = useMemo(() => {
-    const configured = (tenant?.location_config?.districts || []).filter(Boolean).map(titleCase);
+  const subtitle = isSingleSeat
+    ? `Real-time intelligence across ${titleCase(scope.displayLabel)} ${scope.levelLabel.toLowerCase()}${describeScope(scope) ? ` — ${titleCase(describeScope(scope))}` : ''}`
+    : (scope.acNames.length
+        ? `Real-time intelligence across all ${scope.acNames.length} ${stateName} constituencies`.replace(/\s+/g, ' ').trim()
+        : `Real-time intelligence across ${stateName || 'your monitored region'}`);
+
+  const districtOptions = useMemo(() => {
+    const configured = scope.districts.filter(Boolean).map(titleCase);
     return configured.length ? configured : FALLBACK_DISTRICTS;
-  }, [tenant]);
-
-  const subtitle = constituencyCount
-    ? `Real-time intelligence across all ${constituencyCount} ${stateName} constituencies`.replace(/\s+/g, ' ')
-    : `Real-time intelligence across ${stateName || 'your monitored region'}`;
+  }, [scope]);
   const [showFilters, setShowFilters] = useState(false);
   const [showDatePickerDropdown, setShowDatePickerDropdown] = useState(false);
   const dropdownRef = useRef(null);
@@ -199,7 +202,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
         {/* Title */}
         <div className="flex-1 min-w-0">
           <h1 className="text-lg font-bold text-slate-900 leading-tight">
-            {stateName ? `${stateName} Political Intelligence Dashboard` : 'Political Intelligence Dashboard'}
+            {title}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5 hidden sm:block">
             {subtitle}
@@ -304,7 +307,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
               className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 outline-none focus:border-yellow-400 min-w-[160px]"
             >
               <option value="">All Districts</option>
-              {districts.map(d => <option key={d} value={d}>{d}</option>)}
+              {districtOptions.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
 

@@ -102,6 +102,37 @@ const winKey = (days) => `days=${Number(days) > 0 ? Number(days) : 'all'}`;
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
 
+const normSeat = (s) => String(s || '')
+  .toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Build the `detected_location.constituency` filter for a requested seat.
+ *
+ * Grievances are always tagged with the ASSEMBLY SEGMENT they were detected in.
+ * A Parliamentary constituency is not itself a tag value, so matching a PC by
+ * name would find nothing — expand it to the assembly segments the tenant's
+ * location_config says it owns. Assembly-level seats keep the exact-name match.
+ */
+const buildSeatFilter = (req, seatName) => {
+  const cfg = req.tenant?.location_config || {};
+  const ownSeat = cfg.selected_constituency || cfg.region_name || '';
+  const segments = (Array.isArray(cfg.assembly_segments) ? cfg.assembly_segments : [])
+    .map((s) => (typeof s === 'string' ? s : s?.name))
+    .filter(Boolean);
+
+  const isOwnSeat = ownSeat && normSeat(ownSeat) === normSeat(seatName);
+
+  // The tenant's own seat: match every assembly segment it owns. Covers a PC
+  // (many segments), a statewide seat (every AC) and an MLA seat (one) alike.
+  // seatNameMatch keeps the "(SC)" suffix optional, which the tagger omits.
+  if (isOwnSeat && segments.length) {
+    return { $in: segments.map(seatNameMatch) };
+  }
+  // Any other seat: match that one constituency by name. resolveSeat has already
+  // canonicalised the spelling against the tenant's own geography.
+  return seatNameMatch(seatName);
+};
+
 const buildBaseMatch = (req, days) => {
   const match = {
     is_active: true,
@@ -366,7 +397,10 @@ const getConstituencyDetail = async (req, res) => {
 
     const baseMatch = {
       ...buildBaseMatch(req, days),
-      'detected_location.constituency': seatNameMatch(seat.name),
+      // seat.name is the canonical spelling resolved against the tenant's own
+      // geography; buildSeatFilter then expands a whole seat (PC / statewide)
+      // into the assembly segments grievances are actually tagged with.
+      'detected_location.constituency': buildSeatFilter(req, seat.name),
     };
 
     const [counts, recent] = await Promise.all([
@@ -456,7 +490,7 @@ const getConstituencyNarrative = async (req, res) => {
     const windowDays = Number(days) > 0 ? Number(days) : 30;
     const since = new Date(Date.now() - windowDays * 86400000);
     const prevSince = new Date(Date.now() - 2 * windowDays * 86400000);
-    const constFilter = seatNameMatch(seat.name);
+    const constFilter = buildSeatFilter(req, seat.name);
 
     const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
     const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });

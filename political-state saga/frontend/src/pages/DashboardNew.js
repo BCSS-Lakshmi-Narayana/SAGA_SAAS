@@ -9,13 +9,14 @@ import {
   ArrowRight, RefreshCw, Sparkles, X, Video, Pencil, Play, ExternalLink, Settings,
   BarChart3, Tag, Crown, TrendingUp, TrendingDown
 } from 'lucide-react';
-import api from '../lib/api';
+import api, { resolveMediaUrl } from '../lib/api';
 import { Card } from '../components/ui/card';
 import { Avatar, AvatarImage, AvatarFallback } from '../components/ui/avatar';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/tooltip';
 import { useDashboard } from '../contexts/DashboardContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import { getTenantScope, describeScope, positiveShare, sentimentIndexOf } from '../lib/tenantScope';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
@@ -38,6 +39,168 @@ const LoadingSpinner = () => (
     <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
   </div>
 );
+
+// Party accent dots — shared by the statewide leaderboard and the single-leader card.
+const PARTY_DOT = {
+  TDP: '#facc15',
+  JSP: '#dc2626',
+  BJP: '#f97316',
+  YSRCP: '#2563eb',
+  INC: '#0a890a',
+  BRS: '#ff007f',
+  TRS: '#ff007f',
+  AAP: '#00aae4'
+};
+
+// Neutral placeholder portrait used when a tenant has not uploaded a politician photo.
+const LEADER_FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="100%" height="100%" fill="#1f2937"/><text x="50%" y="50%" fill="#9ca3af" font-family="sans-serif" font-size="18" text-anchor="middle" dominant-baseline="middle">No Photo</text></svg>`
+);
+
+/* ─── Leader Sentiment (single-politician tenants) ───────────────────────────
+ * The 'political' counterpart of the statewide leaderboard: one tenant = one
+ * leader, so there is nothing to rank. Shows that leader's portrait, seat and
+ * sentiment split, and hands off to the SAME profile page a leaderboard row
+ * opens (/mla/:constituency).
+ */
+const LeaderSentimentCard = ({ tenant, scope, distribution, onViewDetail }) => {
+  const dist = distribution || {};
+  const stats = {
+    positive: dist.positive || 0,
+    neutral: dist.neutral || 0,
+    negative: dist.negative || 0,
+  };
+  const total = stats.positive + stats.neutral + stats.negative;
+  const pct = positiveShare(stats);
+  const index = sentimentIndexOf(stats);
+
+  const leaderName = tenant?.political_config?.politician_name || 'Leader';
+  const party = tenant?.political_config?.party_name || '';
+  const photo = resolveMediaUrl(tenant?.branding?.politician_photo_url) || LEADER_FALLBACK;
+  const scopeLine = describeScope(scope);
+
+  const rows = [
+    { key: 'positive', label: 'Positive', value: stats.positive, color: '#10b981', barBg: 'bg-emerald-500', trackBg: 'bg-emerald-100', sentiment: 'positive' },
+    { key: 'neutral', label: 'Moderate', value: stats.neutral, color: '#f59e0b', barBg: 'bg-amber-400', trackBg: 'bg-amber-100', sentiment: 'neutral' },
+    { key: 'negative', label: 'Negative', value: stats.negative, color: '#ef4444', barBg: 'bg-red-500', trackBg: 'bg-red-100', sentiment: 'negative' },
+  ];
+
+  return (
+    <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
+      <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
+        <div className="flex items-center gap-2">
+          <div className="p-1.5 bg-violet-100 rounded-lg">
+            <Crown className="h-3.5 w-3.5 text-violet-600" />
+          </div>
+          <h3 className="text-[13px] font-semibold text-foreground">Leader Sentiment</h3>
+          <span className="text-[10px] text-muted-foreground">· {scope?.levelLabel}</span>
+        </div>
+        <span className="text-[10px] text-muted-foreground font-medium">
+          {total} mention{total !== 1 ? 's' : ''}
+        </span>
+      </div>
+
+      <div className="flex-1 flex flex-col p-5 gap-5">
+        {/* Identity — portrait + seat */}
+        <div className="flex items-center gap-4">
+          <div className="relative h-28 w-24 shrink-0 rounded-xl overflow-hidden ring-2 ring-violet-100 bg-slate-100">
+            <img
+              src={photo}
+              alt={leaderName}
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover object-top"
+              onError={(e) => {
+                if (e.currentTarget.dataset.fallbackUsed) return;
+                e.currentTarget.dataset.fallbackUsed = '1';
+                e.currentTarget.src = LEADER_FALLBACK;
+              }}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h4 className="text-lg font-bold text-foreground leading-tight truncate">{leaderName}</h4>
+            {party && (
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: PARTY_DOT[party] || '#cbd5e1' }} />
+                <span className="text-[11px] font-medium text-muted-foreground">{party}</span>
+              </div>
+            )}
+            {scope?.displayLabel && (
+              <span className="inline-block mt-2 px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 text-[10px] font-semibold border border-violet-100">
+                {scope.seatTitle ? `${scope.seatTitle} · ` : ''}{scope.displayLabel}
+              </span>
+            )}
+            {scopeLine && (
+              <p className="text-[10px] text-muted-foreground mt-1.5 truncate">{scopeLine}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Headline positivity */}
+        <div className="flex items-center justify-between rounded-xl border border-border/50 bg-muted/30 px-4 py-3">
+          <div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-3xl font-bold tabular-nums text-emerald-600 leading-none">{pct}%</span>
+              <span className="text-[11px] text-muted-foreground font-medium">positive</span>
+            </div>
+            <p className="text-[10px] text-muted-foreground mt-1">across {scope?.levelLabel?.toLowerCase()}</p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {index >= 0
+              ? <TrendingUp className="h-4 w-4 text-emerald-600" />
+              : <TrendingDown className="h-4 w-4 text-red-600" />}
+            <div className="text-right">
+              <p className={`text-sm font-bold tabular-nums ${index >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                {index > 0 ? '+' : ''}{index}
+              </p>
+              <p className="text-[9px] uppercase tracking-wide text-muted-foreground">Index</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Sentiment split — each row opens the matching grievance filter */}
+        <div className="flex-1 space-y-3.5">
+          {total === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center py-6">
+              <div className="p-4 rounded-full bg-slate-100 dark:bg-slate-800 mb-3">
+                <Shield className="h-7 w-7 text-slate-400" />
+              </div>
+              <p className="text-sm font-medium text-slate-500">No sentiment data yet</p>
+              <p className="text-[11px] text-slate-400 mt-1">Figures appear once grievance ingestion finds mentions.</p>
+            </div>
+          ) : rows.map((row) => {
+            const rowPct = total ? Math.round((row.value / total) * 100) : 0;
+            return (
+              <Link key={row.key} to={`/grievances?sentiment=${row.sentiment}`} className="block group">
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
+                    <span className="text-[12px] font-medium text-foreground">{row.label}</span>
+                  </div>
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-sm font-bold tabular-nums" style={{ color: row.color }}>{row.value}</span>
+                    <span className="text-[10px] text-muted-foreground font-medium">({rowPct}%)</span>
+                  </div>
+                </div>
+                <div className={`h-2 rounded-full overflow-hidden ${row.trackBg} group-hover:opacity-80 transition-opacity`}>
+                  <div className={`h-full rounded-full transition-all duration-700 ease-out ${row.barBg}`} style={{ width: `${rowPct}%` }} />
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={onViewDetail}
+          disabled={!scope?.label}
+          className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:from-indigo-500 hover:to-violet-500 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          View Detail <ArrowRight className="h-4 w-4" />
+        </button>
+      </div>
+    </Card>
+  );
+};
 
 // ─── Drone View Live Monitoring Strip ───────────────────────────────────────
 const DRONE_API_KEY_STORAGE = 'blura_yt_api_key';
@@ -443,6 +606,10 @@ const Dashboard = () => {
   const [mlaPage, setMlaPage] = useState(1);
   const MLA_PAGE_SIZE = 10;
 
+  // The tenant's own geography (PC / AC / district), resolved once from
+  // location_config and shared by the leader card and the embedded map.
+  const tenantScope = useMemo(() => getTenantScope(tenant), [tenant]);
+
   useEffect(() => {
     if (tenant?.political_config?.party_name) {
       setPartyFilter(tenant.political_config.party_name);
@@ -561,98 +728,21 @@ const Dashboard = () => {
         </button>
       </div>
 
-            {/* Single-politician tenants get their own sentiment card + their one
-                assigned constituency's map (ported from the single-politician
-                political-saga app) instead of the statewide leaderboard/map below. */}
+            {/* Single-politician tenants get a one-leader sentiment card + their
+                own seat's map (PC / AC / district, per location_config) instead
+                of the statewide leaderboard + state map below. */}
             {tenant?.type === 'political' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Sentiment Analysis */}
-              <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
-                <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 bg-violet-100 rounded-lg">
-                      <Shield className="h-3.5 w-3.5 text-violet-600" />
-                    </div>
-                    <h3 className="text-[13px] font-semibold text-foreground">Sentiment Analysis</h3>
-                  </div>
-                </div>
-
-                <div className="flex-1">
-                  {sentimentAnalytics && (() => {
-                    const dist = sentimentAnalytics.distribution || {};
-                    const total = (dist.positive || 0) + (dist.neutral || 0) + (dist.negative || 0);
-
-                    if (total === 0) {
-                      return (
-                        <div className="h-full flex flex-col items-center justify-center p-8 text-center min-h-[400px]">
-                          <div className="p-4 rounded-full bg-slate-100 dark:bg-slate-800 mb-4">
-                            <Shield className="h-8 w-8 text-slate-400" />
-                          </div>
-                          <p className="text-sm font-medium text-slate-500">No grievance data available yet</p>
-                          <p className="text-[11px] text-slate-400 mt-1">Sentiment analysis will appear here once grievances are ingested.</p>
-                        </div>
-                      );
-                    }
-
-                    const pieData = [
-                      { name: 'Positive', value: dist.positive || 0, color: '#10b981' },
-                      { name: 'Moderate', value: dist.neutral || 0, color: '#f59e0b' },
-                      { name: 'Negative', value: dist.negative || 0, color: '#ef4444' }
-                    ].filter(d => d.value > 0);
-
-                    const sentimentRows = [
-                      { key: 'positive', label: 'Positive', value: dist.positive || 0, color: '#10b981', barBg: 'bg-emerald-500', trackBg: 'bg-emerald-100', sentiment: 'positive' },
-                      { key: 'medium', label: 'Moderate', value: dist.neutral || 0, color: '#f59e0b', barBg: 'bg-amber-400', trackBg: 'bg-amber-100', sentiment: 'neutral' },
-                      { key: 'negative', label: 'Negative', value: dist.negative || 0, color: '#ef4444', barBg: 'bg-red-500', trackBg: 'bg-red-100', sentiment: 'negative' }
-                    ];
-
-                    return (
-                      <div className="p-5 flex flex-col sm:flex-row items-center justify-center gap-6 sm:gap-8">
-                        <div className="relative shrink-0 w-[180px] h-[180px] sm:w-[220px] sm:h-[220px]">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie data={pieData} dataKey="value" cx="50%" cy="50%" innerRadius="60%" outerRadius="90%" paddingAngle={3} strokeWidth={0}>
-                                {pieData.map((d, i) => <Cell key={i} fill={d.color} />)}
-                              </Pie>
-                              <RechartsTooltip
-                                formatter={(value, name) => [`${value} (${total ? Math.round(value / total * 100) : 0}%)`, name]}
-                                contentStyle={{ fontSize: '11px', borderRadius: '8px', border: 'none', boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: '6px 10px' }}
-                                wrapperStyle={{ zIndex: 1000 }}
-                              />
-                            </PieChart>
-                          </ResponsiveContainer>
-                          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
-                            <p className="text-2xl sm:text-3xl font-bold text-foreground leading-none">{total}</p>
-                            <p className="text-[8px] sm:text-[9px] text-muted-foreground uppercase tracking-widest mt-1">Analyzed</p>
-                          </div>
-                        </div>
-                        <div className="w-full sm:flex-1 space-y-3 sm:space-y-4">
-                          {sentimentRows.map(row => {
-                            const pct = total ? Math.round(row.value / total * 100) : 0;
-                            return (
-                              <Link key={row.key} to={`/grievances?sentiment=${row.sentiment}`} className="block group">
-                                <div className="flex items-center justify-between mb-1">
-                                  <div className="flex items-center gap-2">
-                                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
-                                    <span className="text-[12px] font-medium text-foreground">{row.label}</span>
-                                  </div>
-                                  <div className="flex items-baseline gap-1">
-                                    <span className="text-sm font-bold tabular-nums" style={{ color: row.color }}>{row.value}</span>
-                                    <span className="text-[10px] text-muted-foreground font-medium">({pct}%)</span>
-                                  </div>
-                                </div>
-                                <div className={`h-1.5 sm:h-2 rounded-full overflow-hidden ${row.trackBg} group-hover:opacity-80 transition-opacity`}>
-                                  <div className={`h-full rounded-full transition-all duration-700 ease-out ${row.barBg}`} style={{ width: `${pct}%` }} />
-                                </div>
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              </Card>
+              {/* Leader Sentiment — the single-leader counterpart of the
+                  statewide leaderboard, opening the same /mla profile page. */}
+              <LeaderSentimentCard
+                tenant={tenant}
+                scope={tenantScope}
+                distribution={sentimentAnalytics?.distribution}
+                onViewDetail={() => {
+                  if (tenantScope?.label) navigate(`/mla/${encodeURIComponent(tenantScope.label)}`);
+                }}
+              />
 
               {/* Constituency Map — Always Visible */}
               <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden lg:col-span-1">
@@ -661,9 +751,10 @@ const Dashboard = () => {
                     <div className="p-1.5 bg-orange-100 rounded-lg">
                       <BarChart3 className="h-3.5 w-3.5 text-orange-600" />
                     </div>
-                    <h3 className="text-[13px] font-semibold text-foreground">{constituency || 'Constituency'}</h3>
+                    <h3 className="text-[13px] font-semibold text-foreground">{tenantScope?.displayLabel || constituency || 'Constituency'}</h3>
+                    <span className="text-[10px] text-muted-foreground">· {tenantScope?.levelShort}</span>
                   </div>
-                  <span className="text-[10px] text-muted-foreground font-medium">{politicianName || 'Leader'} · {locationKeywords?.length || 0} Areas</span>
+                  <span className="text-[10px] text-muted-foreground font-medium">{politicianName || 'Leader'} · {describeScope(tenantScope) || `${locationKeywords?.length || 0} Areas`}</span>
                 </div>
                 <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
                   <div className="w-full h-[480px]">
@@ -706,16 +797,6 @@ const Dashboard = () => {
                 <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
               </div>
             ) : (() => {
-              const PARTY_DOT = {
-                TDP: '#facc15',
-                JSP: '#dc2626',
-                BJP: '#f97316',
-                YSRCP: '#2563eb',
-                INC: '#0a890a',
-                BRS: '#ff007f',
-                TRS: '#ff007f',
-                AAP: '#00aae4'
-              };
               const withStats = mlaLeaderboard
                 .filter((r) => partyFilter === 'ALL' || r.party === partyFilter)
                 .map((r) => {

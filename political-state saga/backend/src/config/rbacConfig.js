@@ -9,8 +9,8 @@
 // sees in the nav. /access-management stays last (it's filtered out of the
 // checklist in the UI, but the permission plumbing still references it).
 const ALL_PAGES = [
-  { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
-  { path: '/constituency-map', name: 'Constituency Map', icon: 'Globe' },
+  { path: '/dashboard', name: 'Dashboard', icon: 'LayoutDashboard' },
+  { path: '/constituency-map', name: 'Overview', icon: 'Globe' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
   { path: '/geographic-intelligence', name: 'Geographic Intelligence', icon: 'Map' },
   { path: '/grievances', name: 'Mentions', icon: 'MessageSquare' },

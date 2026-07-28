@@ -156,8 +156,8 @@ const Layout = () => {
   // Candidates page/selector is a state-party ('state' type) concept only.
   const isSinglePolitician = tenant?.type === 'political';
   const allNavigation = [
-    { name: 'Overview', href: '/dashboard', icon: Globe },
-    { name: 'Constituency Map', href: '/constituency-map', icon: LayoutDashboard },
+    { name: 'Dashboard', href: '/dashboard', icon: Globe },
+    { name: 'Overview', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },

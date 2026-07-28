@@ -5,7 +5,8 @@ import VoterProfilePanel from '../components/VoterProfilePanel';
 import SocialNarrativePanel from '../components/SocialNarrativePanel';
 import CompareModal from '../components/compare/CompareModal';
 import { getMlaByConstituency } from '../data/apMLAs';
-import api from '../lib/api';
+import api, { resolveMediaUrl } from '../lib/api';
+import { getTenantScope, describeScope, normAC } from '../lib/tenantScope';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/tabs';
@@ -101,6 +102,14 @@ const MlaProfile = () => {
   const decoded = decodeURIComponent(constituency || '');
   const { candidates } = useCandidate() || {};
   const { tenant } = useTenant() || {};
+
+  // The tenant's own geography. On a single-politician ('political') tenant this
+  // IS the seat being viewed — there are no candidate records to look up.
+  const scope = useMemo(() => getTenantScope(tenant), [tenant]);
+  const isOwnSeat = useMemo(() => (
+    !!scope.label && normAC(scope.label) === normAC(decoded)
+  ), [scope.label, decoded]);
+
   const mla = useMemo(() => {
     const cand = candidates?.find(c => c.constituency?.selected_constituency?.toLowerCase() === decoded?.toLowerCase());
     if (cand) {
@@ -113,10 +122,23 @@ const MlaProfile = () => {
         alliance: cand.party_name === tenant?.political_config?.party_name ? 'Ruling' : 'Opposition',
         constituency: ref?.constituency || decoded,
         key: ref?.key || null,
+        photo_url: cand.photo_url || null,
+      };
+    }
+    // Single-politician tenants keep their leader on political_config instead of
+    // the Candidate collection, so fall back to it for their own seat.
+    if (isOwnSeat && tenant?.political_config?.politician_name) {
+      return {
+        mla: tenant.political_config.politician_name,
+        party: tenant.political_config.party_name || '',
+        alliance: scope.seatTitle || '',
+        constituency: scope.label || decoded,
+        key: null,
+        photo_url: tenant?.branding?.politician_photo_url || null,
       };
     }
     return null;
-  }, [candidates, tenant, decoded]);
+  }, [candidates, tenant, decoded, isOwnSeat, scope]);
   const { user, isScoped, isSuperAdmin, assignedConstituency, canAccessConstituency } = useAuth();
   const canManageSpecialGrievanceUi = canManageRestrictedGrievanceUi(user);
 
@@ -141,6 +163,12 @@ const MlaProfile = () => {
   const [error, setError] = useState(null);
   const [voterProfile, setVoterProfile] = useState(null);
   const [voterProfileLoading, setVoterProfileLoading] = useState(true);
+
+  // A Parliamentary seat's grievances are tagged with the ASSEMBLY SEGMENT they
+  // came from, never the PC name, so filtering by the PC would match nothing.
+  // On the tenant's own multi-segment seat every record already belongs to it
+  // (queries are tenant-scoped), so we fetch seat-wide instead of by name.
+  const seatWide = isOwnSeat && scope.isMultiSegment;
 
   useEffect(() => {
     let cancelled = false;
@@ -170,14 +198,14 @@ const MlaProfile = () => {
       })
       .catch(() => { if (!cancelled) { setTopIssues([]); setRecentNegative([]); } });
 
-    // Grievances for the constituency.
-    api.get('/grievances', { params: { location_city: constName, limit: 100 } })
+    // Grievances for the constituency (seat-wide on a multi-segment own seat).
+    api.get('/grievances', { params: { ...(seatWide ? {} : { location_city: constName }), limit: 100 } })
       .then((res) => { if (!cancelled) setGrievances(Array.isArray(res.data?.grievances) ? res.data.grievances : []); })
       .catch(() => { if (!cancelled) setError('Could not load grievances for this constituency.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
 
     // Alerts mentioning the constituency.
-    api.get('/alerts', { params: { search: constName, limit: 50, status: 'all' } })
+    api.get('/alerts', { params: { ...(seatWide ? {} : { search: constName }), limit: 50, status: 'all' } })
       .then((res) => {
         if (cancelled) return;
         const list = res.data?.alerts || res.data?.data || (Array.isArray(res.data) ? res.data : []) || [];
@@ -189,7 +217,7 @@ const MlaProfile = () => {
     return () => {
       cancelled = true;
     };
-  }, [decoded, mla?.constituency]);
+  }, [decoded, mla?.constituency, seatWide]);
 
   const [analysisGrievance, setAnalysisGrievance] = useState(null);
   const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
@@ -262,6 +290,14 @@ const MlaProfile = () => {
 
   const partyStyle = mla ? PARTY_STYLES[mla.party] || 'bg-slate-100 text-slate-700 border-slate-300' : '';
 
+  // Head-to-head is a MULTI-candidate (state-party) feature only: it pits two of
+  // the tenant's tracked candidates against each other, and the opponent picker
+  // is fed from the candidate roster. A single-politician tenant has exactly one
+  // leader and no rival to pick, so the button stays off there by design — not
+  // merely because its candidate count happens to be zero.
+  const isSingleSeatTenant = tenant?.type === 'political' && scope.level !== 'state';
+  const canCompare = !!mla && !isSingleSeatTenant && (candidates?.length || 0) > 1;
+
   return (
     <div className="space-y-4">
       {/* Breadcrumb */}
@@ -274,34 +310,54 @@ const MlaProfile = () => {
           <ArrowLeft className="h-4 w-4" /> Back to dashboard
         </button>
         <span className="text-slate-300">/</span>
-        <span className="text-sm text-slate-500">Andhra Pradesh</span>
+        <span className="text-sm text-slate-500">{scope.stateName || 'State'}</span>
         <span className="text-slate-300">/</span>
         <span className="text-sm font-medium text-slate-700">{titleCase(decoded)}</span>
       </div>
 
-      {/* Compact MLA identity header */}
+      {/* Compact leader identity header — portrait + seat + level */}
       <Card className="p-4 border border-slate-200">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-slate-500 text-xs">
-              <MapPin className="h-3.5 w-3.5" />
-              <span className="uppercase tracking-wide">{titleCase(decoded)} Constituency</span>
+          <div className="flex items-center gap-3 min-w-0">
+            {mla?.photo_url && (
+              <img
+                src={resolveMediaUrl(mla.photo_url)}
+                alt={mla.mla}
+                referrerPolicy="no-referrer"
+                className="h-14 w-14 rounded-xl object-cover object-top ring-2 ring-slate-100 shrink-0"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-slate-500 text-xs flex-wrap">
+                <MapPin className="h-3.5 w-3.5" />
+                <span className="uppercase tracking-wide">
+                  {titleCase(decoded)} {isOwnSeat ? scope.levelLabel : 'Constituency'}
+                </span>
+                {isOwnSeat && describeScope(scope) && (
+                  <span className="text-slate-400 normal-case">· {describeScope(scope)}</span>
+                )}
+              </div>
+              <h1 className="text-xl font-bold text-slate-900 mt-0.5">
+                {mla ? mla.mla : 'No leader on record'}
+              </h1>
             </div>
-            <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-              {mla ? mla.mla : 'No MLA on record'}
-            </h1>
           </div>
           {mla && (
             <div className="flex items-center gap-2">
-              <Badge className={`border ${partyStyle}`}>{mla.party}</Badge>
-              <Badge variant="outline" className="border-slate-300 text-slate-600">{mla.alliance}</Badge>
-              <button
-                type="button"
-                onClick={() => setCompareOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white px-3 py-1.5 text-sm font-semibold shadow-sm hover:from-indigo-500 hover:to-violet-500 transition-all active:scale-95"
-              >
-                <Swords className="h-4 w-4" /> Draw Comparison
-              </button>
+              {mla.party && <Badge className={`border ${partyStyle}`}>{mla.party}</Badge>}
+              {mla.alliance && <Badge variant="outline" className="border-slate-300 text-slate-600">{mla.alliance}</Badge>}
+              {/* Head-to-head needs a rival seat to compare against — a
+                  single-politician tenant has none. */}
+              {canCompare && (
+                <button
+                  type="button"
+                  onClick={() => setCompareOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 text-white px-3 py-1.5 text-sm font-semibold shadow-sm hover:from-indigo-500 hover:to-violet-500 transition-all active:scale-95"
+                >
+                  <Swords className="h-4 w-4" /> Draw Comparison
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -441,7 +497,7 @@ const MlaProfile = () => {
         onSentimentChange={canManageSpecialGrievanceUi ? handleSentimentChange : undefined}
       />
 
-      {mla && (
+      {canCompare && (
         <CompareModal
           open={compareOpen}
           onClose={() => setCompareOpen(false)}
