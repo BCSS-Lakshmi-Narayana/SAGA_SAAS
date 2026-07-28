@@ -66,10 +66,16 @@ const candidateSchema = new mongoose.Schema(
     //     electors_female, electors_total, electors_third_gender,
     //     electors_unclassified }; total_booths is the official booth count for
     //     coverage reporting (defaults to booths.length).
+    //   booth_data.active_import_id: points at the live BoothRollImport. The
+    //     full voter roll (~250k rows/seat) is far too large for this document,
+    //     so it lives in the `booths` / `booth_voters` collections and every
+    //     read filters on this id. Flipping it is what makes an import go live.
     voter_profile: { type: mongoose.Schema.Types.Mixed, default: null },
     booth_data: {
       booths: { type: [mongoose.Schema.Types.Mixed], default: [] },
-      total_booths: { type: Number, default: 0 }
+      total_booths: { type: Number, default: 0 },
+      active_import_id: { type: String, default: null },
+      imported_at: { type: Date, default: null }
     },
 
     created_by: { type: String, default: '' },

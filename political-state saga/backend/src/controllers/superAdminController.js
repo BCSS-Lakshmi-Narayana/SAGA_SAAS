@@ -102,6 +102,7 @@ function buildStatewideLocationConfig(stateSlug) {
 }
 const eventController = require('./eventController');
 const candidateController = require('./candidateController');
+const boothImportController = require('./boothImportController');
 const grievanceController = require('./grievanceController');
 const settingsController = require('./settingsController');
 const alertThresholdController = require('./alertThresholdController');
@@ -1909,6 +1910,53 @@ const superAdminController = {
       req.params.id = req.params.candidateId;
       return candidateController.delete(req, res);
     } catch (error) { console.error('[deleteTenantCandidate]', error); res.status(500).json({ message: error.message }); }
+  },
+
+  // ── Booth-level roll import ───────────────────────────────────────────────
+  // Same actAsTenant delegation as candidates: req.tenantId is set, so every
+  // query inside boothImportController is withTenant()-scoped and one tenant's
+  // roll can never be written into or read from another's.
+  listTenantBoothImports: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.listImports(req, res);
+    } catch (error) { console.error('[listTenantBoothImports]', error); res.status(500).json({ message: error.message }); }
+  },
+  createTenantBoothImport: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.createImport(req, res);
+    } catch (error) { console.error('[createTenantBoothImport]', error); res.status(500).json({ message: error.message }); }
+  },
+  getTenantBoothImport: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.getImport(req, res);
+    } catch (error) { console.error('[getTenantBoothImport]', error); res.status(500).json({ message: error.message }); }
+  },
+  uploadTenantBoothParts: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.uploadParts(req, res);
+    } catch (error) { console.error('[uploadTenantBoothParts]', error); res.status(500).json({ message: error.message }); }
+  },
+  commitTenantBoothImport: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.commitImport(req, res);
+    } catch (error) { console.error('[commitTenantBoothImport]', error); res.status(500).json({ message: error.message }); }
+  },
+  abortTenantBoothImport: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.abortImport(req, res);
+    } catch (error) { console.error('[abortTenantBoothImport]', error); res.status(500).json({ message: error.message }); }
   },
 
   // POST /api/super-admin/tenants/:tenantId/candidate-photo-upload
