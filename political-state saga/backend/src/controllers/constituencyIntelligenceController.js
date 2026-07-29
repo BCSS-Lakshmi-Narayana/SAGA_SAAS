@@ -54,6 +54,47 @@ const loadCandidates = async (req) => {
 
 const loadCandidatesByKey = async (req) => (await loadCandidates(req)).byKey;
 
+/**
+ * Every assembly-constituency key a candidate's seat covers.
+ *
+ * Grievances are ALWAYS tagged with the assembly segment they were detected in —
+ * never a PC name and never the state name. So looking a candidate up by their
+ * `selected_constituency` alone finds nothing for anyone above AC level:
+ *   • MLA/MLC/minister (level 'ac') → their one segment. Already worked.
+ *   • MP (level 'pc')              → the segments the PC owns, stored on the doc.
+ *   • CM (level 'state')           → every AC in the tenant's state. Stored
+ *     empty on purpose (inlining 68 ACs with villages would bloat the doc), so
+ *     it is expanded here against the tenant's own geography.
+ */
+const seatKeysForCandidate = (candidate, geo) => {
+  const c = candidate?.constituency || {};
+  if (c.constituency_level === 'state') {
+    return geo.constituencies.map((s) => s.key).filter(Boolean);
+  }
+  const fromSegments = (Array.isArray(c.assembly_segments) ? c.assembly_segments : [])
+    .map((s) => normalizeConstituencyKey(typeof s === 'string' ? s : s?.name))
+    .filter(Boolean);
+  if (fromSegments.length) return [...new Set(fromSegments)];
+
+  const own = normalizeConstituencyKey(c.selected_constituency || '');
+  return own ? [own] : [];
+};
+
+/* Sum per-seat aggregation rows across every key a candidate covers. */
+const sumStats = (keys, statsByKey) => {
+  const acc = { total: 0, positive: 0, negative: 0, neutral: 0, high_priority: 0 };
+  for (const key of keys) {
+    const s = statsByKey.get(key);
+    if (!s) continue;
+    acc.total += s.total || 0;
+    acc.positive += s.positive || 0;
+    acc.negative += s.negative || 0;
+    acc.neutral += s.neutral || 0;
+    acc.high_priority += s.high_priority || 0;
+  }
+  return acc;
+};
+
 const identityOf = (candidate, rulingParty) => (candidate
   ? {
       name: candidate.name || null,
@@ -181,7 +222,9 @@ const getLeaderboard = async (req, res) => {
     // Cached on (tenant, window, roster) only — the rows are identical whatever
     // the caller asks to filter/sort by, so every sort order and every seat
     // click on the tab shares a single computation.
-    let rows = await cached(`consint:leaderboard:v2:tenant=${req.tenantId}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
+    // v3: rows gained position/constituency_level/seats_covered and now sum a
+    // candidate's stats across every segment their seat covers.
+    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
         { $match: buildBaseMatch(req, days) },
         {
@@ -223,20 +266,38 @@ const getLeaderboard = async (req, res) => {
           const rawName = c.constituency?.selected_constituency || '';
           const key = normalizeConstituencyKey(rawName);
           const seat = geo.constituencies.find((s) => s.key === key);
-          return { key, name: seat?.name || rawName, district: seat?.district || '', candidate: c };
+          return {
+            key,
+            name: seat?.name || rawName,
+            district: seat?.district || '',
+            candidate: c,
+            // An MP's or CM's mentions live under their assembly segments, not
+            // under their own seat name — aggregate over all of them.
+            statKeys: seatKeysForCandidate(c, geo),
+          };
         });
 
       return roster.map((seat) => {
-        const stat = statsByKey.get(seat.key) || { total: 0, positive: 0, negative: 0, neutral: 0, high_priority: 0 };
+        const stat = sumStats(seat.statKeys || [seat.key], statsByKey);
         // In 'candidates' mode the row IS a candidate, so use it directly —
         // a candidate with no configured seat has no key to look up by.
-        const identity = identityOf(seat.candidate || candidatesByKey.get(seat.key), rulingParty);
+        const cand = seat.candidate || candidatesByKey.get(seat.key);
+        const identity = identityOf(cand, rulingParty);
         const total = stat.total || 0;
         const idx = sentimentIndex(stat.positive, stat.negative, total);
+        const level = cand?.constituency?.constituency_level || 'ac';
         return {
           constituency: seat.name,
           key: seat.key,
           district: seat.district || null,
+          // Lets the dashboard pin leadership and open a statewide leader on
+          // their own seat rather than on the state as a whole.
+          position: cand?.position || null,
+          constituency_level: level,
+          home_constituency: cand?.constituency?.home_constituency || null,
+          // How many seats this row's numbers span (1 for an MLA, 17 for an MP,
+          // every AC for a CM) — the UI labels the figure with it.
+          seats_covered: (seat.statKeys || [seat.key]).filter(Boolean).length,
           mla: identity.name,
           party: identity.party,
           alliance: identity.alliance,

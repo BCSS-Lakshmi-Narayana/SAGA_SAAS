@@ -131,6 +131,10 @@ const CandidateForm = ({ apiBase, auth, type, stateSlug, stateName, candidate, o
   // re-resolve the geo when it actually changes.
   const originalConst = candidate?.constituency?.selected_constituency || '';
   const [constValue, setConstValue] = useState(originalConst);
+  // A statewide leader (CM) covers the whole state but still holds one assembly
+  // seat — recorded separately so their profile can open on it.
+  const originalHome = candidate?.constituency?.home_constituency || '';
+  const [homeValue, setHomeValue] = useState(originalHome);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const level = (POSITIONS.find((p) => p.value === form.position) || {}).level || 'ac';
@@ -174,14 +178,16 @@ const CandidateForm = ({ apiBase, auth, type, stateSlug, stateName, candidate, o
         const levelChanged = (candidate?.constituency?.constituency_level || 'ac') !== level;
         if (level !== 'state' && (constValue !== originalConst || levelChanged)) {
           await axios.put(`${apiBase}/candidates/${candidate.id}/constituency`, { level, value: constValue, state_slug: stateSlug }, auth);
-        } else if (level === 'state' && (candidate?.constituency?.constituency_level !== 'state')) {
-          await axios.put(`${apiBase}/candidates/${candidate.id}/constituency`, { level: 'state', value: '', state_slug: stateSlug }, auth);
+        } else if (level === 'state' && (levelChanged || homeValue !== originalHome)) {
+          await axios.put(`${apiBase}/candidates/${candidate.id}/constituency`, {
+            level: 'state', value: '', state_slug: stateSlug, home_constituency: homeValue,
+          }, auth);
         }
       } else {
         await axios.post(`${apiBase}/candidates`, {
           name: form.name, position: form.position, party_name: form.party_name, result: form.result,
           photo_url: form.photo_url, monitoring,
-          constituency: { level, value: constValue, state_slug: stateSlug },
+          constituency: { level, value: constValue, state_slug: stateSlug, home_constituency: homeValue },
         }, auth);
       }
       onDone();
@@ -246,6 +252,27 @@ const CandidateForm = ({ apiBase, auth, type, stateSlug, stateName, candidate, o
           <p className="text-[11px] text-gray-400">
             Selected {level === 'pc' ? 'parliamentary' : 'assembly'} constituency: <span className="font-semibold text-gray-700">{constValue || '— pick on the map —'}</span>
           </p>
+        )}
+
+        {/* Statewide scope, but a CM still represents one seat — record which, so
+            their profile opens on it before widening to the state. */}
+        {level === 'state' && (
+          <>
+            <div className="rounded-2xl border border-gray-200 overflow-hidden">
+              <MapPicker
+                value={{ state_slug: stateSlug, level: 'ac', constituency: homeValue }}
+                product={type}
+                lockState lockLevel height="360px"
+                onSelect={(sel) => setHomeValue(sel.constituency)}
+              />
+            </div>
+            <p className="text-[11px] text-gray-400">
+              Home assembly constituency (optional): <span className="font-semibold text-gray-700">{homeValue || '— pick on the map —'}</span>
+              {homeValue && (
+                <button type="button" onClick={() => setHomeValue('')} className="ml-2 text-[#033A66] hover:underline font-semibold">clear</button>
+              )}
+            </p>
+          </>
         )}
 
         <input className={inp} placeholder="Monitoring keywords (comma separated)" value={form.keywords} onChange={(e) => setForm({ ...form, keywords: e.target.value })} />

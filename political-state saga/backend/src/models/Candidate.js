@@ -35,6 +35,11 @@ const candidateSchema = new mongoose.Schema(
       state_name: { type: String },
       constituency_level: { type: String, enum: ['state', 'pc', 'ac'], default: 'ac' },
       selected_constituency: { type: String },
+      // The assembly seat the leader personally holds. A CM's SCOPE is the whole
+      // state, but they still represent one AC — this records which, so their
+      // profile can open on their own seat before widening to the state.
+      // Empty for pc/ac levels, where selected_constituency already is the seat.
+      home_constituency: { type: String, default: '' },
       geojson_url: { type: String },
       districts: { type: [String], default: [] },
       assembly_segments: [{

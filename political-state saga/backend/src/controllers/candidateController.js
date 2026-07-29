@@ -17,16 +17,26 @@ const summarizeSentimentRows = (rows) => {
 // Resolve a chosen constituency (via the national map layer) into the Candidate
 // `constituency` sub‑doc shape (assembly_segments WITH villages). CM/state‑wide needs
 // no resolution. Returns null on an unknown constituency.
-const buildConstituency = (stateSlug, level, value) => {
+const buildConstituency = (stateSlug, level, value, homeValue) => {
   if (!stateSlug) return null;
   if (level === 'state') {
     const idx = mapRef.getStateIndex(stateSlug);
+    // A statewide leader may also hold an assembly seat — resolve it against the
+    // map so the stored name is canonical, and ignore an unknown one rather than
+    // failing the whole save.
+    const home = homeValue
+      ? (mapRef.resolveConstituency(stateSlug, 'ac', homeValue)?.label || '')
+      : '';
     return {
       state_slug: stateSlug,
       state_name: idx?.state || '',
       constituency_level: 'state',
       selected_constituency: idx?.state || 'Statewide',
+      home_constituency: home,
       districts: idx ? [...new Set((idx.pcs || []).flatMap((p) => (p.acs || []).map((a) => a.district)).filter(Boolean))] : [],
+      // Left empty on purpose: a statewide scope is every AC in the state, and
+      // inlining all of them (with villages) would bloat the document. Consumers
+      // expand `state` level against the tenant's own geography instead.
       assembly_segments: []
     };
   }
@@ -93,7 +103,7 @@ const candidateController = {
       let constituencyDoc = undefined;
       if (constituency && constituency.level) {
         const slug = await tenantStateSlug(req.tenantId, constituency.state_slug);
-        constituencyDoc = buildConstituency(slug, constituency.level, constituency.value);
+        constituencyDoc = buildConstituency(slug, constituency.level, constituency.value, constituency.home_constituency);
         if (!constituencyDoc) return res.status(400).json({ message: 'Could not resolve the selected constituency' });
       }
 
@@ -189,14 +199,14 @@ const candidateController = {
     try {
       const candidate = await Candidate.findOne(withTenant(req, { id: req.params.id }));
       if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
-      const { level, value, state_slug } = req.body;
+      const { level, value, state_slug, home_constituency } = req.body;
       if (!['state', 'pc', 'ac'].includes(level)) return res.status(400).json({ message: "level must be 'state', 'pc' or 'ac'" });
       const slug = await tenantStateSlug(req.tenantId, state_slug);
-      const constituencyDoc = buildConstituency(slug, level, value);
+      const constituencyDoc = buildConstituency(slug, level, value, home_constituency);
       if (!constituencyDoc) return res.status(400).json({ message: 'Could not resolve the selected constituency' });
       candidate.constituency = constituencyDoc;
       await candidate.save();
-      await createAuditLog(req.user, 'update', 'candidate_constituency', candidate.id, { level, value }, req.tenantId);
+      await createAuditLog(req.user, 'update', 'candidate_constituency', candidate.id, { level, value, home_constituency }, req.tenantId);
       res.status(200).json(candidate);
     } catch (error) {
       res.status(500).json({ message: error.message });

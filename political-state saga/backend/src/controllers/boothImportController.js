@@ -434,17 +434,36 @@ const uploadParts = async (req, res) => {
         };
       });
 
-      // Re-sending a batch must not duplicate the booth: clear this part's
-      // staged rows first, then insert.
-      await Voter.deleteMany({
-        tenant_id: req.tenantId,
-        constituency_key: imp.constituency_key,
-        import_id: imp.id,
-        part,
-      });
+      // Each part is written independently. A failure on one booth used to throw
+      // out of this loop, so the request 500'd and the REMAINING booths in the
+      // batch were never attempted — the client then retried the whole batch and
+      // hit the same booth again, losing all ten every time. Now one bad booth
+      // costs one booth.
+      try {
+        // Re-sending a batch must not duplicate the booth: clear this part's
+        // staged rows first, then insert.
+        await Voter.deleteMany({
+          tenant_id: req.tenantId,
+          constituency_key: imp.constituency_key,
+          import_id: imp.id,
+          part,
+        });
 
-      for (let i = 0; i < docs.length; i += INSERT_CHUNK) {
-        await Voter.insertMany(docs.slice(i, i + INSERT_CHUNK), { ordered: false });
+        for (let i = 0; i < docs.length; i += INSERT_CHUNK) {
+          await Voter.insertMany(docs.slice(i, i + INSERT_CHUNK), { ordered: false });
+        }
+      } catch (partErr) {
+        // Roll the part back so a later resume re-sends it cleanly rather than
+        // stacking a second copy on top of a half-written one.
+        await Voter.deleteMany({
+          tenant_id: req.tenantId,
+          constituency_key: imp.constituency_key,
+          import_id: imp.id,
+          part,
+        }).catch(() => {});
+        console.error(`[boothImport] part ${part} failed:`, partErr.message);
+        rejected.push({ part, reason: `Write failed: ${partErr.message}`.slice(0, 300) });
+        continue;
       }
 
       // Metrics are computed once, here — not on every drill-down request.

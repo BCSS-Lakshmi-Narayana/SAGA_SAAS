@@ -47,6 +47,13 @@ const runPool = async (items, limit, worker) => {
   await Promise.all(runners);
 };
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* Batch failures here are overwhelmingly transient — a socket dropped mid-flight
+ * or the database briefly saturated by three parallel inserts. Retrying
+ * immediately just hits the same wall, so back off between attempts. */
+const RETRY_BACKOFF_MS = [0, 1500, 5000];
+
 const fmt = (n) => Number(n || 0).toLocaleString();
 
 /**
@@ -153,6 +160,104 @@ const BoothDataManager = ({ tenantId, type }) => {
     setErr('');
   };
 
+  /* Push `files` into an existing session, in batches. Shared by a fresh upload
+   * and by resuming one that was left staging, so both retry identically. */
+  const pushParts = async (importId, files) => {
+    const batches = chunk(files, PARTS_PER_BATCH);
+    setPhase('uploading');
+    setProgress({ done: 0, total: batches.length, voters: 0 });
+
+    const failures = [];
+    const localRejected = [];
+    let staged = 0;
+
+    await runPool(batches, CONCURRENCY, async (batch) => {
+      const parts = [];
+      for (const f of batch) {
+        try { parts.push({ part: partOf(f.name), voters: await readJson(f) }); }
+        catch (ex) { localRejected.push({ part: partOf(f.name), reason: ex.message }); }
+      }
+      if (!parts.length) { setProgress((p) => ({ ...p, done: p.done + 1 })); return; }
+
+      for (let attempt = 0; attempt < RETRY_BACKOFF_MS.length; attempt++) {
+        if (RETRY_BACKOFF_MS[attempt]) await sleep(RETRY_BACKOFF_MS[attempt]);
+        try {
+          const r = await axios.post(
+            `${apiBase}/booth-imports/${importId}/parts`, { parts }, auth);
+          staged += r.data?.staged_this_batch || 0;
+          if (r.data?.rejected?.length) localRejected.push(...r.data.rejected);
+          break;
+        } catch (e) {
+          if (attempt === RETRY_BACKOFF_MS.length - 1) {
+            // Keep the REASON, not just a count — without it a partial upload is
+            // undiagnosable, which is the whole problem with a silent failure.
+            failures.push({
+              parts: `${parts[0].part}–${parts[parts.length - 1].part}`,
+              reason: e.response?.data?.message
+                || (e.response ? `HTTP ${e.response.status}` : e.message),
+            });
+          }
+        }
+      }
+      setProgress((p) => ({ done: p.done + 1, total: p.total, voters: staged }));
+    });
+
+    return { failures, localRejected, staged };
+  };
+
+  /* Read back what actually landed, then commit — or leave the session staging
+   * so it can be resumed rather than restarted. */
+  const finishImport = async (importId, failures, seatLabel) => {
+    let status;
+    try {
+      const r = await axios.get(`${apiBase}/booth-imports/${importId}`, auth);
+      status = r.data;
+    } catch {
+      setPhase('idle');
+      setErr('Uploaded, but could not read back the import status. Nothing has gone live.');
+      return;
+    }
+
+    const missing = status.missing_parts || [];
+    if (missing.length) {
+      const why = failures.length
+        ? `\n\n${failures.length} batch(es) failed:\n` +
+          failures.slice(0, 5).map((f) => `  parts ${f.parts}: ${f.reason}`).join('\n') +
+          (failures.length > 5 ? `\n  …and ${failures.length - 5} more` : '')
+        : '';
+      const ok = window.confirm(
+        `${missing.length} of ${status.total_expected} booths have no voter file ` +
+        `(parts ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? '…' : ''}).${why}\n\n` +
+        `Commit anyway? Those booths will show summary counts but no voter list.\n` +
+        `Cancel to keep the import staged so you can Resume it.`
+      );
+      if (!ok) {
+        setPhase('idle');
+        setErr(failures.length
+          ? `${failures.length} batch(es) failed — ${failures[0].reason}. ` +
+            `The import is still staged: press Resume below to retry only the ${missing.length} missing booth(s).`
+          : '');
+        setNote(`${seatLabel} left staging with ${missing.length} booth(s) missing — press Resume below.`);
+        await load();
+        return;
+      }
+    }
+
+    try {
+      setPhase('committing');
+      setNote('Committing…');
+      const r = await axios.post(
+        `${apiBase}/booth-imports/${importId}/commit?allow_partial=true`, {}, auth);
+      setResult(r.data?.summary || null);
+      setPhase('done');
+      setNote(failures.length ? `${failures.length} batch(es) failed to upload.` : '');
+      await load();
+    } catch (e) {
+      setPhase('idle');
+      setErr(e.response?.data?.message || 'Commit failed — nothing has gone live.');
+    }
+  };
+
   const startUpload = async () => {
     if (!constituency) { setErr('Pick a constituency.'); return; }
     if (!summaryRows) { setErr('Upload the summary file first.'); return; }
@@ -184,81 +289,53 @@ const BoothDataManager = ({ tenantId, type }) => {
       setErr('None of the selected files match a part number in this summary. Wrong constituency?');
       return;
     }
-
-    const batches = chunk(usable, PARTS_PER_BATCH);
-    setPhase('uploading');
-    setProgress({ done: 0, total: batches.length, voters: 0 });
     setNote(skipped ? `${skipped} file(s) skipped — not listed in the summary.` : '');
 
-    const failures = [];
-    let staged = 0;
-    const localRejected = [];
-
-    await runPool(batches, CONCURRENCY, async (batch) => {
-      const parts = [];
-      for (const f of batch) {
-        try { parts.push({ part: partOf(f.name), voters: await readJson(f) }); }
-        catch (ex) { localRejected.push({ part: partOf(f.name), reason: ex.message }); }
-      }
-      if (!parts.length) { setProgress((p) => ({ ...p, done: p.done + 1 })); return; }
-
-      // One retry — most failures here are a transient socket, not bad data.
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const r = await axios.post(
-            `${apiBase}/booth-imports/${session.import_id}/parts`, { parts }, auth);
-          staged += r.data?.staged_this_batch || 0;
-          if (r.data?.rejected?.length) localRejected.push(...r.data.rejected);
-          break;
-        } catch (e) {
-          if (attempt === 1) failures.push(e.response?.data?.message || e.message);
-        }
-      }
-      setProgress((p) => ({ done: p.done + 1, total: p.total, voters: staged }));
-    });
-
+    const { failures, localRejected } = await pushParts(session.import_id, usable);
     if (localRejected.length) setRejected(localRejected);
+    await finishImport(session.import_id, failures, session.constituency || constituency);
+  };
 
-    // 3. Confirm what actually landed before committing.
+  /* Resume a session left staging: send ONLY the booths it is still missing.
+   * Re-running startUpload would open a NEW session and orphan everything
+   * already staged, so the two paths must stay distinct. */
+  const resumeUpload = async (importId) => {
+    if (!partFiles.length) {
+      setErr('Select the booth voter files again (the browser cannot re-read them on its own), then press Resume.');
+      return;
+    }
+    setErr(''); setResult(null); setRejected([]);
+
     let status;
     try {
-      const r = await axios.get(`${apiBase}/booth-imports/${session.import_id}`, auth);
+      setPhase('creating');
+      setNote('Checking what is still missing…');
+      const r = await axios.get(`${apiBase}/booth-imports/${importId}`, auth);
       status = r.data;
-    } catch {
+    } catch (e) {
       setPhase('idle');
-      setErr('Uploaded, but could not read back the import status. Nothing has gone live.');
+      setErr(e.response?.data?.message || 'Could not read the staged import');
       return;
     }
 
-    const missing = status.missing_parts || [];
-    if (missing.length) {
-      const ok = window.confirm(
-        `${missing.length} of ${status.total_expected} booths have no voter file ` +
-        `(parts ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? '…' : ''}).\n\n` +
-        `Commit anyway? Those booths will show summary counts but no voter list.`
-      );
-      if (!ok) {
-        setPhase('idle');
-        setNote(`Import ${session.import_id} left staging — upload the missing files and re-run, or abort it below.`);
-        await load();
-        return;
-      }
+    const missing = new Set(status.missing_parts || []);
+    if (!missing.size) {
+      setNote('Nothing missing — committing.');
+      await finishImport(importId, [], status.constituency || '');
+      return;
     }
 
-    // 4. Commit — this is the only step that makes anything visible.
-    try {
-      setPhase('committing');
-      setNote('Committing…');
-      const r = await axios.post(
-        `${apiBase}/booth-imports/${session.import_id}/commit?allow_partial=true`, {}, auth);
-      setResult(r.data?.summary || null);
-      setPhase('done');
-      setNote(failures.length ? `${failures.length} batch(es) failed to upload.` : '');
-      await load();
-    } catch (e) {
+    const todo = partFiles.filter((f) => missing.has(partOf(f.name)));
+    if (!todo.length) {
       setPhase('idle');
-      setErr(e.response?.data?.message || 'Commit failed — nothing has gone live.');
+      setErr(`None of the selected files cover the ${missing.size} missing booth(s). Pick the folder for ${status.constituency || 'this seat'} again.`);
+      return;
     }
+
+    setNote(`Resuming — ${todo.length} of ${missing.size} missing booth(s) selected.`);
+    const { failures, localRejected } = await pushParts(importId, todo);
+    if (localRejected.length) setRejected(localRejected);
+    await finishImport(importId, failures, status.constituency || '');
   };
 
   const abort = async (importId) => {
@@ -335,15 +412,27 @@ const BoothDataManager = ({ tenantId, type }) => {
         </div>
       )}
 
-      {/* Staged sessions left behind by an interrupted upload */}
+      {/* Staged sessions left behind by an interrupted upload. Resume sends only
+          the booths still missing — starting over would open a NEW session and
+          throw away everything already staged. */}
       {staging.length > 0 && (
         <div className="mb-6 rounded-xl border border-amber-100 bg-amber-50 p-4">
-          <p className="text-xs font-bold text-amber-800 mb-2">Unfinished imports</p>
+          <p className="text-xs font-bold text-amber-800 mb-1">Unfinished imports</p>
+          <p className="text-[11px] text-amber-700 mb-2">
+            Select the same booth files below, then press Resume — only the missing booths are re-sent.
+          </p>
           {staging.map((s) => (
             <div key={s.import_id} className="flex items-center justify-between gap-3 py-1">
               <p className="text-[11px] text-amber-800 truncate">
                 {s.constituency} — {s.total_received}/{s.total_expected} booths staged
+                {s.total_expected > s.total_received && (
+                  <span className="font-bold"> · {s.total_expected - s.total_received} missing</span>
+                )}
               </p>
+              <button onClick={() => resumeUpload(s.import_id)} disabled={busy}
+                className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 disabled:opacity-40 shrink-0">
+                <RotateCcw className="h-3 w-3" /> Resume
+              </button>
               <button onClick={() => abort(s.import_id)} disabled={busy}
                 className="flex items-center gap-1 text-[11px] font-bold text-red-600 hover:text-red-700 disabled:opacity-40 shrink-0">
                 <Trash2 className="h-3 w-3" /> Discard
