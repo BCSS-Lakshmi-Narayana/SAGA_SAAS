@@ -56,6 +56,37 @@ const RETRY_BACKOFF_MS = [0, 1500, 5000];
 
 const fmt = (n) => Number(n || 0).toLocaleString();
 
+/* Inline year entry for a roll imported before roll_year existed. Its source
+ * files cannot supply the year, so it is either stated here or stays unknown. */
+const YearSetter = ({ busy, onSave }) => {
+  const [value, setValue] = useState('');
+  return (
+    <span className="flex items-center gap-1 shrink-0">
+      <span className="text-[10px] font-bold bg-amber-100 text-amber-800 rounded px-1.5 py-0.5">
+        year not recorded
+      </span>
+      <input
+        type="number"
+        min="1990"
+        max={new Date().getFullYear() + 1}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder="e.g. 2024"
+        disabled={busy}
+        className="w-20 rounded border border-gray-200 px-1.5 py-0.5 text-[10px] font-bold text-gray-700 disabled:opacity-50"
+      />
+      <button
+        type="button"
+        disabled={busy || !value}
+        onClick={() => onSave(Number(value))}
+        className="text-[10px] font-bold text-[#033A66] hover:underline disabled:opacity-40"
+      >
+        Set
+      </button>
+    </span>
+  );
+};
+
 /**
  * Super Admin booth-roll uploader.
  *
@@ -84,6 +115,10 @@ const BoothDataManager = ({ tenantId, type }) => {
   const [err, setErr] = useState('');
 
   const [constituency, setConstituency] = useState('');
+  // The uploaded files carry NO year — if it isn't captured here it is lost, and
+  // 2024 becomes indistinguishable from 2025. Required by the API.
+  const [rollYear, setRollYear] = useState(String(new Date().getFullYear()));
+  const [rollLabel, setRollLabel] = useState('');
   const [summaryFile, setSummaryFile] = useState(null);
   const [summaryRows, setSummaryRows] = useState(null);
   const [partFiles, setPartFiles] = useState([]);
@@ -260,6 +295,11 @@ const BoothDataManager = ({ tenantId, type }) => {
 
   const startUpload = async () => {
     if (!constituency) { setErr('Pick a constituency.'); return; }
+    const year = Number(rollYear);
+    if (!Number.isInteger(year) || year < 1990 || year > new Date().getFullYear() + 1) {
+      setErr('Enter the year of this electoral roll — the uploaded files do not carry one.');
+      return;
+    }
     if (!summaryRows) { setErr('Upload the summary file first.'); return; }
     if (!partFiles.length) { setErr('Select the booth voter files.'); return; }
 
@@ -271,7 +311,7 @@ const BoothDataManager = ({ tenantId, type }) => {
       setPhase('creating');
       setNote('Creating import session…');
       const r = await axios.post(`${apiBase}/booth-imports`,
-        { constituency_key: constituency, summary: summaryRows }, auth);
+        { constituency_key: constituency, summary: summaryRows, roll_year: year, roll_label: rollLabel }, auth);
       session = r.data;
     } catch (e) {
       setPhase('idle');
@@ -338,6 +378,17 @@ const BoothDataManager = ({ tenantId, type }) => {
     await finishImport(importId, failures, status.constituency || '');
   };
 
+  const [savingYear, setSavingYear] = useState('');
+  const saveYear = async (importId, year) => {
+    setSavingYear(importId); setErr('');
+    try {
+      await axios.put(`${apiBase}/booth-imports/${importId}/year`, { roll_year: year }, auth);
+      await load();
+    } catch (e) {
+      setErr(e.response?.data?.message || 'Could not set the roll year');
+    } finally { setSavingYear(''); }
+  };
+
   const abort = async (importId) => {
     if (!window.confirm('Discard this staged import and its uploaded rows?')) return;
     try {
@@ -402,9 +453,30 @@ const BoothDataManager = ({ tenantId, type }) => {
                       {c.candidate_name ? `${c.candidate_name}${c.party ? ` · ${c.party}` : ''}` : c.district}
                     </p>
                   )}
-                  <p className="text-[11px] font-bold text-emerald-600 mt-1.5 flex items-center gap-1">
-                    <Users className="h-3 w-3" /> {fmt(c.booths)} booths · {fmt(c.voters)} voters
-                  </p>
+                  {/* One line per retained year. Rolls imported before the year
+                      was captured show "year not recorded" with an inline field —
+                      the files can never supply it, so this is the only way to
+                      label them short of re-uploading. */}
+                  <div className="mt-1.5 space-y-1">
+                    {(c.rolls || []).map((r) => (
+                      <div key={r.import_id} className="flex items-center gap-2 flex-wrap">
+                        {r.roll_year ? (
+                          <span className="text-[10px] font-bold bg-gray-100 text-gray-700 rounded px-1.5 py-0.5 shrink-0">
+                            {r.roll_year}{r.roll_label ? ` · ${r.roll_label}` : ''}
+                          </span>
+                        ) : (
+                          <YearSetter
+                            importId={r.import_id}
+                            busy={busy || savingYear === r.import_id}
+                            onSave={(y) => saveYear(r.import_id, y)}
+                          />
+                        )}
+                        <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1">
+                          <Users className="h-3 w-3" /> {fmt(r.booths)} booths · {fmt(r.voters)} voters
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -459,16 +531,49 @@ const BoothDataManager = ({ tenantId, type }) => {
                 <option key={c.constituency_key} value={c.constituency_key}>
                   {c.ac_no ? `${c.ac_no}. ` : ''}{c.constituency}
                   {c.district ? ` — ${c.district}` : ''}
-                  {c.has_roll ? '  ✓ roll uploaded' : ''}
+                  {c.rolls?.length
+                    ? `  ✓ ${c.rolls.map((r) => r.roll_year || 'year?').join(', ')}`
+                    : ''}
                 </option>
               ))}
             </select>
           </div>
 
-          {/* 2 — summary */}
+          {/* 2 — roll year. Not in the files: the ECI export loses it once
+              flattened, so it has to be stated here or it is gone for good. */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-400 mb-1.5">
-              2 · Summary file
+              2 · Roll year
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="1990"
+                max={new Date().getFullYear() + 1}
+                value={rollYear}
+                onChange={(e) => setRollYear(e.target.value)}
+                disabled={busy}
+                placeholder="2025"
+                className="w-32 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs font-bold text-gray-800 disabled:opacity-50"
+              />
+              <input
+                value={rollLabel}
+                onChange={(e) => setRollLabel(e.target.value)}
+                disabled={busy}
+                placeholder="Revision (optional) — e.g. Final Roll, SSR"
+                className="flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs text-gray-800 disabled:opacity-50"
+              />
+            </div>
+            <p className="text-[11px] text-gray-400 mt-1.5">
+              Each year is kept separately — uploading {rollYear || 'a new year'} does not replace an
+              earlier roll for this seat. Re-uploading the same year does replace it.
+            </p>
+          </div>
+
+          {/* 3 — summary */}
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-400 mb-1.5">
+              3 · Summary file
             </label>
             <div className={`rounded-xl border-2 border-dashed px-4 py-4 relative transition
               ${summaryRows ? 'border-emerald-200 bg-emerald-50/40' : 'border-gray-200 bg-white'}`}>
@@ -488,7 +593,7 @@ const BoothDataManager = ({ tenantId, type }) => {
           {/* 3 — part files */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-400 mb-1.5">
-              3 · Booth voter files
+              4 · Booth voter files
             </label>
             <div className="grid gap-2 sm:grid-cols-2">
               <div className={`rounded-xl border-2 border-dashed px-4 py-4 relative transition

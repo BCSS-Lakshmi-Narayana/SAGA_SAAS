@@ -342,8 +342,15 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
             <div className="text-[11px] text-slate-500">Know your voters. Understand their needs. Serve better.</div>
           </div>
         </div>
+        {/* The roll's year comes from the import, never from the files — they
+            carry none. Say "year not recorded" rather than asserting one. */}
         <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-          <Info className="h-3 w-3" /> ECI 2024 verified
+          <Info className="h-3 w-3" />
+          {profile.source === 'booth_roll'
+            ? (profile.roll_year
+              ? `ECI ${profile.roll_year} roll${profile.roll_label ? ` · ${profile.roll_label}` : ''}`
+              : 'ECI roll · year not recorded')
+            : 'ECI verified'}
         </div>
       </div>
 
@@ -371,7 +378,13 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
         <PanelCard
           icon={Users}
           title="Demographic Overview"
-          badge={<span className="text-[9px] text-slate-400">{profile.source === 'booth_roll' ? 'uploaded roll' : '2024 roll'}</span>}
+          badge={(
+            <span className="text-[9px] text-slate-400">
+              {profile.source === 'booth_roll'
+                ? (profile.roll_year ? `${profile.roll_year} roll` : 'undated roll')
+                : 'electoral roll'}
+            </span>
+          )}
         >
           <GenderDonut
             male={profile.electors_male}

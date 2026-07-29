@@ -81,6 +81,8 @@ router.get('/tenants/:tenantId/booth-imports/:importId', superAdminController.ge
 router.post('/tenants/:tenantId/booth-imports/:importId/parts', superAdminController.uploadTenantBoothParts);
 router.post('/tenants/:tenantId/booth-imports/:importId/commit', superAdminController.commitTenantBoothImport);
 router.delete('/tenants/:tenantId/booth-imports/:importId', superAdminController.abortTenantBoothImport);
+// Rolls are retained per year; this labels one imported before roll_year existed.
+router.put('/tenants/:tenantId/booth-imports/:importId/year', superAdminController.setTenantBoothImportYear);
 
 // Tenant Grievance Management (POLITICAL). Config = monitored "mention handles"
 // (GrievanceSource); the rest are read-only analytics for the grievance visuals.

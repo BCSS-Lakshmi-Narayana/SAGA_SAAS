@@ -21,6 +21,14 @@ const boothRollImportSchema = new mongoose.Schema(
     constituency_key: { type: String, required: true },
     constituency_name: { type: String, default: '' },
 
+    // Which electoral roll this is. NOT derivable from the upload — the ECI
+    // export carries no year once flattened to part/locality/electors — so it is
+    // captured from the operator at import time. null on rolls imported before
+    // this field existed; those display as "year not recorded" until set.
+    roll_year: { type: Number, default: null },
+    // Free-text qualifier, e.g. "Final Roll" / "SSR" / "Draft". Optional.
+    roll_label: { type: String, default: '' },
+
     // staging  → parts still arriving
     // committed → live (active_import_id points here)
     // aborted   → cancelled, rows swept
@@ -52,6 +60,9 @@ const boothRollImportSchema = new mongoose.Schema(
 );
 
 boothRollImportSchema.index({ tenant_id: 1, constituency_key: 1, status: 1 });
+// Rolls are retained per YEAR, so the live roll for a seat is looked up by
+// (seat, year) — re-importing 2025 supersedes only 2025, never 2024.
+boothRollImportSchema.index({ tenant_id: 1, constituency_key: 1, roll_year: 1, status: 1 });
 // Sweep abandoned sessions: a closed browser tab would otherwise leave
 // ~15k orphan voter rows per batch that landed.
 boothRollImportSchema.index({ status: 1, created_at: 1 });

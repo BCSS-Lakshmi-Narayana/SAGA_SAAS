@@ -36,6 +36,20 @@ const MAX_PARTS_PER_BATCH = 40;
 const MAX_VOTERS_PER_PART = 5000;
 const INSERT_CHUNK = 2000;
 
+/* Electoral rolls only go back so far in digitised form, and a roll can be
+ * published for the year ahead — anything outside this is a typo, not a roll. */
+const MIN_ROLL_YEAR = 1990;
+const maxRollYear = () => new Date().getFullYear() + 1;
+
+const parseRollYear = (v) => {
+  if (v === undefined || v === null || v === '') return { year: null };
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < MIN_ROLL_YEAR || n > maxRollYear()) {
+    return { error: `roll_year must be a year between ${MIN_ROLL_YEAR} and ${maxRollYear()}` };
+  }
+  return { year: n };
+};
+
 const normalizeConstituencyKey = (name) =>
   String(name || '')
     .toLowerCase()
@@ -283,13 +297,20 @@ const sessionProgress = (imp) => {
  * Body: { constituency: 'Kuppam', summary: [ { part, locality, ... } ] }   */
 const createImport = async (req, res) => {
   try {
-    const { constituency, constituency_key: postedKey, summary } = req.body || {};
+    const { constituency, constituency_key: postedKey, summary, roll_year, roll_label } = req.body || {};
     const wanted = normalizeConstituencyKey(postedKey || constituency);
     if (!wanted) {
       return res.status(400).json({ message: 'constituency is required' });
     }
     if (!Array.isArray(summary) || summary.length === 0) {
       return res.status(400).json({ message: 'summary must be a non-empty array' });
+    }
+    // Required on new imports: the files carry no year, so if it isn't captured
+    // here it is gone for good and 2024 becomes indistinguishable from 2025.
+    const parsedYear = parseRollYear(roll_year);
+    if (parsedYear.error) return res.status(400).json({ message: parsedYear.error });
+    if (parsedYear.year === null) {
+      return res.status(400).json({ message: 'roll_year is required — the uploaded files do not carry one.' });
     }
 
     // Authorize the seat against the tenant's own area, and take the canonical
@@ -344,6 +365,8 @@ const createImport = async (req, res) => {
       candidate_id: cand ? cand.id : null,
       constituency_key: constituencyKey,
       constituency_name: constituencyName,
+      roll_year: parsedYear.year,
+      roll_label: String(roll_label || '').slice(0, 60),
       status: 'staging',
       expected_parts: rows.map((r) => r.part).sort((a, b) => a - b),
       received_parts: [],
@@ -546,11 +569,16 @@ const commitImport = async (req, res) => {
       });
     }
 
-    // The roll we supersede is keyed on the constituency, not on a candidate —
-    // a seat can hold a roll with no candidate record at all.
+    // The roll we supersede is keyed on (constituency, ROLL YEAR) — not on a
+    // candidate (a seat can hold a roll with no candidate record) and not on the
+    // constituency alone. Re-importing 2025 replaces only 2025; the 2024 roll is
+    // a separate historical record and must survive so the two can be compared.
+    // `roll_year: null` matches both null and missing, so pre-year imports pair
+    // with each other rather than with a dated one.
     const previous = await BoothRollImport.findOne(
       withTenant(req, {
         constituency_key: imp.constituency_key,
+        roll_year: imp.roll_year ?? null,
         status: 'committed',
         id: { $ne: imp.id },
       })
@@ -565,6 +593,7 @@ const commitImport = async (req, res) => {
         constituency_key: imp.constituency_key,
         constituency_name: imp.constituency_name,
         import_id: imp.id,
+        roll_year: imp.roll_year ?? null,
         part: row.part,
         locality: row.locality,
         polling_station: row.polling_station,
@@ -599,7 +628,20 @@ const commitImport = async (req, res) => {
     const cand = imp.candidate_id
       ? await Candidate.findOne(withTenant(req, { id: imp.candidate_id }))
       : await findTenantCandidate(req, imp.constituency_name);
-    if (cand) {
+
+    // The mirror holds exactly one roll, so only the NEWEST year may own it —
+    // otherwise back-filling 2024 after 2025 would quietly replace the live
+    // figures with older ones. Every year remains fully readable via booths/
+    // booth_voters regardless.
+    const newerExists = await BoothRollImport.exists(
+      withTenant(req, {
+        constituency_key: imp.constituency_key,
+        status: 'committed',
+        id: { $ne: imp.id },
+        roll_year: { $gt: imp.roll_year ?? 0 },
+      })
+    );
+    if (cand && !newerExists) {
       cand.booth_data = {
         booths: boothDocs.map(({ tenant_id, import_id, constituency_key, constituency_name, ...b }) => b),
         total_booths: imp.expected_parts.length,
@@ -678,6 +720,66 @@ const abortImport = async (req, res) => {
   }
 };
 
+/* ── Set / correct the year on an existing roll ──────────────────────────
+ * PUT /api/super-admin/tenants/:tenantId/booth-imports/:importId/year
+ * Body: { roll_year: 2024, roll_label?: 'Final Roll' }
+ *
+ * Rolls imported before roll_year existed carry null, and the source files can
+ * never supply it — this is the only way to label them without re-uploading.
+ * Rejects a year that would collide with another retained roll for the seat,
+ * since (seat, year) is what identifies a roll.                             */
+const setImportYear = async (req, res) => {
+  try {
+    const imp = await BoothRollImport.findOne(
+      withTenant(req, { id: req.params.importId })
+    );
+    if (!imp) return res.status(404).json({ message: 'Import not found' });
+
+    const parsed = parseRollYear(req.body?.roll_year);
+    if (parsed.error) return res.status(400).json({ message: parsed.error });
+    if (parsed.year === null) {
+      return res.status(400).json({ message: 'roll_year is required' });
+    }
+
+    const clash = await BoothRollImport.findOne(
+      withTenant(req, {
+        constituency_key: imp.constituency_key,
+        roll_year: parsed.year,
+        status: 'committed',
+        id: { $ne: imp.id },
+      })
+    ).lean();
+    if (clash) {
+      return res.status(409).json({
+        message: `${imp.constituency_name} already has a ${parsed.year} roll. Pick a different year, or discard that one first.`,
+      });
+    }
+
+    imp.roll_year = parsed.year;
+    if (req.body?.roll_label !== undefined) {
+      imp.roll_label = String(req.body.roll_label || '').slice(0, 60);
+    }
+    await imp.save();
+
+    // Keep the denormalized copy on the booth rows in step.
+    await Booth.updateMany(
+      { tenant_id: req.tenantId, import_id: imp.id },
+      { $set: { roll_year: parsed.year } }
+    );
+
+    return res.json({
+      ok: true,
+      import_id: imp.id,
+      constituency: imp.constituency_name,
+      roll_year: imp.roll_year,
+      roll_label: imp.roll_label,
+    });
+  } catch (err) {
+    console.error('[boothImport] set year error:', err.message);
+    return res.status(500).json({ message: 'Failed to set the roll year' });
+  }
+};
+
 /* ── Overview for the Super Admin panel ──────────────────────────────────
  * GET /api/super-admin/tenants/:tenantId/booth-imports
  * Returns this tenant's seats (the dynamic dropdown source) with whatever
@@ -688,10 +790,16 @@ const listImports = async (req, res) => {
     const scope = await resolveTenantSeats(req.tenantId);
 
     // Live rolls, keyed by seat — one query rather than one per constituency.
+    // Every YEAR is retained, so a seat can have several; newest first.
     const committed = await BoothRollImport.find(withTenant(req, { status: 'committed' }))
-      .select('id constituency_key expected_parts received_parts committed_at')
+      .select('id constituency_key roll_year roll_label expected_parts received_parts committed_at')
+      .sort({ roll_year: -1, committed_at: -1 })
       .lean();
-    const rollByKey = new Map(committed.map((c) => [c.constituency_key, c]));
+    const rollsByKey = new Map();
+    for (const c of committed) {
+      if (!rollsByKey.has(c.constituency_key)) rollsByKey.set(c.constituency_key, []);
+      rollsByKey.get(c.constituency_key).push(c);
+    }
 
     // Voter totals for every live roll in a single aggregation.
     const countsByImport = new Map();
@@ -714,7 +822,8 @@ const listImports = async (req, res) => {
     }
 
     const constituencies = scope.seats.map((seat) => {
-      const roll = rollByKey.get(seat.constituency_key) || null;
+      const rolls = rollsByKey.get(seat.constituency_key) || [];
+      const roll = rolls[0] || null; // newest year — the headline figures
       const cand = candByKey.get(seat.constituency_key) || null;
       return {
         constituency: seat.constituency,
@@ -729,6 +838,18 @@ const listImports = async (req, res) => {
         total_booths: roll ? (roll.expected_parts || []).length : 0,
         voters: roll ? countsByImport.get(roll.id) || 0 : 0,
         imported_at: roll?.committed_at || null,
+        roll_year: roll?.roll_year ?? null,
+        // One entry per retained year, so the panel can list them and offer the
+        // year to be set on the ones imported before roll_year existed.
+        rolls: rolls.map((r) => ({
+          import_id: r.id,
+          roll_year: r.roll_year ?? null,
+          roll_label: r.roll_label || '',
+          booths: (r.received_parts || []).length,
+          total_booths: (r.expected_parts || []).length,
+          voters: countsByImport.get(r.id) || 0,
+          imported_at: r.committed_at,
+        })),
       };
     });
 
@@ -762,6 +883,7 @@ module.exports = {
   commitImport,
   abortImport,
   listImports,
+  setImportYear,
   // exported for reuse by the tenant-facing read endpoints
   resolveTenantSeats,
   normalizeConstituencyKey,

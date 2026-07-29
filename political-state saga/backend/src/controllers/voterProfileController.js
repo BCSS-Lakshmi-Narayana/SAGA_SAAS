@@ -19,6 +19,7 @@
 
 const Candidate = require('../models/Candidate');
 const Booth = require('../models/Booth');
+const Voter = require('../models/Voter');
 const BoothRollImport = require('../models/BoothRollImport');
 const { resolveTenantSeats } = require('./boothImportController');
 const { withTenant } = require('../utils/tenantFilter');
@@ -82,10 +83,14 @@ const resolveRequestedSeats = async (req, decoded) => {
   };
 };
 
-/* The live roll for each of `seats`, keyed by constituency_key. commitImport
- * keeps one committed session per seat; newest wins if an older one was ever
- * left behind. */
-const committedRollsFor = async (req, seats) => {
+/**
+ * Committed rolls for `seats`, grouped by constituency_key, newest year first.
+ *
+ * Rolls are retained per YEAR, so a seat can hold several (2024 and 2025 side by
+ * side). `year` picks one; without it the newest is used. Rolls imported before
+ * roll_year existed carry null and sort last.
+ */
+const committedRollsFor = async (req, seats, year) => {
   const rolls = seats.length
     ? await BoothRollImport.find(
         withTenant(req, {
@@ -93,14 +98,31 @@ const committedRollsFor = async (req, seats) => {
           constituency_key: { $in: seats.map((s) => s.constituency_key) },
         })
       )
-        .select('id constituency_key expected_parts committed_at')
-        .sort({ committed_at: -1 })
+        .select('id constituency_key roll_year roll_label expected_parts committed_at')
+        .sort({ roll_year: -1, committed_at: -1 })
         .lean()
     : [];
 
-  const byKey = new Map();
-  for (const r of rolls) if (!byKey.has(r.constituency_key)) byKey.set(r.constituency_key, r);
-  return byKey;
+  const wanted = Number(year);
+  const useYear = Number.isInteger(wanted) ? wanted : null;
+
+  const all = new Map();   // key -> every retained roll, newest first
+  const byKey = new Map(); // key -> the one selected
+  for (const r of rolls) {
+    if (!all.has(r.constituency_key)) all.set(r.constituency_key, []);
+    all.get(r.constituency_key).push(r);
+
+    const matches = useYear === null || r.roll_year === useYear;
+    if (matches && !byKey.has(r.constituency_key)) byKey.set(r.constituency_key, r);
+  }
+  return { byKey, all };
+};
+
+/* Distinct years across a set of seats, newest first. Drives the year picker. */
+const yearsFrom = (all) => {
+  const seen = new Set();
+  for (const list of all.values()) for (const r of list) seen.add(r.roll_year ?? null);
+  return [...seen].sort((a, b) => (b ?? 0) - (a ?? 0));
 };
 
 /**
@@ -112,11 +134,11 @@ const committedRollsFor = async (req, seats) => {
  * `seats_counted` / `seats_total` tell the UI how much of the area that covers
  * so the figure is never read as the complete state.
  */
-const deriveProfileFromRoll = async (req, decoded) => {
+const deriveProfileFromRoll = async (req, decoded, year) => {
   const { scope, isSingleSeat, forbidden, seats } = await resolveRequestedSeats(req, decoded);
   if (forbidden || !seats.length) return null;
 
-  const rollByKey = await committedRollsFor(req, seats);
+  const { byKey: rollByKey, all } = await committedRollsFor(req, seats, year);
   if (!rollByKey.size) return null;
 
   const [agg] = await Booth.aggregate([
@@ -137,10 +159,17 @@ const deriveProfileFromRoll = async (req, decoded) => {
 
   const counted = seats.filter((s) => rollByKey.has(s.constituency_key));
   const name = isSingleSeat ? counted[0].constituency : (scope.scope || decoded);
+  const selectedRolls = counted.map((s) => rollByKey.get(s.constituency_key));
+  const rollYears = [...new Set(selectedRolls.map((r) => r.roll_year ?? null))];
 
   return {
     constituency: name,
     key: normalizeConstituencyKey(name),
+    // Which electoral roll these figures are. null on rolls imported before the
+    // year was captured — surfaced as "year not recorded" rather than guessed.
+    roll_year: rollYears.length === 1 ? rollYears[0] : null,
+    roll_label: selectedRolls.length === 1 ? (selectedRolls[0].roll_label || '') : '',
+    available_years: yearsFrom(all),
     electors_total: agg.electors_total,
     electors_male: agg.electors_male,
     electors_female: agg.electors_female,
@@ -186,7 +215,7 @@ const getVoterProfile = async (req, res) => {
       });
     }
 
-    const derived = await deriveProfileFromRoll(req, decoded);
+    const derived = await deriveProfileFromRoll(req, decoded, req.query.year);
     if (derived) return res.json({ success: true, data: derived });
 
     return res.status(404).json({ success: false, message: `No voter profile found for "${decoded}"` });
@@ -239,7 +268,7 @@ const getBoothLevelData = async (req, res) => {
       return res.status(403).json({ success: false, code: 'CONSTITUENCY_FORBIDDEN', message: 'You are not authorized to view this constituency' });
     }
 
-    const rollByKey = await committedRollsFor(req, candidates);
+    const { byKey: rollByKey, all } = await committedRollsFor(req, candidates, req.query.year);
 
     if (!rollByKey.size) {
       const legacy = await legacyBoothData(req, decoded);
@@ -272,6 +301,10 @@ const getBoothLevelData = async (req, res) => {
           total_booths: (roll.expected_parts || []).length || st.booths || 0,
           electors: st.electors || 0,
           imported_at: roll.committed_at,
+          roll_year: roll.roll_year ?? null,
+          // Every year retained for this seat, so the UI can offer a year switch
+          // per seat rather than only across the area.
+          years: (all.get(s.constituency_key) || []).map((r) => r.roll_year ?? null),
         };
       });
 
@@ -296,6 +329,10 @@ const getBoothLevelData = async (req, res) => {
       key: selected.constituency_key,
       seats,
       selected_seat: selected.constituency,
+      // Which roll is on screen, and what else is retained for this area.
+      roll_year: roll.roll_year ?? null,
+      roll_label: roll.roll_label || '',
+      available_years: yearsFrom(all),
       booths,
       coverage: {
         collected: booths.length,
@@ -306,6 +343,139 @@ const getBoothLevelData = async (req, res) => {
   } catch (err) {
     console.error('[voterProfile] booth-level error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load booth-level data' });
+  }
+};
+
+/* GET /api/voter-profiles/:constituency/booths/compare?from=2024&to=2025[&ac=]
+ *
+ * Year-over-year diff of one seat's roll. Two levels, because they cost very
+ * different amounts:
+ *   • booth deltas + demographics — read from the ~250 Booth summary rows, cheap.
+ *   • voter churn (added / removed) — needs both years' voter_id sets, ~440k
+ *     rows, so it is only projected on voter_id and only for ONE seat.
+ * Blank voter_ids are excluded from churn: the ECI export leaves thousands
+ * empty, and they would otherwise all collide into a single false "match".   */
+const compareBoothYears = async (req, res) => {
+  try {
+    const decoded = decodeURIComponent(req.params.constituency || '');
+    const from = Number(req.query.from);
+    const to = Number(req.query.to);
+    if (!Number.isInteger(from) || !Number.isInteger(to)) {
+      return res.status(400).json({ success: false, message: 'from and to must be years, e.g. ?from=2024&to=2025' });
+    }
+    if (from === to) {
+      return res.status(400).json({ success: false, message: 'from and to must be different years' });
+    }
+
+    const { forbidden, seats } = await resolveRequestedSeats(req, decoded);
+    if (forbidden) {
+      return res.status(403).json({ success: false, code: 'CONSTITUENCY_FORBIDDEN', message: 'You are not authorized to view this constituency' });
+    }
+
+    // A comparison is per seat — pick it the same way the booth view does.
+    const askedAc = normalizeConstituencyKey(req.query.ac || '');
+    const { byKey: fromRolls } = await committedRollsFor(req, seats, from);
+    const { byKey: toRolls } = await committedRollsFor(req, seats, to);
+
+    const seat =
+      seats.find((s) => (s.constituency_key === askedAc || normalizeConstituencyKey(s.constituency) === askedAc)
+        && fromRolls.has(s.constituency_key) && toRolls.has(s.constituency_key))
+      || seats.find((s) => fromRolls.has(s.constituency_key) && toRolls.has(s.constituency_key));
+
+    if (!seat) {
+      return res.status(404).json({
+        success: false,
+        message: `No seat in this area holds a roll for both ${from} and ${to}.`,
+      });
+    }
+
+    const a = fromRolls.get(seat.constituency_key);
+    const b = toRolls.get(seat.constituency_key);
+
+    const [boothsA, boothsB] = await Promise.all([
+      Booth.find(withTenant(req, { import_id: a.id }))
+        .select('-_id part locality electors_male electors_female electors_total electors_third_gender electors_unclassified')
+        .lean(),
+      Booth.find(withTenant(req, { import_id: b.id }))
+        .select('-_id part locality electors_male electors_female electors_total electors_third_gender electors_unclassified')
+        .lean(),
+    ]);
+
+    const sum = (rows) => rows.reduce((acc, r) => ({
+      booths: acc.booths + 1,
+      electors_total: acc.electors_total + (r.electors_total || 0),
+      electors_male: acc.electors_male + (r.electors_male || 0),
+      electors_female: acc.electors_female + (r.electors_female || 0),
+      electors_third_gender: acc.electors_third_gender + (r.electors_third_gender || 0),
+      electors_unclassified: acc.electors_unclassified + (r.electors_unclassified || 0),
+    }), { booths: 0, electors_total: 0, electors_male: 0, electors_female: 0, electors_third_gender: 0, electors_unclassified: 0 });
+
+    const totalsA = sum(boothsA);
+    const totalsB = sum(boothsB);
+
+    // Per-part delta. Parts present in only one year are real changes (booths
+    // get added, merged or renumbered between revisions), so they are reported
+    // rather than dropped.
+    const mapA = new Map(boothsA.map((r) => [r.part, r]));
+    const mapB = new Map(boothsB.map((r) => [r.part, r]));
+    const parts = [...new Set([...mapA.keys(), ...mapB.keys()])].sort((x, y) => x - y);
+    const boothDeltas = parts.map((part) => {
+      const x = mapA.get(part);
+      const y = mapB.get(part);
+      return {
+        part,
+        locality: y?.locality || x?.locality || '',
+        status: !x ? 'added' : !y ? 'removed' : 'present',
+        from_total: x?.electors_total ?? null,
+        to_total: y?.electors_total ?? null,
+        delta: (y?.electors_total ?? 0) - (x?.electors_total ?? 0),
+      };
+    });
+
+    // Voter churn — only voter_id is projected, and only for this one seat.
+    const [idsA, idsB] = await Promise.all([
+      Voter.find(withTenant(req, { import_id: a.id, voter_id: { $nin: ['', null] } })).select('-_id voter_id').lean(),
+      Voter.find(withTenant(req, { import_id: b.id, voter_id: { $nin: ['', null] } })).select('-_id voter_id').lean(),
+    ]);
+    const setA = new Set(idsA.map((v) => v.voter_id));
+    const setB = new Set(idsB.map((v) => v.voter_id));
+    let added = 0; let removed = 0;
+    for (const id of setB) if (!setA.has(id)) added += 1;
+    for (const id of setA) if (!setB.has(id)) removed += 1;
+
+    return res.json({
+      success: true,
+      constituency: seat.constituency,
+      key: seat.constituency_key,
+      from: { roll_year: a.roll_year ?? null, roll_label: a.roll_label || '', totals: totalsA },
+      to: { roll_year: b.roll_year ?? null, roll_label: b.roll_label || '', totals: totalsB },
+      change: {
+        electors_total: totalsB.electors_total - totalsA.electors_total,
+        electors_male: totalsB.electors_male - totalsA.electors_male,
+        electors_female: totalsB.electors_female - totalsA.electors_female,
+        booths: totalsB.booths - totalsA.booths,
+        pct: totalsA.electors_total
+          ? Number((((totalsB.electors_total - totalsA.electors_total) / totalsA.electors_total) * 100).toFixed(2))
+          : null,
+      },
+      voter_churn: {
+        added,
+        removed,
+        net: added - removed,
+        // Distinct, non-blank ids actually compared. Lower than the roll's row
+        // count because the ECI export leaves thousands of voter_ids blank and
+        // repeats others — neither can be matched across years, so churn is a
+        // floor, not an exact figure.
+        compared_from: setA.size,
+        compared_to: setB.size,
+        rows_from: idsA.length,
+        rows_to: idsB.length,
+      },
+      booth_deltas: boothDeltas,
+    });
+  } catch (err) {
+    console.error('[voterProfile] compare error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to compare booth rolls' });
   }
 };
 
@@ -332,4 +502,4 @@ const listVoterProfiles = async (req, res) => {
   }
 };
 
-module.exports = { listVoterProfiles, getVoterProfile, getBoothLevelData };
+module.exports = { listVoterProfiles, getVoterProfile, getBoothLevelData, compareBoothYears };

@@ -242,6 +242,9 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
   // Which assembly segment to show. '' lets the server pick the first one that
   // holds a roll — a state/MP tenant opens this on an AREA name, not an AC.
   const [seatKey, setSeatKey] = useState('');
+  // Which electoral roll. '' = newest retained year. Rolls are kept per year, so
+  // a seat can hold 2024 and 2025 side by side.
+  const [year, setYear] = useState('');
   const [panelWidth, setPanelWidth] = useState(() =>
     (typeof window !== 'undefined' ? panelWidthFor(window.innerWidth) : 560));
 
@@ -272,8 +275,8 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  // A different constituency invalidates the chosen segment.
-  useEffect(() => { setSeatKey(''); }, [constituency]);
+  // A different constituency invalidates the chosen segment and year.
+  useEffect(() => { setSeatKey(''); setYear(''); }, [constituency]);
 
   useEffect(() => {
     if (!open || !constituency) return;
@@ -281,7 +284,7 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
     setLoading(true);
     setError(null);
     api.get(`/voter-profiles/${encodeURIComponent(constituency)}/booths`,
-      { params: seatKey ? { ac: seatKey } : {} })
+      { params: { ...(seatKey ? { ac: seatKey } : {}), ...(year ? { year } : {}) } })
       .then((res) => { if (!cancelled) setData(res.data); })
       .catch((err) => {
         if (cancelled) return;
@@ -292,9 +295,10 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, constituency, seatKey]);
+  }, [open, constituency, seatKey, year]);
 
   const booths = useMemo(() => data?.booths || [], [data]);
+  const availableYears = useMemo(() => data?.available_years || [], [data]);
   // Every seat in the tenant's area that holds a roll; only worth a picker
   // when the area covers more than one.
   const seats = useMemo(() => data?.seats || [], [data]);
@@ -381,6 +385,14 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
               <div className="text-[11px] text-slate-500 truncate">
                 {data?.selected_seat || constituencyDisplayName || constituency}
                 {data?.scope === 'area' && data?.area ? ` · ${data.area}` : ''}
+                {data && (
+                  <span className={data.roll_year ? 'text-violet-600 font-medium' : 'text-amber-600 font-medium'}>
+                    {' · '}
+                    {data.roll_year
+                      ? `${data.roll_year} roll${data.roll_label ? ` (${data.roll_label})` : ''}`
+                      : 'year not recorded'}
+                  </span>
+                )}
               </div>
             </div>
             {data?.coverage && (
@@ -410,6 +422,33 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
           {/* Segment picker — a state or MP-seat tenant covers many ACs, and a
               roll is per AC. Lives in the header, not the toolbar below, so it
               stays on screen while the newly-picked seat loads. */}
+          {/* Roll year — every year is retained, so switching here swaps the
+              whole view between electoral rolls rather than losing one. */}
+          {availableYears.length > 1 && (
+            <div className="flex items-center gap-2 mt-2.5">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 shrink-0">
+                Roll year
+              </span>
+              <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                {availableYears.map((y) => (
+                  <button
+                    key={String(y)}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => setYear(y === null ? '' : String(y))}
+                    className={`px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                      (data?.roll_year ?? null) === y
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-white text-slate-500 hover:bg-slate-50'
+                    }`}
+                  >
+                    {y ?? 'undated'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {showSeatPicker && (
             <div className="flex items-center gap-2 mt-2.5">
               <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 shrink-0">

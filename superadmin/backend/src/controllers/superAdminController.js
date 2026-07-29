@@ -691,6 +691,18 @@ const superAdminController = {
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
     }
   },
+  setTenantBoothImportYear: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.put(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}/year`, req.body, { headers: svcHeaders(), timeout: 60000 });
+      res.status(r.status || 200).json(r.data || { ok: true });
+    } catch (error) {
+      console.error('[setTenantBoothImportYear]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
 
   getTenantProfiles: async (req, res) => {
     try {

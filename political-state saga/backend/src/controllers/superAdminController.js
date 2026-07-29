@@ -1958,6 +1958,13 @@ const superAdminController = {
       return boothImportController.abortImport(req, res);
     } catch (error) { console.error('[abortTenantBoothImport]', error); res.status(500).json({ message: error.message }); }
   },
+  setTenantBoothImportYear: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return boothImportController.setImportYear(req, res);
+    } catch (error) { console.error('[setTenantBoothImportYear]', error); res.status(500).json({ message: error.message }); }
+  },
 
   // POST /api/super-admin/tenants/:tenantId/candidate-photo-upload
   // Accepts a base64 data-URL image and stores it on THIS saga's public folder

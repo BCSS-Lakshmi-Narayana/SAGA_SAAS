@@ -21,6 +21,12 @@ const boothSchema = new mongoose.Schema(
     constituency_key: { type: String, required: true },
     constituency_name: { type: String, default: '' },
     import_id: { type: String, required: true },
+    // Denormalized from the import so a seat's years can be listed, and two
+    // years compared, without joining back to booth_roll_imports on every read.
+    // Deliberately NOT copied onto Voter: those rows are only ever reached via
+    // import_id, so per-year tagging there would cost ~220k fields per roll for
+    // no query it enables.
+    roll_year: { type: Number, default: null },
 
     part: { type: Number, required: true },
     locality: { type: String, default: '' },
@@ -49,5 +55,8 @@ boothSchema.index(
   { tenant_id: 1, constituency_key: 1, import_id: 1, part: 1 },
   { unique: true }
 );
+// Year-over-year reads: "which years does this seat have?" and the per-part
+// join when diffing two rolls.
+boothSchema.index({ tenant_id: 1, constituency_key: 1, roll_year: 1, part: 1 });
 
 module.exports = mongoose.model('Booth', boothSchema);
