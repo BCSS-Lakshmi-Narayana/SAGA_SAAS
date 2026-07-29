@@ -139,6 +139,22 @@ const MlaProfile = () => {
     }
     return null;
   }, [candidates, tenant, decoded, isOwnSeat, scope]);
+  // A statewide leader (CM) covers the whole state but still holds one assembly
+  // seat. Their own seat is what they want to see first, so open on it and offer
+  // a toggle out to the full state.
+  const statewideLeader = useMemo(() => (candidates || []).find((c) => (
+    c.constituency?.constituency_level === 'state'
+    && normAC(c.constituency?.selected_constituency) === normAC(decoded)
+  )), [candidates, decoded]);
+  const homeSeat = statewideLeader?.constituency?.home_constituency || '';
+
+  const [scopeMode, setScopeMode] = useState('own'); // 'own' | 'state'
+  useEffect(() => { setScopeMode('own'); }, [decoded]);
+
+  // Every panel on this page keys off one name, so switching scope switches the
+  // whole page — voter profile, booths, intel, grievances and alerts together.
+  const viewingSeat = (homeSeat && scopeMode === 'own') ? homeSeat : (mla?.constituency || decoded);
+
   const { user, isScoped, isSuperAdmin, assignedConstituency, canAccessConstituency } = useAuth();
   const canManageSpecialGrievanceUi = canManageRestrictedGrievanceUi(user);
 
@@ -168,11 +184,14 @@ const MlaProfile = () => {
   // came from, never the PC name, so filtering by the PC would match nothing.
   // On the tenant's own multi-segment seat every record already belongs to it
   // (queries are tenant-scoped), so we fetch seat-wide instead of by name.
-  const seatWide = isOwnSeat && scope.isMultiSegment;
+  // Drilled into ONE assembly seat inside a multi-segment area — filter by that
+  // seat rather than falling back to the whole area's records.
+  const drilledIntoOwnSeat = Boolean(homeSeat && scopeMode === 'own');
+  const seatWide = isOwnSeat && scope.isMultiSegment && !drilledIntoOwnSeat;
 
   useEffect(() => {
     let cancelled = false;
-    const constName = mla?.constituency || decoded;
+    const constName = viewingSeat;
 
     setLoading(true);
     setAlertsLoading(true);
@@ -217,7 +236,7 @@ const MlaProfile = () => {
     return () => {
       cancelled = true;
     };
-  }, [decoded, mla?.constituency, seatWide]);
+  }, [decoded, viewingSeat, seatWide]);
 
   const [analysisGrievance, setAnalysisGrievance] = useState(null);
   const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
@@ -337,12 +356,41 @@ const MlaProfile = () => {
                 {isOwnSeat && describeScope(scope) && (
                   <span className="text-slate-400 normal-case">· {describeScope(scope)}</span>
                 )}
+                {homeSeat && (
+                  <span className="text-violet-600 normal-case font-medium">
+                    · viewing {titleCase(viewingSeat)}
+                  </span>
+                )}
               </div>
               <h1 className="text-xl font-bold text-slate-900 mt-0.5">
                 {mla ? mla.mla : 'No leader on record'}
               </h1>
             </div>
           </div>
+          {/* A statewide leader gets both views: their own seat (the default —
+              it is what they look at first) and the whole state. */}
+          {homeSeat && (
+            <div className="flex rounded-lg border border-slate-200 overflow-hidden text-xs font-semibold">
+              {[
+                { key: 'own', label: titleCase(homeSeat), hint: 'Own constituency' },
+                { key: 'state', label: titleCase(scope.stateName || decoded), hint: 'All constituencies' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  title={opt.hint}
+                  onClick={() => setScopeMode(opt.key)}
+                  className={`px-3 py-1.5 transition-colors ${
+                    scopeMode === opt.key
+                      ? 'bg-violet-600 text-white'
+                      : 'bg-white text-slate-500 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
           {mla && (
             <div className="flex items-center gap-2">
               {mla.party && <Badge className={`border ${partyStyle}`}>{mla.party}</Badge>}
@@ -373,14 +421,14 @@ const MlaProfile = () => {
             profile={voterProfile}
             loading={voterProfileLoading}
             topIssues={topIssues}
-            constituencyDisplayName={titleCase(decoded)}
+            constituencyDisplayName={titleCase(viewingSeat)}
           />
         </div>
         <div className="min-w-0">
           <SocialNarrativePanel
             dense
             sectionNumber={2}
-            constituency={mla?.constituency || decoded}
+            constituency={viewingSeat}
           />
         </div>
       </div>
@@ -398,10 +446,10 @@ const MlaProfile = () => {
             <div className="flex items-center justify-between mb-3">
               <div className="text-xs text-slate-500">
                 Citizen grievances + social-media reports detected for{' '}
-                <span className="font-medium text-slate-700">{titleCase(decoded)}</span>
+                <span className="font-medium text-slate-700">{titleCase(viewingSeat)}</span>
               </div>
               <Link
-                to={`/grievances?location=${encodeURIComponent(titleCase(decoded))}`}
+                to={`/grievances?location=${encodeURIComponent(titleCase(viewingSeat))}`}
                 className="text-xs text-blue-600 hover:underline"
               >
                 Open in Grievances →
@@ -441,10 +489,10 @@ const MlaProfile = () => {
             <div className="flex items-center justify-between mb-3">
               <div className="text-xs text-slate-500">
                 Security & political alerts referencing{' '}
-                <span className="font-medium text-slate-700">{titleCase(decoded)}</span>
+                <span className="font-medium text-slate-700">{titleCase(viewingSeat)}</span>
               </div>
               <Link
-                to={`/alerts?search=${encodeURIComponent(titleCase(decoded))}`}
+                to={`/alerts?search=${encodeURIComponent(titleCase(viewingSeat))}`}
                 className="text-xs text-blue-600 hover:underline"
               >
                 Open in Alerts →
@@ -471,7 +519,7 @@ const MlaProfile = () => {
           <TabsContent value="negative" className="mt-4">
             <div className="text-xs text-slate-500 mb-3">
               Most recent negative public mentions for{' '}
-              <span className="font-medium text-slate-700">{titleCase(decoded)}</span>
+              <span className="font-medium text-slate-700">{titleCase(viewingSeat)}</span>
             </div>
 
             {recentNegative.length === 0 ? (

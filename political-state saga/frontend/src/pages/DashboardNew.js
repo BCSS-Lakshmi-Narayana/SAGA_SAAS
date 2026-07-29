@@ -805,15 +805,25 @@ const Dashboard = () => {
                   return { ...r, posShare, total };
                 });
 
-              // Pin top leadership to positions #1/#2 always, in this fixed
-              // order, regardless of their own mention count. Only pins
-              // entries that survive the current party filter.
+              // The Chief Minister always leads the board — they are the state's
+              // principal leader, not just another row, so mention volume must
+              // not bury them. Driven by the stored `position`, so it holds for
+              // every state rather than a hardcoded roster.
+              const cmRows = withStats.filter((r) => r.position === 'cm');
+
+              // Any further leadership a state wants pinned behind the CM, by
+              // name. Kept for Andhra Pradesh's existing ordering; every other
+              // state simply ranks the rest by volume.
               const PINNED_MLA_ORDER = tenant?.political_config?.state === 'Andhra Pradesh'
                 ? ['Chandrababu Naidu Nara', 'Nara Lokesh', 'Konidala Pawan Kalyan']
                 : [];
-              const pinned = PINNED_MLA_ORDER
+              const cmKeys = new Set(cmRows.map((r) => r.key || r.constituency));
+              const namePinned = PINNED_MLA_ORDER
                 .map((name) => withStats.find((r) => r.mla === name))
-                .filter(Boolean);
+                .filter(Boolean)
+                .filter((r) => !cmKeys.has(r.key || r.constituency));
+
+              const pinned = [...cmRows, ...namePinned];
               const pinnedKeys = new Set(pinned.map((r) => r.key || r.constituency));
 
               // Everyone else (rank 3+) is ranked purely by mention volume —
@@ -855,7 +865,9 @@ const Dashboard = () => {
                     const idx = pageStart + localIdx;
                     const pct = Math.round(r.posShare * 100);
                     const negPct = r.total > 0 ? Math.round(((r.negative || 0) / r.total) * 100) : 0;
+                    const isCM = r.position === 'cm';
                     const rankColor =
+                      isCM ? 'bg-violet-600 text-white' :
                       idx === 0 ? 'bg-yellow-100 text-yellow-700' :
                       idx === 1 ? 'bg-slate-200 text-slate-700' :
                       idx === 2 ? 'bg-orange-100 text-orange-700' :
@@ -865,16 +877,25 @@ const Dashboard = () => {
                       <Link
                         key={r.key || r.constituency}
                         to={`/mla/${encodeURIComponent(r.constituency)}`}
-                        className="flex items-center gap-3 px-4 py-2 hover:bg-slate-50 transition-colors group"
+                        className={`flex items-center gap-3 px-4 py-2 transition-colors group ${
+                          isCM
+                            ? 'bg-violet-50/70 hover:bg-violet-100/70 border-l-[3px] border-violet-500'
+                            : 'hover:bg-slate-50'
+                        }`}
                       >
                         <div className={`shrink-0 w-7 h-7 rounded-full text-[11px] font-bold flex items-center justify-center ${rankColor}`}>
-                          {idx + 1}
+                          {isCM ? <Crown className="h-3.5 w-3.5" /> : idx + 1}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="text-[12px] font-semibold text-slate-800 truncate group-hover:text-violet-700">
+                            <span className={`text-[12px] truncate group-hover:text-violet-700 ${isCM ? 'font-bold text-violet-900' : 'font-semibold text-slate-800'}`}>
                               {r.mla || '—'}
                             </span>
+                            {isCM && (
+                              <span className="text-[9px] font-bold uppercase tracking-wide bg-violet-600 text-white rounded px-1.5 py-0.5 shrink-0">
+                                CM
+                              </span>
+                            )}
                             <span
                               className="inline-block w-2 h-2 rounded-full shrink-0"
                               style={{ background: PARTY_DOT[r.party] || '#cbd5e1' }}
@@ -885,11 +906,19 @@ const Dashboard = () => {
                           <div className="flex items-center gap-2 mt-0.5">
                             <span className="text-[10px] text-slate-500 truncate">
                               {r.constituency}
+                              {r.home_constituency ? ` · ${r.home_constituency}` : ''}
                             </span>
                             <span className="text-[10px] text-slate-300">·</span>
                             <span className="text-[10px] text-slate-500">
                               {r.total} mentions
                             </span>
+                            {/* A CM's and an MP's figures span many seats — say so,
+                                or the number reads as one constituency's. */}
+                            {r.seats_covered > 1 && (
+                              <span className="text-[10px] text-slate-400 shrink-0">
+                                across {r.seats_covered} seats
+                              </span>
+                            )}
                           </div>
                           <div className="h-1.5 rounded-full overflow-hidden bg-slate-100 mt-1 flex">
                             <div className="bg-emerald-500" style={{ width: `${pct}%` }} />

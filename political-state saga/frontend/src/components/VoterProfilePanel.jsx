@@ -73,9 +73,13 @@ const PendingNote = ({ children }) => (
   </div>
 );
 
-/* Gender split donut — real 2024 registered-elector counts (ECI statistical report #11). */
-const GenderDonut = ({ male, female, other }) => {
-  const total = (male || 0) + (female || 0) + (other || 0);
+/* Gender split donut — real registered-elector counts (ECI statistical report
+   #11, or the uploaded ECI final roll).
+   `unclassified` is a SEPARATE bucket from `other`: the ECI export leaves gender
+   blank on some records, and folding those into the third-gender figure would
+   inflate it. Same treatment as BoothLevelModal. */
+const GenderDonut = ({ male, female, other, unclassified = 0 }) => {
+  const total = (male || 0) + (female || 0) + (other || 0) + (unclassified || 0);
   if (!total) {
     return (
       <div className="flex items-center gap-4">
@@ -87,8 +91,9 @@ const GenderDonut = ({ male, female, other }) => {
   const pm = (male / total) * 100;
   const pf = (female / total) * 100;
   const po = (other / total) * 100;
-  const r1 = pm.toFixed(1), r2 = (pm + pf).toFixed(1);
-  const gradient = `conic-gradient(#3b82f6 0% ${r1}%, #ec4899 ${r1}% ${r2}%, #a3a3a3 ${r2}% 100%)`;
+  const pu = (unclassified / total) * 100;
+  const r1 = pm.toFixed(1), r2 = (pm + pf).toFixed(1), r3 = (pm + pf + po).toFixed(1);
+  const gradient = `conic-gradient(#3b82f6 0% ${r1}%, #ec4899 ${r1}% ${r2}%, #a3a3a3 ${r2}% ${r3}%, #fbbf24 ${r3}% 100%)`;
   const Row = ({ color, label, pct, count }) => (
     <div className="flex items-center gap-2 text-xs">
       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: color }} />
@@ -116,6 +121,7 @@ const GenderDonut = ({ male, female, other }) => {
         <Row color="#3b82f6" label="Male" pct={pm} count={male} />
         <Row color="#ec4899" label="Female" pct={pf} count={female} />
         {other > 0 && <Row color="#a3a3a3" label="Third gender" pct={po} count={other} />}
+        {unclassified > 0 && <Row color="#fbbf24" label="Others" pct={pu} count={unclassified} />}
       </div>
     </div>
   );
@@ -336,8 +342,15 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
             <div className="text-[11px] text-slate-500">Know your voters. Understand their needs. Serve better.</div>
           </div>
         </div>
+        {/* The roll's year comes from the import, never from the files — they
+            carry none. Say "year not recorded" rather than asserting one. */}
         <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-          <Info className="h-3 w-3" /> ECI 2024 verified
+          <Info className="h-3 w-3" />
+          {profile.source === 'booth_roll'
+            ? (profile.roll_year
+              ? `ECI ${profile.roll_year} roll${profile.roll_label ? ` · ${profile.roll_label}` : ''}`
+              : 'ECI roll · year not recorded')
+            : 'ECI verified'}
         </div>
       </div>
 
@@ -362,8 +375,35 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
 
       {/* Row 2 — Demographics | Socio-Economic | Key Issues */}
       <div className={grid3}>
-        <PanelCard icon={Users} title="Demographic Overview" badge={<span className="text-[9px] text-slate-400">2024 roll</span>}>
-          <GenderDonut male={profile.electors_male} female={profile.electors_female} other={profile.electors_other} />
+        <PanelCard
+          icon={Users}
+          title="Demographic Overview"
+          badge={(
+            <span className="text-[9px] text-slate-400">
+              {profile.source === 'booth_roll'
+                ? (profile.roll_year ? `${profile.roll_year} roll` : 'undated roll')
+                : 'electoral roll'}
+            </span>
+          )}
+        >
+          <GenderDonut
+            male={profile.electors_male}
+            female={profile.electors_female}
+            other={profile.electors_other}
+            unclassified={profile.electors_unclassified}
+          />
+          {/* On an AREA (a state or MP seat) the totals only cover the segments
+              that actually have a roll — say so, or the figure reads as the
+              whole state's electorate. */}
+          {profile.source === 'booth_roll' && profile.seats_total > 1 && (
+            <p className="mt-3 flex items-start gap-1.5 text-[10px] leading-relaxed text-slate-400">
+              <Info className="h-3 w-3 mt-px shrink-0" />
+              <span>
+                Covers {profile.seats_counted} of {profile.seats_total} assembly segments
+                {profile.area ? ` in ${profile.area}` : ''} — only segments with an uploaded roll are counted.
+              </span>
+            </p>
+          )}
           {boothAvailable && (
             <button
               type="button"

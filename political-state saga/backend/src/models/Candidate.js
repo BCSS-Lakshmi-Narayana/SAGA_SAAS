@@ -35,6 +35,11 @@ const candidateSchema = new mongoose.Schema(
       state_name: { type: String },
       constituency_level: { type: String, enum: ['state', 'pc', 'ac'], default: 'ac' },
       selected_constituency: { type: String },
+      // The assembly seat the leader personally holds. A CM's SCOPE is the whole
+      // state, but they still represent one AC — this records which, so their
+      // profile can open on their own seat before widening to the state.
+      // Empty for pc/ac levels, where selected_constituency already is the seat.
+      home_constituency: { type: String, default: '' },
       geojson_url: { type: String },
       districts: { type: [String], default: [] },
       assembly_segments: [{
@@ -66,10 +71,16 @@ const candidateSchema = new mongoose.Schema(
     //     electors_female, electors_total, electors_third_gender,
     //     electors_unclassified }; total_booths is the official booth count for
     //     coverage reporting (defaults to booths.length).
+    //   booth_data.active_import_id: points at the live BoothRollImport. The
+    //     full voter roll (~250k rows/seat) is far too large for this document,
+    //     so it lives in the `booths` / `booth_voters` collections and every
+    //     read filters on this id. Flipping it is what makes an import go live.
     voter_profile: { type: mongoose.Schema.Types.Mixed, default: null },
     booth_data: {
       booths: { type: [mongoose.Schema.Types.Mixed], default: [] },
-      total_booths: { type: Number, default: 0 }
+      total_booths: { type: Number, default: 0 },
+      active_import_id: { type: String, default: null },
+      imported_at: { type: Date, default: null }
     },
 
     created_by: { type: String, default: '' },

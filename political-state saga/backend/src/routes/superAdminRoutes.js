@@ -72,6 +72,18 @@ router.put('/tenants/:tenantId/candidates/:candidateId', superAdminController.up
 router.put('/tenants/:tenantId/candidates/:candidateId/constituency', superAdminController.setTenantCandidateConstituency);
 router.delete('/tenants/:tenantId/candidates/:candidateId', superAdminController.deleteTenantCandidate);
 
+// Booth-level roll import (STATE product). Staged upload of a constituency's ECI
+// roll: summary creates the session, part files stream in as batches, commit
+// flips it live atomically. See boothImportController for the full flow.
+router.get('/tenants/:tenantId/booth-imports', superAdminController.listTenantBoothImports);
+router.post('/tenants/:tenantId/booth-imports', superAdminController.createTenantBoothImport);
+router.get('/tenants/:tenantId/booth-imports/:importId', superAdminController.getTenantBoothImport);
+router.post('/tenants/:tenantId/booth-imports/:importId/parts', superAdminController.uploadTenantBoothParts);
+router.post('/tenants/:tenantId/booth-imports/:importId/commit', superAdminController.commitTenantBoothImport);
+router.delete('/tenants/:tenantId/booth-imports/:importId', superAdminController.abortTenantBoothImport);
+// Rolls are retained per year; this labels one imported before roll_year existed.
+router.put('/tenants/:tenantId/booth-imports/:importId/year', superAdminController.setTenantBoothImportYear);
+
 // Tenant Grievance Management (POLITICAL). Config = monitored "mention handles"
 // (GrievanceSource); the rest are read-only analytics for the grievance visuals.
 // Delegates to the same grievanceController the tenant app uses (id read from :id).

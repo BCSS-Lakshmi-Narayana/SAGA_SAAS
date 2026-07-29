@@ -46,6 +46,16 @@ router.put('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superA
 router.put('/tenants/:tenantId/:type/candidates/:candidateId/constituency', canManage, superAdminController.setTenantCandidateConstituency);
 router.delete('/tenants/:tenantId/:type/candidates/:candidateId', canManage, superAdminController.deleteTenantCandidate);
 
+// Booth-level ECI roll import for a tenant's constituency (staged: create →
+// parts → commit). Proxied to whichever saga owns this tenant's data.
+router.get('/tenants/:tenantId/:type/booth-imports', superAdminController.getTenantBoothImports);
+router.post('/tenants/:tenantId/:type/booth-imports', canManage, superAdminController.createTenantBoothImport);
+router.get('/tenants/:tenantId/:type/booth-imports/:importId', superAdminController.getTenantBoothImport);
+router.post('/tenants/:tenantId/:type/booth-imports/:importId/parts', canManage, superAdminController.uploadTenantBoothParts);
+router.post('/tenants/:tenantId/:type/booth-imports/:importId/commit', canManage, superAdminController.commitTenantBoothImport);
+router.delete('/tenants/:tenantId/:type/booth-imports/:importId', canManage, superAdminController.abortTenantBoothImport);
+router.put('/tenants/:tenantId/:type/booth-imports/:importId/year', canManage, superAdminController.setTenantBoothImportYear);
+
 // Tenant Profile Management (proxied to the tenant's Saga backend)
 router.get('/tenants/:tenantId/:type/profiles', superAdminController.getTenantProfiles);
 router.get('/tenants/:tenantId/:type/profiles/:profileId/poi', superAdminController.getTenantProfilePOI);
