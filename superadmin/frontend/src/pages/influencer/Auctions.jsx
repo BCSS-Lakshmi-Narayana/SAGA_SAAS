@@ -365,7 +365,11 @@ const Auctions = () => {
               </div>
 
               <div className="pt-2">
-                {c.offerType === 'fixed' ? (
+                {c.biddingClosed ? (
+                  <div className="w-full text-center p-3 rounded-xl bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-800 text-xs font-bold">
+                    Bidding closed for this campaign
+                  </div>
+                ) : c.offerType === 'fixed' ? (
                   c.myBid ? (
                     <div className="w-full text-center p-3 rounded-xl bg-green-50 dark:bg-green-950/20 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800/30 text-xs font-bold">
                       Offer accepted · {c.myBid.status}
@@ -828,6 +832,17 @@ const Auctions = () => {
                       <span>{deadlineLabel}</span>
                     </div>
 
+                    {/* Deliverables — how many posts winning this actually commits them to */}
+                    <div className="flex items-center gap-1 text-[10px] font-semibold text-gray-500 dark:text-slate-400">
+                      <ListChecks className="h-3 w-3 text-purple-400" />
+                      <span>
+                        {(() => {
+                          const n = Number(c.deliverablesCount) || Math.max(1, (c.platforms || []).length);
+                          return `${n} post${n === 1 ? '' : 's'}`;
+                        })()}
+                      </span>
+                    </div>
+
                     {/* Platforms */}
                     {(c.platforms || []).length > 0 && (
                       <div className="flex items-center gap-1 flex-wrap">
@@ -857,7 +872,12 @@ const Auctions = () => {
                       View Details
                     </button>
 
-                    {c.offerType === 'fixed' ? (
+                    {c.biddingClosed ? (
+                      /* Past its bidding window — the API refuses new bids from here on. */
+                      <span className="flex-1 h-9 rounded-xl flex items-center justify-center text-xs font-semibold bg-slate-50 text-slate-500 border border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800">
+                        <Clock className="h-3.5 w-3.5 mr-1" /> Bidding closed
+                      </span>
+                    ) : c.offerType === 'fixed' ? (
                       c.myBid ? (
                         <span className="flex-1 h-9 rounded-xl flex items-center justify-center text-xs font-semibold bg-green-50 text-green-700 border border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30">
                           <CheckCircle className="h-3.5 w-3.5 mr-1" /> Accepted
