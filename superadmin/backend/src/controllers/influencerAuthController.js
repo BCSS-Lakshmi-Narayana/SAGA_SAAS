@@ -15,6 +15,7 @@ const publicInfluencer = (inf) => ({
   location: inf.location,
   bio: inf.bio,
   socialHandles: inf.socialHandles,
+  verificationDocuments: inf.verificationDocuments || [],
   status: inf.status,
   rejectionReason: inf.rejectionReason,
   totalFollowers: inf.totalFollowers,

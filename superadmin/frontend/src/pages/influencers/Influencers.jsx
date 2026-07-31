@@ -1,6 +1,59 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { CheckCircle, XCircle, Users, ExternalLink, Plus, Pencil, Trash2, X, MessageSquare, Send, Search, MapPin, Tag, Calendar, Check, Clock, LayoutGrid, LayoutList, ChevronDown, Table, Columns, Paperclip, Smile } from 'lucide-react';
+import { CheckCircle, XCircle, Users, ExternalLink, Plus, Pencil, Trash2, X, MessageSquare, Send, Search, MapPin, Tag, Calendar, Check, Clock, LayoutGrid, LayoutList, ChevronDown, Table, Columns, Paperclip, Smile, Upload, Loader2, FileCheck, History } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
+import LocationAutocomplete from '../../components/LocationAutocomplete';
+import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
+import DocumentsModal from './DocumentsModal';
+import CampaignHistoryModal from './CampaignHistoryModal';
+import Pagination, { paginate } from '../../components/Pagination';
+import { canonicalPlatform, platformOptionsFor } from '../../components/socialPlatforms';
+
+// Rows per page in the roster.
+const PAGE_SIZE = 6;
+
+// Verification documents live on the influencer record, so the roster payload
+// already carries them — no extra request to show the count on a card.
+const docStats = (inf) => {
+  const docs = inf.verificationDocuments || [];
+  return {
+    total: docs.length,
+    pending: docs.filter((d) => d.status === 'Pending Review').length,
+    verified: docs.filter((d) => d.status === 'Verified').length,
+    rejected: docs.filter((d) => d.status === 'Rejected').length,
+  };
+};
+
+// Count on the Campaigns button. The roster ships campaignCount with each record,
+// so no extra request is needed to know whether a creator has any history.
+const CampaignCountBadge = ({ inf }) => {
+  const n = inf.campaignCount || 0;
+  if (!n) return null;
+  return (
+    <span className="absolute -top-1 -right-1 h-4.5 min-w-[18px] px-1 bg-[#033A66] text-white text-[8px] font-extrabold rounded-full flex items-center justify-center">
+      {n}
+    </span>
+  );
+};
+
+// Count on the Documents button — amber while anything still needs review, so a
+// submission that is waiting on the admin stands out in the roster.
+const DocCountBadge = ({ inf }) => {
+  const { total, pending } = docStats(inf);
+  if (!total) return null;
+  return (
+    <span
+      title={pending ? `${pending} awaiting review` : `${total} document${total > 1 ? 's' : ''}`}
+      className={`absolute -top-1 -right-1 h-4.5 min-w-[18px] px-1 text-white text-[8px] font-extrabold rounded-full flex items-center justify-center ${
+        pending ? 'bg-amber-500' : 'bg-slate-400'
+      }`}
+    >
+      {pending || total}
+    </span>
+  );
+};
+
+const fetchAdminLocations = () =>
+  axios.get(`${ADMIN_BASE}/locations`, auth()).then((r) => r.data?.locations || []);
 
 const ORANGE = '#E05F27';
 const STATUS_CLS = {
@@ -68,6 +121,9 @@ const Influencers = () => {
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // null = closed, {} = create, {...} = edit
+  const [viewingDocs, setViewingDocs] = useState(null); // influencer whose documents are open
+  const [viewingHistory, setViewingHistory] = useState(null); // influencer whose campaign history is open
+  const [page, setPage] = useState(1);
   const [unreadCounts, setUnreadCounts] = useState({});
   const [activeChat, setActiveChat] = useState(null); // null = closed, {...} = active influencer
   const [searchQuery, setSearchQuery] = useState('');
@@ -147,6 +203,11 @@ const Influencers = () => {
     if (aVal < bVal) return sortDirection === 'asc' ? -1 : 1;
     return sortDirection === 'asc' ? 1 : -1;
   });
+
+  // Anything that changes which rows exist invalidates the current page number.
+  useEffect(() => { setPage(1); }, [filter, searchQuery, sortField, sortDirection]);
+
+  const { pageCount, currentPage, from, to, slice: pageList } = paginate(sortedList, page, PAGE_SIZE);
 
   return (
     <div className="p-6 space-y-5">
@@ -256,7 +317,7 @@ const Influencers = () => {
           </div>
         ) : viewMode === 'cards' ? (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            {sortedList.map((inf) => {
+            {pageList.map((inf) => {
               const initials = inf.name ? inf.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
               const avatarUrl = inf.profilePic || inf.profileImage || inf.avatarUrl || null;
               const formattedDate = inf.createdAt ? new Date(inf.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
@@ -358,6 +419,20 @@ const Influencers = () => {
                       className="flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                       <Pencil className="h-4 w-4" /> Edit
                     </button>
+                    <button onClick={() => setViewingDocs(inf)}
+                      className="relative flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                      title="View verification documents">
+                      <FileCheck className="h-4 w-4" /> Documents
+                      <DocCountBadge inf={inf} />
+                    </button>
+                    {inf.campaignCount > 0 && (
+                      <button onClick={() => setViewingHistory(inf)}
+                        className="relative flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                        title="Campaign history and progress">
+                        <History className="h-4 w-4" /> Campaigns
+                        <CampaignCountBadge inf={inf} />
+                      </button>
+                    )}
                     <button onClick={() => setActiveChat(inf)}
                       className="relative flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                       <MessageSquare className="h-4 w-4" /> Chat
@@ -378,7 +453,7 @@ const Influencers = () => {
           </div>
         ) : viewMode === 'compact' ? (
           <div className="bg-white border border-gray-100 rounded-xl p-2 shadow-xs space-y-1">
-            {sortedList.map((inf) => {
+            {pageList.map((inf) => {
               const initials = inf.name ? inf.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
               const avatarUrl = inf.profilePic || inf.profileImage || inf.avatarUrl || null;
               const formattedDate = inf.createdAt ? new Date(inf.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
@@ -485,6 +560,20 @@ const Influencers = () => {
                       className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                       <Pencil className="h-3.5 w-3.5" /> Edit
                     </button>
+                    <button onClick={() => setViewingDocs(inf)}
+                      className="relative flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                      title="View verification documents">
+                      <FileCheck className="h-3.5 w-3.5" /> Docs
+                      <DocCountBadge inf={inf} />
+                    </button>
+                    {inf.campaignCount > 0 && (
+                      <button onClick={() => setViewingHistory(inf)}
+                        className="relative flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                        title="Campaign history and progress">
+                        <History className="h-3.5 w-3.5" /> Campaigns
+                        <CampaignCountBadge inf={inf} />
+                      </button>
+                    )}
                     <button onClick={() => setActiveChat(inf)}
                       className="relative flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                       <MessageSquare className="h-3.5 w-3.5" /> Chat
@@ -552,7 +641,7 @@ const Influencers = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 text-gray-700 text-xs">
-                {sortedList.map((inf) => {
+                {pageList.map((inf) => {
                   const initials = inf.name ? inf.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
                   const avatarUrl = inf.profilePic || inf.profileImage || inf.avatarUrl || null;
                   const formattedDate = inf.createdAt ? new Date(inf.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : null;
@@ -664,6 +753,20 @@ const Influencers = () => {
                             className="flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                             <Pencil className="h-3 w-3" /> Edit
                           </button>
+                          <button onClick={() => setViewingDocs(inf)}
+                            className="relative flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                            title="View verification documents">
+                            <FileCheck className="h-3 w-3" /> Docs
+                            <DocCountBadge inf={inf} />
+                          </button>
+                          {inf.campaignCount > 0 && (
+                            <button onClick={() => setViewingHistory(inf)}
+                              className="relative flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition"
+                              title="Campaign history and progress">
+                              <History className="h-3 w-3" /> Campaigns
+                              <CampaignCountBadge inf={inf} />
+                            </button>
+                          )}
                           <button onClick={() => setActiveChat(inf)}
                             className="relative flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition">
                             <MessageSquare className="h-3 w-3" /> Chat
@@ -687,17 +790,95 @@ const Influencers = () => {
           </div>
         )}
 
+      {!loading && filteredList.length > 0 && (
+        <Pagination page={currentPage} pageCount={pageCount} total={sortedList.length}
+          from={from} to={to} onChange={setPage} unit="influencer" />
+      )}
+
       {editing !== null && (
         <EditModal influencer={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); load(); }} />
       )}
+      {viewingHistory !== null && (
+        <CampaignHistoryModal influencer={viewingHistory} onClose={() => setViewingHistory(null)} />
+      )}
       {activeChat !== null && (
         <ChatModal influencer={activeChat} onClose={() => { setActiveChat(null); load(); }} />
+      )}
+      {viewingDocs !== null && (
+        <DocumentsModal
+          influencer={viewingDocs}
+          onClose={() => setViewingDocs(null)}
+          onReviewed={load}
+        />
       )}
     </div>
   );
 };
 
 const emptyHandle = () => ({ platform: '', url: '', followerCount: 0, screenshotUrl: '' });
+
+// Follower-count proof: the screenshot is uploaded here instead of being pasted as a
+// link (creators upload the file in their own portal, so admin-entered proofs now
+// live in the same place). The stored value stays a URL string either way, so a
+// proof captured before this change still renders and can be replaced.
+const ProofUpload = ({ value, onChange }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const inputRef = useRef(null);
+
+  const previewSrc = value ? (value.startsWith('/uploads') ? `${API_URL}${value}` : value) : '';
+
+  const upload = async (file) => {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) { setErr('Only image files (PNG/JPG) are allowed.'); return; }
+    if (file.size > 10 * 1024 * 1024) { setErr('Screenshot must be 10 MB or smaller.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await axios.post(`${ADMIN_BASE}/influencers/proof-upload`, fd, auth());
+      onChange(res.data.url);
+    } catch (e) {
+      setErr(e.response?.data?.message || 'Upload failed. Please try again.');
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <input ref={inputRef} type="file" accept="image/*" className="hidden"
+        onChange={(e) => upload(e.target.files?.[0])} />
+
+      {value ? (
+        <div className="flex items-center gap-2.5 h-[48px] px-2.5 border border-gray-200 rounded-xl bg-gray-50/20">
+          <a href={previewSrc} target="_blank" rel="noreferrer" title="Open proof screenshot" className="flex-shrink-0">
+            <img src={previewSrc} alt="Follower proof"
+              className="h-8 w-8 rounded-lg object-cover border border-gray-150 bg-white" />
+          </a>
+          <span className="text-[11px] text-gray-500 truncate flex-1">Screenshot attached</span>
+          <button type="button" onClick={() => inputRef.current?.click()} disabled={busy}
+            className="text-[10px] font-bold text-gray-500 hover:text-gray-800 px-1.5 py-1 disabled:opacity-50">
+            {busy ? '…' : 'Replace'}
+          </button>
+          <button type="button" onClick={() => { setErr(''); onChange(''); }}
+            className="text-gray-300 hover:text-red-500 p-1" title="Remove proof">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <button type="button" onClick={() => inputRef.current?.click()} disabled={busy}
+          className="w-full h-[48px] px-3.5 border border-dashed border-gray-250 rounded-xl bg-gray-50/20 text-xs font-semibold text-gray-500 hover:border-gray-350 hover:bg-gray-50 transition flex items-center justify-center gap-2 disabled:opacity-60">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4 text-gray-400" />}
+          <span>{busy ? 'Uploading…' : 'Upload screenshot'}</span>
+        </button>
+      )}
+
+      {err && <p className="text-[10px] font-semibold text-red-500">{err}</p>}
+    </div>
+  );
+};
 
 const EditModal = ({ influencer, onClose, onDone }) => {
   const isCreate = !influencer._id;
@@ -718,6 +899,10 @@ const EditModal = ({ influencer, onClose, onDone }) => {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!isValidPhone(form.phone)) {
+      setErr('Enter a valid phone number, or leave it blank.');
+      return;
+    }
     setSaving(true); setErr('');
     try {
       const handles = form.socialHandles.filter((h) => h.platform && h.url);
@@ -781,23 +966,38 @@ const EditModal = ({ influencer, onClose, onDone }) => {
           {/* Basic Information */}
           <div className="space-y-4">
             <SectionHeader title="Basic Information" subtitle="Personal details and credentials of the creator" />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-1 gap-4">
               <Field label="Full name"><input className={inputCls} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
               <Field label="Email"><input type="email" required className={inputCls} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
               <Field label={isCreate ? 'Password' : 'New password (optional)'}>
                 <input type="text" required={isCreate} className={inputCls} value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder={isCreate ? '' : 'leave blank to keep'} />
               </Field>
-              <Field label="Phone"><input className={inputCls} value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field>
+              <Field label="Phone">
+                <PhoneInput
+                  className={inputCls}
+                  value={form.phone}
+                  onChange={(v) => setForm((f) => ({ ...f, phone: v }))}
+                  invalid={!!form.phone && !isValidPhone(form.phone)}
+                />
+              </Field>
             </div>
           </div>
 
           {/* Professional Details */}
           <div className="space-y-4">
             <SectionHeader title="Professional Details" subtitle="Niche, location, and onboarding approval state" />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label="Niche"><input className={inputCls} value={form.niche} onChange={(e) => setForm({ ...form, niche: e.target.value })} /></Field>
-              <Field label="Location"><input className={inputCls} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
+              <Field label="Location">
+                <LocationAutocomplete
+                  className={inputCls}
+                  value={form.location}
+                  onChange={(v) => setForm((f) => ({ ...f, location: v }))}
+                  fetchLocations={fetchAdminLocations}
+                  cacheKey="admin"
+                />
+              </Field>
               <Field label="Status">
                 <select className={inputCls} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
                   {['approved', 'pending', 'rejected', 'incomplete'].map((s) => <option key={s} value={s}>{s}</option>)}
@@ -832,10 +1032,23 @@ const EditModal = ({ influencer, onClose, onDone }) => {
                     className="absolute right-3 top-3 text-gray-300 hover:text-red-500 transition p-1"><Trash2 className="h-4 w-4" /></button>
                   
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pr-8">
-                    <Field label="Platform"><input className={inputCls} placeholder="Platform name" value={h.platform} onChange={(e) => updateHandle(i, 'platform', e.target.value)} /></Field>
+                    <Field label="Platform">
+                      <select
+                        className={inputCls}
+                        value={canonicalPlatform(h.platform)}
+                        onChange={(e) => updateHandle(i, 'platform', e.target.value)}
+                      >
+                        <option value="">Select platform…</option>
+                        {platformOptionsFor(h.platform).map((p) => (
+                          <option key={p.value} value={p.value}>{p.label}</option>
+                        ))}
+                      </select>
+                    </Field>
                     <Field label="URL"><input className={inputCls} placeholder="Handle URL" value={h.url} onChange={(e) => updateHandle(i, 'url', e.target.value)} /></Field>
                     <Field label="Followers"><input type="number" className={inputCls} placeholder="Follower count" value={h.followerCount} onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} /></Field>
-                    <Field label="Proof Link"><input className={inputCls} placeholder="Screenshot proof URL" value={h.screenshotUrl} onChange={(e) => updateHandle(i, 'screenshotUrl', e.target.value)} /></Field>
+                    <Field label="Follower proof">
+                      <ProofUpload value={h.screenshotUrl} onChange={(url) => updateHandle(i, 'screenshotUrl', url)} />
+                    </Field>
                   </div>
                 </div>
               ))}

@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const Influencer = require('../models/Influencer');
 const InfluencerCampaign = require('../models/InfluencerCampaign');
@@ -7,22 +8,130 @@ const InfluencerBid = require('../models/InfluencerBid');
 const InfluencerAssignment = require('../models/InfluencerAssignment');
 const InfluencerPost = require('../models/InfluencerPost');
 const Notification = require('../models/Notification');
+const AdminNotification = require('../models/AdminNotification');
 const { publicInfluencer } = require('./influencerAuthController');
 const { notifyInfluencer, notifyAllApproved } = require('../services/notificationService');
+const { listLocationSuggestions } = require('../services/locationReference');
+const { closeExpiredCampaigns } = require('../services/campaignClosureService');
+const { expectedDeliverables } = require('../services/deliverables');
 
 const uploadDir = path.join(__dirname, '../../public/uploads/influencers');
 
 const influencerAdminController = {
+  // ── Reference data ────────────────────────────────────────────────────────
+  // GET /api/influencer-admin/locations — suggestions for the Location field.
+  listLocations: async (req, res) => {
+    try {
+      res.json({ ok: true, locations: await listLocationSuggestions() });
+    } catch (error) {
+      console.error('[admin:listLocations]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/influencer-admin/influencers/proof-upload  (multipart, field "file")
+  // Stores a social-handle follower-count proof screenshot and returns its public
+  // URL, which the caller saves on the handle as `screenshotUrl`.
+  uploadProofScreenshot: async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
+      res.json({
+        ok: true,
+        url: `/uploads/influencer-proofs/${req.file.filename}`,
+        originalName: req.file.originalname || '',
+      });
+    } catch (error) {
+      console.error('[admin:uploadProofScreenshot]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   // ── Influencer roster + onboarding approval ──────────────────────────────
   // GET /api/influencer-admin/influencers?status=
   listInfluencers: async (req, res) => {
     try {
       const filter = {};
       if (req.query.status) filter.status = req.query.status;
-      const influencers = await Influencer.find(filter).sort({ createdAt: -1 }).lean({ virtuals: true });
-      res.json({ ok: true, influencers });
+      const influencers = await Influencer.find(filter)
+        .select('-passwordHash') // never ship credential material to the admin UI
+        .sort({ createdAt: -1 })
+        .lean({ virtuals: true });
+
+      // How many campaigns each one has been awarded, so the roster can offer the
+      // campaign history only to creators who actually have one.
+      const counts = await InfluencerAssignment.aggregate([
+        { $match: { influencerId: { $in: influencers.map((i) => i._id) } } },
+        { $group: { _id: '$influencerId', n: { $sum: 1 } } },
+      ]);
+      const countMap = new Map(counts.map((c) => [String(c._id), c.n]));
+
+      res.json({
+        ok: true,
+        influencers: influencers.map((i) => ({ ...i, campaignCount: countMap.get(String(i._id)) || 0 })),
+      });
     } catch (error) {
       console.error('[admin:listInfluencers]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // GET /api/influencer-admin/influencers/:id/campaigns
+  // Every campaign this creator was awarded, with the winning bid, the posts they
+  // logged against it and the timestamps the progress history is drawn from.
+  listInfluencerCampaigns: async (req, res) => {
+    try {
+      if (!mongoose.isValidObjectId(req.params.id)) {
+        return res.status(404).json({ message: 'Influencer not found' });
+      }
+      const influencer = await Influencer.findById(req.params.id).select('name email status').lean();
+      if (!influencer) return res.status(404).json({ message: 'Influencer not found' });
+
+      const [assignments, posts, bids] = await Promise.all([
+        InfluencerAssignment.find({ influencerId: influencer._id })
+          .populate('campaignId')
+          .populate('bidId', 'amount declaredFollowers note createdAt')
+          .sort({ createdAt: -1 })
+          .lean(),
+        InfluencerPost.find({ influencerId: influencer._id }).sort({ postedAt: 1 }).lean(),
+        InfluencerBid.find({ influencerId: influencer._id }).select('campaignId amount status createdAt').lean(),
+      ]);
+
+      const bidMap = new Map(bids.map((b) => [String(b.campaignId), b]));
+
+      const history = assignments.map((a) => {
+        const campaign = a.campaignId || null;
+        const mine = posts.filter((p) => String(p.assignmentId) === String(a._id));
+        return {
+          ...a,
+          campaignId: campaign?._id || a.campaignId,
+          campaign,
+          // The populated award; fall back to the bid row when the assignment was
+          // created without one (fixed-price offers accepted straight off).
+          bid: a.bidId || bidMap.get(String(campaign?._id)) || null,
+          bidId: a.bidId?._id || a.bidId,
+          posts: mine,
+          expected: expectedDeliverables(campaign),
+          totals: mine.reduce(
+            (t, p) => ({
+              reach: t.reach + (p.reach || 0),
+              likes: t.likes + (p.likes || 0),
+              comments: t.comments + (p.comments || 0),
+            }),
+            { reach: 0, likes: 0, comments: 0 }
+          ),
+        };
+      });
+
+      res.json({
+        ok: true,
+        influencer,
+        assignments: history,
+        // Bids that never became an assignment — useful context on a creator's
+        // track record, and the reason a roster count can differ from bid volume.
+        unawardedBids: bids.filter((b) => b.status !== 'Awarded').length,
+      });
+    } catch (error) {
+      console.error('[admin:listInfluencerCampaigns]', error.message);
       res.status(500).json({ message: error.message });
     }
   },
@@ -150,6 +259,102 @@ const influencerAdminController = {
     }
   },
 
+  // ── Super-admin notification feed (the header bell) ───────────────────────
+  // GET /api/influencer-admin/notifications
+  listAdminNotifications: async (req, res) => {
+    try {
+      const [notifications, unread] = await Promise.all([
+        AdminNotification.find({}).sort({ createdAt: -1 }).limit(30).lean(),
+        AdminNotification.countDocuments({ read: false }),
+      ]);
+      res.json({ ok: true, notifications, unread });
+    } catch (error) {
+      console.error('[admin:listAdminNotifications]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/influencer-admin/notifications/read-all
+  markAllAdminNotificationsRead: async (req, res) => {
+    try {
+      await AdminNotification.updateMany({ read: false }, { $set: { read: true, readAt: new Date() } });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[admin:markAllAdminNotificationsRead]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/influencer-admin/notifications/:id/read
+  markAdminNotificationRead: async (req, res) => {
+    try {
+      await AdminNotification.updateOne({ _id: req.params.id }, { $set: { read: true, readAt: new Date() } });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[admin:markAdminNotificationRead]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ── Verification documents (uploaded by the influencer, reviewed here) ────
+  // GET /api/influencer-admin/influencers/:id/documents
+  listInfluencerDocuments: async (req, res) => {
+    try {
+      const inf = await Influencer.findById(req.params.id).select('name email status verificationDocuments').lean();
+      if (!inf) return res.status(404).json({ message: 'Influencer not found' });
+      res.json({
+        ok: true,
+        influencer: { _id: inf._id, name: inf.name, email: inf.email, status: inf.status },
+        documents: inf.verificationDocuments || [],
+      });
+    } catch (error) {
+      console.error('[admin:listInfluencerDocuments]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/influencer-admin/influencers/:id/documents/:docId  { status, reviewNote }
+  // Sets the review outcome on one document and tells the influencer about it.
+  reviewInfluencerDocument: async (req, res) => {
+    try {
+      const { status, reviewNote } = req.body;
+      const allowed = ['Pending Review', 'Verified', 'Rejected'];
+      if (!allowed.includes(status)) {
+        return res.status(400).json({ message: `Status must be one of: ${allowed.join(', ')}` });
+      }
+
+      const inf = await Influencer.findById(req.params.id);
+      if (!inf) return res.status(404).json({ message: 'Influencer not found' });
+
+      const doc = (inf.verificationDocuments || []).find((d) => String(d.id) === String(req.params.docId));
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+
+      const changed = doc.status !== status;
+      doc.status = status;
+      doc.reviewNote = status === 'Rejected' ? (reviewNote || '') : '';
+      doc.reviewedAt = status === 'Pending Review' ? undefined : new Date();
+      await inf.save();
+
+      // Only ping the influencer when the outcome actually changed.
+      if (changed && status !== 'Pending Review') {
+        const verified = status === 'Verified';
+        await notifyInfluencer(inf._id, {
+          type: verified ? 'approval' : 'rejection',
+          title: verified ? `${doc.name} verified ✅` : `${doc.name} needs attention`,
+          body: verified
+            ? `Your ${doc.name} has been verified by the platform team.`
+            : `Your ${doc.name} was rejected${doc.reviewNote ? `: ${doc.reviewNote}` : ''}. Please upload a clearer copy.`,
+          link: '/influencer/profile',
+        });
+      }
+
+      res.json({ ok: true, documents: inf.verificationDocuments });
+    } catch (error) {
+      console.error('[admin:reviewInfluencerDocument]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   // ── Campaigns (auctions) ──────────────────────────────────────────────────
   // GET /api/influencer-admin/campaigns?tenantId=&tenantType=&status=
   listCampaigns: async (req, res) => {
@@ -180,11 +385,57 @@ const influencerAdminController = {
   },
 
   // GET /api/influencer-admin/campaigns/:id
+  // Everything the campaign detail view needs in one call: the campaign itself,
+  // who was awarded it (with the contact details and the winning bid), every bid
+  // received, and the posts logged against it — which is what the delivery
+  // progress is derived from, exactly as the influencer's own workspace does it.
   getCampaign: async (req, res) => {
     try {
+      // A non-ObjectId would throw a CastError and surface as a 500 — it's just a
+      // bad URL, so answer it the same way a missing campaign is answered.
+      if (!mongoose.isValidObjectId(req.params.id)) {
+        return res.status(404).json({ message: 'Campaign not found' });
+      }
       const campaign = await InfluencerCampaign.findById(req.params.id).lean();
       if (!campaign) return res.status(404).json({ message: 'Campaign not found' });
-      res.json({ ok: true, campaign });
+
+      const [assignments, bids, posts] = await Promise.all([
+        InfluencerAssignment.find({ campaignId: campaign._id })
+          .populate('influencerId', 'name email phone niche location bio socialHandles status')
+          .populate('bidId', 'amount declaredFollowers declaredLikes declaredComments note createdAt')
+          .sort({ createdAt: 1 })
+          .lean(),
+        InfluencerBid.find({ campaignId: campaign._id })
+          .populate('influencerId', 'name email niche location')
+          .sort({ createdAt: -1 })
+          .lean(),
+        InfluencerPost.find({ campaignId: campaign._id })
+          .populate('influencerId', 'name email')
+          .sort({ postedAt: -1 })
+          .lean(),
+      ]);
+
+      // Flatten the populated refs into the shape the portal already renders, so
+      // both sides read `influencer` / `bid` rather than an overloaded id field.
+      const awarded = assignments.map((a) => ({
+        ...a,
+        influencer: a.influencerId || null,
+        influencerId: a.influencerId?._id || a.influencerId,
+        bid: a.bidId || null,
+        bidId: a.bidId?._id || a.bidId,
+      }));
+
+      const delivered = posts.reduce(
+        (t, p) => ({
+          posts: t.posts + 1,
+          reach: t.reach + (p.reach || 0),
+          likes: t.likes + (p.likes || 0),
+          comments: t.comments + (p.comments || 0),
+        }),
+        { posts: 0, reach: 0, likes: 0, comments: 0 }
+      );
+
+      res.json({ ok: true, campaign, assignments: awarded, bids, posts, delivered });
     } catch (error) {
       console.error('[admin:getCampaign]', error.message);
       res.status(500).json({ message: error.message });
@@ -195,7 +446,7 @@ const influencerAdminController = {
   createCampaign: async (req, res) => {
     try {
       const { tenantId, tenantType, tenantName, title, description, mediaType, platforms,
-        referenceUrls, budgetMax, deadline, biddingStart, biddingEnd,
+        referenceUrls, budgetMax, deliverablesCount, deadline, biddingStart, biddingEnd,
         offerType, fixedAmount, targetReach } = req.body;
 
       if (!tenantId || !['political', 'state', 'police'].includes(tenantType)) {
@@ -213,6 +464,7 @@ const influencerAdminController = {
         platforms: Array.isArray(platforms) ? platforms : [],
         referenceUrls: Array.isArray(referenceUrls) ? referenceUrls : [],
         budgetMax: Number(budgetMax) || 0,
+        deliverablesCount: Math.max(0, Number(deliverablesCount) || 0),
         deadline: deadline ? new Date(deadline) : undefined,
         biddingStart: biddingStart ? new Date(biddingStart) : undefined,
         biddingEnd: biddingEnd ? new Date(biddingEnd) : undefined,
@@ -240,6 +492,9 @@ const influencerAdminController = {
       if (Array.isArray(req.body.platforms)) campaign.platforms = req.body.platforms;
       if (Array.isArray(req.body.referenceUrls)) campaign.referenceUrls = req.body.referenceUrls;
       if (req.body.budgetMax !== undefined) campaign.budgetMax = Number(req.body.budgetMax) || 0;
+      if (req.body.deliverablesCount !== undefined) {
+        campaign.deliverablesCount = Math.max(0, Number(req.body.deliverablesCount) || 0);
+      }
       if (req.body.deadline !== undefined) campaign.deadline = req.body.deadline ? new Date(req.body.deadline) : undefined;
       if (req.body.biddingStart !== undefined) campaign.biddingStart = req.body.biddingStart ? new Date(req.body.biddingStart) : undefined;
       if (req.body.biddingEnd !== undefined) campaign.biddingEnd = req.body.biddingEnd ? new Date(req.body.biddingEnd) : undefined;
@@ -304,6 +559,19 @@ const influencerAdminController = {
       res.json({ ok: true, assets: campaign.assets });
     } catch (error) {
       console.error('[admin:removeCampaignAsset]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/influencer-admin/campaigns/close-expired
+  // Runs the automatic closure sweep on demand (it also runs on a schedule), so an
+  // admin never has to wait for the next tick to tidy up expired campaigns.
+  closeExpiredCampaigns: async (req, res) => {
+    try {
+      const result = await closeExpiredCampaigns();
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      console.error('[admin:closeExpiredCampaigns]', error.message);
       res.status(500).json({ message: error.message });
     }
   },

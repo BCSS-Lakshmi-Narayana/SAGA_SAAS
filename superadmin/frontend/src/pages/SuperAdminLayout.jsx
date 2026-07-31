@@ -29,6 +29,17 @@ const NAV_ITEMS = [
   { name: 'Health', href: '/health', icon: Activity },
 ];
 
+const timeAgo = (ts) => {
+  if (!ts) return '';
+  const mins = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+};
+
 const SuperAdminLayout = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -51,15 +62,32 @@ const SuperAdminLayout = () => {
     const fetchNotifications = async () => {
       try {
         const authHeader = { headers: { Authorization: `Bearer ${token}` } };
-        const [unreadRes, infRes] = await Promise.all([
+        const [unreadRes, infRes, notifRes] = await Promise.all([
           axios.get(`${API_URL}/api/influencer-admin/chat/unread`, authHeader).catch(() => ({ data: { counts: {} } })),
-          axios.get(`${API_URL}/api/influencer-admin/influencers`, authHeader).catch(() => ({ data: { influencers: [] } }))
+          axios.get(`${API_URL}/api/influencer-admin/influencers`, authHeader).catch(() => ({ data: { influencers: [] } })),
+          axios.get(`${API_URL}/api/influencer-admin/notifications`, authHeader).catch(() => ({ data: { notifications: [] } }))
         ]);
 
         const counts = unreadRes.data.counts || {};
         const influencers = infRes.data.influencers || [];
 
         const list = [];
+
+        // Platform events raised by the creator side (assignment completed, …).
+        (notifRes.data.notifications || []).forEach((n) => {
+          const inf = influencers.find(i => i._id === n.influencerId);
+          list.push({
+            id: n._id,
+            title: n.title,
+            message: n.body,
+            time: n.read ? timeAgo(n.createdAt) : 'New',
+            link: n.link || '/influencers',
+            avatar: inf ? inf.profile_image : null,
+            persisted: true
+          });
+        });
+
+        // Unread creator chat messages.
         Object.keys(counts).forEach(infId => {
           const count = counts[infId];
           if (count > 0) {
@@ -69,27 +97,11 @@ const SuperAdminLayout = () => {
               title: inf ? inf.name : 'Unknown Creator',
               message: `Sent ${count} unread message${count > 1 ? 's' : ''}`,
               time: 'New',
+              link: '/influencers',
               avatar: inf ? inf.profile_image : null
             });
           }
         });
-
-        if (list.length === 0) {
-          list.push({
-            id: 'mock-1',
-            title: 'System Alert',
-            message: 'All tenant systems are healthy.',
-            time: '5m ago',
-            type: 'system'
-          });
-          list.push({
-            id: 'mock-2',
-            title: 'Campaign Drafted',
-            message: 'New grievance alert created campaign suggestions.',
-            time: '1h ago',
-            type: 'campaign'
-          });
-        }
 
         setUnreadNotifications(list);
       } catch (err) {
@@ -101,6 +113,23 @@ const SuperAdminLayout = () => {
     const interval = setInterval(fetchNotifications, 15000);
     return () => clearInterval(interval);
   }, []);
+
+  // Opening an item clears it from the queue (chat rows clear themselves once the
+  // conversation is read, so only persisted ones are marked server-side).
+  const openNotification = async (notif) => {
+    if (notif.persisted) {
+      setUnreadNotifications((list) =>
+        list.map((n) => (n.id === notif.id ? { ...n, time: timeAgo(Date.now()) } : n))
+      );
+      const token = localStorage.getItem('super_admin_token');
+      axios
+        .put(`${API_URL}/api/influencer-admin/notifications/${notif.id}/read`, {}, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        .catch((err) => console.error('Failed to mark notification read', err));
+    }
+    navigate(notif.link || '/influencers');
+  };
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
 
@@ -217,10 +246,10 @@ const SuperAdminLayout = () => {
                 </div>
                 <div className="max-h-64 overflow-y-auto divide-y divide-white/5">
                   {unreadNotifications.map((notif) => (
-                    <div key={notif.id} 
+                    <div key={notif.id}
                       onClick={() => {
                         setNotifDropdownOpen(false);
-                        navigate('/influencers');
+                        openNotification(notif);
                       }}
                       className="px-4 py-3 hover:bg-[#18716D] transition cursor-pointer flex gap-3 items-start text-left">
                       <div className="h-8 w-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
@@ -287,10 +316,10 @@ const SuperAdminLayout = () => {
                 </div>
                 <div className="max-h-64 overflow-y-auto divide-y divide-white/5">
                   {unreadNotifications.map((notif) => (
-                    <div key={notif.id} 
+                    <div key={notif.id}
                       onClick={() => {
                         setNotifDropdownOpen(false);
-                        navigate('/influencers');
+                        openNotification(notif);
                       }}
                       className="px-4 py-3 hover:bg-[#139EA9] transition cursor-pointer flex gap-3 items-start text-left">
                       <div className="h-8 w-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">

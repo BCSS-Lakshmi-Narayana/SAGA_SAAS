@@ -23,6 +23,7 @@ const assignmentSchema = new mongoose.Schema(
       default: 'Assigned',
       index: true,
     },
+    completedAt: { type: Date }, // set when the influencer marks the work delivered
     // Payout tracking — admin marks paid; influencer sees the status.
     paymentStatus: { type: String, enum: ['pending', 'paid'], default: 'pending', index: true },
     paidAt: { type: Date },
