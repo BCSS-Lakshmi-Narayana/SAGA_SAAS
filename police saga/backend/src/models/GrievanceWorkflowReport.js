@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * GrievanceWorkflowReport Model
  * Stores "G" (Grievance) workflow classification data
@@ -169,5 +170,4 @@ grievanceWorkflowReportSchema.index({ grievance_id: 1 });
 grievanceWorkflowReportSchema.index({ status: 1, created_at: -1 });
 grievanceWorkflowReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('GrievanceWorkflowReport', grievanceWorkflowReportSchema);
-
+module.exports = tenantModel('GrievanceWorkflowReport', grievanceWorkflowReportSchema);

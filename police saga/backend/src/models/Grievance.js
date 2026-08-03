@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const createGrievanceMediaItemDefinition = () => ({
   type: { type: String, enum: ['photo', 'video', 'animated_gif'] },
   url: { type: String },
@@ -374,5 +375,4 @@ grievanceSchema.methods.generateReportNumber = async function () {
   return `X-GRV-${day}-${month}-${year}-${serial}`;
 };
 
-module.exports = mongoose.model('Grievance', grievanceSchema);
-
+module.exports = tenantModel('Grievance', grievanceSchema);

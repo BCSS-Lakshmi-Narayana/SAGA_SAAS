@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * Stores metadata for each uploaded Periscope DOCX file.
  * The original file is archived in S3 so users can download it later by date.
@@ -66,5 +67,4 @@ const periscopeUploadSchema = new mongoose.Schema({
     }
 });
 
-module.exports = mongoose.model('PeriscopeUpload', periscopeUploadSchema);
-
+module.exports = tenantModel('PeriscopeUpload', periscopeUploadSchema);

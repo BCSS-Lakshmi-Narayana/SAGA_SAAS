@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const analysisSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -125,5 +126,4 @@ const analysisSchema = new mongoose.Schema({
 analysisSchema.index({ content_id: 1 });
 analysisSchema.index({ tenant_id: 1, districts: 1, risk_level: 1 }); // district-scoped risk aggregation
 
-module.exports = mongoose.model('Analysis', analysisSchema);
-
+module.exports = tenantModel('Analysis', analysisSchema);

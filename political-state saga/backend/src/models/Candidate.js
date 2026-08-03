@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * Candidate — a party candidate/leader monitored by a STATE‑party tenant (CM / MP / MLA / …).
  * Tenant‑scoped (tenant_id). Each candidate owns its OWN constituency‑geo and monitoring
@@ -95,4 +96,4 @@ candidateSchema.index({ tenant_id: 1, party_name: 1 });
 candidateSchema.index({ tenant_id: 1, position: 1 });
 candidateSchema.pre('save', function (next) { this.updated_at = new Date(); next(); });
 
-module.exports = mongoose.model('Candidate', candidateSchema);
+module.exports = tenantModel('Candidate', candidateSchema);

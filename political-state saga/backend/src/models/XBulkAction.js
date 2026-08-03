@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const xBulkActionSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -34,5 +35,4 @@ xBulkActionSchema.index({ batch_id: 1 });
 xBulkActionSchema.index({ created_at: -1 });
 xBulkActionSchema.index({ account_username: 1, created_at: -1 });
 
-module.exports = mongoose.model('XBulkAction', xBulkActionSchema);
-
+module.exports = tenantModel('XBulkAction', xBulkActionSchema);

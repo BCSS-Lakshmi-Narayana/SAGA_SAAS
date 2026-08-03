@@ -10,6 +10,8 @@ const AuditLog = require('../models/AuditLog');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const jwt = require('jsonwebtoken');
+const { isPerTenant, forTenant } = require('../config/tenantConnections');
+const { runWithTenant } = require('../config/tenantContext');
 
 // Base domain this app's tenant subdomains live under (e.g. politicalsaga.com →
 // <slug>.politicalsaga.com). Configured per deployment; falls back to saga.in.
@@ -18,6 +20,13 @@ const TENANT_BASE_DOMAIN = process.env.TENANT_BASE_DOMAIN || 'saga.in';
 // Subdomain slug rule: 3–40 chars, lowercase letters/numbers/hyphens, no leading
 // or trailing hyphen. Shared by onboarding + slug-edit validation.
 const SLUG_RE = /^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$/;
+
+// The host a tenant is reached at by convention. Stored on the tenant as `domain`
+// at creation so the workspace URL is a fact in the database rather than
+// something every caller re-derives — and so it can simply be edited when a
+// tenant needs a host the convention cannot express (a vanity domain, or plain
+// "localhost" during development).
+const domainForSlug = (slug) => `${slug}.${TENANT_BASE_DOMAIN}`.toLowerCase();
 
 // Existing tenant-facing controllers. The super admin reuses these EXACT functions
 // (no reimplementation) so profiles created/edited from the super admin behave
@@ -126,6 +135,10 @@ const actAsTenant = async (req, tenantId) => {
     role: 'admin',
     tenant_id: tenant.id
   };
+  // The tenant's DATABASE is already in scope: the :tenantId router param put it
+  // there around next() (see routes/superAdminRoutes.js). It cannot be done here
+  // — this function returns across an await, and a context entered after an await
+  // does not propagate back to the caller.
   return tenant;
 };
 
@@ -178,14 +191,39 @@ const superAdminController = {
   // Get all tenants with stats
   getAllTenants: async (req, res) => {
     try {
+      // db_name is selected because resolving a tenant's database honours an
+      // explicit db_name before falling back to deriving one from the slug;
+      // without it a relocated tenant would be counted against the wrong
+      // database. db_provisioned_at gates whether that database may be opened
+      // at all — see below.
       const tenants = await Tenant.find()
-        .select('id slug type name status plan client_name client_email created_at')
+        .select('id slug type name status plan client_name client_email created_at db_name db_provisioned_at')
         .sort({ created_at: -1 });
 
-      // Get stats for each tenant
+      // Get stats for each tenant. Each tenant's users live in that tenant's own
+      // database, so the count has to be taken inside that tenant's context
+      // rather than from one shared users collection.
+      //
+      // Only tenants that have actually been provisioned are opened. Opening a
+      // tenant's database compiles every model onto it, and Mongoose builds each
+      // model's indexes on compile — which creates the collections. So merely
+      // opening a database to look at it brings the whole thing into existence.
+      // For a tenant that was never provisioned that is not a harmless read: a
+      // listing would silently materialise a full database for every tenant on
+      // the page. Unprovisioned tenants report 0, which is the true count.
       const tenantsWithStats = await Promise.all(
         tenants.map(async (tenant) => {
-          const userCount = await User.countDocuments({ tenant_id: tenant.id });
+          let userCount = 0;
+          if (!isPerTenant() || tenant.db_provisioned_at) {
+            try {
+              userCount = await runWithTenant(
+                { tenant, tenantId: tenant.id, connection: forTenant(tenant) },
+                () => User.countDocuments({ tenant_id: tenant.id })
+              );
+            } catch (err) {
+              console.warn(`[getAllTenants] user count unavailable for ${tenant.slug}:`, err.message);
+            }
+          }
           return {
             ...tenant.toObject(),
             user_count: userCount
@@ -224,6 +262,8 @@ const superAdminController = {
         return res.status(404).json({ message: 'Tenant not found' });
       }
 
+      // The users below live in this tenant's own database; the :tenantId router
+      // param already put it in scope for this request.
       const [userCount, adminUsers] = await Promise.all([
         User.countDocuments({ tenant_id: tenant.id }),
         User.find({ tenant_id: tenant.id, role: 'admin' }).select('email full_name').lean(),
@@ -562,8 +602,15 @@ const superAdminController = {
         slug = `${base}-${n++}`;
       }
 
-      // Ensure the email isn't already used by another user
-      const emailTaken = await User.findOne({ email: tenantData.client_email });
+      // Ensure the email isn't already used by another user.
+      // Once every tenant has its own database there is no single users collection
+      // left to scan, and an email only has to be unique inside the tenant that
+      // owns it — a brand-new tenant's database is empty, so nothing can collide.
+      // What still has to be unique is the admin email being onboarded, and that
+      // lives on the tenant registry in the control-plane database.
+      const emailTaken = isPerTenant()
+        ? await Tenant.findOne({ client_email: tenantData.client_email })
+        : await User.findOne({ email: tenantData.client_email });
       if (emailTaken) {
         return res.status(400).json({ message: 'A user with this email already exists' });
       }
@@ -578,6 +625,9 @@ const superAdminController = {
       const newTenant = new Tenant({
         id: tenantId,
         slug,
+        // The host this tenant answers on. Seeded from the subdomain convention;
+        // edit it later to point the tenant at any other host.
+        domain: domainForSlug(slug),
         type: tenantData.type || 'political',
         name: appName,
         status: 'active',
@@ -680,6 +730,26 @@ const superAdminController = {
 
       const tenant = await newTenant.save();
 
+      // Build this tenant's own database (collections + indexes) before anything
+      // is seeded into it. In shared mode this is a no-op. Onboarding runs on a
+      // super-admin route, which sits above tenantMiddleware and therefore has no
+      // tenant in scope — so everything seeded below has to declare it, or the
+      // models would refuse to resolve a database.
+      //
+      // If either the database build or the admin-user seed fails, the tenant
+      // record is removed again. A tenant that exists but has no database and no
+      // admin user cannot be logged into and cannot be created a second time —
+      // its slug and client email are already taken — so leaving it behind turns
+      // a retryable failure into one that needs manual cleanup in the database.
+      const { provisionTenantDatabase } = require('../services/tenantProvisioningService');
+
+      let seeded;
+      try {
+        await provisionTenantDatabase(tenant.toObject ? tenant.toObject() : tenant);
+
+        seeded = await runWithTenant(
+          { tenant, tenantId, connection: forTenant(tenant) },
+          async () => {
       // Create admin user for this tenant
       const adminUser = new User({
         id: uuidv4(),
@@ -693,10 +763,6 @@ const superAdminController = {
 
       await adminUser.save();
 
-      // Store admin_user_id in tenant
-      tenant.admin_user_id = adminUser.id;
-      await tenant.save();
-
       // Create default Settings record with tenant_id
       const settings = new Settings({
         id: uuidv4(),
@@ -709,7 +775,7 @@ const superAdminController = {
 
       // Seed default keywords from political_config
       if (tenantData.type === 'political' && tenantData.default_keywords) {
-        const keywords = await Promise.all(
+        await Promise.all(
           tenantData.default_keywords.map(keyword =>
             new Keyword({
               id: uuidv4(),
@@ -721,6 +787,21 @@ const superAdminController = {
           )
         );
       }
+
+            return { adminUserId: adminUser.id };
+          }
+        );
+      } catch (err) {
+        await Tenant.deleteOne({ id: tenantId }).catch((e) =>
+          console.error('[completeOnboarding] rollback failed, tenant record left behind:', e.message));
+        console.error(`[completeOnboarding] provisioning failed for "${slug}", tenant rolled back:`, err.message);
+        return res.status(500).json({ message: `Could not provision the tenant's database: ${err.message}` });
+      }
+
+      // The tenant record itself lives in the control-plane database, so this
+      // write belongs outside the tenant scope above.
+      tenant.admin_user_id = seeded.adminUserId;
+      await tenant.save();
 
       res.json({
         ok: true,
@@ -819,6 +900,15 @@ const superAdminController = {
         const clash = await Tenant.findOne({ slug: s, id: { $ne: tenantId } });
         if (clash) return res.status(409).json({ message: 'That subdomain is already taken by another tenant.' });
         update.slug = s;
+
+        // Move `domain` along with the slug, but ONLY while it still holds the
+        // host the old slug implied. A domain that differs was set deliberately —
+        // a vanity host, or "localhost" for development — and renaming the
+        // subdomain is no reason to silently take it away.
+        const current = await Tenant.findOne({ id: tenantId }).select('slug domain').lean();
+        if (current && (!current.domain || current.domain === domainForSlug(current.slug))) {
+          update.domain = domainForSlug(s);
+        }
       }
 
       update.updated_at = new Date();
@@ -939,7 +1029,9 @@ const superAdminController = {
   updateTenantPrimaryAccount: async (req, res) => {
     try {
       const { tenantId } = req.params;
-      const tenant = await Tenant.findOne({ id: tenantId });
+      // The admin user being edited lives in this tenant's own database, so
+      // resolve through actAsTenant — it puts that database in scope.
+      const tenant = await actAsTenant(req, tenantId);
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
 
       const { app_name, email, password } = req.body;
@@ -1055,7 +1147,9 @@ const superAdminController = {
   getTenantStats: async (req, res) => {
     try {
       const { tenantId } = req.params;
-      const tenant = await Tenant.findOne({ id: tenantId });
+      // Everything counted below lives in this tenant's own database, so resolve
+      // through actAsTenant — it puts that database in scope.
+      const tenant = await actAsTenant(req, tenantId);
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
 
       const [users, grievances, alerts, content, keywords] = await Promise.all([
@@ -1105,22 +1199,34 @@ const superAdminController = {
       const purge = String(req.query.purge || 'false') === 'true';
       let purged = {};
       if (purge) {
-        const [users, grievances, alerts, content, keywords, settings] = await Promise.all([
-          User.deleteMany({ tenant_id: tenantId }),
-          Grievance.deleteMany({ tenant_id: tenantId }),
-          Alert.deleteMany({ tenant_id: tenantId }),
-          Content.deleteMany({ tenant_id: tenantId }),
-          Keyword.deleteMany({ tenant_id: tenantId }),
-          Settings.deleteMany({ tenant_id: tenantId })
-        ]);
-        purged = {
-          users: users.deletedCount,
-          grievances: grievances.deletedCount,
-          alerts: alerts.deletedCount,
-          content: content.deletedCount,
-          keywords: keywords.deletedCount,
-          settings: settings.deletedCount
-        };
+        if (isPerTenant()) {
+          // The tenant owns an entire database, so purging it means dropping
+          // that database. Deleting row by row would clear six collections and
+          // silently leave the other forty-odd behind, and an emptied database
+          // still occupies the cluster's collection budget.
+          const connection = forTenant(tenant);
+          const dbName = connection.name;
+          await connection.dropDatabase();
+          purged = { database: dbName, dropped: true };
+        } else {
+          const scope = { tenant, tenantId, connection: forTenant(tenant) };
+          const [users, grievances, alerts, content, keywords, settings] = await Promise.all([
+            runWithTenant(scope, () => User.deleteMany({ tenant_id: tenantId })),
+            runWithTenant(scope, () => Grievance.deleteMany({ tenant_id: tenantId })),
+            runWithTenant(scope, () => Alert.deleteMany({ tenant_id: tenantId })),
+            runWithTenant(scope, () => Content.deleteMany({ tenant_id: tenantId })),
+            runWithTenant(scope, () => Keyword.deleteMany({ tenant_id: tenantId })),
+            runWithTenant(scope, () => Settings.deleteMany({ tenant_id: tenantId }))
+          ]);
+          purged = {
+            users: users.deletedCount,
+            grievances: grievances.deletedCount,
+            alerts: alerts.deletedCount,
+            content: content.deletedCount,
+            keywords: keywords.deletedCount,
+            settings: settings.deletedCount
+          };
+        }
       }
 
       await Tenant.deleteOne({ id: tenantId });

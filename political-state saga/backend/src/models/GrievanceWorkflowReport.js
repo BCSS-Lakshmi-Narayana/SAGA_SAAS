@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * GrievanceWorkflowReport Model
  * Stores "G" (Grievance) workflow classification data
@@ -166,9 +167,8 @@ const grievanceWorkflowReportSchema = new mongoose.Schema({
 });
 
 grievanceWorkflowReportSchema.index({ grievance_id: 1 });
-grievanceWorkflowReportSchema.index({ unique_code: 1 });
+// unique_code is already indexed by its `unique: true, sparse: true` field declaration.
 grievanceWorkflowReportSchema.index({ status: 1, created_at: -1 });
 grievanceWorkflowReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('GrievanceWorkflowReport', grievanceWorkflowReportSchema);
-
+module.exports = tenantModel('GrievanceWorkflowReport', grievanceWorkflowReportSchema);

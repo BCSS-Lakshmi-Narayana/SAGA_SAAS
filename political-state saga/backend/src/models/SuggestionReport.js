@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * SuggestionReport Model
  * Stores "S" (Suggestion) classification data from Grievance posts
@@ -106,9 +107,8 @@ const suggestionReportSchema = new mongoose.Schema({
 });
 
 suggestionReportSchema.index({ grievance_id: 1 });
-suggestionReportSchema.index({ unique_code: 1 });
+// unique_code is already indexed by its `unique: true, sparse: true` field declaration.
 suggestionReportSchema.index({ created_at: -1 });
 suggestionReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('SuggestionReport', suggestionReportSchema);
-
+module.exports = tenantModel('SuggestionReport', suggestionReportSchema);

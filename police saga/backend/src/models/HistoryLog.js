@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const historyLogSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -65,4 +66,4 @@ historyLogSchema.index({ tenant_id: 1, districts: 1 });
 // District-scoped officer read: { tenant_id, districts: { $in } } sorted by created_at desc
 historyLogSchema.index({ tenant_id: 1, districts: 1, created_at: -1 });
 
-module.exports = mongoose.model('HistoryLog', historyLogSchema);
+module.exports = tenantModel('HistoryLog', historyLogSchema);

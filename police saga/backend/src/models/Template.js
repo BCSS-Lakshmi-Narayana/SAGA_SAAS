@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const templateSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -59,5 +60,4 @@ templateSchema.index({ districts: 1 });
 // District-scoped officer list: { tenant_id, districts: { $in } } sorted by created_at desc
 templateSchema.index({ tenant_id: 1, districts: 1, created_at: -1 });
 
-module.exports = mongoose.model('Template', templateSchema);
-
+module.exports = tenantModel('Template', templateSchema);

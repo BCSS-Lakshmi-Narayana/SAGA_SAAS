@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const dailyProgrammeSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -99,5 +100,4 @@ dailyProgrammeSchema.pre('save', function (next) {
 dailyProgrammeSchema.index({ date: 1, category: 1 });
 dailyProgrammeSchema.index({ date: 1, category: 1, slNo: 1 });
 
-module.exports = mongoose.model('DailyProgramme', dailyProgrammeSchema);
-
+module.exports = tenantModel('DailyProgramme', dailyProgrammeSchema);

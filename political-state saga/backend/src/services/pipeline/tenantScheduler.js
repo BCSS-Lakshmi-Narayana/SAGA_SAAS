@@ -26,7 +26,10 @@ const { createPipelineLogger } = require('../../utils/tenantLogger');
 const getActiveTenants = async (type) => {
   const query = { status: { $in: ['trial', 'active'] } };
   if (type) query.type = type; // optional filter (e.g. only 'political')
-  return Tenant.find(query).select('id slug type name status').lean();
+  // db_name is needed too: the worker pool resolves each tenant's database from
+  // this record, and a tenant pinned to an explicit database must not fall back
+  // to the name derived from its slug.
+  return Tenant.find(query).select('id slug type name status db_name').lean();
 };
 
 const scheduleTenantPipeline = ({ name, intervalMs, startDelayMs = 0, jobFn, timeoutMs, type }) => {

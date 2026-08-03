@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * GrievanceSource Model
  * Stores government X/Facebook accounts monitored for grievance intake
@@ -110,5 +111,4 @@ grievanceSourceSchema.index({ tenant_id: 1, platform: 1, handle: 1 }, { unique: 
 grievanceSourceSchema.index({ platform: 1, is_active: 1 });
 grievanceSourceSchema.index({ is_active: 1 });
 
-module.exports = mongoose.model('GrievanceSource', grievanceSourceSchema);
-
+module.exports = tenantModel('GrievanceSource', grievanceSourceSchema);

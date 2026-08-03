@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const contentSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -222,7 +223,8 @@ const contentSchema = new mongoose.Schema({
 
 // NOTE: index will be migrated at runtime in backend/src/index.js (fixIndexes)
 contentSchema.index({ platform: 1, content_id: 1 }, { unique: true });
-contentSchema.index({ id: 1 }); // Critical: used by alert $lookup pipelines
+// `id` (used by the alert $lookup pipelines) is already indexed by its
+// `unique: true` field declaration — re-declaring it collided on the name id_1.
 contentSchema.index({ content_id: 1 }); // Standalone for $expr lookups
 contentSchema.index({ platform: 1, source_id: 1, published_at: -1 });
 contentSchema.index({ platform: 1, risk_level: 1 });
@@ -231,5 +233,4 @@ contentSchema.index({ platform: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ platform: 1, source_id: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ is_deleted: 1 });
 
-module.exports = mongoose.model('Content', contentSchema);
-
+module.exports = tenantModel('Content', contentSchema);

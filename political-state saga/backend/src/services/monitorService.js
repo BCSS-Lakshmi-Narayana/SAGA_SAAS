@@ -2295,13 +2295,22 @@ const startAuxMonitorTasks = () => {
   const AUX_INTERVAL_MS = 5 * 60 * 1000;
   const runAux = async () => {
     try {
-      await autoArchiveEndedEvents();
-      const rapidApiKey = process.env.RAPIDAPI_KEY;
-      if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
-        lastMediaBackfillAt = Date.now();
-        await backfillRecentXMedia();
-        await backfillRecentInstagramMedia();
-      }
+      // These were "cross-tenant" only in the sense that they swept one shared
+      // database. The events and media they maintain belong to individual
+      // tenants, so the sweep now runs once per tenant, in that tenant's scope.
+      const { forEachTenant } = require('../config/tenantContext');
+      const { getActiveTenants } = require('./pipeline/tenantScheduler');
+      const doBackfill = process.env.RAPIDAPI_KEY
+        && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS;
+      if (doBackfill) lastMediaBackfillAt = Date.now();
+
+      await forEachTenant(await getActiveTenants(), async () => {
+        await autoArchiveEndedEvents();
+        if (doBackfill) {
+          await backfillRecentXMedia();
+          await backfillRecentInstagramMedia();
+        }
+      });
     } catch (err) {
       console.error('[Monitor Aux] tick failed:', err.message);
     }

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * BoothRollImport
  * ─────────────────────────────────────────────────────────────────────
@@ -67,4 +68,4 @@ boothRollImportSchema.index({ tenant_id: 1, constituency_key: 1, roll_year: 1, s
 // ~15k orphan voter rows per batch that landed.
 boothRollImportSchema.index({ status: 1, created_at: 1 });
 
-module.exports = mongoose.model('BoothRollImport', boothRollImportSchema);
+module.exports = tenantModel('BoothRollImport', boothRollImportSchema);

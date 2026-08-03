@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const dailyIntelligenceReportSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -181,5 +182,4 @@ dailyIntelligenceReportSchema.index({ tenant_id: 1, date_key: 1 }, { unique: tru
 dailyIntelligenceReportSchema.index({ status: 1, report_date: -1 });
 dailyIntelligenceReportSchema.index({ generated_at: -1 });
 
-module.exports = mongoose.model('DailyIntelligenceReport', dailyIntelligenceReportSchema);
-
+module.exports = tenantModel('DailyIntelligenceReport', dailyIntelligenceReportSchema);

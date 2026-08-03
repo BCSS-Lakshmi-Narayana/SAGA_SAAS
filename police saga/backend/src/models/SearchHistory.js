@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const searchHistorySchema = new mongoose.Schema({
   id: {
     type: String,
@@ -81,5 +82,4 @@ searchHistorySchema.index({ user_id: 1, search_type: 1, platform: 1, searched_at
 searchHistorySchema.index({ user_id: 1, query_normalized: 1, searched_at: -1 });
 searchHistorySchema.index({ user_id: 1, query: 'text', results_search_text: 'text' });
 
-module.exports = mongoose.model('SearchHistory', searchHistorySchema);
-
+module.exports = tenantModel('SearchHistory', searchHistorySchema);

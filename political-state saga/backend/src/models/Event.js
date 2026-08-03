@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const eventKeywordSchema = new mongoose.Schema(
   {
     keyword: { type: String, required: true },
@@ -128,5 +129,4 @@ eventSchema.pre('save', function (next) {
   next();
 });
 
-module.exports = mongoose.model('Event', eventSchema);
-
+module.exports = tenantModel('Event', eventSchema);
