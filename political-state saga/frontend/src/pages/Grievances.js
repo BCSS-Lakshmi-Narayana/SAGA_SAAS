@@ -178,7 +178,7 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 /* ═══════════════════════════════════════════════════════════════ */
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
-    const { politicianName, constituency, locationConfig } = useTenant();
+    const { politicianName, locationConfig } = useTenant();
     // NOTE: the news Location filter no longer uses the tenant's configured
     // district list — it is built from the locations the pipeline actually
     // detected in this tenant's articles (see rssFacets / GET /news/facets).
@@ -2078,7 +2078,7 @@ const Grievances = () => {
                     </DialogHeader>
                     <div className="space-y-3 pt-1">
                         <p className="text-xs text-muted-foreground">
-                            These keywords are what the auto-fetcher searches every 10–30 minutes. Add anything related to {politicianName || 'the leader'} — names, hashtags, opposition keywords, {(constituency || 'constituency')} landmarks. Telugu, Hindi and English all work.
+                            These keywords are what the auto-fetcher searches on each run. Add names, hashtags, phrases or local landmarks you want tracked — any language works.
                         </p>
                         <div className="flex gap-2">
                             <input
@@ -2086,7 +2086,7 @@ const Grievances = () => {
                                 value={newKeywordInput}
                                 onChange={(e) => setNewKeywordInput(e.target.value)}
                                 onKeyDown={(e) => { if (e.key === 'Enter') handleAddKeyword(); }}
-                                placeholder={`e.g. #${politicianName?.split(' ')[0] || 'Leader'}  ·  ${(constituency || 'Constituency')} paddy procurement  ·  Keywords`}
+                                placeholder="Add a keyword, hashtag or phrase"
                                 disabled={keywordSaving}
                                 className="flex-1 bg-white border border-slate-200 rounded-md px-2.5 py-2 text-sm hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-400 placeholder:text-slate-400"
                             />
@@ -2172,7 +2172,7 @@ const Grievances = () => {
                             )}
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span>{trackedKeywords.length} keywords tracked · auto-fetched every 10 min</span>
+                            <span>{trackedKeywords.length} keywords tracked · auto-fetched in the background</span>
                             <Button
                                 size="sm"
                                 variant="outline"
@@ -2759,7 +2759,7 @@ const Grievances = () => {
                                         <label className="text-xs font-semibold text-slate-600 block mb-1">Keyword Text</label>
                                         <input
                                             type="text"
-                                            placeholder="Enter keyword (e.g. Amaravati)..."
+                                            placeholder="Enter a keyword"
                                             value={newRssKeyword}
                                             onChange={(e) => setNewRssKeyword(e.target.value)}
                                             className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"

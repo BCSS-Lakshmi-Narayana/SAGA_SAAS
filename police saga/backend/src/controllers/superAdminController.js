@@ -10,7 +10,8 @@ const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const { provisionTenantDatabase } = require('../services/tenantProvisioningService');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant, isPerTenant } = require('../config/tenantConnections');
+const mongoose = require('mongoose');
+const { forTenant, isPerTenant, evictTenant, dbNameFor } = require('../config/tenantConnections');
 
 // Base domain this app's tenant subdomains live under (e.g. policesaga.com →
 // <slug>.policesaga.com). Configured per deployment; falls back to saga.in.
@@ -407,6 +408,15 @@ const superAdminController = {
       }
 
       await Tenant.deleteOne({ id: tenantId });
+
+      // Release the cached connection. After a purge this is required for
+      // correctness, not hygiene: the handle points at a database that no
+      // longer exists, and re-creating a tenant with the same slug would
+      // otherwise be handed that dead connection instead of opening the new
+      // database. Without a purge it still frees the tenant's compiled models,
+      // which the cache would otherwise hold for the life of the process.
+      evictTenant(tenant);
+
       res.json({ ok: true, message: purge ? 'Tenant and all its data deleted' : 'Tenant deleted (data retained)', purged });
     } catch (error) {
       console.error('[police.deleteTenant]', error);
@@ -533,6 +543,24 @@ const superAdminController = {
       // its slug and client email are already taken — so leaving it behind turns
       // a retryable failure into one that needs manual cleanup in the database.
       let adminUserId;
+      // Whether this tenant's database already existed before we touched it. If it
+      // did, a failed provision must NOT drop it — that database belongs to
+      // something else (a re-used slug, a restored backup) and its contents are
+      // not ours to discard. Only a database this request brought into existence
+      // is safe to remove on rollback.
+      let dbPreexisted = false;
+      if (isPerTenant()) {
+        try {
+          const targetDb = dbNameFor(tenant);
+          const { databases } = await mongoose.connection.db.admin().listDatabases({ nameOnly: true });
+          dbPreexisted = databases.some((db) => db.name === targetDb);
+        } catch (e) {
+          // Cannot tell — assume it existed, so rollback stays conservative.
+          dbPreexisted = true;
+          console.warn('[police.completeOnboarding] could not check for an existing database, rollback will not drop:', e.message);
+        }
+      }
+
       try {
         await provisionTenantDatabase(tenant.toObject ? tenant.toObject() : tenant);
 
@@ -582,7 +610,46 @@ const superAdminController = {
       } catch (err) {
         await Tenant.deleteOne({ id: tenantId }).catch((e) =>
           console.error('[police.completeOnboarding] rollback failed, tenant record left behind:', e.message));
-        console.error(`[police.completeOnboarding] provisioning failed for "${slug}", tenant rolled back:`, err.message);
+
+        // Provisioning may have created collections before it failed. Those hold no
+        // data anyone wants, but they do occupy the cluster's collection budget
+        // permanently with nothing pointing at them, so drop what we made.
+        let droppedDb = null;
+        if (isPerTenant() && !dbPreexisted) {
+          const targetDb = dbNameFor(tenant);
+          try {
+            // Evict BEFORE dropping, and drop through the raw driver rather than
+            // forTenant(). forTenant() compiles every model onto the connection, and
+            // autoIndex turns that into collection creation that finishes
+            // asynchronously — those writes land after the drop and rebuild the very
+            // database we are removing. The driver handle creates nothing.
+            evictTenant(tenant);
+            const client = mongoose.connection.getClient();
+            await client.db(targetDb).dropDatabase();
+
+            // Index builds already in flight from the failed provisioning attempt can
+            // still recreate collections just after the drop, so confirm and repeat
+            // once rather than trusting the first call.
+            const stillThere = async () => {
+              const { databases } = await mongoose.connection.db.admin().listDatabases({ nameOnly: true });
+              return databases.some((db) => db.name === targetDb);
+            };
+            if (await stillThere()) {
+              await new Promise((r) => setTimeout(r, 500));
+              await client.db(targetDb).dropDatabase();
+            }
+            droppedDb = (await stillThere()) ? null : targetDb;
+            if (!droppedDb) {
+              console.error(`[police.completeOnboarding] "${targetDb}" survived two drop attempts — remove it manually`);
+            }
+          } catch (e) {
+            droppedDb = null;
+            console.error('[police.completeOnboarding] could not drop the partial database:', e.message);
+          }
+        }
+
+        console.error(`[police.completeOnboarding] provisioning failed for "${slug}", tenant rolled back` +
+          `${droppedDb ? ` (dropped partial database "${droppedDb}")` : ''}:`, err.message);
         return res.status(500).json({ message: `Could not provision the tenant's database: ${err.message}` });
       }
 

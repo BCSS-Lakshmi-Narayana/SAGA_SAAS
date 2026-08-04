@@ -75,6 +75,41 @@ const forDbName = (dbName) => {
   return connection;
 };
 
+/**
+ * Forget a tenant database, so the next forTenant() opens it fresh.
+ *
+ * Required after dropDatabase(): the cached handle would otherwise outlive the
+ * database it points at, and a tenant re-created with the same slug would be
+ * served a connection whose model registry was built against storage that no
+ * longer exists.
+ *
+ * Two caches have to be cleared, not one. This module's Map is checked first,
+ * but Mongoose keeps its own — useDb({ useCache: true }) stores the derived
+ * connection in `relatedDbs`, so clearing only the local Map would still hand
+ * back the same stale object. removeDb() is Mongoose's supported way to drop
+ * both `relatedDbs` and `otherDbs`; it throws when the name is unknown, which
+ * is an ordinary outcome here (nothing ever opened that tenant in this
+ * process), so the throw is swallowed rather than reported.
+ */
+const evict = (dbName) => {
+  const name = sanitize(dbName);
+  if (!name) return false;
+  const had = cache.delete(name);
+  try {
+    mongoose.connection.removeDb(name);
+  } catch (_) {
+    // No connection to that database in this process — nothing to release.
+  }
+  if (had) console.log(`[tenantConnections] evicted "${name}"`);
+  return had;
+};
+
+/** evict() by tenant record rather than database name. */
+const evictTenant = (tenant) => {
+  const dbName = dbNameFor(tenant);
+  return dbName ? evict(dbName) : false;
+};
+
 const stats = () => ({ mode: MODE, prefix: PREFIX, open: cache.size, databases: Array.from(cache.keys()) });
 
-module.exports = { forTenant, forDbName, dbNameFor, isPerTenant, sanitize, stats, MODE };
+module.exports = { forTenant, forDbName, dbNameFor, isPerTenant, sanitize, evict, evictTenant, stats, MODE };

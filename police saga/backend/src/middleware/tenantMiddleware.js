@@ -1,4 +1,4 @@
-const Tenant = require('../models/Tenant');
+const { findTenantBySlug, findTenantByDomain } = require('../services/tenantLookupService');
 
 // Resolve the tenant slug from the request host.
 //  - Real subdomain (e.g. "hydpolice.policesaga.com" -> "hydpolice") always wins.
@@ -24,7 +24,7 @@ const tenantMiddleware = async (req, res, next) => {
     // express — a vanity domain, or plain "localhost" so a developer can switch
     // which tenant local requests land on by editing one column.
     const host = hostOf(req);
-    let tenant = host ? await Tenant.findOne({ domain: host }) : null;
+    let tenant = host ? await findTenantByDomain(host) : null;
 
     if (!tenant) {
       const slug = resolveSlugFromHost(req);
@@ -34,7 +34,7 @@ const tenantMiddleware = async (req, res, next) => {
         return res.status(400).json({ error: 'Unable to resolve tenant' });
       }
 
-      tenant = await Tenant.findOne({ slug });
+      tenant = await findTenantBySlug(slug);
 
       if (!tenant) {
         console.log('[tenantMiddleware] Tenant not found for slug:', slug, '(host:', req.headers.host + ')');

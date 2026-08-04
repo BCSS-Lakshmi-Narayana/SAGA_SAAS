@@ -62,8 +62,9 @@ const provisionTenantDatabase = async (tenant, { force = false } = {}) => {
     { id: tenant.id },
     { $set: { db_name: dbName, db_provisioned_at: new Date() } }
   );
-  // No lookup cache to invalidate here — this saga's tenantMiddleware reads the
-  // tenant straight from the database on each request.
+  // The updateOne above clears the tenantLookupService caches through the
+  // model's post-hook, so the first request for this tenant reads the freshly
+  // stamped db_name rather than a copy cached before provisioning finished.
 
   const summary = {
     dbName,

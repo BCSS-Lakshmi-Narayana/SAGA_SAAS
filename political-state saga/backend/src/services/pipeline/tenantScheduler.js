@@ -22,6 +22,8 @@
 const Tenant = require('../../models/Tenant');
 const pool = require('./tenantWorkerPool');
 const { createPipelineLogger } = require('../../utils/tenantLogger');
+const { runWithTenant } = require('../../config/tenantContext');
+const { forTenant } = require('../../config/tenantConnections');
 
 const getActiveTenants = async (type) => {
   const query = { status: { $in: ['trial', 'active'] } };
@@ -46,7 +48,16 @@ const scheduleTenantPipeline = ({ name, intervalMs, startDelayMs = 0, jobFn, tim
       const tenants = await getActiveTenants(type);
       if (tenants.length === 0) { ticking = false; return; }
 
-      const outcomes = await pool.runForTenants(tenants, jobFn, { timeoutMs, pipeline: name });
+      // Every pipeline job reaches tenant models, and those resolve against the
+      // tenant in AsyncLocalStorage — which a timer has no reason to have. Establish
+      // it here, once, rather than in each jobFn: a scheduler that forgets does not
+      // read the wrong database (tenantModel refuses), it simply fails every tick.
+      const scopedJob = (tenant) => runWithTenant(
+        { tenant, tenantId: tenant.id, connection: forTenant(tenant) },
+        () => jobFn(tenant)
+      );
+
+      const outcomes = await pool.runForTenants(tenants, scopedJob, { timeoutMs, pipeline: name });
 
       const ok = outcomes.filter((o) => !o.skipped && !o.error).length;
       const skipped = outcomes.filter((o) => o.skipped).length;

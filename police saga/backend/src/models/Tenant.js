@@ -133,6 +133,28 @@ tenantSchema.pre('save', function (next) {
   next();
 });
 
+// ── Cache invalidation ──────────────────────────────────────────────────────
+// Tenant documents are read on every request through slim, cached lookups
+// (services/tenantLookupService). Invalidating here rather than at each of the
+// write sites means a status change, a suspension or a domain edit can never be
+// served stale because one call site forgot.
+// Required lazily: that service requires this model, so a top-level import
+// would be circular.
+const invalidateTenantCaches = (doc) => {
+  if (!doc) return;
+  try { require('../services/tenantLookupService').invalidateTenant(doc); } catch (_) { /* non-fatal */ }
+};
+
+tenantSchema.post('save', function (doc) { invalidateTenantCaches(doc); });
+tenantSchema.post('findOneAndUpdate', function (doc) { invalidateTenantCaches(doc); });
+tenantSchema.post('findOneAndDelete', function (doc) { invalidateTenantCaches(doc); });
+// updateOne/updateMany yield a write result, not the document, so there is no
+// id/slug to target — clear everything. These are rare (bulk admin edits, and
+// the db_name stamp at the end of provisioning).
+tenantSchema.post(['updateOne', 'updateMany', 'deleteOne', 'deleteMany'], function () {
+  try { require('../services/tenantLookupService').invalidateTenant(); } catch (_) { /* non-fatal */ }
+});
+
 // ── Product scoping ─────────────────────────────────────────────────────────
 // The tenant registry is one collection shared by every Saga product and the
 // Super Admin, so this collection holds political and state tenants too. This
@@ -160,6 +182,26 @@ for (const op of ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'fi
 for (const op of ['deleteOne', 'deleteMany']) {
   tenantSchema.pre(op, { query: true, document: false }, scopeToOwnedTypes);
 }
+
+// Aggregation does not go through query middleware, so it needs its own guard:
+// prepend a $match stage unless the pipeline already filters on type itself.
+tenantSchema.pre('aggregate', function (next) {
+  const pipeline = this.pipeline();
+  const alreadyScoped = pipeline.some((stage) => stage && stage.$match && stage.$match.type !== undefined);
+  if (!alreadyScoped) pipeline.unshift({ $match: { type: { $in: OWNED_TYPES } } });
+  next();
+});
+
+// estimatedDocumentCount() reads collection metadata and accepts no filter, so
+// there is no way to scope it — it would report every product's tenants as this
+// one's. Refuse rather than answer wrongly; countDocuments() is scoped and is
+// what a caller actually wants on a shared registry.
+tenantSchema.statics.estimatedDocumentCount = function estimatedDocumentCount() {
+  throw new Error(
+    '[Tenant] estimatedDocumentCount() cannot be scoped to a product — it would count ' +
+    'every tenant in the shared registry, not just ' + OWNED_TYPES.join('/') + '. Use countDocuments() instead.'
+  );
+};
 
 module.exports = mongoose.model('Tenant', tenantSchema);
 module.exports.OWNED_TYPES = OWNED_TYPES;
