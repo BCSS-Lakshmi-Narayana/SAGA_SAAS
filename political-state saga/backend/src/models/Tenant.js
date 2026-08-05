@@ -8,6 +8,27 @@ const tenantSchema = new mongoose.Schema(
     type: { type: String, enum: ['political', 'police', 'state'], required: true },
     name: { type: String, required: true },
     status: { type: String, enum: ['trial', 'active', 'suspended', 'terminated'], default: 'trial' },
+    // The host this tenant answers on, matched against the request's Host header
+    // before any subdomain rule is tried (see middleware/tenantMiddleware.js).
+    // Empty means "resolve me by subdomain slug", which is what every tenant did
+    // before this field existed.
+    //
+    // Store the hostname only — no scheme, no port, no path ("bsk.saga.in", not
+    // "https://bsk.saga.in:8002"). Matching is case-insensitive and the port is
+    // stripped from the request before comparing, so a value with a port in it
+    // would simply never match.
+    //
+    // Set it to "localhost" to point local development at this tenant without
+    // touching any config: the request host on localhost is exactly that, so this
+    // tenant wins over DEFAULT_TENANT_SLUG.
+    domain: { type: String, default: '', trim: true, lowercase: true, index: true },
+    // Which database holds this tenant's data. Left empty it is derived from the
+    // slug (config/tenantConnections.dbNameFor); set explicitly, a tenant can be
+    // moved to another database without a code change. Ignored while
+    // TENANT_DB_MODE is "shared".
+    db_name: { type: String, default: '' },
+    // Stamped once the tenant's own database has collections and indexes built.
+    db_provisioned_at: { type: Date },
     plan: { type: String, enum: ['starter', 'professional', 'enterprise'], default: 'starter' },
 
     client_name: String,
@@ -194,4 +215,35 @@ tenantSchema.post(['updateOne', 'updateMany', 'deleteMany'], function () {
   try { require('../services/tenantGeoService').invalidateTenantGeo(); } catch (_) { /* non-fatal */ }
 });
 
+// ── Product scoping ─────────────────────────────────────────────────────────
+// The tenant registry is one collection shared by every Saga product and the
+// Super Admin, so this collection holds police tenants too. This app serves both
+// monitoring scopes of the merged Political Saga product — a single politician
+// ('political') and a state party ('state') — and nothing here should ever see a
+// police tenant: tenantMiddleware resolves a request by slug alone, so an
+// unscoped lookup would happily resolve another product's tenant and serve its
+// data through this app.
+//
+// Scoping the model rather than the ~25 call sites means a query added later is
+// scoped by default instead of by remembering to. An explicit `type` in a query
+// still wins, so a deliberate cross-product lookup remains possible.
+const OWNED_TYPES = ['political', 'state'];
+
+function scopeToOwnedTypes(next) {
+  const query = this.getQuery();
+  if (query.type === undefined) this.where({ type: { $in: OWNED_TYPES } });
+  next();
+}
+
+// Query middleware only — document middleware ('save', document.deleteOne) acts
+// on a record this app already loaded through a scoped query.
+for (const op of ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace',
+  'countDocuments', 'distinct', 'updateOne', 'updateMany', 'replaceOne']) {
+  tenantSchema.pre(op, scopeToOwnedTypes);
+}
+for (const op of ['deleteOne', 'deleteMany']) {
+  tenantSchema.pre(op, { query: true, document: false }, scopeToOwnedTypes);
+}
+
 module.exports = mongoose.model('Tenant', tenantSchema);
+module.exports.OWNED_TYPES = OWNED_TYPES;

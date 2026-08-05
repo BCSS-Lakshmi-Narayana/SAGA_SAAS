@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const reportSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -95,7 +96,6 @@ reportSchema.index({ generated_at: 1 });
 // â”€â”€â”€ Search indexes â”€â”€â”€
 reportSchema.index({ 'target_user_details.handle': 1 });
 reportSchema.index({ 'target_user_details.name': 1 });
-reportSchema.index({ serial_number: 1 });
+// serial_number is already indexed by its `unique: true` field declaration.
 
-module.exports = mongoose.model('Report', reportSchema);
-
+module.exports = tenantModel('Report', reportSchema);

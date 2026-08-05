@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * QueryReport Model
  * Stores "Q" (Query) workflow classification data
@@ -120,5 +121,4 @@ queryReportSchema.index({ grievance_id: 1 });
 queryReportSchema.index({ status: 1, created_at: -1 });
 queryReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('QueryReport', queryReportSchema);
-
+module.exports = tenantModel('QueryReport', queryReportSchema);

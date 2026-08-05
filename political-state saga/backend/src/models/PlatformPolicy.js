@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const platformPolicySchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -38,5 +39,4 @@ const platformPolicySchema = new mongoose.Schema({
     }
 });
 
-module.exports = mongoose.model('PlatformPolicy', platformPolicySchema);
-
+module.exports = tenantModel('PlatformPolicy', platformPolicySchema);

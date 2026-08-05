@@ -18,6 +18,8 @@
  */
 
 const NewsArticle = require('../models/NewsArticle');
+const { forEachTenant } = require('../config/tenantContext');
+const { getActiveTenants } = require('./pipeline/tenantScheduler');
 const { analyzeContent } = require('./analysisService');
 const tenantContextService = require('./pipeline/tenantContextService');
 const { buildTenantLocationConfig, detectConstituencyFromText } = require('./grievanceService');
@@ -150,10 +152,16 @@ const tick = async () => {
   if (running) return;
   running = true;
   try {
-    const tenantIds = await NewsArticle.distinct('tenant_id', PENDING_FILTER);
-    for (const tenantId of tenantIds.filter(Boolean)) {
-      await analyzePendingForTenant(tenantId);
-    }
+    // Tenants come from the registry rather than from a distinct() over the
+    // articles: with a database per tenant there is no collection spanning all
+    // of them to ask, and the registry is the authority on who exists anyway.
+    // Each tenant's pass then runs inside its own context, so every read and
+    // write below lands in that tenant's database.
+    const tenants = await getActiveTenants();
+    await forEachTenant(tenants, async (tenant) => {
+      const pending = await NewsArticle.countDocuments({ ...PENDING_FILTER, tenant_id: tenant.id });
+      if (pending) await analyzePendingForTenant(tenant.id);
+    });
   } catch (err) {
     log(`tick error: ${err.message}`);
   } finally {

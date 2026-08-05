@@ -27,6 +27,7 @@ const tenantMiddleware = require('./middleware/tenantMiddleware');
 const jwtMiddleware = require('./middleware/jwtMiddleware');
 const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
 const queryScopingMiddleware = require('./middleware/queryScopingMiddleware');
+const { isPerTenant } = require('./config/tenantConnections');
 
 const app = express();
 
@@ -80,6 +81,11 @@ app.use('/api/media', require('./routes/media.routes'));
 
 // Tenant resolution (all requests)
 app.use(tenantMiddleware);
+
+// Put the resolved tenant's database in scope. A no-op while TENANT_DB_MODE is
+// "shared"; once flipped to "per-tenant" every model below reads that tenant's
+// own database. Must sit directly after tenantMiddleware, which sets req.tenant.
+app.use(require('./middleware/tenantDbMiddleware'));
 
 // ── On-prem file serving (tenant-isolated) — replaces AWS S3 hosting ──
 // Mounted AFTER tenantMiddleware (so req.tenantId is set from the subdomain)
@@ -586,24 +592,38 @@ const startServer = async () => {
   // Connect to database
   await connectDB();
 
-  // Create default admin
-  await createDefaultAdmin();
+  // One-off maintenance against the single shared database: seeds, index repairs
+  // and backfills that every tenant's data used to share. None of it applies once
+  // each tenant has its own database — there is no shared collection left to
+  // repair, the tenant a boot-time seed would belong to is ambiguous, and every
+  // tenant database is built from the current schemas by provisioning
+  // (services/tenantProvisioningService → tenantSchemas.syncAllIndexes), so its
+  // indexes are correct from the moment it exists. Running these anyway would
+  // reach for a tenant model with no tenant in scope, which is exactly what
+  // tenantModel refuses to resolve.
+  if (!isPerTenant()) {
+    // Create default admin
+    await createDefaultAdmin();
 
-  // NOTE: legacy global `global_settings` seed removed — Settings are per-tenant
-  // (created on demand by settingsController, scoped by tenant_id).
+    // NOTE: legacy global `global_settings` seed removed — Settings are per-tenant
+    // (created on demand by settingsController, scoped by tenant_id).
 
-  // Seed sources
-  // await seedSources();
+    // Seed sources
+    // await seedSources();
 
-  // Fix indexes
-  await fixIndexes();
-  await ensureReportIndexes();
-  await migrateReportTenantIndexes();
-  await ensureSearchHistoryIndexes();
-  await backfillSearchHistoryResultsText();
+    // Fix indexes
+    await fixIndexes();
+    await ensureReportIndexes();
+    await migrateReportTenantIndexes();
+    await ensureSearchHistoryIndexes();
+    await backfillSearchHistoryResultsText();
 
-  // Seed default velocity alert thresholds
-  await seedDefaultThresholds();
+    // Seed default velocity alert thresholds
+    await seedDefaultThresholds();
+  } else {
+    console.log('[Server] TENANT_DB_MODE=per-tenant — skipping shared-database boot maintenance; ' +
+      'tenant databases get their collections and indexes from provisioning.');
+  }
 
   // Master calendar seed disabled — events are created manually only
   // await seedRecurringEvents();

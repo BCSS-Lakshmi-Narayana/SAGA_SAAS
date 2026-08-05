@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 // Single active session for a District Officer (role 'level-1'). Populated only
 // for enforced roles; null/absent for admins and superadmins. `_id: false` — it
 // is a plain embedded record, not its own document.
@@ -130,4 +131,4 @@ const userSchema = new mongoose.Schema({
   }
 });
 
-module.exports = mongoose.model('User', userSchema);
+module.exports = tenantModel('User', userSchema);

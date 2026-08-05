@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * QueryReport Model
  * Stores "Q" (Query) workflow classification data
@@ -117,9 +118,8 @@ const queryReportSchema = new mongoose.Schema({
 });
 
 queryReportSchema.index({ grievance_id: 1 });
-queryReportSchema.index({ unique_code: 1 });
+// unique_code is already indexed by its `unique: true, sparse: true` field declaration.
 queryReportSchema.index({ status: 1, created_at: -1 });
 queryReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('QueryReport', queryReportSchema);
-
+module.exports = tenantModel('QueryReport', queryReportSchema);

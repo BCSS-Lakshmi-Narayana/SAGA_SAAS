@@ -20,12 +20,15 @@
 
 const Tenant = require('../models/Tenant');
 
-// Everything the middleware chain touches: tenant identity + activation state.
-const SLIM_PROJECTION = { id: 1, slug: 1, type: 1, name: 1, status: 1, plan: 1 };
+// Everything the middleware chain touches: tenant identity + activation state,
+// plus db_name — tenantDbMiddleware resolves the tenant's database from this
+// same cached document, so routing costs no extra query on the hot path.
+const SLIM_PROJECTION = { id: 1, slug: 1, type: 1, name: 1, status: 1, plan: 1, db_name: 1, domain: 1 };
 
 const TTL_MS = Number(process.env.TENANT_CACHE_TTL_MS || 60000);
 const bySlug = new Map();
 const byId = new Map();
+const byDomain = new Map();
 
 const fresh = (entry) => entry && Date.now() - entry.at < TTL_MS;
 
@@ -35,6 +38,22 @@ const findTenantBySlug = async (slug) => {
   if (fresh(hit)) return hit.doc;
   const doc = await Tenant.findOne({ slug }, SLIM_PROJECTION).lean();
   bySlug.set(slug, { doc, at: Date.now() });
+  return doc;
+};
+
+/**
+ * Exact-host lookup for tenants that declare their own `domain`. Runs on every
+ * request ahead of the subdomain rule, so misses are cached too — otherwise the
+ * common case (no tenant uses a custom domain) would add a database round trip
+ * to each request rather than removing one.
+ */
+const findTenantByDomain = async (domain) => {
+  if (!domain) return null;
+  const key = String(domain).toLowerCase();
+  const hit = byDomain.get(key);
+  if (fresh(hit)) return hit.doc;
+  const doc = await Tenant.findOne({ domain: key }, SLIM_PROJECTION).lean();
+  byDomain.set(key, { doc, at: Date.now() });
   return doc;
 };
 
@@ -54,10 +73,15 @@ const findActiveTenantById = async (id) => {
  * not served from cache for up to the TTL.
  */
 const invalidateTenant = (tenant) => {
-  if (!tenant) { bySlug.clear(); byId.clear(); return; }
-  if (typeof tenant === 'string') { byId.delete(tenant); bySlug.delete(tenant); return; }
+  // The domain cache also holds negative entries keyed by hosts that matched no
+  // tenant, so a targeted invalidation cannot know which of those a newly set
+  // domain would have hit. Clearing it wholesale is what makes editing `domain`
+  // take effect on the next request instead of after the TTL.
+  if (!tenant) { bySlug.clear(); byId.clear(); byDomain.clear(); return; }
+  if (typeof tenant === 'string') { byId.delete(tenant); bySlug.delete(tenant); byDomain.clear(); return; }
   if (tenant.id) byId.delete(tenant.id);
   if (tenant.slug) bySlug.delete(tenant.slug);
+  byDomain.clear();
 };
 
-module.exports = { findTenantBySlug, findActiveTenantById, invalidateTenant, SLIM_PROJECTION };
+module.exports = { findTenantBySlug, findTenantByDomain, findActiveTenantById, invalidateTenant, SLIM_PROJECTION };

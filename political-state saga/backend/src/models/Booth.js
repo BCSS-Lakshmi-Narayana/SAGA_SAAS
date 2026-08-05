@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 /**
  * Booth
  * ─────────────────────────────────────────────────────────────────────
@@ -59,4 +60,4 @@ boothSchema.index(
 // join when diffing two rolls.
 boothSchema.index({ tenant_id: 1, constituency_key: 1, roll_year: 1, part: 1 });
 
-module.exports = mongoose.model('Booth', boothSchema);
+module.exports = tenantModel('Booth', boothSchema);

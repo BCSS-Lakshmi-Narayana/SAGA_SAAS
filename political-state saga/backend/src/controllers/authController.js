@@ -75,6 +75,29 @@ const register = async (req, res) => {
   }
 };
 
+// Where the attempt came from — surfaced in Access Management > Login History.
+const requestOrigin = (req) => ({
+  ip: (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip,
+  user_agent: req.headers['user-agent'] || null
+});
+
+// A rejected attempt is logged against the account it targeted so admins can see
+// repeated failures. Unknown emails have no account (and no tenant) to attach to,
+// so they are logged against the host tenant with the attempted address.
+const logFailedLogin = async (req, user, reason, attemptedEmail) => {
+  const tenantId = user?.tenant_id || req.tenant?.id || req.tenantId;
+  if (!tenantId) return;
+
+  await createAuditLog(
+    user || { id: 'unknown', email: attemptedEmail || 'unknown', full_name: 'Unknown user' },
+    'login_failed',
+    'user',
+    user?.id || null,
+    { ...requestOrigin(req), reason, attempted_email: attemptedEmail },
+    tenantId
+  );
+};
+
 // @desc    Authenticate a user
 // @route   POST /api/auth/login
 // @access  Public
@@ -98,6 +121,7 @@ const login = async (req, res) => {
 
     if (!user) {
       console.log('[LOGIN] User not found, returning 401');
+      await logFailedLogin(req, null, 'user_not_found', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
@@ -106,11 +130,13 @@ const login = async (req, res) => {
 
     if (!passwordMatch) {
       console.log('[LOGIN] Password mismatch, returning 401');
+      await logFailedLogin(req, user, 'invalid_password', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
     if (!user.is_active) {
       console.log('[LOGIN] User inactive, returning 403');
+      await logFailedLogin(req, user, 'account_inactive', email);
       return res.status(403).json({ message: 'Account is inactive' });
     }
 
@@ -128,11 +154,12 @@ const login = async (req, res) => {
 
     if (!tenant) {
       console.log('[LOGIN] Tenant not found or inactive, returning 403');
+      await logFailedLogin(req, user, 'tenant_inactive', email);
       return res.status(403).json({ message: 'Tenant inactive or not found' });
     }
 
     console.log('[LOGIN] All checks passed, generating token');
-    await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
+    await createAuditLog(user, 'login', 'user', user.id, requestOrigin(req));
 
     // Include allowed_pages/permissions directly so the frontend's RbacContext
     // can use them immediately instead of costing a separate round trip to

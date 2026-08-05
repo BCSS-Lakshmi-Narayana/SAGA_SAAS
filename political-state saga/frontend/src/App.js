@@ -48,6 +48,8 @@ const PersonOfInterest = lazy(() => import('./pages/POI/PersonOfInterest'));
 const POIDetail = lazy(() => import('./pages/POI/POIDetail'));
 //const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const AccessManagement = lazy(() => import('./pages/AccessManagement'));
+const ModulePermissions = lazy(() => import('./pages/ModulePermissions'));
+const LoginHistory = lazy(() => import('./pages/LoginHistory'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
 const MlaProfile = lazy(() => import('./pages/MlaProfile'));
@@ -142,6 +144,9 @@ function App() {
                           <Route path="dial-100-incident-reporting" element={<Dial100IncidentReporting />} />
                           <Route path="audit-logs" element={<AuditLogs />} />
                           <Route path="access-management" element={<AccessManagement />} />
+                          <Route path="access-management/permissions/:userId" element={<ModulePermissions />} />
+                          <Route path="access-management/login-history" element={<LoginHistory />} />
+                          <Route path="access-management/login-history/:userId" element={<LoginHistory />} />
                           <Route path="person-of-interest" element={<PersonOfInterest />} />
                           <Route path="person-of-interest/:id" element={<POIDetail />} />
                           <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />

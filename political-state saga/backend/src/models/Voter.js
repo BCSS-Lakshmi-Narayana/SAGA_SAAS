@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 /**
  * Voter
  * ─────────────────────────────────────────────────────────────────────
@@ -48,4 +49,4 @@ voterSchema.index({ tenant_id: 1, constituency_key: 1, import_id: 1, part: 1, sl
 // Direct lookup / cross-booth id search.
 voterSchema.index({ tenant_id: 1, constituency_key: 1, import_id: 1, voter_id: 1 });
 
-module.exports = mongoose.model('Voter', voterSchema);
+module.exports = tenantModel('Voter', voterSchema);

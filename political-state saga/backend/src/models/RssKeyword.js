@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const rssKeywordSchema = new mongoose.Schema({
   tenant_id:  { type: String, required: true, index: true },
   // Unique PER TENANT (compound index below), not globally.
@@ -19,4 +20,4 @@ const rssKeywordSchema = new mongoose.Schema({
 rssKeywordSchema.index({ tenant_id: 1, keyword: 1 }, { unique: true });
 rssKeywordSchema.index({ tenant_id: 1, is_active: 1 });
 
-module.exports = mongoose.model('RssKeyword', rssKeywordSchema);
+module.exports = tenantModel('RssKeyword', rssKeywordSchema);

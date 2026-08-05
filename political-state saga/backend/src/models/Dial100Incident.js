@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const mediaSchema = new mongoose.Schema({
   url: { type: String },
   public_id: { type: String },
@@ -96,5 +97,4 @@ const dial100IncidentSchema = new mongoose.Schema({
 
 dial100IncidentSchema.index({ date: 1, category: 1, slNo: 1 });
 
-module.exports = mongoose.model('Dial100Incident', dial100IncidentSchema);
-
+module.exports = tenantModel('Dial100Incident', dial100IncidentSchema);

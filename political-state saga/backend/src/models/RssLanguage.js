@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 // RSS keyword language buckets — fully DB-managed and tenant-scoped, exactly
 // like the keywords themselves. Each RssKeyword carries a `language` code that
 // points at one of these; the UI renders one section per language.
@@ -15,4 +16,4 @@ const rssLanguageSchema = new mongoose.Schema({
 // One language code per tenant (two tenants may both define 'te').
 rssLanguageSchema.index({ tenant_id: 1, code: 1 }, { unique: true });
 
-module.exports = mongoose.model('RssLanguage', rssLanguageSchema);
+module.exports = tenantModel('RssLanguage', rssLanguageSchema);

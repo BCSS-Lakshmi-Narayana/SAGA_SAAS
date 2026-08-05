@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const masterCalendarEventSchema = new mongoose.Schema({
   id: { type: String, default: uuidv4, unique: true },
   tenant_id: {
@@ -32,5 +33,4 @@ masterCalendarEventSchema.pre('save', function (next) {
   next();
 });
 
-module.exports = mongoose.model('MasterCalendarEvent', masterCalendarEventSchema);
-
+module.exports = tenantModel('MasterCalendarEvent', masterCalendarEventSchema);

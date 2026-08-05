@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const detectedLocationSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -86,5 +87,4 @@ newsArticleSchema.index({ tenant_id: 1, 'analysis.analyzed_at': 1 });
 newsArticleSchema.index({ tenant_id: 1, 'detected_location.district': 1, published_date: -1 });
 newsArticleSchema.index({ tenant_id: 1, 'detected_location.city': 1, published_date: -1 });
 
-module.exports = mongoose.model('NewsArticle', newsArticleSchema);
-
+module.exports = tenantModel('NewsArticle', newsArticleSchema);

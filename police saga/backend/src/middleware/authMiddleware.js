@@ -1,6 +1,9 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { validateSingleSession } = require('../utils/sessionSecurity');
+const { getTenantContext, runWithTenant } = require('../config/tenantContext');
+const { forTenant, isPerTenant } = require('../config/tenantConnections');
+const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const getTokenFromHeader = (req) => {
   if (req.headers.authorization) {
@@ -15,13 +18,23 @@ const getTokenFromHeader = (req) => {
 };
 
 const protect = async (req, res, next) => {
-  let token = getTokenFromHeader(req);
+  const token = getTokenFromHeader(req);
+  if (!token) {
+    return res.status(401).json({ message: 'Not authorized, no token' });
+  }
 
-  if (token) {
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
+  } catch (error) {
+    return res.status(401).json({ message: 'Not authorized, token failed' });
+  }
+
+  // Everything below reads User, which is tenant-scoped — so it must run with a
+  // tenant in scope. Kept as one function so it can be invoked either directly
+  // (a scope already exists) or wrapped in one (see below).
+  const authorizeRequest = async () => {
     try {
-      // Verify token
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
-
       // Get user from the token (use 'sub' for new JWT format, fallback to 'user_id' for backward compatibility)
       // `+active_session` opts the normally-hidden session field into THIS query
       // so the single-session check below costs no extra DB round-trip. It is
@@ -52,11 +65,33 @@ const protect = async (req, res, next) => {
       console.error(error);
       return res.status(401).json({ message: 'Not authorized, token failed' });
     }
+  };
+
+  // Some routers mount ahead of tenantMiddleware on purpose — /api/media most of
+  // all, because a native <img>/<video> cannot attach an Authorization or
+  // X-Tenant-Slug header. Those requests reach protect() with no tenant in scope,
+  // and under TENANT_DB_MODE=per-tenant the User model refuses to resolve without
+  // one. The token names its own tenant, so derive the scope from that; routes
+  // mounted after the tenant gate already have a scope and keep it.
+  if (isPerTenant() && !getTenantContext()) {
+    const tenantId = decoded.tenantId;
+    if (!tenantId) {
+      return res.status(401).json({ message: 'Not authorized, token carries no tenant' });
+    }
+    let tenant;
+    try {
+      tenant = await findActiveTenantById(tenantId);
+    } catch (error) {
+      console.error('[protect] tenant lookup failed:', error.message);
+      return res.status(500).json({ message: 'Tenant resolution failed' });
+    }
+    if (!tenant) {
+      return res.status(403).json({ message: 'Tenant not found or inactive' });
+    }
+    return runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, authorizeRequest);
   }
 
-  if (!token) {
-    return res.status(401).json({ message: 'Not authorized, no token' });
-  }
+  return authorizeRequest();
 };
 
 const authorize = (...roles) => {

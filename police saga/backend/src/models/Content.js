@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const contentSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -300,5 +301,4 @@ contentSchema.index({ tenant_id: 1, districts: 1, published_at: -1 });
 contentSchema.index({ is_deleted: 1 });
 contentSchema.index({ published_at: -1 }); // General sort index for unfiltered listings
 
-module.exports = mongoose.model('Content', contentSchema);
-
+module.exports = tenantModel('Content', contentSchema);

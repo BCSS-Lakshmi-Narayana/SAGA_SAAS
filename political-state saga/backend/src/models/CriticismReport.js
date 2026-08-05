@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * CriticismReport Model
  * Stores "C" (Criticism) classification data from Grievance posts
@@ -103,9 +104,8 @@ const criticismReportSchema = new mongoose.Schema({
 });
 
 criticismReportSchema.index({ grievance_id: 1 });
-criticismReportSchema.index({ unique_code: 1 });
+// unique_code is already indexed by its `unique: true, sparse: true` field declaration.
 criticismReportSchema.index({ created_at: -1 });
 criticismReportSchema.index({ platform: 1, created_at: -1 });
 
-module.exports = mongoose.model('CriticismReport', criticismReportSchema);
-
+module.exports = tenantModel('CriticismReport', criticismReportSchema);

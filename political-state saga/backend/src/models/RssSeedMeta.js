@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 // Persistent per-tenant marker recording that the one-time starter seed for a
 // given scope ('keywords' | 'languages') has already run for that tenant.
 //
@@ -16,4 +17,4 @@ const rssSeedMetaSchema = new mongoose.Schema({
 
 rssSeedMetaSchema.index({ tenant_id: 1, scope: 1 }, { unique: true });
 
-module.exports = mongoose.model('RssSeedMeta', rssSeedMetaSchema);
+module.exports = tenantModel('RssSeedMeta', rssSeedMetaSchema);

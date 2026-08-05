@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const tempContentSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -34,5 +35,4 @@ const tempContentSchema = new mongoose.Schema({
 
 tempContentSchema.index({ tenant_name: 1, status: 1, created_at: 1 });
 
-module.exports = mongoose.model('TempContent', tempContentSchema);
-
+module.exports = tenantModel('TempContent', tempContentSchema);

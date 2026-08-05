@@ -605,10 +605,17 @@ function startTempContentProcessor() {
 
   const tick = async () => {
     try {
-      let claimed = await runCycle();
-      while (FAST_DRAIN && claimed >= BATCH_SIZE) {
-        claimed = await runCycle();
-      }
+      // runCycle's queries carry no tenant filter — they were written against a
+      // single shared temp_content collection. With a queue per tenant database
+      // the same code is correct as long as it runs once per tenant, in scope.
+      const { forEachTenant } = require('../config/tenantContext');
+      const { getActiveTenants } = require('./pipeline/tenantScheduler');
+      await forEachTenant(await getActiveTenants(), async () => {
+        let claimed = await runCycle();
+        while (FAST_DRAIN && claimed >= BATCH_SIZE) {
+          claimed = await runCycle();
+        }
+      });
     } catch (err) {
       console.error(`[TempProcessor] cycle error: ${err.message}`);
     }

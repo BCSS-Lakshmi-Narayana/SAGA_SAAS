@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const viralCampaignSchema = new mongoose.Schema(
   {
     id: { type: String, default: uuidv4, unique: true, required: true, index: true },
@@ -96,4 +97,4 @@ viralCampaignSchema.pre('save', function (next) {
   next();
 });
 
-module.exports = mongoose.model('ViralCampaign', viralCampaignSchema);
+module.exports = tenantModel('ViralCampaign', viralCampaignSchema);

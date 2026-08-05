@@ -25,6 +25,9 @@ const cacheService = require('./services/cacheService');
 const { registerWorker } = require('./workers/trendsWorker');
 const { initTrendsQueue } = require('./queues/trendsQueue');
 const tenantMiddleware = require('./middleware/tenantMiddleware');
+// Scheduled work has no request behind it, so each sweep declares its tenant.
+const { forEachTenant } = require('./config/tenantContext');
+const { isPerTenant } = require('./config/tenantConnections');
 const jwtMiddleware = require('./middleware/jwtMiddleware');
 const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
 
@@ -60,6 +63,11 @@ app.use('/api/map-reference', require('./routes/mapReferenceRoutes'));
 
 // Tenant resolution (all requests)
 app.use(tenantMiddleware);
+
+// Put the resolved tenant's database in scope. A no-op while TENANT_DB_MODE is
+// "shared"; once flipped to "per-tenant" every model below reads that tenant's
+// own database. Must sit directly after tenantMiddleware, which sets req.tenant.
+app.use(require('./middleware/tenantDbMiddleware'));
 
 // Public routes (no auth required)
 app.use('/api/auth', require('./routes/authRoutes'));
@@ -530,12 +538,15 @@ const startEventScanner = () => {
     if (running) return;
     running = true;
     try {
-      await autoArchiveEndedEvents();
       const tenants = await getActiveTenants('political');
-      for (const tenant of tenants) {
+      // Each tenant's pass runs inside its own context so the events, settings
+      // and alerts it touches resolve to that tenant's database. Archiving moved
+      // inside the loop for the same reason — ended events live per tenant.
+      await forEachTenant(tenants, async (tenant) => {
         try {
+          await autoArchiveEndedEvents();
           const events = await getActiveEvents(tenant.id);
-          if (events.length === 0) continue;
+          if (events.length === 0) return;
           const settings = await Settings.findOne({ tenant_id: tenant.id }).lean()
             || await Settings.findOne({ id: 'global_settings' }).lean();
           for (const event of events) {
@@ -551,7 +562,7 @@ const startEventScanner = () => {
         } catch (tenantErr) {
           console.warn(`[EventScan] tenant=${tenant.slug} failed:`, tenantErr.message);
         }
-      }
+      });
     } catch (err) {
       console.warn('[EventScan] tick failed:', err.message);
     } finally {
@@ -587,10 +598,9 @@ const startEngagerAutoQueue = () => {
       // Run per active tenant — background caller has no req, so build a minimal req-like object
       const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
       const tenants = await getActiveTenants('political');
-      for (const tenant of tenants) {
-        const fakeReq = { tenantId: tenant.id };
-        await svc.autoQueueNewHandles(fakeReq);
-      }
+      await forEachTenant(tenants, async (tenant) => {
+        await svc.autoQueueNewHandles({ tenantId: tenant.id });
+      });
     } catch (err) {
       console.warn('[EngagerAutoQueue] tick failed:', err.message);
     }
@@ -622,8 +632,12 @@ const runAvailabilityCheckOnce = async () => {
   availabilityCheckerRunning = true;
   try {
     const { runFullAvailabilityCheck } = require('./services/availabilityCheckerService');
-    const stats = await runFullAvailabilityCheck();
-    console.log('[AvailabilityChecker] Scheduled check complete:', JSON.stringify(stats));
+    const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+    // The content it checks lives per tenant, so the sweep runs once per tenant
+    // rather than once globally.
+    const outcomes = await forEachTenant(await getActiveTenants(), () => runFullAvailabilityCheck());
+    const stats = outcomes.map((o) => `${o.tenantId}:${o.error ? 'error' : 'ok'}`).join(' ');
+    console.log('[AvailabilityChecker] Scheduled check complete:', stats);
   } catch (err) {
     console.error('[AvailabilityChecker] Scheduled check error:', err.message);
   } finally {
@@ -733,26 +747,40 @@ const startServer = async () => {
   // Connect to database
   await connectDB();
 
-  // Create default users
-  await createDefaultUsers();
+  // One-off maintenance against the single shared database: seeds and index
+  // repairs that every tenant's data used to share. None of it applies once each
+  // tenant has its own database — there is no shared collection left to repair,
+  // the tenant a boot-time seed would belong to is ambiguous, and every tenant
+  // database is built from the current schemas by provisioning
+  // (services/tenantProvisioningService → tenantSchemas.syncAllIndexes), so its
+  // indexes are correct from the moment it exists. Running these anyway would
+  // reach for a tenant model with no tenant in scope, which is exactly what
+  // tenantModel refuses to resolve.
+  if (!isPerTenant()) {
+    // Create default users
+    await createDefaultUsers();
 
-  // Create default settings
-  await createDefaultSettings();
+    // Create default settings
+    await createDefaultSettings();
 
-  // Keywords + GrievanceSources are managed from the frontend.
-  // No backend seeding. The DB-driven scheduler reads those collections fresh every tick.
+    // Keywords + GrievanceSources are managed from the frontend.
+    // No backend seeding. The DB-driven scheduler reads those collections fresh every tick.
 
-  // Seed sources
-  // await seedSources();
+    // Seed sources
+    // await seedSources();
 
-  // Fix indexes
-  await fixIndexes();
+    // Fix indexes
+    await fixIndexes();
 
-  // Seed default velocity alert thresholds
-  await seedDefaultThresholds();
+    // Seed default velocity alert thresholds
+    await seedDefaultThresholds();
 
-  // Seed recurring master calendar events used by Events Report
-  await seedRecurringEvents();
+    // Seed recurring master calendar events used by Events Report
+    await seedRecurringEvents();
+  } else {
+    console.log('[Server] TENANT_DB_MODE=per-tenant — skipping shared-database boot maintenance; ' +
+      'tenant databases get their collections and indexes from provisioning.');
+  }
 
   // Start Monitoring Service OR temp content processor (engine mode)
   const useEngine = String(process.env.USE_ENGINE || 'false').toLowerCase() === 'true';

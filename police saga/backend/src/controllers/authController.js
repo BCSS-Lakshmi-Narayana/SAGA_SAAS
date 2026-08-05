@@ -127,6 +127,32 @@ const register = async (req, res) => {
   }
 };
 
+// Where the attempt came from — surfaced in Access Management > Login History.
+// `device` reuses the session-security UA parser so the label matches the one
+// shown in the single-session dialog.
+const requestOrigin = (req) => ({
+  ip: (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip,
+  device: parseUserAgent(req.headers['user-agent']),
+  user_agent: String(req.headers['user-agent'] || '').slice(0, 512) || null
+});
+
+// A rejected attempt is logged against the account it targeted so admins can see
+// repeated failures. Unknown emails have no account (and no tenant) to attach to,
+// so they are logged against the host tenant with the attempted address.
+const logFailedLogin = async (req, user, reason, attemptedEmail) => {
+  const tenantId = user?.tenant_id || req.tenant?.id || req.tenantId;
+  if (!tenantId) return;
+
+  await createAuditLog(
+    user || { id: 'unknown', email: attemptedEmail || 'unknown', full_name: 'Unknown user' },
+    'login_failed',
+    'user',
+    user?.id || null,
+    { ...requestOrigin(req), reason, attempted_email: attemptedEmail },
+    tenantId
+  ).catch(() => { });
+};
+
 // @desc    Authenticate a user
 // @route   POST /api/auth/login
 // @access  Public
@@ -148,6 +174,7 @@ const login = async (req, res) => {
 
     if (user && (await bcrypt.compare(password, user.password))) {
       if (!user.is_active) {
+        await logFailedLogin(req, user, 'account_inactive', email);
         return res.status(403).json({ message: 'Account is inactive' });
       }
 
@@ -158,6 +185,7 @@ const login = async (req, res) => {
 
       const tenant = await Tenant.findOne({ id: user.tenant_id, status: { $in: ['trial', 'active'] } });
       if (!tenant) {
+        await logFailedLogin(req, user, 'tenant_inactive', email);
         return res.status(403).json({ message: 'Tenant inactive or not found' });
       }
 
@@ -185,7 +213,7 @@ const login = async (req, res) => {
         }
       }
 
-      await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
+      await createAuditLog(user, 'login', 'user', user.id, requestOrigin(req));
 
       // Mint a session id + JWT sid ONLY for enforced roles. For admins/superadmins
       // this stays null, so their token shape and behaviour are byte-for-byte as before.
@@ -233,8 +261,9 @@ const login = async (req, res) => {
         }
       });
     } else {
-      // Optional: Log failed login attempts
-      // await createAuditLog({ id: 'system', name: 'System' }, 'failed_login', 'user', null, { email, ip: req.ip });
+      // Rejected credentials. The response stays deliberately generic (no
+      // enumeration), but the audit entry records which of the two it was.
+      await logFailedLogin(req, user, user ? 'invalid_password' : 'user_not_found', email);
       res.status(401).json({ message: 'Invalid credentials' });
     }
   } catch (error) {

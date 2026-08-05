@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const youTubeTranscriptSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -96,5 +97,4 @@ youTubeTranscriptSchema.pre('save', function (next) {
   next();
 });
 
-module.exports = mongoose.model('YouTubeTranscript', youTubeTranscriptSchema);
-
+module.exports = tenantModel('YouTubeTranscript', youTubeTranscriptSchema);

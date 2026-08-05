@@ -1,6 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const PolicyMapping = require('../models/PolicyMapping');
+const Tenant = require('../models/Tenant');
+const { isPerTenant } = require('../config/tenantConnections');
+const { forEachTenant } = require('../config/tenantContext');
 
 /**
  * Deterministic Mapping Engine
@@ -16,42 +19,92 @@ class MappingService {
         this.loadFailed = false;          // true only when the DB was never reachable
         this.fallbackCategories = [];     // global file fallback, used ONLY if DB load fails entirely
 
-        // Initial load
-        this.loadMappings();
+        // Initial load. This runs at require time, which can be before the database
+        // connection is up — so a failure here is expected rather than fatal. Retry
+        // on a short timer until one load succeeds, otherwise the first successful
+        // read would be up to a full refresh interval away with an empty cache.
+        this.loadMappings().then(() => { if (this.loadFailed) this.scheduleStartupRetry(); });
 
         // Refresh cache every 5 minutes (optional, can be triggered manually too)
         setInterval(() => this.loadMappings(), 5 * 60 * 1000);
     }
 
+    /**
+     * Retry the initial load every 10s until one succeeds, then stop. Bounded so a
+     * genuinely unreachable database does not retry forever.
+     */
+    scheduleStartupRetry(attempt = 1) {
+        if (attempt > 12) return; // ~2 minutes, then leave it to the 5-minute refresh
+        setTimeout(async () => {
+            await this.loadMappings();
+            if (this.loadFailed) this.scheduleStartupRetry(attempt + 1);
+        }, 10000).unref?.();
+    }
+
+    /** Normalize one PolicyMapping document into the cached shape. */
+    static shape(m) {
+        return {
+            category_id: m.category_id,
+            definition: m.definition,
+            severity_level: m.severity_level || 'Medium',
+            // Kept so analysis can apply a district's policies only to that
+            // district's content. Empty = tenant-wide policy.
+            districts: m.districts || [],
+            keywords: m.keywords || [],
+            country: 'IN', // Default
+            legal_sections: m.legal_sections,
+            platform_policies: m.platform_policies instanceof Map ?
+                Object.fromEntries(m.platform_policies) : (m.platform_policies || {}) // Handle Mongoose Map
+        };
+    }
+
     async loadMappings() {
         try {
-            const mappings = await PolicyMapping.find({ is_active: true });
-
-            // Group by tenant_id into a per-tenant cache (no cross-tenant mixing).
+            // tenant_id -> [category_mappings]; never merged across tenants.
             const map = new Map();
-            for (const m of mappings) {
-                const tid = m.tenant_id;
-                if (!tid) continue; // skip un-tenanted rows — they'd leak across tenants
-                if (!map.has(tid)) map.set(tid, []);
-                map.get(tid).push({
-                    category_id: m.category_id,
-                    definition: m.definition,
-                    severity_level: m.severity_level || 'Medium',
-                    // Kept so analysis can apply a district's policies only to that
-                    // district's content. Empty = tenant-wide policy.
-                    districts: m.districts || [],
-                    keywords: m.keywords || [],
-                    country: 'IN', // Default
-                    legal_sections: m.legal_sections,
-                    platform_policies: m.platform_policies instanceof Map ?
-                        Object.fromEntries(m.platform_policies) : (m.platform_policies || {}) // Handle Mongoose Map
+            const collect = (rows, tenantId) => {
+                for (const m of rows) {
+                    // In per-tenant mode the owning tenant is the database we just read
+                    // from, which is authoritative even for rows that predate tenant_id.
+                    const tid = tenantId || m.tenant_id;
+                    if (!tid) continue; // un-tenanted row in shared mode — would leak
+                    if (!map.has(tid)) map.set(tid, []);
+                    map.get(tid).push(MappingService.shape(m));
+                }
+            };
+
+            let total = 0;
+            if (isPerTenant()) {
+                // Each tenant's mappings live in that tenant's own database, so no
+                // single query can see them all. Sweep the active tenants and read
+                // each one inside its own context — a bare PolicyMapping.find() here
+                // has no tenant in scope and tenantModel refuses to resolve it.
+                const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } })
+                    .select('id slug').lean();
+                const results = await forEachTenant(tenants, async () => {
+                    const rows = await PolicyMapping.find({ is_active: true });
+                    return rows;
                 });
+                for (const r of results) {
+                    if (r.error || !r.value) continue;
+                    collect(r.value, r.tenantId);
+                    total += r.value.length;
+                }
+                const failed = results.filter((r) => r.error);
+                if (failed.length) {
+                    console.warn(`[MappingService] ${failed.length}/${tenants.length} tenant(s) failed to load: ` +
+                        failed.slice(0, 3).map((f) => `${f.tenantId}: ${f.error}`).join('; '));
+                }
+            } else {
+                const rows = await PolicyMapping.find({ is_active: true });
+                collect(rows);
+                total = rows.length;
             }
 
             this.byTenant = map;
             this.isLoaded = true;
             this.loadFailed = false;
-            console.log(`[MappingService] Loaded ${mappings.length} category mappings across ${map.size} tenant(s).`);
+            console.log(`[MappingService] Loaded ${total} category mappings across ${map.size} tenant(s).`);
         } catch (error) {
             console.error('[MappingService] Error loading mapping data from DB:', error.message);
             // Fallback to file only if the DB was never reachable (startup resilience).
@@ -103,7 +156,11 @@ class MappingService {
     getTenantCategories(tenantId, districts = null) {
         let list = null;
         if (tenantId && this.byTenant.has(tenantId)) list = this.byTenant.get(tenantId);
-        else if (this.loadFailed) list = this.fallbackCategories; // DB-down startup resilience only
+        // The file fallback is ONE global config. Handing it to a tenant is only
+        // defensible when every tenant shares a database anyway; under per-tenant
+        // databases it would serve one tenant's neighbours a config none of them
+        // configured, which is the cross-tenant mixing this cache exists to avoid.
+        else if (this.loadFailed && !isPerTenant()) list = this.fallbackCategories;
         else {
             if (!tenantId) console.warn('[MappingService] getTenantCategories called without tenantId — returning empty (no cross-tenant fallback).');
             return [];

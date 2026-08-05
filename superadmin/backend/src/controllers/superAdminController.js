@@ -214,10 +214,16 @@ const superAdminController = {
       const sagaBackend = type === 'police' ? 'police_saga' : 'political_state_saga';
       const endpoint = `${backendUrl}/api/super-admin/onboarding/complete`;
 
+      // Onboarding builds the tenant's own database — every collection and index
+      // the app expects — before it answers, which takes appreciably longer than
+      // an ordinary API call (tens of seconds against a remote cluster). The old
+      // 15s budget expired mid-provision: the saga went on to finish and the
+      // tenant really was created, but this side reported a failure and skipped
+      // the mirror write, leaving a tenant the Super Admin DB knew nothing about.
       const response = await axios.post(
         endpoint,
         { ...tenantData, type },
-        { headers: svcHeaders(), timeout: 15000 }
+        { headers: svcHeaders(), timeout: Number(process.env.TENANT_ONBOARDING_TIMEOUT_MS) || 120000 }
       );
 
       // Log creation in super admin

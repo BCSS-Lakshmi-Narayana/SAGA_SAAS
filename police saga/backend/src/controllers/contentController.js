@@ -1,4 +1,9 @@
 const Content = require('../models/Content');
+// Must be the tenantModel proxy, not mongoose.model('Source'). The global mongoose
+// registry only ever holds the control-plane models (Tenant, SuperAdmin, Counter,
+// Influencer) — tenant schemas are compiled onto each tenant's own connection, so
+// mongoose.model('Source') throws MissingSchemaError under TENANT_DB_MODE=per-tenant.
+const Source = require('../models/Source');
 const Analysis = require('../models/Analysis');
 const { withTenant } = require('../utils/tenantFilter');
 const { scopedDistrictQuery } = require('../utils/scopedDistricts');
@@ -26,9 +31,6 @@ const getContentFeed = async (req, res) => {
 
     const matchStage = withTenant(req, scopedDistrictQuery(req));
     if (platform && platform !== 'all') matchStage.platform = platform;
-
-    const mongoose = require('mongoose');
-    const Source = mongoose.model('Source');
 
     // Handle category filtering by pre-fetching source IDs
     let categorySourceIds = null;
@@ -383,8 +385,6 @@ const getContent = async (req, res) => {
 
     // Category filtering: pre-fetch source IDs matching the category
     if (category && category !== 'all') {
-      const mongoose = require('mongoose');
-      const Source = mongoose.model('Source');
       const categoryQuery = withTenant(req, { category: category.toLowerCase() });
       if (platform && platform !== 'all') categoryQuery.platform = platform;
       const sourcesInCategory = await Source.find(categoryQuery).select('id').lean();

@@ -112,6 +112,10 @@ const analyzeContent = async (text, options = {}) => {
     let aggregatedLegalSections = []; // Should be same across platforms for same country
     let aggregatedKeywords = [];
 
+    // Mappings are cached per tenant and loaded on demand, so make sure this
+    // tenant's are in before resolving against them.
+    await mappingService.ensureLoaded();
+
     // We run mapping for all platforms to show "Cyber Simulation" results
     supportedPlatforms.forEach(p => {
       const result = mappingService.resolveMapping(

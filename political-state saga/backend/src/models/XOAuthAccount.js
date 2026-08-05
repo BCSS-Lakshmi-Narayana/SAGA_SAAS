@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const xOAuthAccountSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -44,5 +45,4 @@ xOAuthAccountSchema.methods.resetDailyIfNeeded = function () {
     }
 };
 
-module.exports = mongoose.model('XOAuthAccount', xOAuthAccountSchema);
-
+module.exports = tenantModel('XOAuthAccount', xOAuthAccountSchema);
