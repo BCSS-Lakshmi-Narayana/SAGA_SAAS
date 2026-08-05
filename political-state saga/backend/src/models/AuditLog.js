@@ -44,4 +44,8 @@ const auditLogSchema = new mongoose.Schema({
   }
 });
 
+// Access Management > Login History reads this collection filtered by action and
+// sorted newest-first, and the user list derives "last login" the same way.
+auditLogSchema.index({ tenant_id: 1, action: 1, timestamp: -1 });
+
 module.exports = tenantModel('AuditLog', auditLogSchema);

@@ -8,7 +8,10 @@ const {
     updateUserPermissions,
     getMyPermissions,
     updateUser,
-    deleteUser
+    updateUserStatus,
+    deleteUser,
+    bulkDeleteUsers,
+    getLoginHistory
 } = require('../controllers/rbacController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { loadUserPermissions, requireFeatureAccess } = require('../middleware/rbacMiddleware');
@@ -30,7 +33,10 @@ router.get('/pages', ...canView, getAllPages);
 router.get('/users', ...canView, getAllUsers);
 router.post('/users', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'add_user'), createUser);
 router.put('/users/:userId', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'edit_user'), updateUser);
+router.patch('/users/:userId/status', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'edit_user'), updateUserStatus);
 router.delete('/users/:userId', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'delete_user'), deleteUser);
+router.post('/users/bulk-delete', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'delete_user'), bulkDeleteUsers);
+router.get('/login-history', ...canView, getLoginHistory);
 router.get('/permissions/:userId', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'assign_permissions'), getUserPermissions);
 router.put('/permissions/:userId', authorize('admin', 'level-1'), loadUserPermissions, requireFeatureAccess('/settings', 'assign_permissions'), updateUserPermissions);
 
