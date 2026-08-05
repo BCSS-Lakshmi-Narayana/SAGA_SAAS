@@ -18,6 +18,7 @@ const ALL_PAGES = [
   { path: '/intelligence-dashboard', name: 'Reports', icon: 'BarChart3' },
   { path: '/events', name: 'Events', icon: 'CalendarDays' },
   { path: '/viral-campaigns', name: 'Viral Campaign', icon: 'Megaphone' },
+  { path: '/ai-suggestions', name: 'AI Suggestions', icon: 'Sparkles' },
   { path: '/global-search', name: 'Search', icon: 'Globe' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
   { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }

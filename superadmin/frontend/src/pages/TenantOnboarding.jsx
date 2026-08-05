@@ -142,7 +142,8 @@ const TenantOnboarding = () => {
           party_name: form.party_name,
           constituency: form.constituency,
           state: form.state,
-          ai_context: form.ai_context,
+          // AI / Sentiment Context feature disabled per request — not sent for any product type.
+          // ai_context: form.ai_context,
         };
         // Resolved map slice → backend seeds Tenant.location_config (state map + ACs + villages)
         if (form.map_selection) {
@@ -162,7 +163,6 @@ const TenantOnboarding = () => {
           party_name: form.party_name,
           state: form.state,
           state_slug: form.state_slug,
-          ai_context: form.ai_context,
         };
       } else {
         payload.police_config = {
@@ -447,12 +447,16 @@ const TenantOnboarding = () => {
                     </p>
                   )}
 
+                  {/* AI / Sentiment Context field disabled per request — not shown for ANY product type.
+                      Kept commented for easy re-enable. Was: political_config.ai_context, consumed by
+                      the LLM sentiment/relevance prompts.
                   <Field label="AI / Sentiment Context (analyst instructions for the LLM)" icon={null}>
                     <textarea value={form.ai_context} onChange={(e) => set('ai_context', e.target.value)} rows={4}
                       placeholder={`Describe the politician's political map so sentiment is judged correctly, e.g.:\n"${form.politician_name || 'The leader'} of ${form.party_name || 'the party'}. Allies: <parties/leaders>. Opposition: <rival parties/leaders>. Treat attacks on the leader/allies as negative, attacks on opposition as positive."`}
                       className={`${inputCls} resize-y`} />
                   </Field>
                   <p className="text-[11px] text-gray-400">This is injected into the sentiment/relevance prompts so the LLM analyzes content relative to <b>this</b> politician — not a default. Editable later in Configuration.</p>
+                  */}
                 </>
               ) : form.type === 'state' ? (
                 <>
@@ -472,12 +476,15 @@ const TenantOnboarding = () => {
                       {states.map((s) => <option key={s.slug} value={s.slug}>{s.state} ({s.ac_count} ACs)</option>)}
                     </select>
                   </Field>
-                  <p className="text-[11px] text-gray-400">Candidates (CM / MP / MLA) and their constituencies are added after onboarding, from the tenant's Candidates page or the Super Admin candidate manager.</p>
+                  <p className="text-[11px] text-gray-400">Candidates (CM / MP / MLA) and their constituencies are added after onboarding, from the tenant's Candidates page or the Super Admin candidate manager. Sentiment/analyst context for a State party is set per candidate (each has its own political map), not at the party level.</p>
+                  {/* AI / Sentiment Context field disabled per request — not shown for ANY product type.
+                      For State this wrote state_config.ai_context, which the analysis pipeline never read.
                   <Field label="AI / Sentiment Context (analyst instructions for the LLM)" icon={null}>
                     <textarea value={form.ai_context} onChange={(e) => set('ai_context', e.target.value)} rows={4}
                       placeholder={`Describe the party's political map, e.g.:\n"${form.party_name || 'The party'} in ${form.state || 'the state'}. Allies: <parties>. Opposition: <rival parties>. Treat attacks on the party/allies as negative, attacks on opposition as positive."`}
                       className={`${inputCls} resize-y`} />
                   </Field>
+                  */}
                 </>
               ) : (
                 <>

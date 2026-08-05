@@ -32,12 +32,30 @@ const campaignSuggestionSchema = new mongoose.Schema(
     evidence: {
       grievance_count: { type: Number, default: 0 },
       alert_count: { type: Number, default: 0 },
+      event_count: { type: Number, default: 0 },
+      sources: { type: [String], default: [] }, // which content sources fed this batch
       top_topics: { type: [String], default: [] },
       sample_texts: { type: [String], default: [] },
     },
 
     status: { type: String, enum: ['new', 'dismissed', 'converted'], default: 'new', index: true },
     linked_campaign_id: { type: String },
+
+    // ── Audit / tracking ──────────────────────────────────────────────────────
+    generated_by: { type: String, default: '' },       // who ran Generate (tenant user or Super Admin)
+    generated_by_role: { type: String, default: '' },  // tenant | superadmin
+    converted_by: { type: String, default: '' },       // who sent it to a campaign
+    converted_at: { type: Date },
+    history: {
+      type: [{
+        action: { type: String },   // generated | sent_to_viral | dismissed | approved
+        by: { type: String, default: '' },
+        role: { type: String, default: '' },
+        note: { type: String, default: '' },
+        at: { type: Date, default: Date.now },
+      }],
+      default: [],
+    },
 
     generated_at: { type: Date, default: Date.now },
     created_at: { type: Date, default: Date.now },

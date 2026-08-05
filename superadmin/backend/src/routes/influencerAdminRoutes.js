@@ -28,6 +28,20 @@ const upload = multer({
   },
 });
 
+// Standalone media upload for the "create viral request for a tenant" modal. Unlike
+// /campaigns/:id/assets there's no campaign yet, so this just stores the file(s) and
+// returns absolute URLs in the SAME { uploads:[{url,kind,name}] } shape the tenant
+// saga's /uploads/s3 returns — so the shared media-list UI works identically. Audio
+// is allowed here (viral creatives can be audio) and the limit matches the tenant.
+const mediaUpload = multer({
+  storage,
+  limits: { fileSize: (Number(process.env.UPLOAD_MAX_MB) || 200) * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = /^(image|video|audio)\//.test(file.mimetype);
+    cb(ok ? null : new Error('Only image, video, or audio files are allowed'), ok);
+  },
+});
+
 // Social-handle proof screenshots → the same folder the portal uploads to, so an
 // admin-entered proof and a creator-entered one are served from one place.
 const proofDir = path.join(__dirname, '../../public/uploads/influencer-proofs');
@@ -108,6 +122,9 @@ router.get('/analytics', influencerAdminController.analytics);
 
 // Viral Campaign requests (raised by tenants in their Saga app → reviewed here).
 router.get('/viral-requests', viralRequestController.getViralRequests);
+// Media upload for the create-request modal (returns absolute { uploads:[{url,kind,name}] }).
+router.post('/viral-requests/upload', withUploadErrors(mediaUpload.array('files', 10)), viralRequestController.uploadRequestMedia);
+router.post('/viral-requests/:type/:tenantId/create', viralRequestController.createViralRequest);
 router.put('/viral-requests/:type/:id', viralRequestController.updateViralRequest);
 router.post('/viral-requests/:type/:id/approve', viralRequestController.approveViralRequest);
 router.post('/viral-requests/:type/:id/reject', viralRequestController.rejectViralRequest);
