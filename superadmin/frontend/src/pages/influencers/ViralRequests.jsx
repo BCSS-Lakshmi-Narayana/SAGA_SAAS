@@ -1,6 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket } from 'lucide-react';
-import { axios, auth, ADMIN_BASE } from './adminApi';
+import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket, Plus, Clock, User, Video, Music, FileText, Link as LinkIcon } from 'lucide-react';
+import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
+
+const MediaThumb = ({ m }) => {
+  if (m.kind === 'image') return <img src={m.url} alt={m.name || ''} className="w-14 h-14 rounded-lg border border-gray-200 object-cover" />;
+  const Icon = m.kind === 'video' ? Video : m.kind === 'audio' ? Music : m.kind === 'link' ? LinkIcon : FileText;
+  return (
+    <a href={m.url} target="_blank" rel="noreferrer" title={m.name || m.url}
+      className="w-14 h-14 rounded-lg border border-gray-200 flex items-center justify-center bg-gray-50 text-gray-400 hover:text-gray-600">
+      <Icon className="h-5 w-5" />
+    </a>
+  );
+};
 
 const ORANGE = '#E05F27';
 const STATUS_CLS = {
@@ -12,12 +23,18 @@ const STATUS_CLS = {
   in_progress: 'bg-indigo-50 text-indigo-700',
   completed: 'bg-purple-50 text-purple-700',
 };
-const FILTERS = ['pending', 'open', 'rejected', 'all'];
+const FILTERS = ['all', 'pending', 'open', 'rejected'];
+const TENANT_TYPES = ['political', 'state', 'police'];
+const PLATFORMS = ['Instagram', 'X', 'Facebook', 'YouTube'];
+
+const fmt = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 
 const ViralRequests = () => {
   const [requests, setRequests] = useState([]);
-  const [filter, setFilter] = useState('pending');
+  const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
+  const [tenants, setTenants] = useState([]);
+  const [showCreate, setShowCreate] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -29,7 +46,16 @@ const ViralRequests = () => {
     }
   };
 
+  const loadTenants = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/api/tenants`, auth());
+      const t = res.data.tenants || {};
+      setTenants(TENANT_TYPES.flatMap((type) => (t[type] || []).map((x) => ({ ...x, type }))));
+    } catch { /* non-fatal — create modal just shows no tenants */ }
+  };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter]);
+  useEffect(() => { loadTenants(); }, []);
 
   const reject = async (r) => {
     const reason = window.prompt('Rejection reason (optional):') || '';
@@ -39,12 +65,18 @@ const ViralRequests = () => {
 
   return (
     <div className="p-6 space-y-5">
-      <div className="flex items-center gap-2 flex-wrap">
-        {FILTERS.map((f) => (
-          <button key={f} onClick={() => setFilter(f)}
-            className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition ${filter === f ? 'text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
-            style={filter === f ? { background: ORANGE } : {}}>{f === 'open' ? 'In auction' : f}</button>
-        ))}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          {FILTERS.map((f) => (
+            <button key={f} onClick={() => setFilter(f)}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition ${filter === f ? 'text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
+              style={filter === f ? { background: ORANGE } : {}}>{f === 'open' ? 'In auction' : f}</button>
+          ))}
+        </div>
+        <button onClick={() => setShowCreate(true)}
+          className="flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-bold text-white" style={{ background: ORANGE }}>
+          <Plus className="h-4 w-4" /> Create request
+        </button>
       </div>
 
       {loading ? <div className="text-gray-400 text-sm">Loading…</div>
@@ -59,6 +91,32 @@ const ViralRequests = () => {
             ))}
           </div>
         )}
+
+      {showCreate && (
+        <CreateRequestModal tenants={tenants} onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); }} />
+      )}
+    </div>
+  );
+};
+
+const HistoryTimeline = ({ history }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button onClick={() => setOpen((o) => !o)} className="text-[11px] text-gray-400 hover:text-gray-600 underline">
+        {open ? 'Hide' : 'View'} history ({history.length})
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-0.5 border-l border-gray-100 pl-2">
+          {history.map((h, i) => (
+            <li key={i} className="text-[11px] text-gray-500">
+              <span className="font-semibold capitalize">{String(h.action || '').replace(/_/g, ' ')}</span>
+              {h.by ? ` · ${h.by}` : ''}{h.role ? ` (${h.role})` : ''}{h.at ? ` · ${fmt(h.at)}` : ''}
+              {h.note ? ` — ${h.note}` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 };
@@ -78,6 +136,7 @@ const RequestCard = ({ r, onReject, onApproved }) => {
         tenant_id: r.tenant_id, tenant_name: r.tenant_name, title: r.title, description: r.description,
         content_type: r.content_type, target_platforms: r.target_platforms, target_reach: r.target_reach,
         deadline: r.deadline, budgetMax: budget, offerType, fixedAmount,
+        media: r.media, caption: r.caption, hashtags: r.hashtags,   // carry the creative to the auction
       }, auth());
       onApproved();
     } finally { setBusy(false); }
@@ -93,6 +152,25 @@ const RequestCard = ({ r, onReject, onApproved }) => {
         <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded-full ${STATUS_CLS[r.status] || ''}`}>{r.status === 'open' ? 'In auction' : r.status}</span>
       </div>
       {r.description && <p className="text-sm text-gray-600 mt-2">{r.description}</p>}
+      {r.caption && <p className="text-sm text-gray-700 mt-2 bg-gray-50 rounded-lg p-2"><span className="font-semibold">Caption: </span>{r.caption}</p>}
+      {Array.isArray(r.media) && r.media.length > 0 && (
+        <div className="flex flex-wrap gap-2 mt-2">{r.media.map((m, i) => <MediaThumb key={i} m={m} />)}</div>
+      )}
+      {Array.isArray(r.hashtags) && r.hashtags.length > 0 && (
+        <p className="text-xs text-orange-600 mt-1.5">{r.hashtags.map((h) => `#${h}`).join(' ')}</p>
+      )}
+      {Array.isArray(r.platform_content) && r.platform_content.length > 0 && (
+        <div className="mt-2 space-y-1">
+          {r.platform_content.map((pc, i) => (
+            <details key={i} className="text-xs text-gray-500 bg-gray-50 rounded-lg px-2 py-1">
+              <summary className="cursor-pointer font-semibold text-gray-600">{pc.platform} · {pc.content_type || '—'}</summary>
+              {pc.caption && <p className="mt-1 text-gray-600">{pc.caption}</p>}
+              {Array.isArray(pc.media) && pc.media.length > 0 && <div className="flex flex-wrap gap-2 mt-1">{pc.media.map((m, j) => <MediaThumb key={j} m={m} />)}</div>}
+              {Array.isArray(pc.hashtags) && pc.hashtags.length > 0 && <p className="text-orange-600 mt-1">{pc.hashtags.map((h) => `#${h}`).join(' ')}</p>}
+            </details>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 mt-2">
         {(r.target_platforms || []).map((p) => (
@@ -141,6 +219,130 @@ const RequestCard = ({ r, onReject, onApproved }) => {
       ) : r.status === 'rejected' && r.rejection_reason ? (
         <p className="mt-3 pt-3 border-t border-gray-50 text-xs text-red-500">Reason: {r.rejection_reason}</p>
       ) : null}
+
+      {/* ── Audit / tracking ── */}
+      <div className="mt-3 pt-3 border-t border-gray-50 space-y-1 text-[11px] text-gray-400">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="flex items-center gap-1"><User className="h-3 w-3" /> Created by <span className="font-semibold text-gray-600">{r.created_by || r.requested_by || '—'}</span></span>
+          <span className="px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500 uppercase text-[9px]">{r.created_by_role || 'tenant'}</span>
+          {r.created_at && <span className="flex items-center gap-0.5"><Clock className="h-3 w-3" /> {fmt(r.created_at)}</span>}
+        </div>
+        {r.approved_by && <div className="text-green-600 flex items-center gap-1"><Check className="h-3 w-3" /> Approved by <span className="font-semibold">{r.approved_by}</span>{r.approved_at ? ` · ${fmt(r.approved_at)}` : ''}</div>}
+        {r.rejected_by && <div className="text-red-500 flex items-center gap-1"><X className="h-3 w-3" /> Rejected by <span className="font-semibold">{r.rejected_by}</span>{r.rejected_at ? ` · ${fmt(r.rejected_at)}` : ''}</div>}
+        {Array.isArray(r.history) && r.history.length > 0 && <HistoryTimeline history={r.history} />}
+      </div>
+    </div>
+  );
+};
+
+const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
+  const [tenantKey, setTenantKey] = useState('');
+  const [form, setForm] = useState({ title: '', description: '', content_type: 'video', target_reach: '', budget: '', location: '', caption: '', hashtags: '', mediaUrls: '' });
+  const [platforms, setPlatforms] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const togglePlatform = (p) => setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
+
+  const submit = async () => {
+    if (!tenantKey) { setErr('Pick a tenant.'); return; }
+    if (!form.title.trim()) { setErr('Title is required.'); return; }
+    const [type, id] = tenantKey.split(':');
+    setBusy(true); setErr('');
+    try {
+      const media = form.mediaUrls.split(/[\n,]+/).map((u) => u.trim()).filter(Boolean).map((u) => ({ url: u, kind: 'link', name: u }));
+      await axios.post(`${ADMIN_BASE}/viral-requests/${type}/${id}/create`, {
+        title: form.title.trim(),
+        description: form.description.trim(),
+        content_type: form.content_type,
+        target_platforms: platforms,
+        target_reach: Number(form.target_reach) || undefined,
+        budget: Number(form.budget) || undefined,
+        location: form.location.trim() || undefined,
+        caption: form.caption.trim(),
+        hashtags: form.hashtags,
+        media,
+      }, auth());
+      onCreated();
+    } catch (e) {
+      setErr(e.response?.data?.message || 'Failed to create request.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl w-full max-w-lg p-5 space-y-3 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h3 className="font-bold text-gray-800">Create viral request for a tenant</h3>
+          <button onClick={onClose}><X className="h-5 w-5 text-gray-400" /></button>
+        </div>
+        <p className="text-xs text-gray-400">The request lands in the tenant's saga as <b>pending</b> — then you approve it here like any other.</p>
+        {err && <p className="text-sm text-red-500">{err}</p>}
+
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Tenant</span>
+          <select value={tenantKey} onChange={(e) => setTenantKey(e.target.value)} className={inp}>
+            <option value="">Select a tenant…</option>
+            {tenants.map((t) => <option key={`${t.type}:${t.id}`} value={`${t.type}:${t.id}`}>{(t.name || t.slug)} — {t.type}</option>)}
+          </select>
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Title</span>
+          <input value={form.title} onChange={(e) => set('title', e.target.value)} className={inp} />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Brief / context</span>
+          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={2} className={inp} />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Caption / post text</span>
+          <textarea value={form.caption} onChange={(e) => set('caption', e.target.value)} rows={2} className={inp} placeholder="The exact copy the influencer should post…" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Hashtags</span>
+          <input value={form.hashtags} onChange={(e) => set('hashtags', e.target.value)} className={inp} placeholder="#campaign #topic" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-gray-500">Media URLs <span className="font-normal text-gray-400">(image/video/audio links, one per line)</span></span>
+          <textarea value={form.mediaUrls} onChange={(e) => set('mediaUrls', e.target.value)} rows={2} className={inp} placeholder="https://…" />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-gray-500">Content type</span>
+            <select value={form.content_type} onChange={(e) => set('content_type', e.target.value)} className={inp}>
+              {['post', 'video', 'reel', 'story'].map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-gray-500">Location</span>
+            <input value={form.location} onChange={(e) => set('location', e.target.value)} className={inp} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-gray-500">Target reach</span>
+            <input type="number" min={0} value={form.target_reach} onChange={(e) => set('target_reach', e.target.value)} className={inp} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-bold text-gray-500">Budget (₹)</span>
+            <input type="number" min={0} value={form.budget} onChange={(e) => set('budget', e.target.value)} className={inp} />
+          </label>
+        </div>
+        <div className="space-y-1">
+          <span className="text-xs font-bold text-gray-500">Platforms</span>
+          <div className="flex flex-wrap gap-1.5">
+            {PLATFORMS.map((p) => (
+              <button key={p} type="button" onClick={() => togglePlatform(p)}
+                className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${platforms.includes(p) ? 'text-white border-transparent' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}
+                style={platforms.includes(p) ? { background: ORANGE } : {}}>{p}</button>
+            ))}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <button onClick={onClose} className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200">Cancel</button>
+          <button onClick={submit} disabled={busy} className="h-9 px-4 rounded-lg text-xs font-bold text-white disabled:opacity-60" style={{ background: ORANGE }}>
+            {busy ? 'Creating…' : 'Create request'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 };

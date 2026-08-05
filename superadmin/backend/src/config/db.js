@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 
 const connectDB = async () => {
   try {
-    const conn = await mongoose.connect(process.env.MONGODB_URI, {
+    const conn = await mongoose.connect(process.env.MONGODB_URI || 'mongodb+srv://sreenureddy791_db_user:m54raNrFjBoNB20M@cluster0.giklurs.mongodb.net/?appName=multitenant', {
       useNewUrlParser: true,
       useUnifiedTopology: true,
     });

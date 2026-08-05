@@ -108,6 +108,7 @@ router.get('/analytics', influencerAdminController.analytics);
 
 // Viral Campaign requests (raised by tenants in their Saga app → reviewed here).
 router.get('/viral-requests', viralRequestController.getViralRequests);
+router.post('/viral-requests/:type/:tenantId/create', viralRequestController.createViralRequest);
 router.put('/viral-requests/:type/:id', viralRequestController.updateViralRequest);
 router.post('/viral-requests/:type/:id/approve', viralRequestController.approveViralRequest);
 router.post('/viral-requests/:type/:id/reject', viralRequestController.rejectViralRequest);

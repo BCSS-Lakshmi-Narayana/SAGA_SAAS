@@ -113,6 +113,7 @@ app.use('/api/templates', require('./routes/templatesRoutes'));
 app.use('/api/poi', require('./routes/poiRoutes'));
 app.use('/api/telegram', require('./routes/telegramRoutes'));
 app.use('/api/unrest', require('./routes/unrest.routes'));
+app.use('/api/campaign-suggestions', require('./routes/campaignSuggestionRoutes'));
 app.use('/api/news',  require('./routes/newsRoutes'));
 app.use('/api/intelligence-reports', require('./routes/intelligenceReportRoutes'));
 app.use('/api/search-trends', require('./routes/searchTrends'));

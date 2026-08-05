@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Plus, X, MapPin, Target, IndianRupee, Calendar } from 'lucide-react';
+import {
+  Megaphone, Plus, X, MapPin, Target, IndianRupee, Calendar,
+  Upload, Video, Music, FileText, Link as LinkIcon,
+} from 'lucide-react';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
 
@@ -18,6 +21,19 @@ const STATUS_LABEL = {
 };
 
 const PLATFORMS = ['Instagram', 'X', 'YouTube', 'Facebook'];
+// Platform-appropriate content formats. "_shared" drives the default creative.
+const CONTENT_TYPES_BY_PLATFORM = {
+  _shared: ['post', 'image', 'video', 'reel', 'story', 'audio', 'text'],
+  Instagram: ['reel', 'post', 'story', 'image', 'video'],
+  X: ['tweet', 'post', 'image', 'video'],
+  YouTube: ['video', 'short'],
+  Facebook: ['post', 'reel', 'story', 'image', 'video'],
+};
+
+const kindOf = (file) => {
+  const t = (file.type || '').split('/')[0];
+  return ['image', 'video', 'audio'].includes(t) ? t : 'document';
+};
 
 const ViralCampaigns = () => {
   const { hasFeatureAccess } = useRbac();
@@ -53,14 +69,14 @@ const ViralCampaigns = () => {
           </div>
           <div>
             <h1 className="text-xl font-bold text-gray-800">Viral Campaign</h1>
-            <p className="text-sm text-gray-500">Request a topic, image or video to be trended on social media.</p>
+            <p className="text-sm text-gray-500">Request a topic, image, video or audio to be trended on social media.</p>
           </div>
         </div>
         {canRaiseRequest && (
-        <button onClick={() => setShowForm(true)}
-          className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 flex items-center gap-2">
-          <Plus className="h-4 w-4" /> Raise request
-        </button>
+          <button onClick={() => setShowForm(true)}
+            className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-orange-600 hover:bg-orange-700 flex items-center gap-2">
+            <Plus className="h-4 w-4" /> Raise request
+          </button>
         )}
       </div>
 
@@ -81,11 +97,21 @@ const ViralCampaigns = () => {
                   </span>
                 </div>
                 {r.description && <p className="text-sm text-gray-600 mt-1">{r.description}</p>}
+                {r.caption && <p className="text-sm text-gray-700 mt-2 bg-gray-50 rounded-lg p-2"><span className="font-semibold">Caption: </span>{r.caption}</p>}
+                {Array.isArray(r.media) && r.media.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mt-2">{r.media.map((m, i) => <MediaThumb key={i} m={m} />)}</div>
+                )}
+                {Array.isArray(r.hashtags) && r.hashtags.length > 0 && (
+                  <p className="text-xs text-orange-600 mt-1.5">{r.hashtags.map((h) => `#${h}`).join(' ')}</p>
+                )}
                 <div className="flex flex-wrap gap-2 mt-2">
                   {(r.target_platforms || []).map((p) => (
                     <span key={p} className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">{p}</span>
                   ))}
                 </div>
+                {Array.isArray(r.platform_content) && r.platform_content.length > 0 && (
+                  <p className="text-[11px] text-gray-400 mt-1">Custom content for: {r.platform_content.map((pc) => pc.platform).join(', ')}</p>
+                )}
                 <div className="grid grid-cols-2 gap-2 mt-3 text-xs text-gray-500">
                   {r.budget != null && <span className="flex items-center gap-1"><IndianRupee className="h-3 w-3" /> Requested ₹{Number(r.budget).toLocaleString()}</span>}
                   {r.target_reach != null && <span className="flex items-center gap-1"><Target className="h-3 w-3" /> {Number(r.target_reach).toLocaleString()} reach</span>}
@@ -122,11 +148,121 @@ const ViralCampaigns = () => {
   );
 };
 
+// ── Reusable creative editor (used for the shared creative AND per-platform) ──
+const CreativeEditor = ({ value, onChange, platform, compact }) => {
+  const types = CONTENT_TYPES_BY_PLATFORM[platform || '_shared'] || CONTENT_TYPES_BY_PLATFORM._shared;
+  const [uploading, setUploading] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+  const [upErr, setUpErr] = useState('');
+  const patch = (p) => onChange({ ...value, ...p });
+
+  const MAX_MB = 200;
+  const addFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    // Fail fast with a clear message rather than a slow, silent failure.
+    const tooBig = files.find((f) => f.size > MAX_MB * 1024 * 1024);
+    if (tooBig) {
+      setUpErr(`"${tooBig.name}" is ${(tooBig.size / 1048576).toFixed(0)}MB — max ${MAX_MB}MB. Compress it or paste a URL instead.`);
+      return;
+    }
+    setUploading(true); setUpErr('');
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append('files', f));
+      const res = await api.post('/uploads/s3', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 600000, // large videos need time to upload
+      });
+      const uploaded = (res.data?.uploads || []).map((u, i) => ({ url: u.url, kind: kindOf(files[i]), name: files[i].name }));
+      patch({ media: [...(value.media || []), ...uploaded] });
+    } catch (e) {
+      setUpErr(
+        e.response?.data?.message
+        || (e.code === 'ECONNABORTED'
+          ? 'Upload timed out — the file may be too large. Try a smaller file or paste a URL.'
+          : 'Upload failed — you can paste a URL instead.'),
+      );
+    } finally { setUploading(false); }
+  };
+  const addUrl = () => {
+    if (!urlInput.trim()) return;
+    patch({ media: [...(value.media || []), { url: urlInput.trim(), kind: 'link', name: urlInput.trim() }] });
+    setUrlInput('');
+  };
+  const removeMedia = (i) => patch({ media: (value.media || []).filter((_, idx) => idx !== i) });
+
+  return (
+    <div className="space-y-2.5">
+      <Field label="Content type">
+        <select className={inp} value={value.content_type} onChange={(e) => patch({ content_type: e.target.value })}>
+          {types.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </Field>
+      <Field label="Caption / post text">
+        <textarea rows={compact ? 2 : 3} className={inp + ' h-auto py-2'}
+          placeholder="The exact copy the influencer should post…"
+          value={value.caption || ''} onChange={(e) => patch({ caption: e.target.value })} />
+      </Field>
+      <Field label="Hashtags">
+        <input className={inp} placeholder="#campaign #topic (space or comma separated)"
+          value={value.hashtags || ''} onChange={(e) => patch({ hashtags: e.target.value })} />
+      </Field>
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">Media (image / video / audio)</label>
+        <div className="flex items-center gap-2">
+          <label className="cursor-pointer inline-flex items-center gap-1 h-9 px-3 rounded-lg border border-dashed border-gray-300 text-xs text-gray-600 hover:bg-gray-50 whitespace-nowrap">
+            <Upload className="h-3.5 w-3.5" /> {uploading ? 'Uploading…' : 'Upload'}
+            <input type="file" multiple accept="image/*,video/*,audio/*" className="hidden" disabled={uploading}
+              onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+          </label>
+          <input className={inp + ' flex-1'} placeholder="…or paste a URL" value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addUrl(); } }} />
+          <button type="button" onClick={addUrl}
+            className="h-9 px-3 rounded-lg text-xs font-semibold border border-gray-200 text-gray-600 hover:bg-gray-50">Add</button>
+        </div>
+        {upErr && <p className="text-xs text-red-500">{upErr}</p>}
+        {(value.media || []).length > 0 && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {value.media.map((m, i) => (
+              <div key={i} className="relative">
+                <MediaThumb m={m} />
+                <button type="button" onClick={() => removeMedia(i)}
+                  className="absolute -top-1.5 -right-1.5 bg-white border border-gray-200 rounded-full p-0.5 text-gray-400 hover:text-red-500 shadow-sm">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const MediaThumb = ({ m }) => {
+  if (m.kind === 'image') {
+    return <img src={m.url} alt={m.name || ''} className="w-16 h-16 rounded-lg border border-gray-200 object-cover" />;
+  }
+  const Icon = m.kind === 'video' ? Video : m.kind === 'audio' ? Music : m.kind === 'link' ? LinkIcon : FileText;
+  return (
+    <a href={m.url} target="_blank" rel="noreferrer" title={m.name || m.url}
+      className="w-16 h-16 rounded-lg border border-gray-200 flex items-center justify-center overflow-hidden bg-gray-50 text-gray-400 hover:text-gray-600">
+      <Icon className="h-6 w-6" />
+    </a>
+  );
+};
+
 const RequestModal = ({ onClose, onDone }) => {
   const [form, setForm] = useState({
-    title: '', description: '', content_type: 'post', target_platforms: [],
-    target_reach: '', budget: '', location: '', deadline: '', content_url: '',
+    title: '', description: '', target_platforms: [],
+    target_reach: '', budget: '', location: '', deadline: '',
+    // shared creative:
+    content_type: 'post', caption: '', hashtags: '', media: [],
   });
+  const [overrides, setOverrides] = useState({}); // { [platform]: { content_type, caption, hashtags, media } }
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -137,11 +273,34 @@ const RequestModal = ({ onClose, onDone }) => {
       : [...f.target_platforms, p],
   }));
 
+  const toggleOverride = (p, on) => setOverrides((o) => {
+    const next = { ...o };
+    if (on) next[p] = { content_type: (CONTENT_TYPES_BY_PLATFORM[p] || ['post'])[0], caption: '', hashtags: '', media: [] };
+    else delete next[p];
+    return next;
+  });
+
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true); setErr('');
     try {
-      await api.post('/viral-campaigns', form);
+      const payload = {
+        title: form.title,
+        description: form.description,
+        target_platforms: form.target_platforms,
+        target_reach: form.target_reach,
+        budget: form.budget,
+        location: form.location,
+        deadline: form.deadline,
+        content_type: form.content_type,
+        caption: form.caption,
+        hashtags: form.hashtags,   // string; backend splits into an array
+        media: form.media,
+        platform_content: form.target_platforms
+          .filter((p) => overrides[p])
+          .map((p) => ({ platform: p, ...overrides[p] })),
+      };
+      await api.post('/viral-campaigns', payload);
       onDone();
     } catch (e2) {
       setErr(e2.response?.data?.message || 'Failed to submit request.');
@@ -159,21 +318,26 @@ const RequestModal = ({ onClose, onDone }) => {
         </div>
 
         <Field label="Title"><input className={inp} required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field>
-        <Field label="What do you want trended? (description)">
-          <textarea rows={3} className={inp + ' h-auto py-2'} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+        <Field label="Brief / context (what & why — for the reviewer)">
+          <textarea rows={2} className={inp + ' h-auto py-2'} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </Field>
+
+        {/* ── Shared creative ── */}
+        <div className="border border-gray-100 rounded-xl p-3 bg-gray-50/40">
+          <p className="text-xs font-bold text-gray-600 mb-2">Creative <span className="font-normal text-gray-400">— used for every platform by default</span></p>
+          <CreativeEditor
+            value={{ content_type: form.content_type, caption: form.caption, hashtags: form.hashtags, media: form.media }}
+            onChange={(v) => setForm((f) => ({ ...f, ...v }))}
+          />
+        </div>
+
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Content type">
-            <select className={inp} value={form.content_type} onChange={(e) => setForm({ ...form, content_type: e.target.value })}>
-              {['post', 'video', 'reel', 'story'].map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </Field>
           <Field label="Target reach"><input type="number" min={0} className={inp} value={form.target_reach} onChange={(e) => setForm({ ...form, target_reach: e.target.value })} /></Field>
           <Field label="Budget (₹)"><input type="number" min={0} className={inp} value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} /></Field>
           <Field label="Location (optional)"><input className={inp} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
           <Field label="Deadline"><input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
-          <Field label="Reference URL (optional)"><input className={inp} value={form.content_url} onChange={(e) => setForm({ ...form, content_url: e.target.value })} /></Field>
         </div>
+
         <div className="space-y-1.5">
           <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">Platforms</label>
           <div className="flex flex-wrap gap-2">
@@ -185,6 +349,32 @@ const RequestModal = ({ onClose, onDone }) => {
             ))}
           </div>
         </div>
+
+        {/* ── Per-platform overrides ── */}
+        {form.target_platforms.length > 0 && (
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">Platform-specific content (optional)</label>
+            <p className="text-[11px] text-gray-400 -mt-1">Toggle a platform to give it its own format, caption and media. Otherwise it uses the creative above.</p>
+            {form.target_platforms.map((p) => {
+              const on = !!overrides[p];
+              return (
+                <div key={p} className="border border-gray-100 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-gray-700">{p}</span>
+                    <label className="flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer">
+                      <input type="checkbox" checked={on} onChange={(e) => toggleOverride(p, e.target.checked)} /> Customize
+                    </label>
+                  </div>
+                  {on && (
+                    <div className="mt-3">
+                      <CreativeEditor platform={p} compact value={overrides[p]} onChange={(v) => setOverrides((o) => ({ ...o, [p]: v }))} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {err && <p className="text-sm text-red-500">{err}</p>}
         <button type="submit" disabled={saving}
