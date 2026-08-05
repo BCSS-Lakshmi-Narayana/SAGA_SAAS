@@ -148,6 +148,51 @@ const ViralCampaigns = () => {
   );
 };
 
+// Split a raw hashtags string into clean tags (no leading #, no blanks, deduped).
+const splitTags = (s) => {
+  const seen = new Set();
+  return String(s || '')
+    .split(/[\s,]+/)
+    .map((t) => t.replace(/^#+/, '').trim())
+    .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+};
+
+// ── Hashtags "tags input" (bootstrap-tagsinput style) ─────────────────────────
+// Type + Enter/comma turns text into a removable #pill; Backspace on an empty box
+// deletes the last tag. Kept string-in / string-out (space-joined) so the payload
+// contract and the backend's hashtag splitter are untouched — only the UI changed.
+const TagsInput = ({ value, onChange, placeholder }) => {
+  const [draft, setDraft] = useState('');
+  const tags = splitTags(value);
+  const commit = (next) => onChange(splitTags(next.join(' ')).join(' '));
+  const addDraft = () => {
+    const parts = splitTags(draft);
+    setDraft('');
+    if (parts.length) commit([...tags, ...parts]);
+  };
+  const removeAt = (i) => commit(tags.filter((_, idx) => idx !== i));
+  const onKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addDraft(); }
+    else if (e.key === 'Backspace' && !draft && tags.length) { e.preventDefault(); commit(tags.slice(0, -1)); }
+  };
+  return (
+    <div className={inp + ' h-auto min-h-10 flex flex-wrap items-center gap-1.5 py-1.5'}
+      onClick={(e) => { const el = e.currentTarget.querySelector('input'); if (el) el.focus(); }}>
+      {tags.map((t, i) => (
+        <span key={i} className="inline-flex items-center gap-1 bg-orange-100 text-orange-700 text-xs font-semibold rounded-full pl-2 pr-1 py-0.5">
+          #{t}
+          <button type="button" onClick={(e) => { e.stopPropagation(); removeAt(i); }} className="hover:text-orange-900" aria-label={`Remove ${t}`}>
+            <X className="h-3 w-3" />
+          </button>
+        </span>
+      ))}
+      <input className="flex-1 min-w-[8ch] bg-transparent outline-none text-sm"
+        value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKeyDown} onBlur={addDraft}
+        placeholder={tags.length ? '' : (placeholder || 'Type a tag, press Enter')} />
+    </div>
+  );
+};
+
 // ── Reusable creative editor (used for the shared creative AND per-platform) ──
 const CreativeEditor = ({ value, onChange, platform, compact }) => {
   const types = CONTENT_TYPES_BY_PLATFORM[platform || '_shared'] || CONTENT_TYPES_BY_PLATFORM._shared;
@@ -205,8 +250,8 @@ const CreativeEditor = ({ value, onChange, platform, compact }) => {
           value={value.caption || ''} onChange={(e) => patch({ caption: e.target.value })} />
       </Field>
       <Field label="Hashtags">
-        <input className={inp} placeholder="#campaign #topic (space or comma separated)"
-          value={value.hashtags || ''} onChange={(e) => patch({ hashtags: e.target.value })} />
+        <TagsInput value={value.hashtags || ''} onChange={(v) => patch({ hashtags: v })}
+          placeholder="#campaign #topic — Enter or comma to add" />
       </Field>
 
       <div className="space-y-1.5">
