@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket, Plus, Clock, User, Video, Music, FileText, Link as LinkIcon } from 'lucide-react';
+import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket, Plus, Clock, User, Video, Music, FileText, Link as LinkIcon, Upload, Trash2 } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 
 const MediaThumb = ({ m }) => {
@@ -237,12 +237,45 @@ const RequestCard = ({ r, onReject, onApproved }) => {
 
 const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
   const [tenantKey, setTenantKey] = useState('');
-  const [form, setForm] = useState({ title: '', description: '', content_type: 'video', target_reach: '', budget: '', location: '', caption: '', hashtags: '', mediaUrls: '' });
+  const [form, setForm] = useState({ title: '', description: '', content_type: 'video', target_reach: '', budget: '', location: '', caption: '', hashtags: '' });
   const [platforms, setPlatforms] = useState([]);
+  const [media, setMedia] = useState([]);          // [{ url, kind, name }]
+  const [urlDraft, setUrlDraft] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [upErr, setUpErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const togglePlatform = (p) => setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
+
+  // Upload picked files to the super-admin backend → absolute URLs (same media shape
+  // the tenant form produces), so the creative shows everywhere it's later rendered.
+  const MAX_MB = 200;
+  const addFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const tooBig = files.find((f) => f.size > MAX_MB * 1024 * 1024);
+    if (tooBig) { setUpErr(`"${tooBig.name}" is ${(tooBig.size / 1048576).toFixed(0)}MB — max ${MAX_MB}MB. Compress it or paste a URL instead.`); return; }
+    setUploading(true); setUpErr('');
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append('files', f));
+      const res = await axios.post(`${ADMIN_BASE}/viral-requests/upload`, fd, {
+        ...auth(), headers: { ...auth().headers, 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+      });
+      setMedia((prev) => [...prev, ...(res.data?.uploads || [])]);
+    } catch (e) {
+      setUpErr(e.response?.data?.message || (e.code === 'ECONNABORTED' ? 'Upload timed out — try a smaller file or paste a URL.' : 'Upload failed — you can paste a URL instead.'));
+    } finally { setUploading(false); }
+  };
+  const addUrl = () => {
+    const u = urlDraft.trim();
+    if (!u) return;
+    const kind = /\.(mp4|mov|webm|mkv)$/i.test(u) ? 'video' : /\.(mp3|wav|ogg|m4a)$/i.test(u) ? 'audio' : /\.(png|jpe?g|gif|webp|svg)$/i.test(u) ? 'image' : 'link';
+    setMedia((prev) => [...prev, { url: u, kind, name: u }]);
+    setUrlDraft('');
+  };
+  const removeMedia = (i) => setMedia((prev) => prev.filter((_, idx) => idx !== i));
 
   const submit = async () => {
     if (!tenantKey) { setErr('Pick a tenant.'); return; }
@@ -250,7 +283,6 @@ const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
     const [type, id] = tenantKey.split(':');
     setBusy(true); setErr('');
     try {
-      const media = form.mediaUrls.split(/[\n,]+/).map((u) => u.trim()).filter(Boolean).map((u) => ({ url: u, kind: 'link', name: u }));
       await axios.post(`${ADMIN_BASE}/viral-requests/${type}/${id}/create`, {
         title: form.title.trim(),
         description: form.description.trim(),
@@ -302,10 +334,31 @@ const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
           <span className="text-xs font-bold text-gray-500">Hashtags</span>
           <input value={form.hashtags} onChange={(e) => set('hashtags', e.target.value)} className={inp} placeholder="#campaign #topic" />
         </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-bold text-gray-500">Media URLs <span className="font-normal text-gray-400">(image/video/audio links, one per line)</span></span>
-          <textarea value={form.mediaUrls} onChange={(e) => set('mediaUrls', e.target.value)} rows={2} className={inp} placeholder="https://…" />
-        </label>
+        <div className="space-y-1.5">
+          <span className="text-xs font-bold text-gray-500">Media <span className="font-normal text-gray-400">(image / video / audio — upload or paste a URL)</span></span>
+          <div className="flex items-center gap-2">
+            <label className={`shrink-0 h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-gray-300 text-xs font-semibold text-gray-500 cursor-pointer hover:bg-gray-50 ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>
+              <Upload className="h-4 w-4" /> {uploading ? 'Uploading…' : 'Upload'}
+              <input type="file" multiple accept="image/*,video/*,audio/*" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+            </label>
+            <input value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addUrl(); } }} className={inp} placeholder="…or paste a URL" />
+            <button type="button" onClick={addUrl} className="shrink-0 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-50">Add</button>
+          </div>
+          {upErr && <p className="text-xs text-red-500">{upErr}</p>}
+          {media.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {media.map((m, i) => (
+                <div key={i} className="relative group">
+                  <MediaThumb m={m} />
+                  <button type="button" onClick={() => removeMedia(i)} title="Remove"
+                    className="absolute -top-1.5 -right-1.5 bg-white rounded-full border border-gray-200 p-0.5 text-gray-400 hover:text-red-500 shadow-sm">
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="block space-y-1">
             <span className="text-xs font-bold text-gray-500">Content type</span>

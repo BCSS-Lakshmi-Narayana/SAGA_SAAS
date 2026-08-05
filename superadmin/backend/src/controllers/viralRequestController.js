@@ -39,7 +39,43 @@ const toMediaType = (contentType) => {
   return 'topic';
 };
 
+// Build an absolute public base for a stored file so the URL resolves everywhere the
+// creative is later shown (Super Admin list, the tenant saga, the influencer portal).
+const publicBaseUrl = (req) => {
+  if (process.env.PUBLIC_UPLOAD_BASE_URL) return process.env.PUBLIC_UPLOAD_BASE_URL.replace(/\/+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  return `${proto}://${host}`;
+};
+
+const kindOfMime = (mime) => (
+  mime?.startsWith('video') ? 'video'
+    : mime?.startsWith('image') ? 'image'
+      : mime?.startsWith('audio') ? 'audio'
+        : 'file'
+);
+
 const viralRequestController = {
+  // POST /api/influencer-admin/viral-requests/upload  (multipart 'files')
+  // Stores media for the create-request modal and returns the same shape the tenant
+  // saga's /uploads/s3 returns: { uploads: [{ url, kind, name }] } with absolute URLs.
+  uploadRequestMedia: async (req, res) => {
+    try {
+      const files = req.files || (req.file ? [req.file] : []);
+      if (!files.length) return res.status(400).json({ message: 'No files uploaded' });
+      const base = publicBaseUrl(req);
+      const uploads = files.map((f) => ({
+        url: `${base}/uploads/influencers/${f.filename}`,
+        kind: kindOfMime(f.mimetype),
+        name: f.originalname || '',
+      }));
+      res.json({ uploads });
+    } catch (error) {
+      console.error('[uploadRequestMedia]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   // GET /api/influencer-admin/viral-requests?status=
   // Fan out to both saga backends and merge, tagging each with its vertical.
   getViralRequests: async (req, res) => {
