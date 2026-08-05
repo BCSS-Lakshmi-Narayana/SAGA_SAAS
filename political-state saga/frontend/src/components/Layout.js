@@ -26,7 +26,8 @@ import {
   Megaphone,
   ChevronDown,
   ChevronUp,
-  Map
+  Map,
+  Sparkles
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -165,6 +166,7 @@ const Layout = () => {
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
     { name: 'Events', href: '/events', icon: CalendarDays },
     { name: 'Viral Campaign', href: '/viral-campaigns', icon: Megaphone },
+    { name: 'AI Suggestions', href: '/ai-suggestions', icon: Sparkles },
     { name: 'Search', href: '/global-search', icon: Globe },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings }

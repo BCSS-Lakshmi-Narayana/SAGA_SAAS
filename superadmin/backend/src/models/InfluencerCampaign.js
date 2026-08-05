@@ -28,6 +28,8 @@ const campaignSchema = new mongoose.Schema(
     mediaType: { type: String, enum: ['topic', 'image', 'video'], default: 'topic' },
     platforms: { type: [String], default: [] },
     assets: { type: [assetSchema], default: [] },
+    caption: { type: String, default: '' },   // copy the influencer should post
+    hashtags: { type: [String], default: [] },
     referenceUrls: { type: [String], default: [] },
 
     budgetMax: { type: Number, default: 0 },

@@ -116,6 +116,7 @@ router.put('/tenants/:tenantId/users/:userId/permissions', superAdminController.
 // Viral Campaign requests (cross-tenant). The orchestrator lists all tenants' requests
 // to validate them, and updates review fields (status / money / offer type / link).
 router.get('/viral-campaigns', superAdminController.listAllViralCampaigns);
+router.post('/tenants/:tenantId/viral-campaigns', superAdminController.createViralCampaignForTenant);
 router.put('/viral-campaigns/:id', superAdminController.updateViralCampaignAdmin);
 
 // AI Campaign Suggestions (cross-tenant). Generated on demand from a tenant's own

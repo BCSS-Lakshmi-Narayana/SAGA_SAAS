@@ -1777,9 +1777,22 @@ const superAdminController = {
       const requests = await ViralCampaign.find(query).sort({ created_at: -1 }).lean();
       // Decorate with tenant display name for the super-admin list.
       const tenantIds = [...new Set(requests.map((r) => r.tenant_id).filter(Boolean))];
-      const tenants = await Tenant.find({ id: { $in: tenantIds } }).select('id name slug').lean();
-      const nameById = new Map(tenants.map((t) => [t.id, t.name || t.slug || t.id]));
-      res.json({ ok: true, requests: requests.map((r) => ({ ...r, tenant_name: nameById.get(r.tenant_id) || r.tenant_id })) });
+      const tenants = await Tenant.find({ id: { $in: tenantIds } }).select('id name slug type').lean();
+      const tenantById = new Map(tenants.map((t) => [t.id, t]));
+      // This merged app serves BOTH political and state tenants; the campaign's own
+      // `type` is a fixed vertical and can't tell them apart. Expose the tenant's real
+      // type so the Super Admin lists each request ONCE under the correct vertical.
+      res.json({
+        ok: true,
+        requests: requests.map((r) => {
+          const t = tenantById.get(r.tenant_id);
+          return {
+            ...r,
+            tenant_name: t?.name || t?.slug || r.tenant_id,
+            tenant_type: t?.type || r.type || 'political',
+          };
+        }),
+      });
     } catch (error) {
       console.error('[listAllViralCampaigns]', error);
       res.status(500).json({ message: error.message });
@@ -1795,12 +1808,71 @@ const superAdminController = {
       const campaign = await ViralCampaign.findOne({ id: req.params.id });
       if (!campaign) return res.status(404).json({ message: 'Viral campaign not found' });
 
+      const prevStatus = campaign.status;
       const allowed = ['status', 'approved_budget', 'offer_type', 'fixed_amount', 'linked_campaign_id', 'rejection_reason', 'results'];
       allowed.forEach((f) => { if (req.body[f] !== undefined) campaign[f] = req.body[f]; });
+
+      // Audit trail — the Super Admin passes actor_name/actor_role so we record WHO
+      // approved / rejected and WHEN, plus a history entry per status transition.
+      if (!Array.isArray(campaign.history)) campaign.history = [];
+      const actor = req.body.actor_name || 'Super Admin';
+      const role = req.body.actor_role || 'superadmin';
+      const now = new Date();
+      if (req.body.status && req.body.status !== prevStatus) {
+        if (req.body.status === 'open') {
+          campaign.approved_by = actor; campaign.approved_at = now;
+          campaign.history.push({ action: 'approved', by: actor, role, note: campaign.approved_budget != null ? `Budget ₹${campaign.approved_budget} (${campaign.offer_type || 'auction'})` : '', at: now });
+        } else if (req.body.status === 'rejected') {
+          campaign.rejected_by = actor; campaign.rejected_at = now;
+          campaign.history.push({ action: 'rejected', by: actor, role, note: campaign.rejection_reason || '', at: now });
+        } else {
+          campaign.history.push({ action: `status:${req.body.status}`, by: actor, role, at: now });
+        }
+      }
       await campaign.save();
       res.json({ ok: true, campaign });
     } catch (error) {
       console.error('[updateViralCampaignAdmin]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/viral-campaigns
+  // Super Admin raises a viral request ON BEHALF OF a tenant. Created as 'pending'
+  // so it still flows through the normal approval step, but tagged (created_by_role
+  // = 'superadmin') for the audit trail.
+  createViralCampaignForTenant: async (req, res) => {
+    try {
+      const ViralCampaign = require('../models/ViralCampaign');
+      const tenant = await Tenant.findOne({ id: req.params.tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const { title, description, target_platforms, target_reach, budget, location, deadline, actor_name } = req.body;
+      if (!title) return res.status(400).json({ message: 'title is required' });
+
+      const actor = actor_name || 'Super Admin';
+      const now = new Date();
+      const { buildCreative } = require('../utils/viralCreative');
+      const campaign = await ViralCampaign.create({
+        tenant_id: tenant.id,
+        type: tenant.type === 'police' ? 'police' : 'political', // ViralCampaign enum is political|police
+        requested_by: actor,
+        created_by: actor,
+        created_by_role: 'superadmin',
+        history: [{ action: 'created', by: actor, role: 'superadmin', note: 'Raised by Super Admin for tenant', at: now }],
+        title,
+        description: description || '',
+        ...buildCreative(req.body),   // content_type, content_url, caption, hashtags, media, platform_content
+        target_platforms: Array.isArray(target_platforms) ? target_platforms.filter(Boolean) : [],
+        target_reach: Number(target_reach) || undefined,
+        budget: Number(budget) || undefined,
+        location: location || undefined,
+        deadline: deadline ? new Date(deadline) : undefined,
+        status: 'pending',
+      });
+      res.status(201).json({ ok: true, campaign });
+    } catch (error) {
+      console.error('[createViralCampaignForTenant]', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -1834,7 +1906,12 @@ const superAdminController = {
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
       const { generateForTenant } = require('../services/campaignSuggestionService');
       const days = Math.min(Math.max(Number(req.body?.days) || 7, 1), 30);
-      const suggestions = await generateForTenant(tenant.id, { days });
+      const sources = Array.isArray(req.body?.sources) ? req.body.sources : undefined;
+      const suggestions = await generateForTenant(tenant.id, {
+        days, sources,
+        generatedBy: req.body?.actor_name || 'Super Admin',
+        generatedByRole: 'superadmin',
+      });
       res.json({ ok: true, suggestions });
     } catch (error) {
       if (error.code === 'AI_NOT_CONFIGURED') return res.status(503).json({ message: error.message });

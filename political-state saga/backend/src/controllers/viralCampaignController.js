@@ -36,17 +36,21 @@ const getRequest = async (req, res) => {
 // POST /api/viral-campaigns
 const createRequest = async (req, res) => {
   try {
-    const { title, description, content_type, content_url, target_platforms, target_reach, budget, location, deadline } = req.body;
+    const { title, description, target_platforms, target_reach, budget, location, deadline } = req.body;
     if (!title) return res.status(400).json({ message: 'title is required' });
 
+    const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
+    const { buildCreative } = require('../utils/viralCreative');
     const request = await ViralCampaign.create({
       ...withTenant(req),
       type: SAGA_TYPE,
       requested_by: req.user?.email || req.user?.id || 'tenant',
+      created_by: actor,
+      created_by_role: 'tenant',
+      history: [{ action: 'created', by: actor, role: 'tenant', note: 'Raised by tenant', at: new Date() }],
       title,
       description: description || '',
-      content_type: ['post', 'video', 'reel', 'story'].includes(content_type) ? content_type : undefined,
-      content_url: content_url || undefined,
+      ...buildCreative(req.body),   // content_type, content_url, caption, hashtags, media, platform_content
       target_platforms: Array.isArray(target_platforms) ? target_platforms.filter(Boolean) : [],
       target_reach: Number(target_reach) || undefined,
       budget: Number(budget) || undefined,
