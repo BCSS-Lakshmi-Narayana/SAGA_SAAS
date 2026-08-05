@@ -5,6 +5,10 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 // Public routes
 router.post('/auth/login', superAdminController.loginSuperAdmin);
+router.post('/auth/verify-otp', superAdminController.verifySuperAdminOtp);
+router.post('/auth/forgot-password', superAdminController.forgotSuperAdminPassword);
+router.post('/auth/reset-password/:token', superAdminController.resetSuperAdminPassword);
+router.get('/auth/reset-password/:token/verify', superAdminController.verifySuperAdminResetToken);
 router.get('/health', superAdminController.getSystemHealth);
 
 // Protected routes - require authentication

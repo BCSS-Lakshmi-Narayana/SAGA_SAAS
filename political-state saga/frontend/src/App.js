@@ -9,6 +9,9 @@ import Layout from './components/Layout';
 import Login from './pages/Login';
 import FullPageLoader from './components/FullPageLoader';
 
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+
 import { useTenant } from './context/TenantContext';
 
 // Lazy load heavy pages
@@ -101,6 +104,8 @@ function App() {
                     <Suspense fallback={<PageLoader />}>
                       <Routes>
                         <Route path="/login" element={<Login />} />
+                        <Route path="/forgot-password" element={<ForgotPassword />} />
+                        <Route path="/reset-password/:token" element={<ResetPassword />} />
                         <Route
                           path=""
                           element={

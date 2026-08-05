@@ -47,6 +47,11 @@ const webpackConfig = {
       '@': path.resolve(__dirname, 'src'),
     },
     configure: (webpackConfig) => {
+      // Suppress source map parsing warnings from node_modules packages (e.g. react-day-picker)
+      webpackConfig.ignoreWarnings = [
+        ...(webpackConfig.ignoreWarnings || []),
+        { module: /node_modules/ }
+      ];
 
       // Add ignored patterns to reduce watched directories
         webpackConfig.watchOptions = {

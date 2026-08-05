@@ -5,6 +5,8 @@ const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const { sendSuperAdminOtpEmail, sendSuperAdminPasswordResetEmail } = require('../utils/mailer');
 
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000'; // legacy single-politician app — pre-merge tenants only
 const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
@@ -78,6 +80,7 @@ const deleteTenantMirror = async (id) => {
 
 const superAdminController = {
   // Authentication
+  // Authentication
   loginSuperAdmin: async (req, res) => {
     try {
       const { email, password } = req.body;
@@ -97,7 +100,72 @@ const superAdminController = {
         return res.status(401).json({ message: 'Invalid credentials' });
       }
 
-      await SuperAdmin.findByIdAndUpdate(superAdmin._id, { last_login: new Date() });
+      // Generate 6-digit numeric OTP
+      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
+      const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes validation window
+
+      superAdmin.otp_hash = otpHash;
+      superAdmin.otp_expires = otpExpires;
+      await superAdmin.save();
+
+      console.log('[LOGIN SUPER ADMIN] Generating OTP, attempting to send via SMTP...');
+      const emailSent = await sendSuperAdminOtpEmail(superAdmin.email, otpCode, superAdmin.full_name);
+
+      if (!emailSent) {
+        // Fallback for development/local testing: log OTP to terminal instead of failing with 500
+        console.log(`\n==================================================`);
+        console.log(`[DEV BYPASS] SMTP not configured. OTP for ${superAdmin.email} is: ${otpCode}`);
+        console.log(`==================================================\n`);
+        return res.json({
+          ok: true,
+          requireOtp: true,
+          email: superAdmin.email,
+          message: 'Verification code logged to server console (SMTP not configured).'
+        });
+      }
+
+      res.json({
+        ok: true,
+        requireOtp: true,
+        email: superAdmin.email,
+        message: 'Verification code sent to your registered email address.'
+      });
+    } catch (error) {
+      console.error('[loginSuperAdmin]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  verifySuperAdminOtp: async (req, res) => {
+    try {
+      const { otp } = req.body;
+      const email = String(req.body.email || '').toLowerCase().trim();
+
+      if (!email || !otp) {
+        return res.status(400).json({ message: 'Email and OTP code are required' });
+      }
+
+      const superAdmin = await SuperAdmin.findOne({ email });
+
+      if (!superAdmin || !superAdmin.is_active) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
+
+      if (!superAdmin.otp_hash || !superAdmin.otp_expires || superAdmin.otp_expires < new Date()) {
+        return res.status(401).json({ message: 'Verification code is invalid or has expired' });
+      }
+
+      const hashedOtp = crypto.createHash('sha256').update(otp.trim()).digest('hex');
+      if (superAdmin.otp_hash !== hashedOtp) {
+        return res.status(401).json({ message: 'Invalid verification code' });
+      }
+
+      // Clear OTP fields upon successful verification
+      superAdmin.otp_hash = undefined;
+      superAdmin.otp_expires = undefined;
+      superAdmin.last_login = new Date();
+      await superAdmin.save();
 
       const token = jwt.sign(
         {
@@ -121,8 +189,109 @@ const superAdminController = {
         }
       });
     } catch (error) {
-      console.error('[loginSuperAdmin]', error);
+      console.error('[verifySuperAdminOtp]', error);
       res.status(500).json({ message: error.message });
+    }
+  },
+
+  forgotSuperAdminPassword: async (req, res) => {
+    try {
+      const email = String(req.body.email || '').toLowerCase().trim();
+      if (!email) {
+        return res.status(400).json({ message: 'Email is required' });
+      }
+
+      const superAdmin = await SuperAdmin.findOne({ email });
+
+      // Return generic success to prevent account enumeration attacks
+      if (!superAdmin || !superAdmin.is_active) {
+        return res.json({ message: 'If that email exists, a password reset link has been sent.' });
+      }
+
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+      superAdmin.passwordResetToken = hashedToken;
+      superAdmin.passwordResetExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+      await superAdmin.save();
+
+      const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
+      const resetUrl = `${frontendUrl}/reset-password/${rawToken}`;
+
+      const sent = await sendSuperAdminPasswordResetEmail(superAdmin.email, resetUrl, superAdmin.full_name);
+      if (!sent) {
+        superAdmin.passwordResetToken = undefined;
+        superAdmin.passwordResetExpires = undefined;
+        await superAdmin.save();
+        return res.status(500).json({ message: 'Failed to send password reset email. Please try again later.' });
+      }
+
+      res.json({ message: 'If that email exists, a password reset link has been sent.' });
+    } catch (error) {
+      console.error('[forgotSuperAdminPassword]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  resetSuperAdminPassword: async (req, res) => {
+    try {
+      const { token } = req.params;
+      const { password } = req.body;
+
+      if (!password || password.length < 8) {
+        return res.status(400).json({ message: 'Password must be at least 8 characters long' });
+      }
+
+      // Password strength verification
+      const strongRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
+      if (!strongRegex.test(password)) {
+        return res.status(400).json({
+          message: 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
+        });
+      }
+
+      const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+      const superAdmin = await SuperAdmin.findOne({
+        passwordResetToken: hashedToken,
+        passwordResetExpires: { $gt: new Date() }
+      });
+
+      if (!superAdmin) {
+        return res.status(400).json({ message: 'Reset token is invalid or has expired' });
+      }
+
+      // Hash and store new password
+      const salt = await bcrypt.genSalt(10);
+      superAdmin.password = await bcrypt.hash(password, salt);
+      superAdmin.passwordResetToken = undefined;
+      superAdmin.passwordResetExpires = undefined;
+      superAdmin.passwordChangedAt = new Date();
+      await superAdmin.save();
+
+      res.json({ message: 'Password has been reset successfully. You can now log in.' });
+    } catch (error) {
+      console.error('[resetSuperAdminPassword]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  verifySuperAdminResetToken: async (req, res) => {
+    try {
+      const { token } = req.params;
+      const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+
+      const superAdmin = await SuperAdmin.findOne({
+        passwordResetToken: hashedToken,
+        passwordResetExpires: { $gt: new Date() }
+      });
+
+      if (!superAdmin) {
+        return res.status(400).json({ valid: false, message: 'Reset token is invalid or has expired' });
+      }
+
+      res.json({ valid: true });
+    } catch (error) {
+      res.status(500).json({ valid: false, message: 'Token verification failed' });
     }
   },
 

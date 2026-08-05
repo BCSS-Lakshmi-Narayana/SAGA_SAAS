@@ -50,6 +50,11 @@ export const AuthProvider = ({ children }) => {
           throw err;
         }
       }
+
+      if (response.data?.requireOtp) {
+        return response.data;
+      }
+
       const { access_token, user: userData } = response.data;
 
       localStorage.setItem('token', access_token);
@@ -63,6 +68,27 @@ export const AuthProvider = ({ children }) => {
       return userData;
     } catch (error) {
       const message = error.response?.data?.message || 'Login failed';
+      toast.error(message);
+      throw error;
+    }
+  };
+
+  const verifyOtp = async (email, otp) => {
+    try {
+      const response = await api.post('/auth/verify-otp', { email, otp });
+      const { access_token, user: userData } = response.data;
+
+      localStorage.setItem('token', access_token);
+      setToken(access_token);
+      setUser(userData);
+
+      // Dispatch custom event to notify TenantContext of token change
+      window.dispatchEvent(new Event('tokenChanged'));
+
+      toast.success('Logged in successfully');
+      return userData;
+    } catch (error) {
+      const message = error.response?.data?.message || 'OTP verification failed';
       toast.error(message);
       throw error;
     }
@@ -91,7 +117,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, register, logout, loading }}>
+    <AuthContext.Provider value={{ user, token, login, verifyOtp, register, logout, loading }}>
       {children}
     </AuthContext.Provider>
   );

@@ -9,19 +9,34 @@ import { Label } from '../components/ui/label';
 const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [showOtp, setShowOtp] = useState(false);
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const { login, verifyOtp } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     try {
-      const userData = await login(email, password);
-      if (userData?.role === 'dial100') {
-        navigate('/dial-100-incident-reporting');
+      if (showOtp) {
+        const userData = await verifyOtp(email, otp);
+        if (userData?.role === 'dial100') {
+          navigate('/dial-100-incident-reporting');
+        } else {
+          navigate('/dashboard');
+        }
       } else {
-        navigate('/dashboard');
+        const res = await login(email, password);
+        if (res && res.requireOtp) {
+          setShowOtp(true);
+        } else if (res) {
+          if (res.role === 'dial100') {
+            navigate('/dial-100-incident-reporting');
+          } else {
+            navigate('/dashboard');
+          }
+        }
       }
     } catch (err) {
       // Error is handled by AuthContext
@@ -81,31 +96,60 @@ const Login = () => {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
+                  disabled={showOtp}
                   className="h-11 lg:h-12 pl-11 border-2 focus:border-amber-500 focus:ring-amber-500/20 text-base"
                 />
               </div>
             </div>
 
-            <div className="space-y-1.5 lg:space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="password" className="text-sm font-semibold">Password</Label>
-                <Link to="/forgot-password" className="text-xs text-amber-600 hover:text-amber-700 font-medium">
-                  Forgot Password?
-                </Link>
+            {!showOtp ? (
+              <div className="space-y-1.5 lg:space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="password" className="text-sm font-semibold">Password</Label>
+                  <Link to="/forgot-password" className="text-xs text-amber-600 hover:text-amber-700 font-medium">
+                    Forgot Password?
+                  </Link>
+                </div>
+                <div className="relative">
+                  <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <Input
+                    id="password"
+                    type="password"
+                    placeholder="••••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    className="h-11 lg:h-12 pl-11 border-2 focus:border-amber-500 focus:ring-amber-500/20 text-base"
+                  />
+                </div>
               </div>
-              <div className="relative">
-                <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
-                <Input
-                  id="password"
-                  type="password"
-                  placeholder="••••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="h-11 lg:h-12 pl-11 border-2 focus:border-amber-500 focus:ring-amber-500/20 text-base"
-                />
+            ) : (
+              <div className="space-y-1.5 lg:space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="otp" className="text-sm font-semibold">Verification Code (OTP)</Label>
+                  <button
+                    type="button"
+                    onClick={() => { setShowOtp(false); setOtp(''); }}
+                    className="text-xs text-amber-600 hover:text-amber-700 font-medium bg-transparent border-0 cursor-pointer"
+                  >
+                    Back to Password
+                  </button>
+                </div>
+                <div className="relative">
+                  <Shield className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <Input
+                    id="otp"
+                    type="text"
+                    maxLength={6}
+                    placeholder="Enter 6-digit OTP"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                    required
+                    className="h-11 lg:h-12 pl-11 border-2 focus:border-amber-500 focus:ring-amber-500/20 text-base tracking-widest text-center font-bold"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             <Button
               type="submit"
@@ -115,12 +159,12 @@ const Login = () => {
               {loading ? (
                 <span className="flex items-center gap-2">
                   <div className="w-4 h-4 lg:w-5 lg:h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                  Authenticating...
+                  {showOtp ? 'Verifying OTP...' : 'Authenticating...'}
                 </span>
               ) : (
                 <span className="flex items-center gap-2">
                   <Shield className="h-4 w-4 lg:h-5 lg:w-5" />
-                  Access System
+                  {showOtp ? 'Verify & Access' : 'Access System'}
                 </span>
               )}
             </Button>
