@@ -282,6 +282,11 @@ const RequestModal = ({ onClose, onDone }) => {
 
   const submit = async (e) => {
     e.preventDefault();
+    // Deadline can't be in the past — a campaign that hasn't launched can't be due yesterday.
+    if (form.deadline && form.deadline < new Date().toISOString().slice(0, 10)) {
+      setErr('Deadline cannot be in the past — pick today or a future date.');
+      return;
+    }
     setSaving(true); setErr('');
     try {
       const payload = {
@@ -335,7 +340,7 @@ const RequestModal = ({ onClose, onDone }) => {
           <Field label="Target reach"><input type="number" min={0} className={inp} value={form.target_reach} onChange={(e) => setForm({ ...form, target_reach: e.target.value })} /></Field>
           <Field label="Budget (₹)"><input type="number" min={0} className={inp} value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} /></Field>
           <Field label="Location (optional)"><input className={inp} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
-          <Field label="Deadline"><input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
+          <Field label="Deadline"><input type="date" min={new Date().toISOString().slice(0, 10)} className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
         </div>
 
         <div className="space-y-1.5">
