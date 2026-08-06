@@ -22,6 +22,15 @@ const postSchema = new mongoose.Schema(
     likes: { type: Number, default: 0 },
     comments: { type: Number, default: 0 },
     reach: { type: Number, default: 0 },
+    views: { type: Number, default: 0 },
+    shares: { type: Number, default: 0 },
+
+    // Proof screenshot + how the numbers above were obtained. 'ocr' = auto-extracted
+    // by PaddleOCR and submitted unchanged, 'ocr_edited' = OCR pre-filled then the
+    // influencer corrected a value, 'manual' = typed in with no screenshot.
+    screenshotUrl: { type: String, default: '' },
+    metricsSource: { type: String, enum: ['manual', 'ocr', 'ocr_edited'], default: 'manual' },
+    ocrText: { type: String, default: '' },
 
     postedAt: { type: Date, default: Date.now },
   },

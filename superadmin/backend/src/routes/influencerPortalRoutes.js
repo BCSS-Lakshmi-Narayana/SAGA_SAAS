@@ -85,6 +85,9 @@ router.get('/bids', requireApproved, influencerPortalController.myBids);
 
 // Assignments + post metrics.
 router.get('/assignments', requireApproved, influencerPortalController.myAssignments);
+// Upload a post screenshot → PaddleOCR auto-extracts likes/comments/views/reach to
+// pre-fill the log-post form. Falls back to manual entry if the OCR service is down.
+router.post('/assignments/:id/posts/extract-metrics', requireApproved, withUploadErrors(upload.single('file')), influencerPortalController.extractPostMetrics);
 router.post('/assignments/:id/posts', requireApproved, influencerPortalController.submitPost);
 router.put('/assignments/:id/complete', requireApproved, influencerPortalController.completeAssignment);
 router.get('/posts', requireApproved, influencerPortalController.listMyPosts);

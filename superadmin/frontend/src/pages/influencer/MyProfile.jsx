@@ -33,7 +33,7 @@ const DOC_ICONS = {
   'default': FileText
 };
 
-const emptyHandle = () => ({ platform: 'Instagram', url: '', followerCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
+const emptyHandle = () => ({ platform: 'Instagram', url: '', username: '', displayName: '', bio: '', postsCount: 0, followerCount: 0, followingCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
 
 // Once onboarding is approved the submitted credentials are the record the
 // approval rests on, so the creator can no longer remove them (enforced on the
@@ -77,15 +77,20 @@ const MyProfile = () => {
       });
       
       if (res.data.ok) {
-        const { screenshotUrl, platform, followerCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
-        
+        const { screenshotUrl, platform, username, displayName, bio, postsCount, followerCount, followingCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
+
         setForm((f) => {
           const h = [...f.socialHandles];
           h[index] = {
             ...h[index],
             screenshotUrl,
             platform: platform || h[index].platform,
+            username: username || h[index].username,
+            displayName: displayName || h[index].displayName,
+            bio: bio || h[index].bio,
+            postsCount: postsCount || h[index].postsCount,
             followerCount: followerCount || h[index].followerCount,
+            followingCount: followingCount || h[index].followingCount,
             engagementRate: engagementRate || h[index].engagementRate,
             avgImpressions: avgImpressions || h[index].avgImpressions,
             lastSyncDate: lastSyncDate || h[index].lastSyncDate,
@@ -93,7 +98,11 @@ const MyProfile = () => {
           return { ...f, socialHandles: h };
         });
         
-        setOcrResultMsg(`✨ OCR Auto-filled: Detected ${platform} with ${Number(followerCount).toLocaleString()} followers!`);
+        setOcrResultMsg(
+          Number(followerCount) > 0
+            ? `✨ Auto-filled: ${platform || 'account'} — ${Number(followerCount).toLocaleString()} followers. Please verify.`
+            : '📷 Screenshot saved, but the follower count couldn’t be read — please enter it manually.'
+        );
         setTimeout(() => setOcrResultMsg(''), 6000);
       }
     } catch (err) {
@@ -143,7 +152,7 @@ const MyProfile = () => {
   const updateHandle = (i, key, val) => {
     setForm((f) => {
       const h = [...f.socialHandles];
-      const isNum = key === 'followerCount' || key === 'engagementRate' || key === 'avgImpressions';
+      const isNum = ['followerCount', 'followingCount', 'postsCount', 'engagementRate', 'avgImpressions'].includes(key);
       h[i] = { ...h[i], [key]: isNum ? Number(val) || 0 : val };
       return { ...f, socialHandles: h };
     });
@@ -551,42 +560,98 @@ const MyProfile = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Username / Handle</label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. srinu_as_singh"
+                          value={h.username || ''}
+                          onChange={(e) => updateHandle(i, 'username', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Posts</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 120"
+                          value={h.postsCount || ''}
+                          onChange={(e) => updateHandle(i, 'postsCount', e.target.value)}
+                        />
+                      </div>
+
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Followers</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 50000"
-                          value={h.followerCount || ''} 
-                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
+                          value={h.followerCount || ''}
+                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Following</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 300"
+                          value={h.followingCount || ''}
+                          onChange={(e) => updateHandle(i, 'followingCount', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Engagement Rate (%)</label>
-                        <input 
-                          type="number" 
+                        <input
+                          type="number"
                           step="0.01"
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 3.45"
-                          value={h.engagementRate || ''} 
-                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)} 
+                          value={h.engagementRate || ''}
+                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Avg Impressions/Views</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 15000"
-                          value={h.avgImpressions || ''} 
-                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)} 
+                          value={h.avgImpressions || ''}
+                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)}
                         />
                       </div>
                     </div>
                     
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Profile Name <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.displayName || ''}
+                          onChange={(e) => updateHandle(i, 'displayName', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Bio <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.bio || ''}
+                          onChange={(e) => updateHandle(i, 'bio', e.target.value)}
+                        />
+                      </div>
+                    </div>
+
                     {h.lastSyncDate && (
                       <div className="text-[10px] text-gray-400 font-semibold text-left pt-1">
                         Last sync: {new Date(h.lastSyncDate).toLocaleString()}
