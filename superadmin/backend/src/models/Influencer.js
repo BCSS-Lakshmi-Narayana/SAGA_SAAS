@@ -42,6 +42,9 @@ const influencerSchema = new mongoose.Schema(
     },
     rejectionReason: { type: String, default: '' },
     last_login: Date,
+    otp_hash: String,
+    otp_expires: Date,
+    isVerified: { type: Boolean, default: false },
   },
   { timestamps: true, collection: 'influencers' }
 );

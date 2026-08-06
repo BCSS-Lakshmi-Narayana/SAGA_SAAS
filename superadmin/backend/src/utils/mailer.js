@@ -159,7 +159,201 @@ const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => 
   }
 };
 
+/**
+ * Send one-time OTP verification code to influencer.
+ */
+const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
+  const transporter = createTransporter();
+  if (!transporter) {
+    console.error('[SMTP] Not configured — cannot send Influencer OTP email');
+    return false;
+  }
+
+  const fromName = process.env.SMTP_FROM_NAME || 'SAGA-INFLUENCER-PORTAL';
+  const fromEmail = transporter.options.auth.user;
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <style>
+    body { margin:0; padding:0; font-family: Arial, Helvetica, sans-serif; background:#f4f5f7; }
+    .wrap { max-width:520px; margin:40px auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 2px 12px rgba(0,0,0,0.08); }
+    .header { background:linear-gradient(135deg,#FF7A18 0%,#FF5E00 100%); padding:28px 32px; text-align:center; }
+    .header h1 { color:#ffffff; margin:0; font-size:22px; letter-spacing:1px; }
+    .header p { color:rgba(255,255,255,0.8); margin:6px 0 0; font-size:11px; text-transform:uppercase; letter-spacing:2px; }
+    .body { padding:32px; color:#334155; line-height:1.7; font-size:14px; }
+    .otp-box { background:#f8fafc; border:2px dashed #FF7A18; padding:20px; text-align:center; font-size:32px; font-weight:bold; letter-spacing:6px; color:#1e293b; border-radius:8px; margin:20px 0; }
+    .footer { padding:20px 32px; background:#f8fafc; text-align:center; font-size:11px; color:#94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>SAGA INFLUENCER PORTAL</h1>
+      <p>Verify Your Email</p>
+    </div>
+    <div class="body">
+      <p>Hello <strong>${name || 'Creator'}</strong>,</p>
+      <p>Thank you for registering at the SAGA Influencer Portal. Please verify your email using the following one-time verification code (OTP):</p>
+      <div class="otp-box">${otpCode}</div>
+      <p style="font-size:12px; color:#64748b;">This code is valid for <strong>10 minutes</strong>. If you did not register for an account, you can safely ignore this email.</p>
+    </div>
+    <div class="footer">
+      &copy; ${new Date().getFullYear()} SAGA &bull; Influencer Portal
+    </div>
+  </div>
+</body>
+</html>`;
+
+  try {
+    const info = await transporter.sendMail({
+      from: `"${fromName}" <${fromEmail}>`,
+      to: toEmail,
+      subject: 'SAGA INFLUENCER PORTAL — Verification Code (OTP)',
+      html,
+    });
+    console.log(`[SMTP] Influencer OTP email sent to ${toEmail}: ${info.messageId}`);
+    return true;
+  } catch (err) {
+    console.error(`[SMTP] Failed to send Influencer OTP email: ${err.message}`);
+    return false;
+  }
+};
+
+/**
+ * Send campaign registration email to influencer.
+ */
+const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, offerType, amount) => {
+  const transporter = createTransporter();
+  if (!transporter) {
+    console.error('[SMTP] Not configured — cannot send campaign registration email');
+    return false;
+  }
+  const fromName = process.env.SMTP_FROM_NAME || 'SAGA-INFLUENCER-PORTAL';
+  const fromEmail = transporter.options.auth.user;
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <style>
+    body { margin:0; padding:0; font-family: Arial, Helvetica, sans-serif; background:#f4f5f7; }
+    .wrap { max-width:520px; margin:40px auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 2px 12px rgba(0,0,0,0.08); }
+    .header { background:linear-gradient(135deg,#FF7A18 0%,#FF5E00 100%); padding:28px 32px; text-align:center; }
+    .header h1 { color:#ffffff; margin:0; font-size:22px; letter-spacing:1px; }
+    .header p { color:rgba(255,255,255,0.8); margin:6px 0 0; font-size:11px; text-transform:uppercase; letter-spacing:2px; }
+    .body { padding:32px; color:#334155; line-height:1.7; font-size:14px; }
+    .footer { padding:20px 32px; background:#f8fafc; text-align:center; font-size:11px; color:#94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>SAGA INFLUENCER PORTAL</h1>
+      <p>Campaign Application Received</p>
+    </div>
+    <div class="body">
+      <p>Hello <strong>${userName || 'Creator'}</strong>,</p>
+      <p>Your application for the campaign <strong>"${campaignTitle}"</strong> has been successfully received.</p>
+      <p><strong>Application Details:</strong></p>
+      <ul>
+        <li><strong>Campaign:</strong> ${campaignTitle}</li>
+        <li><strong>Type:</strong> ${offerType === 'fixed' ? 'Fixed Offer' : 'Bidding Auction'}</li>
+        <li><strong>Amount:</strong> ₹${amount}</li>
+      </ul>
+      <p style="font-size:12px; color:#64748b;">The super administrator will review your submission and notify you if your application is approved or awarded.</p>
+    </div>
+    <div class="footer">
+      &copy; ${new Date().getFullYear()} SAGA &bull; Influencer Portal
+    </div>
+  </div>
+</body>
+</html>`;
+
+  try {
+    const info = await transporter.sendMail({
+      from: `"${fromName}" <${fromEmail}>`,
+      to: toEmail,
+      subject: `SAGA INFLUENCER PORTAL — Campaign Applied: ${campaignTitle}`,
+      html,
+    });
+    console.log(`[SMTP] Campaign registration email sent to ${toEmail}: ${info.messageId}`);
+    return true;
+  } catch (err) {
+    console.error(`[SMTP] Failed to send campaign registration email: ${err.message}`);
+    return false;
+  }
+};
+
+
+/**
+ * Send email verification success notification to influencer.
+ */
+const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
+  const transporter = createTransporter();
+  if (!transporter) {
+    console.error('[SMTP] Not configured — cannot send Influencer verified email');
+    return false;
+  }
+
+  const fromName = process.env.SMTP_FROM_NAME || 'SAGA-INFLUENCER-PORTAL';
+  const fromEmail = transporter.options.auth.user;
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <style>
+    body { margin:0; padding:0; font-family: Arial, Helvetica, sans-serif; background:#f4f5f7; }
+    .wrap { max-width:520px; margin:40px auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 2px 12px rgba(0,0,0,0.08); }
+    .header { background:linear-gradient(135deg,#FF7A18 0%,#FF5E00 100%); padding:28px 32px; text-align:center; }
+    .header h1 { color:#ffffff; margin:0; font-size:22px; letter-spacing:1px; }
+    .header p { color:rgba(255,255,255,0.8); margin:6px 0 0; font-size:11px; text-transform:uppercase; letter-spacing:2px; }
+    .body { padding:32px; color:#334155; line-height:1.7; font-size:14px; }
+    .footer { padding:20px 32px; background:#f8fafc; text-align:center; font-size:11px; color:#94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>SAGA INFLUENCER PORTAL</h1>
+      <p>Account Verified Successfully</p>
+    </div>
+    <div class="body">
+      <p>Hello <strong>${userName || 'Creator'}</strong>,</p>
+      <p>Congratulations! Your email address has been successfully verified.</p>
+      <p>You can now proceed to complete your profile inside the portal, submit your social media channels, and bid on brand and government campaigns.</p>
+    </div>
+    <div class="footer">
+      &copy; ${new Date().getFullYear()} SAGA &bull; Influencer Portal
+    </div>
+  </div>
+</body>
+</html>`;
+
+  try {
+    const info = await transporter.sendMail({
+      from: `"${fromName}" <${fromEmail}>`,
+      to: toEmail,
+      subject: 'SAGA INFLUENCER PORTAL — Email Verified Successfully',
+      html,
+    });
+    console.log(`[SMTP] Influencer verified email sent to ${toEmail}: ${info.messageId}`);
+    return true;
+  } catch (err) {
+    console.error(`[SMTP] Failed to send Influencer verified email: ${err.message}`);
+    return false;
+  }
+};
+
 module.exports = {
   sendSuperAdminOtpEmail,
   sendSuperAdminPasswordResetEmail,
+  sendInfluencerOtpEmail,
+  sendCampaignRegistrationEmail,
+  sendInfluencerVerifiedEmail,
 };

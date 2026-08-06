@@ -1,6 +1,8 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const Influencer = require('../models/Influencer');
+const { sendInfluencerOtpEmail, sendInfluencerVerifiedEmail } = require('../utils/mailer');
 
 const JWT_SECRET = () => process.env.JWT_SECRET || 'your-secret-key';
 
@@ -18,6 +20,7 @@ const publicInfluencer = (inf) => ({
   status: inf.status,
   rejectionReason: inf.rejectionReason,
   totalFollowers: inf.totalFollowers,
+  isVerified: inf.isVerified,
 });
 
 const signToken = (inf) =>
@@ -35,16 +38,82 @@ const influencerAuthController = {
       if (existing) {
         return res.status(409).json({ message: 'An account with this email already exists' });
       }
+
+      // Generate 6-digit numeric OTP
+      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpHash = crypto.createHash('sha256').update(otpCode).digest('hex');
+      const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
       const passwordHash = await bcrypt.hash(password, 10);
       const influencer = await Influencer.create({
         email: String(email).toLowerCase().trim(),
         passwordHash,
         name: name || '',
         status: 'incomplete',
+        otp_hash: otpHash,
+        otp_expires: otpExpires,
+        isVerified: false,
       });
-      res.status(201).json({ ok: true, token: signToken(influencer), influencer: publicInfluencer(influencer) });
+
+      console.log('[REGISTER INFLUENCER] Sending OTP to:', influencer.email);
+      const emailSent = await sendInfluencerOtpEmail(influencer.email, otpCode, influencer.name);
+
+      if (!emailSent) {
+        console.log(`\n==================================================`);
+        console.log(`[DEV BYPASS] SMTP not configured. Influencer OTP for ${influencer.email} is: ${otpCode}`);
+        console.log(`==================================================\n`);
+      }
+
+      res.status(201).json({ 
+        ok: true, 
+        requireOtp: true, 
+        email: influencer.email,
+        message: emailSent ? 'Verification code sent to email.' : 'Verification code logged to console.'
+      });
     } catch (error) {
       console.error('[influencer:register]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/influencer-portal/auth/verify-otp
+  verifyOtp: async (req, res) => {
+    try {
+      const { email, otp } = req.body;
+      if (!email || !otp) {
+        return res.status(400).json({ message: 'Email and OTP code are required' });
+      }
+
+      const influencer = await Influencer.findOne({ email: String(email).toLowerCase().trim() });
+      if (!influencer) {
+        return res.status(404).json({ message: 'Account not found' });
+      }
+
+      if (!influencer.otp_hash || !influencer.otp_expires || influencer.otp_expires < new Date()) {
+        return res.status(400).json({ message: 'Verification code is invalid or has expired' });
+      }
+
+      const hashedOtp = crypto.createHash('sha256').update(otp.trim()).digest('hex');
+      if (influencer.otp_hash !== hashedOtp) {
+        return res.status(400).json({ message: 'Invalid verification code' });
+      }
+
+      // Mark verified
+      influencer.isVerified = true;
+      influencer.otp_hash = undefined;
+      influencer.otp_expires = undefined;
+      await influencer.save();
+
+      // Send verification success email
+      await sendInfluencerVerifiedEmail(influencer.email, influencer.name);
+
+      res.json({
+        ok: true,
+        token: signToken(influencer),
+        influencer: publicInfluencer(influencer)
+      });
+    } catch (error) {
+      console.error('[influencer:verifyOtp]', error.message);
       res.status(500).json({ message: error.message });
     }
   },

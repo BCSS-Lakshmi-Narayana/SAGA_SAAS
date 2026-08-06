@@ -4,6 +4,7 @@ const InfluencerAssignment = require('../models/InfluencerAssignment');
 const InfluencerPost = require('../models/InfluencerPost');
 const Notification = require('../models/Notification');
 const { pushViralResults } = require('../services/sagaSync');
+const { sendCampaignRegistrationEmail } = require('../utils/mailer');
 
 // Recompute a campaign's post rollup and push it back to the originating tenant's
 // Saga ViralCampaign (only if this campaign came from a viral request).
@@ -95,6 +96,9 @@ const influencerPortalController = {
         },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
+      // Send confirmation email
+      await sendCampaignRegistrationEmail(req.influencer.email, req.influencer.name, campaign.title, campaign.offerType, amount);
+
       res.status(201).json({ ok: true, bid });
     } catch (error) {
       console.error('[portal:placeBid]', error.message);
@@ -130,6 +134,10 @@ const influencerPortalController = {
         },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
+
+      // Send confirmation email
+      await sendCampaignRegistrationEmail(req.influencer.email, req.influencer.name, campaign.title, campaign.offerType, campaign.fixedAmount || 0);
+
       res.status(201).json({ ok: true, bid });
     } catch (error) {
       console.error('[portal:acceptOffer]', error.message);

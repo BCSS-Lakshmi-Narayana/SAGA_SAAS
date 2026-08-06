@@ -10,6 +10,7 @@ const { protectInfluencer, requireApproved } = require('../middleware/influencer
 // Public — registration & login for the self-service influencer portal.
 router.post('/auth/register', influencerAuthController.register);
 router.post('/auth/login', influencerAuthController.login);
+router.post('/auth/verify-otp', influencerAuthController.verifyOtp);
 
 // Configure upload directory for influencer screenshots
 const uploadDir = path.join(__dirname, '../../public/uploads/influencer-proofs');
