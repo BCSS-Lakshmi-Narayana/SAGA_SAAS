@@ -17,6 +17,11 @@ const superAdminSchema = new mongoose.Schema(
       view_analytics: { type: Boolean, default: true }
     },
     last_login: Date,
+    otp_hash: { type: String },
+    otp_expires: { type: Date },
+    passwordResetToken: { type: String },
+    passwordResetExpires: { type: Date },
+    passwordChangedAt: { type: Date },
     created_at: { type: Date, default: Date.now }
   },
   { collection: 'superadmins' }

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
-import { Lock, Mail, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import { Lock, Mail, Eye, EyeOff, AlertCircle, Shield } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#556474';
@@ -12,6 +12,8 @@ const SuperAdminLogin = () => {
   const navigate = useNavigate();
   const [email, setEmail] = useState('admin@saga-platform.in');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [showOtp, setShowOtp] = useState(false);
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -21,14 +23,27 @@ const SuperAdminLogin = () => {
     setLoading(true);
     setError('');
     try {
-      const res = await axios.post(`${API_URL}/api/auth/login`, { email, password });
-      if (res.data.ok) {
-        localStorage.setItem('super_admin_token', res.data.token);
-        localStorage.setItem('super_admin', JSON.stringify(res.data.super_admin));
-        navigate('/dashboard');
+      if (showOtp) {
+        const res = await axios.post(`${API_URL}/api/auth/verify-otp`, { email, otp });
+        if (res.data.ok) {
+          localStorage.setItem('super_admin_token', res.data.token);
+          localStorage.setItem('super_admin', JSON.stringify(res.data.super_admin));
+          navigate('/dashboard');
+        }
+      } else {
+        const res = await axios.post(`${API_URL}/api/auth/login`, { email, password });
+        if (res.data.ok) {
+          if (res.data.requireOtp) {
+            setShowOtp(true);
+          } else {
+            localStorage.setItem('super_admin_token', res.data.token);
+            localStorage.setItem('super_admin', JSON.stringify(res.data.super_admin));
+            navigate('/dashboard');
+          }
+        }
       }
     } catch (err) {
-      setError(err.response?.data?.message || 'Invalid credentials. Please try again.');
+      setError(err.response?.data?.message || 'Authentication failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -108,8 +123,8 @@ const SuperAdminLogin = () => {
           <div className="bg-white rounded-[24px] border border-[#D8E3E5] overflow-hidden" 
             style={{ boxShadow: '0 25px 70px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.6)' }}>
             <div className="px-8 py-6 border-b border-[#D8E3E5]" style={{ background: '#F7F8FA' }}>
-              <h1 className="text-xl font-black text-[#1F2937]">Sign in to your account</h1>
-              <p className="text-xs text-[#6B7280] mt-0.5 font-medium">Company administrators only</p>
+              <h1 className="text-xl font-black text-[#1F2937]">{showOtp ? 'Two-Factor Verification' : 'Sign in to your account'}</h1>
+              <p className="text-xs text-[#6B7280] mt-0.5 font-medium">{showOtp ? 'Enter verification code' : 'Company administrators only'}</p>
             </div>
 
             <form onSubmit={handleSubmit} className="px-8 py-7 space-y-5">
@@ -121,29 +136,57 @@ const SuperAdminLogin = () => {
                   <input
                     type="email" value={email}
                     onChange={(e) => setEmail(e.target.value)} required
-                    className="w-full h-11 pl-10 pr-4 text-sm text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition"
+                    disabled={showOtp}
+                    className="w-full h-11 pl-10 pr-4 text-sm text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition disabled:opacity-75"
                     placeholder="admin@email.com"
                   />
                 </div>
               </div>
 
-              {/* Password */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#6B7280] uppercase tracking-widest">Password</label>
-                <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-300" />
-                  <input
-                    type={showPw ? 'text' : 'password'} value={password}
-                    onChange={(e) => setPassword(e.target.value)} required
-                    className="w-full h-11 pl-10 pr-11 text-sm text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition"
-                    placeholder="••••••••"
-                  />
-                  <button type="button" onClick={() => setShowPw((s) => !s)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-300 hover:text-gray-600 transition">
-                    {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
+              {/* Password or OTP */}
+              {!showOtp ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#6B7280] uppercase tracking-widest">Password</label>
+                    <Link to="/forgot-password" style={{ color: ORANGE }} className="text-xs font-bold hover:underline">
+                      Forgot Password?
+                    </Link>
+                  </div>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-300" />
+                    <input
+                      type={showPw ? 'text' : 'password'} value={password}
+                      onChange={(e) => setPassword(e.target.value)} required
+                      className="w-full h-11 pl-10 pr-11 text-sm text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition"
+                      placeholder="••••••••"
+                    />
+                    <button type="button" onClick={() => setShowPw((s) => !s)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-300 hover:text-gray-600 transition bg-transparent border-0 cursor-pointer">
+                      {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#6B7280] uppercase tracking-widest">Verification Code (OTP)</label>
+                    <button type="button" onClick={() => { setShowOtp(false); setOtp(''); }}
+                      style={{ color: ORANGE }} className="text-xs font-bold hover:underline bg-transparent border-0 cursor-pointer">
+                      Back to Password
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-300" />
+                    <input
+                      type="text" value={otp}
+                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))} required
+                      maxLength={6}
+                      className="w-full h-11 pl-10 pr-4 text-sm text-center font-bold tracking-widest text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition"
+                      placeholder="Enter 6-digit OTP"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Error */}
               {error && (
@@ -155,12 +198,12 @@ const SuperAdminLogin = () => {
 
               {/* Submit */}
               <button type="submit" disabled={loading}
-                className="w-full h-11 rounded-xl font-bold text-xs text-white transition active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2"
+                className="w-full h-11 rounded-xl font-bold text-xs text-white transition active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
                 style={{ background: ORANGE, boxShadow: '0 8px 20px rgba(230,98,39,0.20)' }}>
                 {loading ? (
-                  <><span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Signing in…</>
+                  <><span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> {showOtp ? 'Verifying…' : 'Signing in…'}</>
                 ) : (
-                  <><ShieldSvg className="h-4 w-4" /> Sign In</>
+                  <><Shield className="h-4 w-4" /> {showOtp ? 'Verify OTP' : 'Sign In'}</>
                 )}
               </button>
             </form>

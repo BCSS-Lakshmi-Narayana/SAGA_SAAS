@@ -31,6 +31,8 @@ const RequireInfluencerAuth = ({ children }) => {
 };
 
 const SuperAdminLogin = lazy(() => import('./pages/SuperAdminLogin'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const SuperAdminLayout = lazy(() => import('./pages/SuperAdminLayout'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Tenants = lazy(() => import('./pages/Tenants'));
@@ -71,6 +73,8 @@ function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<SuperAdminLogin />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password/:token" element={<ResetPassword />} />
 
           {/* Influencer self-service portal (separate auth principal) */}
           <Route path="/influencer/login" element={<InfluencerAuth mode="login" />} />
