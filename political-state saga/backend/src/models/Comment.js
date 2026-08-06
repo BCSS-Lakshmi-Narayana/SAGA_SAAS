@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const commentSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -82,5 +83,4 @@ const commentSchema = new mongoose.Schema({
 
 commentSchema.index({ video_id: 1, published_at: -1 });
 
-module.exports = mongoose.model('Comment', commentSchema);
-
+module.exports = tenantModel('Comment', commentSchema);

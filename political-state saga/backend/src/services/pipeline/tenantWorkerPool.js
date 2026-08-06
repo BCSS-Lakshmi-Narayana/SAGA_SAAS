@@ -18,6 +18,9 @@
  *   await pool.runForTenants(activeTenants, async (tenant) => { ...job... }, { pipeline:'monitor' });
  */
 
+const { runWithTenant } = require('../../config/tenantContext');
+const { forTenant } = require('../../config/tenantConnections');
+
 const MAX = Math.max(1, Number(process.env.TENANT_CONCURRENCY) || 3);
 const DEFAULT_TIMEOUT = Math.max(5000, Number(process.env.TENANT_JOB_TIMEOUT_MS) || 120000);
 
@@ -90,7 +93,14 @@ const runForTenants = async (tenants = [], jobFn, opts = {}) => {
   const keyPrefix = opts.pipeline ? `${opts.pipeline}:` : '';
   const outcomes = await Promise.all(
     tenants.map((tenant) =>
-      submit(`${keyPrefix}${tenant.id}`, () => jobFn(tenant), { timeoutMs: opts.timeoutMs }).then((o) => ({
+      // Scheduled work has no request behind it, so the tenant it belongs to has
+      // to be declared here. Every model the job touches — however many layers
+      // down — then resolves to that tenant's database.
+      submit(
+        `${keyPrefix}${tenant.id}`,
+        () => runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, () => jobFn(tenant)),
+        { timeoutMs: opts.timeoutMs }
+      ).then((o) => ({
         tenant: tenant.slug || tenant.id,
         ...o,
       }))

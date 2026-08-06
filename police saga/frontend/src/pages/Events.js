@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
+import MonitoringUsageBar, { useMonitoringUsage } from '../components/MonitoringUsageBar';
 import { useRbac } from '../contexts/RbacContext';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
@@ -406,6 +407,17 @@ const Events = () => {
   const [keywordsTe, setKeywordsTe] = useState('');
   const [keywordsHi, setKeywordsHi] = useState('');
   const [keywordsEn, setKeywordsEn] = useState('');
+  // Officer's monitoring allocation (null for admins). Drives the on-page usage
+  // tracker and the live keyword counter in the event form. usageKey is bumped
+  // after every event-list refresh so the tracker re-fetches automatically.
+  const [usageKey, setUsageKey] = useState(0);
+  const monitoringUsage = useMonitoringUsage(true, usageKey);
+  const keywordLimit = monitoringUsage?.max_keywords_per_event ?? null;
+  const keywordCount = useMemo(
+    () => splitKeywords(keywordsTe).length + splitKeywords(keywordsHi).length + splitKeywords(keywordsEn).length,
+    [keywordsTe, keywordsHi, keywordsEn]
+  );
+  const keywordOverLimit = keywordLimit != null && keywordCount > keywordLimit;
   const [eventPollInterval, setEventPollInterval] = useState('default');
   const [districts, setDistricts] = useState([]);
   const { state: scopedState } = useScopedLocation();
@@ -518,6 +530,9 @@ const Events = () => {
       const res = await api.get('/events', { params: { status: 'all' } });
       setEvents(res.data || []);
       if (!selectedId && res.data?.length > 0) setSelectedId(res.data[0].id);
+      // Keep the allocation tracker in step: every action that changes active
+      // event usage (create, resume, pause, delete) already refreshes this list.
+      setUsageKey((k) => k + 1);
     } catch {
       toast.error('Failed to load events');
     } finally {
@@ -869,7 +884,10 @@ const Events = () => {
       toast.success('Monitoring paused');
       await fetchEvents();
       if (id === selectedId) await fetchDashboard(selectedId);
-    } catch { toast.error('Failed to pause'); } finally { setProcessingAction(false); }
+    } catch (err) {
+      const serverMsg = err?.response?.data?.message;
+      toast.error('Failed to pause', serverMsg ? { description: serverMsg } : undefined);
+    } finally { setProcessingAction(false); }
   };
 
   const handleResume = async (eventId) => {
@@ -881,7 +899,17 @@ const Events = () => {
       toast.success('Monitoring resumed');
       await fetchEvents();
       if (id === selectedId) await fetchDashboard(selectedId);
-    } catch { toast.error('Failed to resume'); } finally { setProcessingAction(false); }
+    } catch (err) {
+      // Surface the backend's specific reason (e.g. the active-manual-events limit
+      // message) instead of a generic "Failed to resume", so the officer knows the
+      // cap was hit and to pause/archive another event first.
+      const serverMsg = err?.response?.data?.message;
+      if (serverMsg) {
+        toast.error('Cannot activate this event', { description: serverMsg, duration: 8000 });
+      } else {
+        toast.error('Failed to resume');
+      }
+    } finally { setProcessingAction(false); }
   };
 
   const handleDelete = async () => {
@@ -1231,6 +1259,9 @@ const Events = () => {
           </div>
         </div>
       </div>
+
+      {/* Officer allocation tracker (renders nothing for admins) */}
+      <MonitoringUsageBar mode="events" usage={monitoringUsage} className="mx-4 mt-3 shrink-0" />
 
       {/* ── Main ── */}
       <div className="flex-1 flex overflow-hidden w-full">
@@ -1680,7 +1711,15 @@ const Events = () => {
             </div>
 
             <div>
-              <Label className="text-xs font-semibold mb-2 block">Keywords (comma or newline separated)</Label>
+              <div className="flex items-center justify-between mb-2">
+                <Label className="text-xs font-semibold">Keywords (comma or newline separated)</Label>
+                {keywordLimit != null && (
+                  <span className={cn('text-[11px] font-medium tabular-nums', keywordOverLimit ? 'text-red-600' : 'text-muted-foreground')}>
+                    {keywordCount}/{keywordLimit} keywords
+                    {keywordOverLimit ? ` · remove ${keywordCount - keywordLimit}` : ''}
+                  </span>
+                )}
+              </div>
               <Tabs defaultValue="te">
                 <TabsList className="h-8 mb-2">
                   <TabsTrigger value="te" className="text-xs h-7 px-4">Telugu</TabsTrigger>

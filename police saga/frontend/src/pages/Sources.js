@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
+import MonitoringUsageBar from '../components/MonitoringUsageBar';
 import {
   Plus, Trash2, Youtube, Twitter, Instagram, Facebook,
   ExternalLink, Play, Pause, RefreshCw, Search, Clock,
@@ -473,6 +474,10 @@ const Sources = () => {
   }, [platformFilter, currentTab, setSearchParams]);
 
   // ─── API Handlers ───────────────────────────────────────────
+  // Bumped after every list refresh so the monitoring-allocation meter re-fetches
+  // and never shows a stale active/limit count.
+  const [usageKey, setUsageKey] = useState(0);
+
   const fetchSources = useCallback(async (showRefreshState = false) => {
     try {
       if (showRefreshState) setIsRefreshing(true); else setLoading(true);
@@ -485,6 +490,11 @@ const Sources = () => {
         _sourcesCache = response.data;
         _sourcesCacheTime = Date.now();
       }
+      // Keep the monitoring-allocation meter in step with the list. Every action
+      // that can change usage (activate/pause, create, bulk add, delete) already
+      // refreshes the list, so bumping here keeps the meter live without wiring
+      // each call site individually.
+      setUsageKey((k) => k + 1);
     } catch (error) { toast.error('Failed to load sources'); }
     finally { setLoading(false); setIsRefreshing(false); }
   }, [categoryFilter]);
@@ -602,8 +612,17 @@ const Sources = () => {
       toast.success(source.is_active ? 'Monitoring paused' : 'Monitoring resumed');
       fetchSources(true);
     } catch (error) {
-      toast.error('Failed to update source status');
       setSources(previousSources); // Revert on failure
+      // Surface the backend's specific reason (e.g. the per-platform active-profile
+      // limit message) instead of a generic error, so the officer knows exactly
+      // why activation was blocked and what to do about it.
+      const serverMsg = error?.response?.data?.message;
+      const wasActivating = !source.is_active;
+      if (serverMsg) {
+        toast.error(wasActivating ? 'Cannot activate this profile' : 'Update failed', { description: serverMsg, duration: 8000 });
+      } else {
+        toast.error('Failed to update source status');
+      }
     }
   };
 
@@ -1377,6 +1396,9 @@ const Sources = () => {
               );
             })}
           </div>
+
+          {/* District Officer monitoring-limit indicator (renders nothing for admins) */}
+          <MonitoringUsageBar refreshKey={usageKey} />
 
           {/* Dynamic Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">

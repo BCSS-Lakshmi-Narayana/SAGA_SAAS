@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const telegramGroupSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -91,5 +92,4 @@ telegramGroupSchema.index({ status: 1 });
 // has their own account and may monitor the same public channel independently).
 telegramGroupSchema.index({ tenant_id: 1, telegram_id: 1 }, { unique: true });
 
-module.exports = mongoose.model('TelegramGroup', telegramGroupSchema);
-
+module.exports = tenantModel('TelegramGroup', telegramGroupSchema);

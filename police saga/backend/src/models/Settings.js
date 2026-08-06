@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const settingsSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -157,4 +158,4 @@ const settingsSchema = new mongoose.Schema({
 // single settings doc per tenant.
 settingsSchema.index({ tenant_id: 1, district: 1 }, { unique: true });
 
-module.exports = mongoose.model('Settings', settingsSchema);
+module.exports = tenantModel('Settings', settingsSchema);

@@ -27,6 +27,10 @@ app.use(express.urlencoded({ limit: '10mb', extended: true }));
 // Connect to database
 connectDB();
 
+// Automatic campaign closure — sweeps campaigns past their expiry (see
+// services/campaignClosureService). Runs on boot, then on an interval.
+require('./services/campaignClosureService').startCampaignClosureScheduler();
+
 // Static serving for influencer campaign content (images/videos) uploaded by the admin.
 app.use('/uploads', express.static(require('path').join(__dirname, '../public/uploads')));
 

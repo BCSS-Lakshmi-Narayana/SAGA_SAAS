@@ -12,7 +12,10 @@ import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 
 // Lazy load heavy pages
-const Dashboard = lazy(() => import('./pages/DashboardNew'));
+// Analytical command centre — role-aware (State Admin sees the whole tenant and
+// the district comparison; a District Officer sees only their own districts).
+// The previous dashboard remains at pages/DashboardNew.js if this needs reverting.
+const Dashboard = lazy(() => import('./pages/CommandCenter'));
 const Sources = lazy(() => import('./pages/Sources'));
 const ContentFeed = lazy(() => import('./pages/ContentFeed'));
 const YouTubeMonitor = lazy(() => import('./pages/YouTubeMonitor'));
@@ -47,6 +50,8 @@ const PersonOfInterest = lazy(() => import('./pages/POI/PersonOfInterest'));
 const POIDetail = lazy(() => import('./pages/POI/POIDetail'));
 //const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const AccessManagement = lazy(() => import('./pages/AccessManagement'));
+const ModulePermissions = lazy(() => import('./pages/ModulePermissions'));
+const LoginHistory = lazy(() => import('./pages/LoginHistory'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
 const AnalysisTools = lazy(() => import('./pages/AnalysisTools'));
@@ -135,6 +140,9 @@ function App() {
                     <Route path="audit-logs" element={<AuditLogs />} />
                     <Route path="history-log" element={<HistoryLog />} />
                     <Route path="access-management" element={<AccessManagement />} />
+                    <Route path="access-management/permissions/:userId" element={<ModulePermissions />} />
+                    <Route path="access-management/login-history" element={<LoginHistory />} />
+                    <Route path="access-management/login-history/:userId" element={<LoginHistory />} />
                     <Route path="person-of-interest" element={<PersonOfInterest />} />
                     <Route path="person-of-interest/:id" element={<POIDetail />} />
                     <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />

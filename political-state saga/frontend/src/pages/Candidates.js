@@ -93,7 +93,12 @@ const Candidates = () => {
               <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full flex items-center gap-1 ${r.cls}`}><r.Icon className="h-2.5 w-2.5" />{r.label}</span>
             </div>
             <p className="text-[11px] font-semibold uppercase text-orange-600">{posMeta(c.position).label}</p>
-            <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5"><MapPin className="h-3 w-3" /> {c.constituency?.selected_constituency || 'No constituency'}</p>
+            <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
+              <MapPin className="h-3 w-3" /> {c.constituency?.selected_constituency || 'No constituency'}
+              {c.constituency?.home_constituency && (
+                <span className="text-gray-400">· home: {c.constituency.home_constituency}</span>
+              )}
+            </p>
           </div>
         </div>
         <div className="flex items-center gap-2 mt-3 pt-3 border-t border-gray-50">
@@ -185,6 +190,10 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
   });
   const originalConst = candidate?.constituency?.selected_constituency || '';
   const [constValue, setConstValue] = useState(originalConst);
+  // A statewide leader (CM) covers the whole state but still holds one assembly
+  // seat. Tracked separately from constValue, which stays the state itself.
+  const originalHome = candidate?.constituency?.home_constituency || '';
+  const [homeValue, setHomeValue] = useState(originalHome);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const level = posMeta(form.position).level;
@@ -215,6 +224,7 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
     if (level !== 'state' && !constValue) { setErr('Please select a constituency on the map.'); return; }
     setSaving(true); setErr('');
     const monitoring = { default_keywords: form.keywords.split(',').map((s) => s.trim()).filter(Boolean) };
+
     try {
       if (isEdit) {
         await api.put(`/candidates/${candidate.id}`, {
@@ -225,14 +235,16 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
         const levelChanged = (candidate?.constituency?.constituency_level || 'ac') !== level;
         if (level !== 'state' && (constValue !== originalConst || levelChanged)) {
           await api.put(`/candidates/${candidate.id}/constituency`, { level, value: constValue, state_slug: stateSlug });
-        } else if (level === 'state' && candidate?.constituency?.constituency_level !== 'state') {
-          await api.put(`/candidates/${candidate.id}/constituency`, { level: 'state', value: '', state_slug: stateSlug });
+        } else if (level === 'state' && (levelChanged || homeValue !== originalHome)) {
+          await api.put(`/candidates/${candidate.id}/constituency`, {
+            level: 'state', value: '', state_slug: stateSlug, home_constituency: homeValue,
+          });
         }
       } else {
         await api.post('/candidates', {
           name: form.name, position: form.position, party_name: form.party_name, result: form.result,
           photo_url: form.photo_url, monitoring, is_featured: form.is_featured,
-          constituency: { level, value: constValue, state_slug: stateSlug },
+          constituency: { level, value: constValue, state_slug: stateSlug, home_constituency: homeValue },
         });
       }
       onDone();
@@ -311,6 +323,27 @@ const CandidateForm = ({ stateSlug, stateName, defaultParty, candidate, onClose,
           <p className="text-[11px] text-gray-400">
             Selected {level === 'pc' ? 'parliamentary' : 'assembly'} constituency: <span className="font-semibold text-gray-700">{constValue || '— pick on the map —'}</span>
           </p>
+        )}
+
+        {/* A statewide leader still holds one assembly seat. Their scope stays the
+            whole state — this only records which seat is their own, so their
+            profile can open on it before widening out. */}
+        {level === 'state' && (
+          <Field label="Home assembly constituency (optional)">
+            <div className="rounded-2xl border border-gray-200 overflow-hidden">
+              <MapPicker
+                value={{ state_slug: stateSlug, level: 'ac', constituency: homeValue }}
+                lockState lockLevel height="340px"
+                onSelect={(sel) => setHomeValue(sel.constituency)}
+              />
+            </div>
+            <p className="text-[11px] text-gray-400 mt-1.5">
+              The seat they personally represent: <span className="font-semibold text-gray-700">{homeValue || '— pick on the map —'}</span>
+              {homeValue && (
+                <button type="button" onClick={() => setHomeValue('')} className="ml-2 text-orange-600 hover:underline font-semibold">clear</button>
+              )}
+            </p>
+          </Field>
         )}
 
         <Field label="Monitoring keywords (comma separated)">

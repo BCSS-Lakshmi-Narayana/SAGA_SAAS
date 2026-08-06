@@ -19,7 +19,10 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const initAuth = async () => {
-      if (token) {
+      // Only hit /auth/me for a returning session (stored token, no in-memory
+      // user yet — e.g. a page refresh). login() below already sets `user`
+      // directly from its own response, so skip the redundant round trip.
+      if (token && !user) {
         try {
           const response = await api.get('/auth/me');
           setUser(response.data);
@@ -32,6 +35,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     initAuth();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const login = async (email, password) => {

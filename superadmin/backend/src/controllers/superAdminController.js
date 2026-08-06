@@ -383,10 +383,16 @@ const superAdminController = {
       const sagaBackend = type === 'police' ? 'police_saga' : 'political_state_saga';
       const endpoint = `${backendUrl}/api/super-admin/onboarding/complete`;
 
+      // Onboarding builds the tenant's own database — every collection and index
+      // the app expects — before it answers, which takes appreciably longer than
+      // an ordinary API call (tens of seconds against a remote cluster). The old
+      // 15s budget expired mid-provision: the saga went on to finish and the
+      // tenant really was created, but this side reported a failure and skipped
+      // the mirror write, leaving a tenant the Super Admin DB knew nothing about.
       const response = await axios.post(
         endpoint,
         { ...tenantData, type },
-        { headers: svcHeaders(), timeout: 15000 }
+        { headers: svcHeaders(), timeout: Number(process.env.TENANT_ONBOARDING_TIMEOUT_MS) || 120000 }
       );
 
       // Log creation in super admin
@@ -779,6 +785,96 @@ const superAdminController = {
       res.status(r.status || 200).json(r.data || { ok: true });
     } catch (error) {
       console.error('[deleteTenantCandidate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // ── Booth roll import (proxied to the saga that owns the tenant's data) ────
+  // The browser parses the ECI .json files and posts plain JSON batches, so
+  // these are ordinary JSON proxies — no multipart across the two hops.
+  // Batches are sized client-side to stay under this service's 10mb body cap.
+  getTenantBoothImports: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.get(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports`, { headers: svcHeaders(), timeout: 30000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getTenantBoothImports]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  createTenantBoothImport: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.post(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports`, req.body, { headers: svcHeaders(), timeout: 60000 });
+      res.status(r.status || 201).json(r.data);
+    } catch (error) {
+      console.error('[createTenantBoothImport]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  getTenantBoothImport: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.get(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}`, { headers: svcHeaders(), timeout: 30000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[getTenantBoothImport]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  // Batch of part files → ~9k voter inserts. Generous timeout, not the 10s default.
+  uploadTenantBoothParts: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.post(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}/parts`, req.body, { headers: svcHeaders(), timeout: 180000, maxBodyLength: Infinity, maxContentLength: Infinity });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[uploadTenantBoothParts]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  commitTenantBoothImport: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.post(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}/commit`, req.body || {}, { headers: svcHeaders(), params: req.query, timeout: 180000 });
+      res.json(r.data);
+    } catch (error) {
+      console.error('[commitTenantBoothImport]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  abortTenantBoothImport: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.delete(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}`, { headers: svcHeaders(), timeout: 60000 });
+      res.status(r.status || 200).json(r.data || { ok: true });
+    } catch (error) {
+      console.error('[abortTenantBoothImport]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+  setTenantBoothImportYear: async (req, res) => {
+    try {
+      const { tenantId, type, importId } = req.params;
+      if (!['political', 'state'].includes(type)) return res.status(400).json({ message: 'Booth roll import is only for political/state tenants' });
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      const r = await axios.put(`${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/booth-imports/${importId}/year`, req.body, { headers: svcHeaders(), timeout: 60000 });
+      res.status(r.status || 200).json(r.data || { ok: true });
+    } catch (error) {
+      console.error('[setTenantBoothImportYear]', error.response?.data || error.message);
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
     }
   },

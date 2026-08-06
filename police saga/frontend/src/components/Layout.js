@@ -7,6 +7,12 @@ import { useTenant } from '../context/TenantContext';
 import AccessDenied from './AccessDenied';
 import DistrictFilterSelect from './DistrictFilterSelect';
 import { DISTRICT_FILTER_KEY } from '../lib/api';
+import { DISTRICT_FILTER_EVENT } from '../hooks/useDistrictFilter';
+
+// Pages that react to the global district filter on their own and refetch in
+// place. They are excluded from the <Outlet> remount below so switching
+// district doesn't tear them down mid-interaction.
+const DISTRICT_SELF_SCOPED = new Set(['/dashboard']);
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
   Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
@@ -47,7 +53,20 @@ const Layout = () => {
       localStorage.setItem(DISTRICT_FILTER_KEY, value);
     }
     setDistrictFilter(value);
+    // Notify state that lives ABOVE the routed page (e.g. DashboardProvider),
+    // which the <Outlet key> remount below cannot reach. Without this, such
+    // caches keep serving the previous district's data.
+    window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
   };
+
+  // The filter can also be set from inside a page — selecting a district on the
+  // Command Centre map, for example. Listen for the broadcast so the navbar
+  // selector and the <Outlet key> below stay in step with it.
+  useEffect(() => {
+    const sync = () => setDistrictFilter(localStorage.getItem(DISTRICT_FILTER_KEY) || 'all');
+    window.addEventListener(DISTRICT_FILTER_EVENT, sync);
+    return () => window.removeEventListener(DISTRICT_FILTER_EVENT, sync);
+  }, []);
 
   // A non-admin must never carry a stale district filter (e.g. an admin and an
   // officer using the same browser). Clear it as soon as a non-admin is active.
@@ -55,6 +74,7 @@ const Layout = () => {
     if (user && !isAdmin && localStorage.getItem(DISTRICT_FILTER_KEY)) {
       localStorage.removeItem(DISTRICT_FILTER_KEY);
       setDistrictFilter('all');
+      window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
     }
   }, [user, isAdmin]);
   // The icon-only nav can overflow on smaller screens once enough items are
@@ -154,6 +174,7 @@ const Layout = () => {
   const handleLogout = () => {
     // Never let a district selection carry over to the next user on this browser.
     localStorage.removeItem(DISTRICT_FILTER_KEY);
+    window.dispatchEvent(new Event(DISTRICT_FILTER_EVENT));
     logout();
     navigate('/login');
   };
@@ -202,6 +223,8 @@ const Layout = () => {
     location.pathname.startsWith('/reports/generate/') ||
     location.pathname === '/sources' ||
     location.pathname === '/telegram' ||
+    // The command centre paints its own background and spacing edge-to-edge.
+    location.pathname === '/dashboard' ||
     location.pathname === '/settings';
 
   return (
@@ -402,8 +425,16 @@ const Layout = () => {
         <main className={`flex-1 min-h-0 ${isFullWidthPage ? 'p-0' : 'p-4 lg:p-8'} overflow-auto scroll-smooth print:h-auto print:overflow-visible`}>
           {/* Keying on the district filter remounts the active page whenever the
               State Admin switches district, so every module refetches its data
-              through the new scope automatically. */}
-          {showAccessDenied ? <AccessDenied /> : <Outlet key={`district-${districtFilter}`} />}
+              through the new scope automatically — no per-page wiring, so no
+              module can be accidentally missed.
+
+              DISTRICT_SELF_SCOPED pages opt out: they subscribe to the filter
+              themselves and refetch in place, which keeps a district switch
+              smooth instead of tearing the page down and replaying its loading
+              state. Only add a page here once it actually handles the filter. */}
+          {showAccessDenied
+            ? <AccessDenied />
+            : <Outlet key={DISTRICT_SELF_SCOPED.has(normalizedPath) ? 'self-scoped' : `district-${districtFilter}`} />}
         </main>
       </div>
     </div>

@@ -9,67 +9,86 @@ const PolicyMapping = require('../models/PolicyMapping');
  */
 class MappingService {
     constructor() {
-        this.mappingData = { category_mappings: [] }; // Initial empty state
+        // Policy mappings live in each tenant's own database, so one global cache
+        // would serve whichever tenant happened to load first. The cache is keyed
+        // by tenant instead, and `mappingData` below resolves to the entry for
+        // whoever is in scope.
+        this.byTenant = new Map();
+        this.fallbackData = { category_mappings: [] };
         this.isLoaded = false;
 
-        // Initial load
-        this.loadMappings();
+        // File-based defaults only — no database read at require time, which
+        // happens at boot with no tenant in scope.
+        this.loadFallbackFile();
 
-        // Refresh cache every 5 minutes (optional, can be triggered manually too)
-        setInterval(() => this.loadMappings(), 5 * 60 * 1000);
+        // Drop the cache every 5 minutes; the next caller reloads its own
+        // tenant's mappings lazily. Invalidating beats refreshing here: it needs
+        // no tenant enumeration and no timer that can throw.
+        // unref'd so a CLI script that requires this service can still exit.
+        setInterval(() => this.byTenant.clear(), 5 * 60 * 1000).unref?.();
+    }
+
+    /** Cache key for the tenant in scope; background work with none shares one entry. */
+    cacheKey() {
+        const { getTenantId } = require('../config/tenantContext');
+        return getTenantId() || '__default__';
+    }
+
+    /** The mappings for the tenant in scope. Kept as a property so existing
+     *  callers (llmService reads `mappingService.mappingData`) work unchanged. */
+    get mappingData() {
+        return this.byTenant.get(this.cacheKey()) || this.fallbackData;
+    }
+
+    /** Load this tenant's mappings if they aren't cached yet. */
+    async ensureLoaded() {
+        if (!this.byTenant.has(this.cacheKey())) await this.loadMappings();
     }
 
     async loadMappings() {
+        const key = this.cacheKey();
         try {
             const mappings = await PolicyMapping.find({ is_active: true });
 
             // Transform DB format back to service internal format
-            this.mappingData.category_mappings = mappings.map(m => ({
-                category_id: m.category_id,
-                definition: m.definition,
-                country: 'IN', // Default
-                legal_sections: m.legal_sections,
-                platform_policies: m.platform_policies instanceof Map ?
-                    Object.fromEntries(m.platform_policies) : m.platform_policies // Handle Mongoose Map
-            }));
+            this.byTenant.set(key, {
+                category_mappings: mappings.map(m => ({
+                    category_id: m.category_id,
+                    definition: m.definition,
+                    country: 'IN', // Default
+                    legal_sections: m.legal_sections,
+                    platform_policies: m.platform_policies instanceof Map ?
+                        Object.fromEntries(m.platform_policies) : m.platform_policies // Handle Mongoose Map
+                }))
+            });
 
             this.isLoaded = true;
-            console.log(`[MappingService] Successfully loaded ${mappings.length} category mappings from MongoDB.`);
+            console.log(`[MappingService] Loaded ${mappings.length} category mappings for ${key}.`);
         } catch (error) {
             console.error('[MappingService] Error loading mapping data from DB:', error.message);
-            // Fallback to file if DB fails on startup? 
-            // Better to keep previous cache if update fails
-            if (!this.isLoaded) {
-                this.loadFallbackFile();
-            }
+            // Keep whatever this tenant had; if it had nothing, the file-based
+            // defaults still answer through the mappingData getter.
         }
     }
 
+    /** Kept for callers that await readiness before reading mappingData. */
     async waitForLoad() {
-        if (this.isLoaded) return;
-        return new Promise((resolve) => {
-            const check = setInterval(() => {
-                if (this.isLoaded) {
-                    clearInterval(check);
-                    resolve();
-                }
-            }, 100);
-        });
+        await this.ensureLoaded();
     }
 
     loadFallbackFile() {
         try {
             const dataPath = path.join(__dirname, '../config/mapping_data.json');
             const rawData = fs.readFileSync(dataPath, 'utf8');
-            this.mappingData = JSON.parse(rawData);
+            this.fallbackData = JSON.parse(rawData);
             console.log(`[MappingService] Loaded fallback file data.`);
-            this.isLoaded = true;
         } catch (e) { console.error("Fallback load failed", e); }
     }
 
     // Method to force refresh (e.g., after Admin API update)
     async forceRefresh() {
         console.log("[MappingService] Force refreshing mappings...");
+        this.byTenant.delete(this.cacheKey());
         await this.loadMappings();
     }
 

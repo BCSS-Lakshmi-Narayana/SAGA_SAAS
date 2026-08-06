@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * CriticismContact Model
  * Stores contacts used for sharing criticism reports (police departments, officers etc.)
@@ -43,5 +44,4 @@ const criticismContactSchema = new mongoose.Schema({
 
 criticismContactSchema.index({ is_active: 1, name: 1 });
 
-module.exports = mongoose.model('CriticismContact', criticismContactSchema);
-
+module.exports = tenantModel('CriticismContact', criticismContactSchema);

@@ -1,19 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+// Single source of truth for the backend origin. This used to duplicate the
+// resolution logic, which meant a non-default backend port had to be fixed in
+// two places — and this copy also lacked the https mixed-content guard.
+import { BACKEND_URL } from '../lib/api';
 
 const TenantContext = createContext();
-
-const getBackendUrl = () => {
-  const env = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');
-  if (env) return env;
-  if (typeof window === 'undefined') return 'http://localhost:8001';
-  const { hostname, port } = window.location;
-  const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
-  if (hostname === 'localhost' || hostname === '127.0.0.1') return 'http://localhost:8001';
-  if (isIP || port === '3000') return `http://${hostname}:8001`;
-  return ''; // relative — production behind nginx
-};
-
-const BACKEND_URL = getBackendUrl();
 
 export const TenantProvider = ({ children }) => {
   const [tenant, setTenant] = useState(null);

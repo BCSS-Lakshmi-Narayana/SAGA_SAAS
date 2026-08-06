@@ -28,10 +28,72 @@ const s3Client = new S3Client({
   }
 });
 
+// Max upload size (per file). Videos are large, so default to 200MB; tune via env.
+const MAX_UPLOAD_MB = Number(process.env.UPLOAD_MAX_MB) || 200;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 },
 });
+
+// Wrap multer so its errors (e.g. file-too-large) come back as a clean JSON
+// message the UI can show — instead of a silent 500 / generic "Upload failed".
+const uploadArray = (req, res, next) => {
+  upload.array('files', 10)(req, res, (err) => {
+    if (err) {
+      const msg = err.code === 'LIMIT_FILE_SIZE'
+        ? `File too large — max ${MAX_UPLOAD_MB}MB. Compress it or paste a URL instead.`
+        : `Upload error: ${err.message}`;
+      console.error('[Upload] multer error:', err.code || err.message);
+      return res.status(400).json({ message: msg });
+    }
+    return next();
+  });
+};
+
+// ── Local-disk storage (fallback when S3 is not configured) ───────────────────
+// Files land under <backend>/public/uploads and are served by the app's existing
+// express.static('../public') handler at /uploads/... — no extra route needed.
+// This is the same on-disk convention resolveMediaUrl() already expects. Works in
+// dev and on a live box that has no AWS keys.
+const LOCAL_UPLOAD_DIR = path.join(__dirname, '../../public/uploads');
+
+const s3Configured = () => Boolean(
+  process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY && process.env.AWS_BUCKET_NAME
+);
+
+// Absolute public base for the stored file so the URL resolves everywhere (the
+// tenant app AND cross-app, e.g. Super Admin viewing a tenant's campaign media).
+// Honour a proxy's forwarded proto/host; allow an explicit override for prod.
+const publicBaseUrl = (req) => {
+  if (process.env.PUBLIC_UPLOAD_BASE_URL) return process.env.PUBLIC_UPLOAD_BASE_URL.replace(/\/+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  return `${proto}://${host}`;
+};
+
+const resourceTypeOf = (mimetype) => (
+  mimetype?.startsWith('image/') ? 'image'
+    : mimetype?.startsWith('video/') ? 'video'
+      : mimetype?.startsWith('audio/') ? 'audio'
+        : 'file'
+);
+
+const saveBufferLocally = (file, req) => {
+  if (!file.buffer || file.size === 0) throw new Error('Cannot store an empty file');
+  if (!fs.existsSync(LOCAL_UPLOAD_DIR)) fs.mkdirSync(LOCAL_UPLOAD_DIR, { recursive: true });
+  const safeName = (file.originalname || 'file').replace(/\s+/g, '-').replace(/[^a-zA-Z0-9-_.]/g, '');
+  const filename = `${crypto.randomUUID()}-${safeName}`;
+  fs.writeFileSync(path.join(LOCAL_UPLOAD_DIR, filename), file.buffer);
+  const relative = `/uploads/${filename}`;
+  return {
+    url: `${publicBaseUrl(req)}${relative}`, // absolute so it works cross-origin/cross-app
+    path: relative,                          // root-relative (resolveMediaUrl-compatible)
+    key: filename,
+    resource_type: resourceTypeOf(file.mimetype),
+    original_filename: file.originalname,
+    storage: 'local',
+  };
+};
 
 const uploadBufferToS3 = async (file, customKey = null) => {
   const bucket = process.env.AWS_BUCKET_NAME;
@@ -99,7 +161,7 @@ const uploadBufferToS3 = async (file, customKey = null) => {
   }
 };
 
-router.post('/s3', upload.array('files', 10), async (req, res) => {
+router.post('/s3', uploadArray, async (req, res) => {
   loudLog(`[S3 POST] 📥 Received upload request. Query: ${JSON.stringify(req.query)}`);
   try {
     if (!req.files || req.files.length === 0) {
@@ -107,9 +169,11 @@ router.post('/s3', upload.array('files', 10), async (req, res) => {
       return res.status(400).json({ message: 'No files uploaded' });
     }
 
-    if (!process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY || !process.env.AWS_BUCKET_NAME) {
-      console.error('[S3 POST] ❌ AWS Configuration Missing');
-      return res.status(500).json({ message: 'AWS S3 configuration missing on server' });
+    // No AWS keys → transparently store on the server's local disk instead of failing.
+    if (!s3Configured()) {
+      const uploads = req.files.map((file) => saveBufferLocally(file, req));
+      loudLog(`[Upload] S3 not configured — stored ${uploads.length} file(s) locally under public/uploads.`);
+      return res.status(200).json({ uploads, storage: 'local' });
     }
 
     const queryKey = req.query.customKey;

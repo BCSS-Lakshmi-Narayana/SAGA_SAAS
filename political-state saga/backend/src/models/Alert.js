@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const alertSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -221,7 +222,7 @@ alertSchema.pre('save', function (next) {
 alertSchema.index({ 'bsk_pipeline.processed': 1, created_at: -1 });
 
 // Multi-tenant pipeline index — find alerts not yet processed by any tenant
-alertSchema.index({ processed_by_tenants: 1 });
+// processed_by_tenants is already indexed by its field declaration above.
 
 // ─── Sort by published_at (posted time on platform) — primary sort key ───
 alertSchema.index({ published_at: -1, id: -1 });
@@ -256,9 +257,11 @@ alertSchema.index({ status: 1, created_at: -1, id: -1 });
 alertSchema.index({ content_id: 1 });
 alertSchema.index({ content_ref_id: 1 });
 alertSchema.index({ source_id: 1 });
-alertSchema.index({ id: 1 }, { unique: false });
+// `id` is indexed by its `unique: true` field declaration; re-declaring it here
+// as non-unique generated a second spec with the same auto name (id_1), which
+// makes syncIndexes fail on a fresh database.
 
 // ─── Utility ───
 alertSchema.index({ is_read: 1, published_at: -1 });
 
-module.exports = mongoose.model('Alert', alertSchema);
+module.exports = tenantModel('Alert', alertSchema);

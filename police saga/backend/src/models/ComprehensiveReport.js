@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const comprehensiveReportSchema = new mongoose.Schema({
   id: { type: String, default: uuidv4, unique: true },
   tenant_id: {
@@ -146,5 +147,4 @@ comprehensiveReportSchema.index({ report_date: -1 });
 comprehensiveReportSchema.index({ tenant_id: 1, date_key: 1 }, { unique: true });
 comprehensiveReportSchema.index({ status: 1, report_date: -1 });
 
-module.exports = mongoose.model('ComprehensiveReport', comprehensiveReportSchema);
-
+module.exports = tenantModel('ComprehensiveReport', comprehensiveReportSchema);

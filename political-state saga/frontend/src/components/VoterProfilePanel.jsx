@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users, MapPinned, TrendingUp,
-  Wallet, Info, Loader2,
+  Wallet, Info, Loader2, LayoutGrid, ArrowRight,
   FileText, CalendarDays,
   Route, Droplet, Zap, Waves, Trash2, HeartPulse, GraduationCap, Briefcase, Wheat, HandHeart, ShieldAlert,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import api from '../lib/api';
+import BoothLevelModal from './BoothLevelModal';
 import { Card } from './ui/card';
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
@@ -71,9 +73,13 @@ const PendingNote = ({ children }) => (
   </div>
 );
 
-/* Gender split donut — real 2024 registered-elector counts (ECI statistical report #11). */
-const GenderDonut = ({ male, female, other }) => {
-  const total = (male || 0) + (female || 0) + (other || 0);
+/* Gender split donut — real registered-elector counts (ECI statistical report
+   #11, or the uploaded ECI final roll).
+   `unclassified` is a SEPARATE bucket from `other`: the ECI export leaves gender
+   blank on some records, and folding those into the third-gender figure would
+   inflate it. Same treatment as BoothLevelModal. */
+const GenderDonut = ({ male, female, other, unclassified = 0 }) => {
+  const total = (male || 0) + (female || 0) + (other || 0) + (unclassified || 0);
   if (!total) {
     return (
       <div className="flex items-center gap-4">
@@ -85,8 +91,9 @@ const GenderDonut = ({ male, female, other }) => {
   const pm = (male / total) * 100;
   const pf = (female / total) * 100;
   const po = (other / total) * 100;
-  const r1 = pm.toFixed(1), r2 = (pm + pf).toFixed(1);
-  const gradient = `conic-gradient(#3b82f6 0% ${r1}%, #ec4899 ${r1}% ${r2}%, #a3a3a3 ${r2}% 100%)`;
+  const pu = (unclassified / total) * 100;
+  const r1 = pm.toFixed(1), r2 = (pm + pf).toFixed(1), r3 = (pm + pf + po).toFixed(1);
+  const gradient = `conic-gradient(#3b82f6 0% ${r1}%, #ec4899 ${r1}% ${r2}%, #a3a3a3 ${r2}% ${r3}%, #fbbf24 ${r3}% 100%)`;
   const Row = ({ color, label, pct, count }) => (
     <div className="flex items-center gap-2 text-xs">
       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: color }} />
@@ -114,6 +121,7 @@ const GenderDonut = ({ male, female, other }) => {
         <Row color="#3b82f6" label="Male" pct={pm} count={male} />
         <Row color="#ec4899" label="Female" pct={pf} count={female} />
         {other > 0 && <Row color="#a3a3a3" label="Third gender" pct={po} count={other} />}
+        {unclassified > 0 && <Row color="#fbbf24" label="Others" pct={pu} count={unclassified} />}
       </div>
     </div>
   );
@@ -122,37 +130,72 @@ const GenderDonut = ({ male, female, other }) => {
 /* Socio-economic sector employment — latest available (PLFS 2023-24 via AP
    Govt's own Socio Economic Survey 2024-25). Statewide figures — this source
    doesn't publish a district/AC breakdown, unlike the stale 2011 census did. */
-const SocioEconomic = ({ data }) => {
+const SocioEconomic = ({ data, constituency }) => {
   if (!data) {
     return <PendingNote>No socio-economic data available.</PendingNote>;
   }
   const se = data.sector_employment || {};
+  // Each figure maps onto the grievance-feed `analysis_category` it best
+  // corresponds to, so clicking it drills into the related grievances the same
+  // way Key Public Issues does. Agriculture maps 1:1; every other economic /
+  // labour figure rolls up to `employment` (the closest supported category).
   const bars = [
-    { label: 'Agriculture', value: se.agriculture, color: '#10b981', icon: '🌾' },
-    { label: 'Services', value: se.services, color: '#3b82f6', icon: '🏢' },
-    { label: 'Manufacturing & Industry', value: se.manufacturing_and_industry, color: '#a855f7', icon: '🏭' },
-    { label: 'Construction', value: se.construction, color: '#f59e0b', icon: '🧱' },
+    { label: 'Agriculture', value: se.agriculture, color: '#10b981', icon: '🌾', category: 'agriculture' },
+    { label: 'Services', value: se.services, color: '#3b82f6', icon: '🏢', category: 'employment' },
+    { label: 'Manufacturing & Industry', value: se.manufacturing_and_industry, color: '#a855f7', icon: '🏭', category: 'employment' },
+    { label: 'Construction', value: se.construction, color: '#f59e0b', icon: '🧱', category: 'employment' },
   ];
+  const metrics = [
+    { label: 'LFPR', value: data.labour_force_participation_rate, category: 'employment' },
+    { label: 'Unemployment', value: data.unemployment_rate, category: 'employment' },
+    { label: 'Female LFPR', value: data.lfpr_female, category: 'employment' },
+    { label: 'Informal (rural)', value: data.informal_sector_rural, category: 'employment' },
+  ];
+  const grievanceLink = (category) =>
+    `/grievances?location=${encodeURIComponent(constituency)}&analysis_category=${encodeURIComponent(category)}`;
   return (
     <div>
       <div className="space-y-2">
-        {bars.map((b) => (
-          <div key={b.label}>
-            <div className="flex items-center justify-between text-[11px] mb-0.5">
-              <span className="text-slate-700 flex items-center gap-1.5"><span>{b.icon}</span>{b.label}</span>
-              <span className="font-bold text-slate-800">{b.value}%</span>
-            </div>
-            <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-              <div className="h-full rounded-full" style={{ width: `${Math.min(100, b.value)}%`, background: b.color }} />
-            </div>
-          </div>
-        ))}
+        {bars.map((b) => {
+          const body = (
+            <>
+              <div className="flex items-center justify-between text-[11px] mb-0.5">
+                <span className="text-slate-700 flex items-center gap-1.5"><span>{b.icon}</span>{b.label}</span>
+                <span className="font-bold text-slate-800">{b.value}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div className="h-full rounded-full" style={{ width: `${Math.min(100, b.value)}%`, background: b.color }} />
+              </div>
+            </>
+          );
+          return constituency ? (
+            <Link
+              key={b.label}
+              to={grievanceLink(b.category)}
+              className="block rounded-md px-1.5 py-1 -mx-1.5 hover:bg-slate-100/70 transition-colors cursor-pointer"
+            >
+              {body}
+            </Link>
+          ) : (
+            <div key={b.label}>{body}</div>
+          );
+        })}
       </div>
       <div className="mt-2.5 pt-2 border-t border-slate-100 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-slate-400">
-        <span>LFPR: <strong className="text-slate-600">{data.labour_force_participation_rate}%</strong></span>
-        <span>Unemployment: <strong className="text-slate-600">{data.unemployment_rate}%</strong></span>
-        <span>Female LFPR: <strong className="text-slate-600">{data.lfpr_female}%</strong></span>
-        <span>Informal (rural): <strong className="text-slate-600">{data.informal_sector_rural}%</strong></span>
+        {metrics.map((m) => {
+          const body = <>{m.label}: <strong className="text-slate-600">{m.value != null ? `${m.value}%` : '—'}</strong></>;
+          return constituency ? (
+            <Link
+              key={m.label}
+              to={grievanceLink(m.category)}
+              className="hover:text-slate-600 hover:underline transition-colors cursor-pointer"
+            >
+              {body}
+            </Link>
+          ) : (
+            <span key={m.label}>{body}</span>
+          );
+        })}
       </div>
       <div className="mt-1.5 text-[9px] text-slate-400">
         Statewide · PLFS 2023-24 (AP Socio Economic Survey 2024-25)
@@ -177,13 +220,13 @@ const ISSUE_ICON = {
   law_and_order: ShieldAlert,
 };
 
-const IssueBar = ({ rank, issue, count, max }) => {
+const IssueBar = ({ rank, issue, count, max, constituency }) => {
   const pct = max > 0 ? Math.round((count / max) * 100) : 0;
   const RANK_COLORS = ['#ef4444', '#f97316', '#eab308', '#3b82f6', '#8b5cf6'];
   const color = RANK_COLORS[rank - 1] || '#94a3b8';
   const Icon = ISSUE_ICON[issue] || Info;
-  return (
-    <div className="flex items-center gap-2 h-8 shrink-0">
+  const body = (
+    <div className="flex items-center gap-2 h-8 shrink-0 hover:bg-slate-100/70 transition-colors rounded-md px-1 -mx-1 cursor-pointer">
       <div className="w-6 h-6 rounded-md flex items-center justify-center shrink-0" style={{ background: `${color}1a` }}>
         <Icon className="h-3 w-3" style={{ color }} />
       </div>
@@ -198,6 +241,16 @@ const IssueBar = ({ rank, issue, count, max }) => {
       </div>
     </div>
   );
+  // Clicking drills into this seat's grievances filtered to the issue category —
+  // same behaviour as the Socio-Economic figures above.
+  return constituency ? (
+    <Link
+      to={`/grievances?location=${encodeURIComponent(constituency)}&analysis_category=${encodeURIComponent(issue)}`}
+      className="block"
+    >
+      {body}
+    </Link>
+  ) : body;
 };
 
 // Reference-style colourful channel tiles. Order mirrors the reference image.
@@ -231,6 +284,21 @@ const EngagementChannel = ({ channel, constituency }) => {
 };
 
 const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], constituencyDisplayName, dense = false, sectionNumber }) => {
+  // Booth-level drill-down: check whether THIS tenant has booth data stored for
+  // the seat (the endpoint is tenant-scoped server-side) and only offer the
+  // button when it does. Hooks must run before any early return.
+  const [boothAvailable, setBoothAvailable] = useState(false);
+  const [boothModalOpen, setBoothModalOpen] = useState(false);
+  const boothConstituency = inputProfile?.constituency || constituencyDisplayName || '';
+  useEffect(() => {
+    if (!boothConstituency) { setBoothAvailable(false); return undefined; }
+    let cancelled = false;
+    api.get(`/voter-profiles/${encodeURIComponent(boothConstituency)}/booths`)
+      .then((res) => { if (!cancelled) setBoothAvailable(Boolean(res.data?.success)); })
+      .catch(() => { if (!cancelled) setBoothAvailable(false); });
+    return () => { cancelled = true; };
+  }, [boothConstituency]);
+
   if (loading) {
     return <div className="h-64 flex items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>;
   }
@@ -274,10 +342,24 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
             <div className="text-[11px] text-slate-500">Know your voters. Understand their needs. Serve better.</div>
           </div>
         </div>
+        {/* The roll's year comes from the import, never from the files — they
+            carry none. Say "year not recorded" rather than asserting one. */}
         <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-          <Info className="h-3 w-3" /> ECI 2024 verified
+          <Info className="h-3 w-3" />
+          {profile.source === 'booth_roll'
+            ? (profile.roll_year
+              ? `ECI ${profile.roll_year} roll${profile.roll_label ? ` · ${profile.roll_label}` : ''}`
+              : 'ECI roll · year not recorded')
+            : 'ECI verified'}
         </div>
       </div>
+
+      <BoothLevelModal
+        open={boothModalOpen}
+        onClose={() => setBoothModalOpen(false)}
+        constituency={constituency}
+        constituencyDisplayName={acDisplay}
+      />
 
       {/* Row 1 — top stat strip (all real) */}
       <div className={statGrid}>
@@ -293,8 +375,46 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
 
       {/* Row 2 — Demographics | Socio-Economic | Key Issues */}
       <div className={grid3}>
-        <PanelCard icon={Users} title="Demographic Overview" badge={<span className="text-[9px] text-slate-400">2024 roll</span>}>
-          <GenderDonut male={profile.electors_male} female={profile.electors_female} other={profile.electors_other} />
+        <PanelCard
+          icon={Users}
+          title="Demographic Overview"
+          badge={(
+            <span className="text-[9px] text-slate-400">
+              {profile.source === 'booth_roll'
+                ? (profile.roll_year ? `${profile.roll_year} roll` : 'undated roll')
+                : 'electoral roll'}
+            </span>
+          )}
+        >
+          <GenderDonut
+            male={profile.electors_male}
+            female={profile.electors_female}
+            other={profile.electors_other}
+            unclassified={profile.electors_unclassified}
+          />
+          {/* On an AREA (a state or MP seat) the totals only cover the segments
+              that actually have a roll — say so, or the figure reads as the
+              whole state's electorate. */}
+          {profile.source === 'booth_roll' && profile.seats_total > 1 && (
+            <p className="mt-3 flex items-start gap-1.5 text-[10px] leading-relaxed text-slate-400">
+              <Info className="h-3 w-3 mt-px shrink-0" />
+              <span>
+                Covers {profile.seats_counted} of {profile.seats_total} assembly segments
+                {profile.area ? ` in ${profile.area}` : ''} — only segments with an uploaded roll are counted.
+              </span>
+            </p>
+          )}
+          {boothAvailable && (
+            <button
+              type="button"
+              onClick={() => setBoothModalOpen(true)}
+              className="group mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-gradient-to-r from-violet-50 to-indigo-50 text-violet-700 px-3 py-2.5 text-[11px] font-semibold hover:from-violet-100 hover:to-indigo-100 hover:border-violet-300 transition-all active:scale-[0.98]"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              View booth-level data
+              <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+            </button>
+          )}
         </PanelCard>
 
         <PanelCard
@@ -304,7 +424,7 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
             ? <span className="text-[9px] text-slate-400">statewide · PLFS 2023-24</span>
             : null}
         >
-          <SocioEconomic data={profile.socio_economic} />
+          <SocioEconomic data={profile.socio_economic} constituency={acDisplay} />
         </PanelCard>
 
         <PanelCard icon={TrendingUp} title="Key Public Issues" badge={<span className="text-[9px] text-slate-400">live · grievance feed</span>}>
@@ -315,7 +435,7 @@ const VoterProfilePanel = ({ profile: inputProfile, loading, topIssues = [], con
             // never grows; extra rows scroll vertically inside instead.
             <div className="max-h-[340px] overflow-y-auto space-y-1.5 pr-1">
               {topIssues.slice(0, 10).map((t, i) => (
-                <IssueBar key={t.issue} rank={i + 1} issue={t.issue} count={t.count} max={maxIssue} />
+                <IssueBar key={t.issue} rank={i + 1} issue={t.issue} count={t.count} max={maxIssue} constituency={acDisplay} />
               ))}
             </div>
           )}

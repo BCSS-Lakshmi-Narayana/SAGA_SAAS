@@ -1548,11 +1548,21 @@ const startTelegramAutoSync = () => {
 
     console.log('[Telegram Service] Starting Background Auto-Sync (Interval: 5m)');
 
+    // Telegram groups and messages live in each tenant's own database, so the
+    // cycle runs once per tenant, in that tenant's scope. runSyncCycle itself is
+    // unchanged — it is also called from request handlers, which already have a
+    // tenant in scope.
+    const sweep = async () => {
+        const { forEachTenant } = require('../config/tenantContext');
+        const { getActiveTenants } = require('./pipeline/tenantScheduler');
+        await forEachTenant(await getActiveTenants(), () => runSyncCycle());
+    };
+
     // Run once after 1 minute of startup to give connection time to stabilize
-    setTimeout(() => runSyncCycle(), 60000);
+    setTimeout(sweep, 60000);
 
     // Then run every 5 minutes
-    autoSyncInterval = setInterval(() => runSyncCycle(), 5 * 60 * 1000);
+    autoSyncInterval = setInterval(sweep, 5 * 60 * 1000);
 };
 
 const runSyncCycle = async (force = false) => {

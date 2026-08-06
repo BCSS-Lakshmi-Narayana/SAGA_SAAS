@@ -39,6 +39,7 @@ const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
 const Candidates = lazy(() => import('./pages/Candidates'));
 const ViralCampaigns = lazy(() => import('./pages/ViralCampaigns'));
+const AiSuggestions = lazy(() => import('./pages/AiSuggestions'));
 const Announcements = lazy(() => import('./pages/Announcements'));
 const Reports = lazy(() => import('./pages/Reports'));
 const GenerateReport = lazy(() => import('./pages/GenerateReport'));
@@ -51,13 +52,16 @@ const PersonOfInterest = lazy(() => import('./pages/POI/PersonOfInterest'));
 const POIDetail = lazy(() => import('./pages/POI/POIDetail'));
 //const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const AccessManagement = lazy(() => import('./pages/AccessManagement'));
+const ModulePermissions = lazy(() => import('./pages/ModulePermissions'));
+const LoginHistory = lazy(() => import('./pages/LoginHistory'));
 const DeepfakeAnalysis = lazy(() => import('./pages/Deepfake/DeepfakeAnalysis'));
 const Telegram = lazy(() => import('./pages/Telegram'));
-const ConstituencyMap = lazy(() => import('./pages/ConstituencyMap'));
 const MlaProfile = lazy(() => import('./pages/MlaProfile'));
 const UnrestPredictor = lazy(() => import('./pages/UnrestPredictor'));
 const EventsReport = lazy(() => import('./pages/EventsReport'));
 const SearchAnalytics = lazy(() => import('./pages/SearchAnalytics'));
+const GeographicIntelligence = lazy(() => import('./pages/GeographicIntelligence'));
+const GeographicIntelligenceDistrict = lazy(() => import('./pages/GeographicIntelligenceDistrict'));
 
 // Super Admin Pages
 
@@ -81,14 +85,11 @@ const DashboardWrapper = () => {
   return <DashboardNew />;
 };
 
-// Single-politician tenants (type 'political') get the original single-constituency
-// map page (ported from the political-saga app: hero card + district-hover map,
-// scoped to the tenant's own location_config). State-party tenants keep the
-// statewide, multi-candidate Andhra Pradesh map.
-const ConstituencyMapWrapper = () => {
-  const { tenant } = useTenant();
-  return tenant?.type === 'political' ? <ConstituencyMap /> : <AndhraPradeshMap />;
-};
+// Both tenant types get the same intelligence dashboard on /constituency-map.
+// It reads the tenant's location_config, so a state party sees its whole state
+// while a single-politician tenant sees only its own PC / AC and the districts
+// that seat covers — same widgets, data cut to its geography.
+const ConstituencyMapWrapper = () => <AndhraPradeshMap />;
 
 function App() {
   return (
@@ -118,6 +119,8 @@ function App() {
                           <Route path="dashboard" element={<DashboardWrapper />} />
                           <Route path="andhra-pradesh-map" element={<AndhraPradeshMap />} />
                           <Route path="candidates" element={<Candidates />} />
+                          <Route path="geographic-intelligence" element={<GeographicIntelligence />} />
+                          <Route path="geographic-intelligence/:districtKey" element={<GeographicIntelligenceDistrict />} />
                           <Route path="sources" element={<Sources />} />
                           <Route path="content" element={<ContentFeed />} />
                           <Route path="youtube-monitor" element={<YouTubeMonitor />} />
@@ -132,6 +135,7 @@ function App() {
                           <Route path="global-search" element={<GlobalSearch />} />
                           <Route path="events" element={<Events />} />
                           <Route path="viral-campaigns" element={<ViralCampaigns />} />
+                          <Route path="ai-suggestions" element={<AiSuggestions />} />
                           <Route path="announcements" element={<Announcements />} />
                           <Route path="unified-reports" element={<UnifiedReports />} />
                           <Route path="settings" element={<Settings />} />
@@ -146,6 +150,9 @@ function App() {
                           <Route path="dial-100-incident-reporting" element={<Dial100IncidentReporting />} />
                           <Route path="audit-logs" element={<AuditLogs />} />
                           <Route path="access-management" element={<AccessManagement />} />
+                          <Route path="access-management/permissions/:userId" element={<ModulePermissions />} />
+                          <Route path="access-management/login-history" element={<LoginHistory />} />
+                          <Route path="access-management/login-history/:userId" element={<LoginHistory />} />
                           <Route path="person-of-interest" element={<PersonOfInterest />} />
                           <Route path="person-of-interest/:id" element={<POIDetail />} />
                           <Route path="deepfake-analysis" element={<DeepfakeAnalysis />} />

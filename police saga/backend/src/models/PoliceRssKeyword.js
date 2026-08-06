@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const policeRssKeywordSchema = new mongoose.Schema({
   tenant_id:  { type: String, required: true, index: true },
   // Unique PER TENANT (compound index below), not globally.
@@ -21,4 +22,4 @@ policeRssKeywordSchema.index({ tenant_id: 1, is_active: 1 });
 // District-scoped officer list (user-added keywords; config keywords are tenant-wide)
 policeRssKeywordSchema.index({ tenant_id: 1, districts: 1 });
 
-module.exports = mongoose.model('PoliceRssKeyword', policeRssKeywordSchema);
+module.exports = tenantModel('PoliceRssKeyword', policeRssKeywordSchema);

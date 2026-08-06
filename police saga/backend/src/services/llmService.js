@@ -1,6 +1,6 @@
 const axios = require("axios");
 const mappingService = require("./mappingService");
-const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const ollamaQueue = require("./pipeline/ollamaQueue");
 const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
 
 /**
@@ -18,11 +18,13 @@ const MAX_TEXT_LENGTH = Math.max(800, Number(process.env.OLLAMA_MAX_TEXT_LENGTH 
 const MIN_TEXT_LENGTH = 3;   // Skip trivially short text
 const DEFAULT_TIMEOUT_CAP_MS = Math.max(5000, Number(process.env.OLLAMA_TIMEOUT_CAP_MS || 45000));
 
-// Ollama concurrency is governed by a single shared FIFO semaphore
-// (./pipeline/ollamaSemaphore) shared across ALL tenants and ALL Ollama call sites
-// (monitoring analysis + on-demand investigation). It keeps Ollama saturated but never
-// overloaded, and interleaves work from different tenants fairly so no tenant starves
-// another. Tune via OLLAMA_MAX_CONCURRENCY (or legacy OLLAMA_CONCURRENCY).
+// Ollama concurrency is governed by a single shared FAIR, PRIORITY-AWARE queue
+// (./pipeline/ollamaQueue) shared across ALL tenants and ALL Ollama call sites
+// (monitoring analysis + on-demand investigation). It keeps Ollama saturated but
+// never overloaded, and dispatches round-robin across tenant+district buckets so
+// no district starves another — even within the same state tenant. User-facing
+// work ('live') jumps ahead of background ('routine') and bulk retry ('bulk').
+// Tune via OLLAMA_MAX_CONCURRENCY (or legacy OLLAMA_CONCURRENCY).
 
 /**
  * Build the FULL classification prompt for a tenant, scoped to that tenant's categories.
@@ -126,14 +128,27 @@ async function categorizeText(text, options = {}) {
   console.log(`[LLM] Constructing prompt with ${categoryCount} allowed categories${options.tenantContext?.classification_prompt ? ' (custom tenant prompt)' : ''}.`);
 
   try {
+    // Fairness bucket = tenant + district(s). The shared Ollama queue rotates
+    // evenly across buckets so one busy district can't starve another (even
+    // within the same state tenant). Priority ('live' > 'routine' > 'bulk') lets
+    // user-facing work jump ahead of bulk churn; defaults to 'routine'.
+    const districtSig = Array.isArray(options.districts) && options.districts.length
+      ? options.districts.filter(Boolean).slice().sort().join(',')
+      : '_tenant';
+    const fairnessKey = `${options.tenant_id || 'none'}::${districtSig}`;
+    const priority = options.priority; // queue normalizes falsy → 'routine'
+
     let result;
     let lastError;
 
-    // The actual Ollama network call is bounded by the shared concurrency semaphore so
-    // many tenants' analysis requests saturate Ollama without overloading it (FIFO-fair).
-    result = await ollamaSemaphore.run(async () => {
-      for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
-        try {
+    // Retries live OUTSIDE the queue slot: on failure we RELEASE the GPU and back
+    // off, then RE-ACQUIRE for the next attempt. This is deliberate — holding the
+    // slot across retry backoff would let one failing item block every other
+    // tenant/district on the single shared Ollama. Each attempt is fairly
+    // re-scheduled through the queue.
+    for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
+      try {
+        result = await ollamaQueue.run(async () => {
           const response = await axios.post(`${config.baseURL}/api/generate`, {
             model: config.model,
             prompt,
@@ -162,22 +177,29 @@ async function categorizeText(text, options = {}) {
             throw new Error('LLM response is not valid JSON');
           }
           return parsed;
-        } catch (err) {
-          lastError = err;
-          const isTimeout = err.code === 'ECONNABORTED' || err.message?.includes('timeout');
-          const isOverloaded = err.response?.status === 503 || err.response?.status === 429;
-          console.warn(`[LLM] Attempt ${attempt}/${config.maxAttempts} failed: ${err.message}${isTimeout ? ' (TIMEOUT)' : ''}${isOverloaded ? ' (OVERLOADED)' : ''}`);
-          if (attempt < config.maxAttempts) {
-            const delay = isOverloaded ? 2000 * attempt : 1000 * attempt;
-            await new Promise(r => setTimeout(r, delay));
-          }
+        }, { key: fairnessKey, priority });
+        break; // success — leave the retry loop
+      } catch (err) {
+        lastError = err;
+        // Backpressure: the shared queue is saturated. Don't spin on retries —
+        // leave the item unanalysed so the pending-analysis sweep picks it up
+        // later. Nothing is lost, and we stop adding load to an overloaded queue.
+        if (err.code === 'OLLAMA_QUEUE_FULL') {
+          console.warn('[LLM] Ollama queue full — deferring analysis to the pending-analysis retry sweep');
+          break;
+        }
+        const isTimeout = err.code === 'ECONNABORTED' || err.message?.includes('timeout');
+        const isOverloaded = err.response?.status === 503 || err.response?.status === 429;
+        console.warn(`[LLM] Attempt ${attempt}/${config.maxAttempts} failed: ${err.message}${isTimeout ? ' (TIMEOUT)' : ''}${isOverloaded ? ' (OVERLOADED)' : ''}`);
+        if (attempt < config.maxAttempts) {
+          const delay = isOverloaded ? 2000 * attempt : 1000 * attempt;
+          await new Promise(r => setTimeout(r, delay)); // sleep OUTSIDE the slot
         }
       }
-      throw lastError || new Error(`All ${config.maxAttempts} LLM attempts failed`);
-    });
+    }
 
     if (!result) {
-      throw new Error('LLM returned empty result');
+      throw lastError || new Error(`All ${config.maxAttempts} LLM attempts failed`);
     }
 
     // --- CATEGORY VALIDATION ---
@@ -229,7 +251,7 @@ module.exports = {
   categorizeText,
   buildClassificationPrompt,
   extractJSON,
-  // Concurrency is governed by the shared Ollama semaphore; expose its live stats
-  // ({ max, active, waiting }) for health/diagnostics.
-  getLLMQueueStats: () => ollamaSemaphore.stats()
+  // Concurrency is governed by the shared fair Ollama queue; expose its live stats
+  // ({ max, active, queued, lanes:{ live, routine, bulk } }) for health/diagnostics.
+  getLLMQueueStats: () => ollamaQueue.stats()
 };

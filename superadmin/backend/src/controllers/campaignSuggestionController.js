@@ -72,7 +72,7 @@ const campaignSuggestionController = {
       if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid type' });
       const r = await axios.post(
         `${apiFor(type)}/api/super-admin/tenants/${tenantId}/campaign-suggestions/generate`,
-        { days: req.body?.days },
+        { days: req.body?.days, sources: req.body?.sources, actor_name: req.superAdmin?.full_name || req.superAdmin?.email || 'Super Admin' },
         { headers: svcHeaders(), timeout: 60000 } // LLM call — allow time
       );
       res.json({ ok: true, suggestions: (r.data.suggestions || []).map((s) => ({ ...s, type })) });

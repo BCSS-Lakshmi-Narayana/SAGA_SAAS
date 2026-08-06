@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const engagerSchema = new mongoose.Schema({
   handle: { type: String, required: true },
   name: { type: String, default: null },
@@ -53,5 +54,4 @@ const engagerAnalysisSchema = new mongoose.Schema({
 engagerAnalysisSchema.index({ handle_lower: 1, analyzed_at: -1 });
 engagerAnalysisSchema.index({ status: 1, analyzed_at: -1 });
 
-module.exports = mongoose.model('EngagerAnalysis', engagerAnalysisSchema);
-
+module.exports = tenantModel('EngagerAnalysis', engagerAnalysisSchema);

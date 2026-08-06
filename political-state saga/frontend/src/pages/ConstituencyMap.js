@@ -5,10 +5,18 @@ import api, { resolveMediaUrl } from '../lib/api';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
-import { Loader2, TrendingUp, TrendingDown, Minus, BarChart3, Tag, MapPin } from 'lucide-react';
+import { Loader2, TrendingUp, TrendingDown, Minus, BarChart3, Tag, MapPin, ArrowRight, Landmark } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
+import {
+  getTenantScope,
+  isFeatureInScope,
+  describeScope,
+  aggregateScopeStats,
+  groupScopeByDistrict,
+  normAC as normACKey,
+} from '../lib/tenantScope';
 // Neutral placeholder portrait used when a tenant has not uploaded a politician photo.
 const LOCAL_FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="100%" height="100%" fill="#1f2937"/><text x="50%" y="50%" fill="#9ca3af" font-family="sans-serif" font-size="20" text-anchor="middle" dominant-baseline="middle">No Photo</text></svg>`
@@ -144,7 +152,14 @@ const ConstituencyMap = ({ embedded = false }) => {
   // no‑selection overview. MLA/MP candidates use their own constituency segments.
   const candCfg = selectedCandidate?.constituency;
   const candIsStatewide = !candCfg || candCfg.constituency_level === 'state' || !(candCfg.assembly_segments?.length);
-  const effectiveLocCfg = (candCfg && !candIsStatewide) ? candCfg : (tenant?.location_config || {});
+  const effectiveLocCfg = useMemo(
+    () => ((candCfg && !candIsStatewide) ? candCfg : (tenant?.location_config || {})),
+    [candCfg, candIsStatewide, tenant?.location_config]
+  );
+
+  // The geography this page is drawing: the selected candidate's seat for a
+  // state-party tenant, otherwise the tenant's own PC / AC / district.
+  const scope = useMemo(() => getTenantScope(tenant, effectiveLocCfg), [tenant, effectiveLocCfg]);
 
   // Main-dashboard "leader" for the photo card: the selected candidate, else the
   // party's CM from the directory, else the tenant's branding (single-leader tenants).
@@ -153,10 +168,14 @@ const ConstituencyMap = ({ embedded = false }) => {
   const leaderName = leader?.name || politicianName || tenant?.state_config?.party_name || '';
   const leaderParty = leader?.party_name || partyName || tenant?.state_config?.party_name || '';
   const leaderConstituency = leader?.constituency?.selected_constituency
-    || constituency || tenant?.state_config?.state || '';
+    || scope.label || constituency || tenant?.state_config?.state || '';
   const [geojson, setGeojson] = useState(null);
   const [loading, setLoading] = useState(true);
   const [hoveredDistrict, setHoveredDistrict] = useState(null);
+  // Emphasis driven from the left-hand district breakdown. Kept separate from
+  // `hoveredDistrict` so hovering a chip lights up the map WITHOUT floating the
+  // map tooltip at a stale cursor position.
+  const [highlightedSegment, setHighlightedSegment] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const [sentimentData, setSentimentData] = useState(null);
   const [categoryData, setCategoryData] = useState(null);
@@ -173,23 +192,12 @@ const ConstituencyMap = ({ embedded = false }) => {
   const hoverHideTimerRef = useRef(null);
 
   // ── Dynamic constituency membership ───────────────────────────────
-  // A feature belongs to this tenant's constituency when its AC matches one of
-  // the configured assembly_segments (MP = many ACs, MLA = one). Falls back to
-  // the legacy "district name == constituency" rule for tenants with no segments
-  // configured (e.g. the original BSK/Karimnagar setup).
-  const normAC = useCallback((s) => String(s || '')
-    .toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim(), []);
-  const acKeySet = useMemo(() => {
-    const segs = effectiveLocCfg?.assembly_segments || [];
-    return new Set(segs.map((s) => normAC(s.name)).filter(Boolean));
-  }, [effectiveLocCfg, normAC]);
-  const useACMode = acKeySet.size > 0;
-  const isInConstituency = useCallback((f) => {
-    if (!f) return false;
-    if (useACMode) return acKeySet.has(normAC(f.properties?.AC_NAME));
-    const cu = (constituency || '').toUpperCase();
-    return (f.properties?.DIST_NAME || '').toUpperCase() === cu;
-  }, [useACMode, acKeySet, normAC, constituency]);
+  // Every tenant shape works off the same rules: MP ('pc') = many assembly
+  // segments across several districts, MLA ('ac') = one segment, and legacy
+  // tenants with no segments fall back to district matching (e.g. the original
+  // BSK/Karimnagar setup). See lib/tenantScope.
+  const normAC = useCallback((s) => normACKey(s), []);
+  const isInConstituency = useCallback((f) => isFeatureInScope(scope, f), [scope]);
 
   const clearHoverHideTimer = useCallback(() => {
     if (hoverHideTimerRef.current) {
@@ -457,11 +465,13 @@ const ConstituencyMap = ({ embedded = false }) => {
   }, [constituencyFC, projection]);
 
   // ── Embedded pan/zoom + "fill" projection ───────────────────────────────────
-  // When a specific (non-statewide) candidate is selected, the embedded map shows
-  // ONLY their constituency, fitted to fill the frame (like the proven app). No
-  // selection / CM → the whole state.
-  const embHasSelection = !!selectedCandidate && !candIsStatewide;
-  const embFC = (embHasSelection && constituencyFC) ? constituencyFC : geojson;
+  // The embedded map shows ONLY one seat, fitted to fill the frame, whenever
+  // there IS a single seat to show: a selected (non-statewide) candidate on a
+  // state-party tenant, or a single-politician tenant's own PC / AC / district.
+  // Otherwise (statewide candidate / no selection) it draws the whole state.
+  const embFocused = ((!!selectedCandidate && !candIsStatewide) || (tenant?.type === 'political' && scope.level !== 'state'))
+    && !!constituencyFC;
+  const embFC = embFocused ? constituencyFC : geojson;
   const embPath = useMemo(() => {
     if (!embFC) return null;
     const proj = geoMercator().fitExtent([[24, 24], [dims.w - 24, dims.h - 24]], embFC);
@@ -520,17 +530,21 @@ const ConstituencyMap = ({ embedded = false }) => {
     return out;
   }, [karimnagarFeatures, projection]);
 
-  const districtFeatures = useMemo(() => {
+  // Hover lookups are keyed by the label the map paths carry (AC name, or the
+  // district name for district-level maps) → the feature it came from, so the
+  // tooltip can name the right unit and tell whether it's inside this seat.
+  const featureByLabel = useMemo(() => {
     if (!geojson) return {};
     const m = {};
-    const constituencyUpper = (constituency || '').toUpperCase();
-    geojson.features.forEach(f => {
-      const d = f.properties.DIST_NAME;
-      if (!m[d]) m[d] = { name: d, hasKarimnagar: false };
-      if ((d || '').toUpperCase() === constituencyUpper) m[d].hasKarimnagar = true;
+    geojson.features.forEach((f) => {
+      const label = f.properties?.AC_NAME || f.properties?.DIST_NAME || '';
+      if (label && !m[label]) m[label] = f;
     });
     return m;
-  }, [geojson, constituency]);
+  }, [geojson]);
+
+  const hoveredFeature = hoveredDistrict ? featureByLabel[hoveredDistrict] : null;
+  const hoveredInScope = hoveredFeature ? isInConstituency(hoveredFeature) : false;
 
   const handleMouseMove = (e, distName) => {
     clearHoverHideTimer();
@@ -549,18 +563,21 @@ const ConstituencyMap = ({ embedded = false }) => {
     return Math.min(Math.max(rawTop, 6), maxTop);
   }, [tooltipPos.y, dims.h]);
 
-  // Constituency-wide totals = sum across the tenant's ACs (byConstituency).
-  const constituencyAggregate = useMemo(() => {
-    const acc = { positive: 0, negative: 0, neutral: 0, total: 0, categories: [] };
-    for (const st of Object.values(byConstituency)) {
-      acc.positive += st.positive || 0;
-      acc.negative += st.negative || 0;
-      acc.neutral += st.neutral || 0;
-      acc.total += st.count || 0;
-      if (Array.isArray(st.categories)) acc.categories = acc.categories.concat(st.categories);
-    }
-    return acc;
-  }, [byConstituency]);
+  // Seat-wide totals: summed across THIS scope's assembly segments only (a PC
+  // rolls up all of its ACs, an MLA seat just its own). Tenants with no segment
+  // list fall back to every key in the payload, which is already tenant-scoped
+  // server-side.
+  const constituencyAggregate = useMemo(
+    () => aggregateScopeStats(scope, byConstituency),
+    [scope, byConstituency]
+  );
+
+  // District-wise rollup of the seat — the cut a Parliamentary constituency
+  // needs, since its segments span several districts.
+  const districtRollup = useMemo(
+    () => groupScopeByDistrict(scope, byConstituency),
+    [scope, byConstituency]
+  );
 
   const totalSentiment = useMemo(() => ({
     positive: constituencyAggregate.positive,
@@ -577,13 +594,19 @@ const ConstituencyMap = ({ embedded = false }) => {
 
   if (!geojson) return <div className={cn('flex items-center justify-center', embedded ? 'h-full' : 'h-screen')}><Loader2 className="h-8 w-8 animate-spin text-green-600" /></div>;
 
-  /* ── Embedded: Telangana state map with Karimnagar callout ── */
+  /* ── Embedded: the tenant's seat (or the whole state) as a dashboard card ── */
   if (embedded) {
     // Hover surfaces per-AC (constituency) stats from the dynamic tagging.
     const hovAcName = hoveredDistrict;
     const hovStats = hovAcName ? (byConstituency[normAC(hovAcName)] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
     const hovTopCats = hovStats?.categories || [];
     const hovTotal = (hovStats?.negative || 0) + (hovStats?.positive || 0) + (hovStats?.neutral || 0);
+    // Name the hovered unit truthfully: an AC polygon is an assembly segment
+    // (with its parent district), a district-level map is a district.
+    const hovProps = hoveredFeature?.properties || {};
+    const hovUnitLabel = hovProps.AC_NAME
+      ? `Assembly segment${hovProps.DIST_NAME ? ` · ${hovProps.DIST_NAME}` : ''}`
+      : `District · ${scope.stateName || ''}`;
 
     return (
       <div className="relative w-full h-full" ref={containerRef}>
@@ -596,7 +619,7 @@ const ConstituencyMap = ({ embedded = false }) => {
             <button type="button" onClick={() => updateZoom(0.15)} disabled={mapZoom >= 2.8} aria-label="Zoom in"
               className="h-7 w-7 border-l border-slate-200 text-base font-semibold leading-none text-slate-700 hover:bg-slate-100 disabled:text-slate-300">+</button>
           </div>
-          {embHasSelection && (
+          {embFocused && (
             <div className="absolute bottom-2 left-2 z-10 rounded-md border border-slate-200 bg-white/90 px-2 py-1 text-[10px] font-semibold text-slate-600 shadow-sm backdrop-blur-sm">Drag map after zoom</div>
           )}
           {/* Sentiment legend */}
@@ -608,19 +631,21 @@ const ConstituencyMap = ({ embedded = false }) => {
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-green-500" /> Positive</span>
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-500" /> Negative</span>
           </div>
-          {/* Constituency pin (only when a specific constituency is focused) */}
-          {embHasSelection && (
+          {/* Seat pin (only when one seat is focused) — names the unit it marks,
+              so an MP seat doesn't read as if it were a single assembly seat. */}
+          {embFocused && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 z-10" style={{ transform: 'translate(-50%,-50%)' }}>
               <div className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[10px] font-semibold text-slate-700 shadow-md backdrop-blur-sm">
                 <MapPin className="h-3 w-3 text-emerald-600" />
-                <span>{effectiveLocCfg?.selected_constituency || constituency || 'Constituency'}</span>
+                <span>{scope.label || constituency || 'Constituency'}</span>
+                <span className="text-[9px] font-medium text-slate-400">· {scope.levelShort}</span>
               </div>
             </div>
           )}
           <svg ref={svgRef} viewBox={`0 0 ${dims.w} ${dims.h}`}
             className={cn('w-full h-full touch-none select-none', mapZoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-default')}
             onPointerDown={beginMapDrag} onPointerMove={moveMapDrag} onPointerUp={endMapDrag} onPointerCancel={endMapDrag}
-            onWheel={(e) => { if (!embHasSelection) return; e.preventDefault(); updateZoom(e.deltaY > 0 ? -0.12 : 0.12); }}>
+            onWheel={(e) => { if (!embFocused) return; e.preventDefault(); updateZoom(e.deltaY > 0 ? -0.12 : 0.12); }}>
             <g transform={`translate(${mapPan.x} ${mapPan.y}) translate(${dims.w / 2} ${dims.h / 2}) scale(${mapZoom}) translate(${-dims.w / 2} ${-dims.h / 2})`}>
               {(embFC?.features || geojson.features).map((f, i) => {
                 const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
@@ -633,8 +658,8 @@ const ConstituencyMap = ({ embedded = false }) => {
                     key={i}
                     d={embPath(f.geometry)}
                     fill={isHov ? tier.hover : tier.fill}
-                    stroke={isSel && !embHasSelection ? '#dc2626' : tier.stroke}
-                    strokeWidth={isSel && !embHasSelection ? 2 : (embHasSelection ? 1.1 : 0.6)}
+                    stroke={isSel && !embFocused ? '#dc2626' : tier.stroke}
+                    strokeWidth={isSel && !embFocused ? 2 : (embFocused ? 1.1 : 0.6)}
                     strokeLinejoin="round"
                     className="cursor-pointer transition-all duration-150"
                     onMouseEnter={(e) => handleMouseMove(e, acName)}
@@ -659,7 +684,7 @@ const ConstituencyMap = ({ embedded = false }) => {
                 <div className="bg-green-600 text-white px-3 py-1.5 flex items-center justify-between">
                   <span className="font-bold text-[12px]">{hovAcName}</span>
                   <span className="text-[9px] bg-white/20 px-1.5 py-0.5 rounded">
-                    {`District · ${tenant?.location_config?.state_name || constituency || ''}`}
+                    {hovUnitLabel}
                   </span>
                 </div>
                 <div className="p-2.5">
@@ -732,11 +757,20 @@ const ConstituencyMap = ({ embedded = false }) => {
 
   return (
     <div className="p-4 lg:p-6 min-h-screen bg-slate-50" ref={containerRef}>
-      {/* Header */}
+      {/* Header — names the seat AND the level it is, so an MP seat, an MLA seat
+          and a district tenant each read correctly. */}
       <div className="mb-5 flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">{leaderConstituency || 'Constituency'} Overview Dashboard</h1>
-          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">{leaderName} · {leaderParty}</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-2xl font-bold text-gray-900">{leaderConstituency || 'Constituency'} Overview Dashboard</h1>
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+              <Landmark className="h-3 w-3" /> {scope.levelLabel}
+            </span>
+          </div>
+          <p className="text-xs text-orange-700 font-semibold mt-1 tracking-wide uppercase">
+            {leaderName} · {leaderParty}
+            {describeScope(scope) ? <span className="text-slate-400 normal-case font-medium"> · {describeScope(scope)}</span> : null}
+          </p>
         </div>
         <div className="flex items-center gap-3">
           {loading && <Loader2 className="h-5 w-5 animate-spin text-gray-400" />}
@@ -772,16 +806,28 @@ const ConstituencyMap = ({ embedded = false }) => {
               <div className="absolute bottom-0 left-0 right-0 p-4">
                 <h3 className="text-xl font-extrabold text-white leading-tight drop-shadow">{leaderName}</h3>
                 <p className="text-amber-200 text-sm font-medium mt-0.5">{leaderParty}</p>
-                <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">{leaderConstituency}</span>
+                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                  <span className="inline-block px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-white text-[11px] font-semibold border border-white/30">{leaderConstituency}</span>
+                  <span className="inline-block px-2 py-0.5 rounded-full bg-black/30 backdrop-blur-sm text-white/90 text-[10px] font-semibold border border-white/20">{scope.levelShort}</span>
+                </div>
               </div>
             </div>
+            {/* Same destination a statewide-leaderboard row opens. */}
+            <button
+              type="button"
+              onClick={() => leaderConstituency && navigate(`/mla/${encodeURIComponent(leaderConstituency)}`)}
+              disabled={!leaderConstituency}
+              className="w-full flex items-center justify-center gap-1.5 bg-gradient-to-br from-indigo-600 to-violet-600 px-4 py-2.5 text-sm font-semibold text-white transition-all hover:from-indigo-500 hover:to-violet-500 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              View Detail <ArrowRight className="h-4 w-4" />
+            </button>
           </Card>
 
           {/* Sentiment Pie */}
           <Card className="p-4 border-0 shadow-md">
             <div className="flex items-center justify-between mb-3">
               <h4 className="text-sm font-semibold text-slate-700">Sentiment Analysis</h4>
-              <span className="text-[10px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full border border-orange-200">{constituency || 'Constituency'}</span>
+              <span className="text-[10px] font-semibold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full border border-orange-200">{leaderConstituency || 'Constituency'}</span>
             </div>
             <div className="flex justify-center">
               <SentimentPie
@@ -859,6 +905,58 @@ const ConstituencyMap = ({ embedded = false }) => {
             )}
           </div>
 
+          {/* District-wise breakdown — a Parliamentary constituency spans several
+              districts, so its segments are grouped by the district they sit in.
+              A single-segment seat has nothing to break down, so it's skipped. */}
+          {scope.isMultiSegment && districtRollup.length > 0 && (
+            <Card className="p-3 border-0 shadow-md">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-semibold text-slate-700">District-wise Breakdown</h4>
+                <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                  {districtRollup.length} district{districtRollup.length !== 1 ? 's' : ''}
+                </span>
+              </div>
+              <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+                {districtRollup.map((row) => (
+                  <div key={row.district}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/grievances?location_district=${encodeURIComponent(row.district)}`)}
+                      className="w-full flex items-center justify-between gap-2 text-left group"
+                    >
+                      <span className="text-[11px] font-semibold text-slate-700 truncate group-hover:text-orange-700">
+                        {row.district}
+                      </span>
+                      <span className="text-[10px] font-bold tabular-nums text-slate-500 shrink-0">{row.total}</span>
+                    </button>
+                    {row.total > 0 && (
+                      <div className="mt-1 flex h-1.5 rounded-full overflow-hidden bg-slate-100">
+                        <div className="bg-green-500" style={{ width: `${(row.positive / row.total) * 100}%` }} />
+                        <div className="bg-gray-300" style={{ width: `${(row.neutral / row.total) * 100}%` }} />
+                        <div className="bg-red-500" style={{ width: `${(row.negative / row.total) * 100}%` }} />
+                      </div>
+                    )}
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {row.segments.map((seg) => (
+                        <button
+                          key={seg.key}
+                          type="button"
+                          onClick={() => handleDistrictClick(seg.name)}
+                          onMouseEnter={() => setHighlightedSegment(seg.name)}
+                          onMouseLeave={() => setHighlightedSegment(null)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-orange-50 hover:text-orange-700 hover:ring-orange-200"
+                        >
+                          {seg.name}
+                          <span className="font-bold tabular-nums">{seg.total}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
         </div>
 
         {/* RIGHT PANEL: Map */}
@@ -889,7 +987,7 @@ const ConstituencyMap = ({ embedded = false }) => {
                 {geojson.features.map((f, i) => {
                   const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
                   const isSel = isInConstituency(f);
-                  const isHov = hoveredDistrict === acName;
+                  const isHov = hoveredDistrict === acName || highlightedSegment === acName;
                   return (
                     <path
                       key={i}
@@ -926,22 +1024,67 @@ const ConstituencyMap = ({ embedded = false }) => {
                 );
               })()}
 
-              {/* RIGHT — Blown-up constituency (all its ACs) */}
+              {/* RIGHT — Blown-up seat. A Parliamentary constituency is drawn as
+                  its separate assembly segments (each hoverable/clickable), an
+                  assembly seat as its single shape. */}
               {constituencyFC && karimPath && (
-                <g pointerEvents="none">
-                  {constituencyFC.features.map((f, i) => (
-                    <path key={`blow-${i}`} d={karimPath(f.geometry)} transform="translate(3,5)" fill="#1a1a1a" opacity={0.85} />
-                  ))}
-                  {constituencyFC.features.map((f, i) => (
-                    <path key={`blow-f-${i}`} d={karimPath(f.geometry)} fill="#dc2626" stroke="#1f2937" strokeWidth={2} strokeLinejoin="round" />
-                  ))}
+                <g>
+                  <g pointerEvents="none">
+                    {constituencyFC.features.map((f, i) => (
+                      <path key={`blow-${i}`} d={karimPath(f.geometry)} transform="translate(3,5)" fill="#1a1a1a" opacity={0.85} />
+                    ))}
+                  </g>
+                  {constituencyFC.features.map((f, i) => {
+                    const acName = f.properties.AC_NAME || f.properties.DIST_NAME || '';
+                    const isHov = hoveredDistrict === acName || highlightedSegment === acName;
+                    return (
+                      <path
+                        key={`blow-f-${i}`}
+                        d={karimPath(f.geometry)}
+                        fill={isHov ? '#7f1d1d' : '#dc2626'}
+                        stroke={isHov ? '#fff' : '#1f2937'}
+                        strokeWidth={2}
+                        strokeLinejoin="round"
+                        className="cursor-pointer transition-all duration-150"
+                        onMouseEnter={(e) => handleMouseMove(e, acName)}
+                        onMouseMove={(e) => handleMouseMove(e, acName)}
+                        onMouseLeave={scheduleHoverHide}
+                        onClick={() => handleDistrictClick(acName)}
+                      />
+                    );
+                  })}
+                  {/* Segment names — only worth drawing when the seat has several
+                      and the blow-up is big enough to read them. */}
+                  {scope.isMultiSegment && constituencyFC.features.length <= 12 && (
+                    <g pointerEvents="none">
+                      {constituencyFC.features.map((f, i) => {
+                        const c = karimPath.centroid(f);
+                        if (!c || Number.isNaN(c[0])) return null;
+                        return (
+                          <text
+                            key={`blow-t-${i}`}
+                            x={c[0]} y={c[1]}
+                            textAnchor="middle" dominantBaseline="middle"
+                            style={{ fontSize: '9px', fontWeight: 700, fill: '#fff', paintOrder: 'stroke', stroke: '#7f1d1d', strokeWidth: 2 }}
+                          >
+                            {f.properties.AC_NAME || ''}
+                          </text>
+                        );
+                      })}
+                    </g>
+                  )}
                 </g>
               )}
 
               {/* Label for the blown-up region — placed above the blown-up rect */}
               <text x={layout.labelX} y={layout.labelY}
                 style={{ fontSize: '32px', fontWeight: 900, fill: '#0f172a', letterSpacing: '0.04em' }}>
-                {(constituency || 'CONSTITUENCY').toUpperCase()}
+                {(leaderConstituency || 'CONSTITUENCY').toUpperCase()}
+              </text>
+              {/* Level + segment count under the blown-up seat's name */}
+              <text x={layout.labelX} y={layout.labelY + 20}
+                style={{ fontSize: '12px', fontWeight: 700, fill: '#64748b', letterSpacing: '0.08em' }}>
+                {`${scope.levelLabel.toUpperCase()}${scope.acKeys.size > 1 ? ` · ${scope.acKeys.size} SEGMENTS` : ''}`}
               </text>
 
               {/* Optional grievance badge on top of the blown-up Karimnagar */}
@@ -967,10 +1110,13 @@ const ConstituencyMap = ({ embedded = false }) => {
 
             {/* Summary strip */}
             <div className="absolute top-3 left-3 bg-white/90 backdrop-blur-sm border border-orange-200 rounded-lg px-3 py-2 text-[11px] text-gray-600 shadow-sm">
-              <span className="font-bold text-orange-700">{constituency || 'Constituency'}</span>
+              <span className="font-bold text-orange-700">{leaderConstituency || 'Constituency'}</span>
+              {describeScope(scope) && <span className="text-[10px] text-slate-400"> · {describeScope(scope)}</span>}
               <div className="flex items-center gap-1 mt-0.5">
                 <span className="inline-block w-2 h-2 rounded-sm bg-orange-500" />
-                <span className="text-[10px] text-slate-500">Hover over any district to see mention details</span>
+                <span className="text-[10px] text-slate-500">
+                  Hover over any {scope.hasSegments ? 'assembly segment' : 'district'} to see mention details
+                </span>
               </div>
             </div>
 
@@ -986,22 +1132,28 @@ const ConstituencyMap = ({ embedded = false }) => {
                   minWidth: 280, maxWidth: 360
                 }}
               >
-                {/* Header */}
+                {/* Header — highlighted when the hovered unit belongs to this seat */}
                 <div className={cn(
                   'px-3.5 py-2 flex items-center justify-between',
-                  districtFeatures[hoveredDistrict]?.hasKarimnagar ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-800'
+                  hoveredInScope ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-800'
                 )}>
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm">{hoveredDistrict}</span>
                     {hovTotal > 0 && (
-                      <span className={cn('text-[10px] font-medium', districtFeatures[hoveredDistrict]?.hasKarimnagar ? 'text-white/80' : 'text-gray-500')}>
+                      <span className={cn('text-[10px] font-medium', hoveredInScope ? 'text-white/80' : 'text-gray-500')}>
                         {hovTotal} grievance{hovTotal !== 1 ? 's' : ''}
                       </span>
                     )}
                   </div>
-                  {districtFeatures[hoveredDistrict]?.hasKarimnagar && (
-                    <Badge className="bg-white/20 text-white text-[10px] border-0">{politicianName}'s {constituency || 'Constituency'}</Badge>
-                  )}
+                  {hoveredInScope ? (
+                    <Badge className="bg-white/20 text-white text-[10px] border-0">
+                      {leaderName}'s {scope.levelShort}
+                    </Badge>
+                  ) : hoveredFeature?.properties?.DIST_NAME ? (
+                    <Badge className="bg-slate-200 text-slate-600 text-[10px] border-0">
+                      {hoveredFeature.properties.DIST_NAME}
+                    </Badge>
+                  ) : null}
                 </div>
 
                 <div className="p-3">

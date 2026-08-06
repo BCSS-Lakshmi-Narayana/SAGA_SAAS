@@ -3,10 +3,15 @@ import {
   Plus, Trash2, Save, Edit3, Globe, Users, MapPin, User, Phone, Tag, 
   AlertCircle, X, FileText, CheckCircle, Clock, XCircle, Upload, 
   ShieldCheck, Instagram, Youtube, Twitter, Facebook, Linkedin, 
-  Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail, Activity
+  Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail, Activity, Lock
 } from 'lucide-react';
-import inf, { setInfluencerSession, getInfluencerUser } from './api';
+import inf, { API_URL, setInfluencerSession, getInfluencerUser } from './api';
 import { useTheme } from './ThemeContext';
+import LocationAutocomplete from '../../components/LocationAutocomplete';
+import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
+import { canonicalPlatform, platformOptionsFor } from '../../components/socialPlatforms';
+
+const fetchPortalLocations = () => inf.get('/locations').then((r) => r.data?.locations || []);
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
@@ -28,7 +33,13 @@ const DOC_ICONS = {
   'default': FileText
 };
 
-const emptyHandle = () => ({ platform: 'Instagram', url: '', followerCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
+const emptyHandle = () => ({ platform: 'Instagram', url: '', username: '', displayName: '', bio: '', postsCount: 0, followerCount: 0, followingCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
+
+// Once onboarding is approved the submitted credentials are the record the
+// approval rests on, so the creator can no longer remove them (enforced on the
+// API too — this text just explains the disabled button).
+const DOCUMENTS_LOCKED_HINT =
+  'Your account is verified — documents can no longer be deleted. Contact the platform team if one needs to change.';
 
 const MyProfile = () => {
   const { theme } = useTheme();
@@ -40,6 +51,14 @@ const MyProfile = () => {
   // Alert Notifications
   const [msg, setMsg] = useState('');
   const [showToast, setShowToast] = useState(false);
+  const [toastIsError, setToastIsError] = useState(false);
+
+  const showMessage = (text, isError = false) => {
+    setMsg(text);
+    setToastIsError(isError);
+    setShowToast(true);
+    setTimeout(() => setShowToast(false), 5000);
+  };
   
   // OCR states
   const [uploadingIndex, setUploadingIndex] = useState(null);
@@ -58,15 +77,20 @@ const MyProfile = () => {
       });
       
       if (res.data.ok) {
-        const { screenshotUrl, platform, followerCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
-        
+        const { screenshotUrl, platform, username, displayName, bio, postsCount, followerCount, followingCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
+
         setForm((f) => {
           const h = [...f.socialHandles];
           h[index] = {
             ...h[index],
             screenshotUrl,
             platform: platform || h[index].platform,
+            username: username || h[index].username,
+            displayName: displayName || h[index].displayName,
+            bio: bio || h[index].bio,
+            postsCount: postsCount || h[index].postsCount,
             followerCount: followerCount || h[index].followerCount,
+            followingCount: followingCount || h[index].followingCount,
             engagementRate: engagementRate || h[index].engagementRate,
             avgImpressions: avgImpressions || h[index].avgImpressions,
             lastSyncDate: lastSyncDate || h[index].lastSyncDate,
@@ -74,7 +98,11 @@ const MyProfile = () => {
           return { ...f, socialHandles: h };
         });
         
-        setOcrResultMsg(`✨ OCR Auto-filled: Detected ${platform} with ${Number(followerCount).toLocaleString()} followers!`);
+        setOcrResultMsg(
+          Number(followerCount) > 0
+            ? `✨ Auto-filled: ${platform || 'account'} — ${Number(followerCount).toLocaleString()} followers. Please verify.`
+            : '📷 Screenshot saved, but the follower count couldn’t be read — please enter it manually.'
+        );
         setTimeout(() => setOcrResultMsg(''), 6000);
       }
     } catch (err) {
@@ -91,27 +119,12 @@ const MyProfile = () => {
   const [uploadDocType, setUploadDocType] = useState('Government ID');
   const [uploadDocCustomName, setUploadDocCustomName] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docError, setDocError] = useState('');
+  const [deletingDocId, setDeletingDocId] = useState(null);
 
-  const loadDocs = (profileId, status) => {
-    const saved = localStorage.getItem(`inf_docs_${profileId}`);
-    if (saved) {
-      setDocuments(JSON.parse(saved));
-    } else {
-      let docStatus = 'Missing';
-      if (status === 'approved') docStatus = 'Verified';
-      else if (status === 'pending') docStatus = 'Pending Review';
-      else if (status === 'rejected') docStatus = 'Missing';
-
-      const initialDocs = [
-        { name: 'Government ID', type: 'id-card', date: '2026-07-01', status: docStatus },
-        { name: 'PAN Card', type: 'file-text', date: '2026-07-01', status: docStatus },
-        { name: 'Bank Account Proof', type: 'landmark', date: '2026-07-02', status: docStatus },
-        { name: 'Address Proof', type: 'map-pin', date: '2026-07-02', status: docStatus === 'Verified' ? 'Verified' : 'Missing' }
-      ];
-      setDocuments(initialDocs);
-      localStorage.setItem(`inf_docs_${profileId}`, JSON.stringify(initialDocs));
-    }
-  };
+  // An approved account's documents are the evidence behind that approval.
+  const documentsLocked = profile?.status === 'approved';
 
   const load = async () => {
     try {
@@ -123,7 +136,7 @@ const MyProfile = () => {
         location: p.location || '', bio: p.bio || '',
         socialHandles: (p.socialHandles || []).length ? p.socialHandles : [emptyHandle()],
       });
-      loadDocs(p.id, p.status);
+      setDocuments(p.verificationDocuments || []);
       if (p.status === 'incomplete' || !p.name) {
         setIsEditMode(true);
       }
@@ -139,7 +152,7 @@ const MyProfile = () => {
   const updateHandle = (i, key, val) => {
     setForm((f) => {
       const h = [...f.socialHandles];
-      const isNum = key === 'followerCount' || key === 'engagementRate' || key === 'avgImpressions';
+      const isNum = ['followerCount', 'followingCount', 'postsCount', 'engagementRate', 'avgImpressions'].includes(key);
       h[i] = { ...h[i], [key]: isNum ? Number(val) || 0 : val };
       return { ...f, socialHandles: h };
     });
@@ -159,6 +172,10 @@ const MyProfile = () => {
 
   const save = async (e) => {
     if (e) e.preventDefault();
+    if (!isValidPhone(form.phone)) {
+      showMessage('Enter a valid phone number for the selected country, or leave it blank.', true);
+      return;
+    }
     setSaving(true);
     setMsg('');
     try {
@@ -171,43 +188,85 @@ const MyProfile = () => {
       setInfluencerSession(localStorage.getItem('influencer_token'), { ...u, status: p.status, name: p.name });
       
       // Trigger temporary success notification
-      setMsg('Profile updated successfully.');
-      setShowToast(true);
-      setTimeout(() => setShowToast(false), 5000);
-      
+      showMessage('Profile updated successfully.');
+
       setIsEditMode(false);
     } catch (err) {
-      setMsg(err.response?.data?.message || 'Failed to save profile.');
-      setShowToast(true);
+      showMessage(err.response?.data?.message || 'Failed to save profile.', true);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSimulatedUpload = (e) => {
-    e.preventDefault();
-    const docName = uploadDocType === 'Other' ? (uploadDocCustomName.trim() || 'Custom Document') : uploadDocType;
-    let iconType = 'file-text';
-    if (docName.includes('ID') || docName.includes('Identity')) iconType = 'id-card';
-    else if (docName.includes('Bank') || docName.includes('Passbook')) iconType = 'landmark';
-    else if (docName.includes('Address') || docName.includes('Bill')) iconType = 'map-pin';
-
-    const newDoc = {
-      name: docName,
-      type: iconType,
-      date: new Date().toISOString().split('T')[0],
-      status: 'Pending Review'
-    };
-
-    const updatedDocs = [newDoc, ...documents.filter(d => d.name !== docName)];
-    setDocuments(updatedDocs);
-    if (profile) {
-      localStorage.setItem(`inf_docs_${profile.id}`, JSON.stringify(updatedDocs));
-    }
-
+  const closeUploadModal = () => {
+    setShowUploadModal(false);
     setUploadDocCustomName('');
     setSelectedFile(null);
-    setShowUploadModal(false);
+    setDocError('');
+  };
+
+  const handleDocumentUpload = async (e) => {
+    e.preventDefault();
+    const docName = uploadDocType === 'Other' ? uploadDocCustomName.trim() : uploadDocType;
+    if (!docName) {
+      setDocError('Please enter a name for this document.');
+      return;
+    }
+    if (!selectedFile) {
+      setDocError('Please choose a file to upload.');
+      return;
+    }
+    if (!/^image\//.test(selectedFile.type) && selectedFile.type !== 'application/pdf') {
+      setDocError('Only PDF, PNG or JPG files are accepted.');
+      return;
+    }
+    if (selectedFile.size > 10 * 1024 * 1024) {
+      setDocError('File must be 10 MB or smaller.');
+      return;
+    }
+
+    setUploadingDoc(true);
+    setDocError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', selectedFile);
+      fd.append('name', docName);
+      const res = await inf.post('/profile/documents', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setDocuments(res.data.documents || []);
+      closeUploadModal();
+      showMessage(`“${docName}” uploaded — awaiting review.`);
+    } catch (err) {
+      setDocError(err.response?.data?.message || 'Failed to upload document.');
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const deleteDocument = async (doc) => {
+    if (!doc?.id) return;
+    if (documentsLocked) {
+      setDocError(DOCUMENTS_LOCKED_HINT);
+      return;
+    }
+    if (!window.confirm(`Delete “${doc.name}”? You will need to upload it again for verification.`)) return;
+
+    setDeletingDocId(doc.id);
+    setDocError('');
+    try {
+      const res = await inf.delete(`/profile/documents/${doc.id}`);
+      setDocuments(res.data.documents || []);
+      showMessage(`“${doc.name}” deleted.`);
+    } catch (err) {
+      const message = err.response?.status === 404
+        ? 'That document no longer exists — refreshing your list.'
+        : (err.response?.data?.message || 'Failed to delete document.');
+      setDocError(message);
+      if (err.response?.status === 404) load();
+    } finally {
+      setDeletingDocId(null);
+    }
   };
 
   // Completion calculation matched with Dashboard.jsx
@@ -233,7 +292,9 @@ const MyProfile = () => {
   const checklist = profile ? [
     { label: 'Basic Information', completed: !!profile.name },
     { label: 'Contact Information', completed: !!profile.phone },
-    { label: 'Verification', completed: (documents || []).some(d => d.status === 'Verified') },
+    // Ticks once the platform team has actually verified a document, not merely
+    // when one has been uploaded — the admin sets that status.
+    { label: 'Verification', completed: (documents || []).some((d) => d.status === 'Verified') },
     { label: 'Biography', completed: !!profile.bio },
     { label: 'Social Accounts', completed: profile.socialHandles && profile.socialHandles.length > 0 },
   ] : [];
@@ -249,12 +310,18 @@ const MyProfile = () => {
   return (
     <div className="space-y-8 max-w-6xl mx-auto text-slate-800 dark:text-slate-100 pb-16 text-left">
       
-      {/* Toast Alert Success notification */}
+      {/* Toast alert — success or error */}
       {showToast && msg && (
-        <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/30 p-4 rounded-xl flex items-center gap-3 animate-fade-in shadow-xs">
-          <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-          <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">{msg}</span>
-          <button onClick={() => setShowToast(false)} className="ml-auto text-emerald-500 hover:text-emerald-700">
+        <div className={`p-4 rounded-xl flex items-center gap-3 animate-fade-in shadow-xs border ${
+          toastIsError
+            ? 'bg-red-50 dark:bg-red-950/20 border-red-200 dark:border-red-800/30'
+            : 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/30'
+        }`}>
+          {toastIsError
+            ? <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 flex-shrink-0" />
+            : <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />}
+          <span className={`text-xs font-semibold ${toastIsError ? 'text-red-800 dark:text-red-300' : 'text-emerald-800 dark:text-emerald-300'}`}>{msg}</span>
+          <button onClick={() => setShowToast(false)} className={`ml-auto ${toastIsError ? 'text-red-500 hover:text-red-700' : 'text-emerald-500 hover:text-emerald-700'}`}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -370,9 +437,28 @@ const MyProfile = () => {
             {isEditMode ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
                 <Input label="Full Name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
-                <Input label="Phone Number" value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} />
+                <Field label="Phone Number">
+                  <PhoneInput
+                    className={portalInputCls}
+                    value={form.phone}
+                    onChange={(v) => setForm((f) => ({ ...f, phone: v }))}
+                    invalid={!!form.phone && !isValidPhone(form.phone)}
+                  />
+                  {!!form.phone && !isValidPhone(form.phone) && (
+                    <p className="text-[10px] font-semibold text-red-500">Enter a valid phone number for the selected country.</p>
+                  )}
+                </Field>
                 <Input label="Niche" value={form.niche} onChange={(v) => setForm({ ...form, niche: v })} placeholder="e.g. Politics, Lifestyle, Travel" />
-                <Input label="Location" value={form.location} onChange={(v) => setForm({ ...form, location: v })} placeholder="e.g. Mumbai, India" />
+                <Field label="Location">
+                  <LocationAutocomplete
+                    className={portalInputCls}
+                    value={form.location}
+                    onChange={(v) => setForm((f) => ({ ...f, location: v }))}
+                    fetchLocations={fetchPortalLocations}
+                    cacheKey="portal"
+                    placeholder="e.g. Mumbai, Maharashtra"
+                  />
+                </Field>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-6 gap-x-8 pt-2">
@@ -432,15 +518,14 @@ const MyProfile = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                       <div className="sm:col-span-3">
                         <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Platform</label>
-                        <select 
+                        <select
                           className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
-                          value={h.platform} 
-                          onChange={(e) => updateHandle(i, 'platform', e.target.value)} 
+                          value={canonicalPlatform(h.platform)}
+                          onChange={(e) => updateHandle(i, 'platform', e.target.value)}
                         >
-                          <option value="Instagram">Instagram</option>
-                          <option value="YouTube">YouTube</option>
-                          <option value="Twitter">X (Twitter)</option>
-                          <option value="Facebook">Facebook</option>
+                          {platformOptionsFor(h.platform).map((p) => (
+                            <option key={p.value} value={p.value}>{p.label}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -475,42 +560,98 @@ const MyProfile = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Username / Handle</label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. srinu_as_singh"
+                          value={h.username || ''}
+                          onChange={(e) => updateHandle(i, 'username', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Posts</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 120"
+                          value={h.postsCount || ''}
+                          onChange={(e) => updateHandle(i, 'postsCount', e.target.value)}
+                        />
+                      </div>
+
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Followers</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 50000"
-                          value={h.followerCount || ''} 
-                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
+                          value={h.followerCount || ''}
+                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Following</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 300"
+                          value={h.followingCount || ''}
+                          onChange={(e) => updateHandle(i, 'followingCount', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Engagement Rate (%)</label>
-                        <input 
-                          type="number" 
+                        <input
+                          type="number"
                           step="0.01"
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 3.45"
-                          value={h.engagementRate || ''} 
-                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)} 
+                          value={h.engagementRate || ''}
+                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Avg Impressions/Views</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 15000"
-                          value={h.avgImpressions || ''} 
-                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)} 
+                          value={h.avgImpressions || ''}
+                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)}
                         />
                       </div>
                     </div>
                     
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Profile Name <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.displayName || ''}
+                          onChange={(e) => updateHandle(i, 'displayName', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Bio <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.bio || ''}
+                          onChange={(e) => updateHandle(i, 'bio', e.target.value)}
+                        />
+                      </div>
+                    </div>
+
                     {h.lastSyncDate && (
                       <div className="text-[10px] text-gray-400 font-semibold text-left pt-1">
                         Last sync: {new Date(h.lastSyncDate).toLocaleString()}
@@ -688,30 +829,89 @@ const MyProfile = () => {
               </button>
             </div>
 
-            <div className="space-y-3 pt-2">
-              {documents.map((doc, idx) => {
-                const DocIcon = DOC_ICONS[doc.type] || DOC_ICONS.default;
-                let badgeClass = 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800';
-                if (doc.status === 'Verified') badgeClass = 'bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20';
-                else if (doc.status === 'Pending Review') badgeClass = 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20';
-                else if (doc.status === 'Rejected') badgeClass = 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20';
+            {docError && (
+              <div className="text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" /> <span>{docError}</span>
+              </div>
+            )}
 
-                return (
-                  <div key={idx} className="flex items-center justify-between p-3.5 bg-slate-50/10 dark:bg-slate-900/10 border border-slate-100 dark:border-slate-800 rounded-xl gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <DocIcon className="h-4 w-4 text-slate-400 flex-shrink-0" />
-                      <div className="min-w-0 text-left">
-                        <p className="text-xs font-bold text-gray-800 dark:text-slate-205 truncate leading-none">{doc.name}</p>
-                        <p className="text-[9px] text-gray-400 mt-1 font-semibold">Uploaded {doc.date}</p>
+            <div className="space-y-3 pt-2">
+              {!documents.length ? (
+                <p className="text-xs text-gray-400 py-2">
+                  No documents uploaded yet. Use the upload button to submit your ID, PAN, bank or address proof.
+                </p>
+              ) : (
+                documents.map((doc) => {
+                  const DocIcon = DOC_ICONS[doc.type] || DOC_ICONS.default;
+                  let badgeClass = 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800';
+                  if (doc.status === 'Verified') badgeClass = 'bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20';
+                  else if (doc.status === 'Pending Review') badgeClass = 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20';
+                  else if (doc.status === 'Rejected') badgeClass = 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20';
+
+                  const uploadedOn = doc.uploadedAt ? new Date(doc.uploadedAt).toLocaleDateString() : '—';
+                  const isDeleting = deletingDocId === doc.id;
+
+                  return (
+                    <div key={doc.id} className="flex items-center justify-between p-3.5 bg-slate-50/10 dark:bg-slate-900/10 border border-slate-100 dark:border-slate-800 rounded-xl gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <DocIcon className="h-4 w-4 text-slate-400 flex-shrink-0" />
+                        <div className="min-w-0 text-left">
+                          <a
+                            href={`${API_URL}${doc.url}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs font-bold text-gray-800 dark:text-slate-205 truncate leading-none hover:text-[#F97316] transition block"
+                            title={doc.originalName || doc.name}
+                          >
+                            {doc.name}
+                          </a>
+                          <p className="text-[9px] text-gray-400 mt-1 font-semibold">Uploaded {uploadedOn}</p>
+                          {doc.status === 'Rejected' && (
+                            <p className="text-[9px] text-red-500 dark:text-red-400 mt-1 font-semibold whitespace-normal">
+                              {doc.reviewNote ? `Rejected: ${doc.reviewNote}` : 'Rejected — please upload a clearer copy.'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <span className={`inline-flex px-1.5 py-0.5 rounded text-[8px] font-bold uppercase border ${badgeClass}`}>
+                          {doc.status}
+                        </span>
+
+                        {/* A verified account's credentials are locked. The tooltip sits on
+                            the wrapper, not the button — browsers swallow hover events on a
+                            disabled button, so it would never show. */}
+                        <span className="relative group">
+                          <button
+                            type="button"
+                            onClick={() => deleteDocument(doc)}
+                            disabled={isDeleting || documentsLocked}
+                            aria-label={documentsLocked ? DOCUMENTS_LOCKED_HINT : `Delete ${doc.name}`}
+                            title={documentsLocked ? '' : `Delete ${doc.name}`}
+                            className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:text-gray-400 disabled:hover:bg-transparent"
+                          >
+                            {documentsLocked
+                              ? <Lock className="h-3.5 w-3.5" />
+                              : <Trash2 className={`h-3.5 w-3.5 ${isDeleting ? 'animate-pulse' : ''}`} />}
+                          </button>
+
+                          {documentsLocked && (
+                            <span
+                              role="tooltip"
+                              className="pointer-events-none absolute bottom-full right-0 mb-1.5 hidden group-hover:block w-52 z-20
+                                         rounded-lg bg-slate-900 dark:bg-slate-700 px-2.5 py-1.5 text-[10px] font-semibold leading-snug
+                                         text-white shadow-lg text-left"
+                            >
+                              {DOCUMENTS_LOCKED_HINT}
+                            </span>
+                          )}
+                        </span>
                       </div>
                     </div>
-                    
-                    <span className={`inline-flex px-1.5 py-0.5 rounded text-[8px] font-bold uppercase border ${badgeClass} flex-shrink-0`}>
-                      {doc.status}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -722,10 +922,10 @@ const MyProfile = () => {
       {/* Upload Document Modal Dialog */}
       {showUploadModal && (
         <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
-          <div className="absolute inset-0 cursor-default" onClick={() => setShowUploadModal(false)} />
-          
-          <form 
-            onSubmit={handleSimulatedUpload}
+          <div className="absolute inset-0 cursor-default" onClick={closeUploadModal} />
+
+          <form
+            onSubmit={handleDocumentUpload}
             className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-100 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col z-10 text-left animate-fade-in"
           >
             <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
@@ -733,9 +933,9 @@ const MyProfile = () => {
                 <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Upload Document</h3>
                 <p className="text-[10px] text-gray-450 mt-0.5">Submit credentials for platform audit</p>
               </div>
-              <button 
+              <button
                 type="button"
-                onClick={() => setShowUploadModal(false)}
+                onClick={closeUploadModal}
                 className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -775,9 +975,10 @@ const MyProfile = () => {
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Choose File</label>
                 <div className="border border-dashed border-gray-300 dark:border-slate-800 hover:border-gray-450 dark:hover:border-slate-700 rounded-xl p-6 text-center transition cursor-pointer relative bg-slate-50/20">
-                  <input 
-                    type="file" 
-                    onChange={(e) => setSelectedFile(e.target.files[0])}
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={(e) => { setSelectedFile(e.target.files[0]); setDocError(''); }}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     required
                   />
@@ -788,21 +989,35 @@ const MyProfile = () => {
                   <p className="text-[10px] text-gray-400 mt-1">PDF, PNG, JPG up to 10MB</p>
                 </div>
               </div>
+
+              {docError && (
+                <div className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" /> <span>{docError}</span>
+                </div>
+              )}
+
+              {documents.some((d) => d.name === (uploadDocType === 'Other' ? uploadDocCustomName.trim() : uploadDocType)) && (
+                <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                  <Info className="h-3.5 w-3.5 flex-shrink-0" />
+                  <span>A document with this name already exists — uploading will replace it.</span>
+                </p>
+              )}
             </div>
 
             <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
-              <button 
+              <button
                 type="button"
-                onClick={() => setShowUploadModal(false)}
+                onClick={closeUploadModal}
                 className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 type="submit"
-                className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer"
+                disabled={uploadingDoc}
+                className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer disabled:opacity-60"
               >
-                Upload
+                {uploadingDoc ? 'Uploading…' : 'Upload'}
               </button>
             </div>
           </form>
@@ -834,16 +1049,26 @@ const MyProfile = () => {
   );
 };
 
-const Input = ({ label, value, onChange, placeholder }) => (
+const portalInputCls = 'w-full h-10 px-3 text-xs border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none transition';
+
+// Label + control wrapper, so a plain input and a richer control (the location
+// autocomplete) sit identically in the form grid.
+const Field = ({ label, children }) => (
   <div className="space-y-2 text-left">
     <label className="text-[10px] font-bold text-gray-450 dark:text-slate-400 uppercase tracking-wide">{label}</label>
-    <input 
-      value={value} 
-      onChange={(e) => onChange(e.target.value)} 
-      placeholder={placeholder}
-      className="w-full h-10 px-3 text-xs border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none transition" 
-    />
+    {children}
   </div>
+);
+
+const Input = ({ label, value, onChange, placeholder }) => (
+  <Field label={label}>
+    <input
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className={portalInputCls}
+    />
+  </Field>
 );
 
 const DetailRow = ({ label, value, icon: Icon }) => (

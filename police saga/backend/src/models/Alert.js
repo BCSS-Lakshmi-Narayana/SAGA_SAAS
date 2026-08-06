@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const alertSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -202,5 +203,4 @@ alertSchema.index({ content_ref_id: 1 });
 // Legacy index for created_at (used by unread queries, etc.)
 alertSchema.index({ status: 1, created_at: -1 });
 
-module.exports = mongoose.model('Alert', alertSchema);
-
+module.exports = tenantModel('Alert', alertSchema);

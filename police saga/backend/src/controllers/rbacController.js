@@ -1,9 +1,11 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
 const Tenant = require('../models/Tenant');
+const AuditLog = require('../models/AuditLog');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { sanitizeLimitsInput, reconcileActiveToLimits, limitsEqual } = require('../utils/monitoringLimits');
 
 // Capabilities a newly-created officer must NOT get by default. Access Management
 // is not a page — it's the "Access Management" group of features inside /settings.
@@ -176,15 +178,82 @@ const getAllPages = async (req, res) => {
   }
 };
 
+// Login attempts are recorded on the audit trail (authController), so the most
+// recent successful one per user doubles as "last login" without a second field
+// on the User document.
+const LOGIN_ACTIONS = ['login', 'login_failed'];
+
+const lastLoginByUser = async (req) => {
+  const rows = await AuditLog.aggregate([
+    { $match: withTenant(req, { resource_type: 'user', action: 'login' }) },
+    { $group: { _id: '$user_id', last_login: { $max: '$timestamp' } } }
+  ]);
+  return rows.reduce((acc, row) => {
+    acc[row._id] = row.last_login;
+    return acc;
+  }, {});
+};
+
 // @desc    Get all users (for admin dropdown)
 // @route   GET /api/rbac/users
 // @access  Private (superadmin only)
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role state districts is_active created_by created_at')
-      .sort({ full_name: 1 });
-    res.json(users);
+      .select('id email full_name role state districts is_active created_by created_at monitoring_limits')
+      .sort({ full_name: 1 })
+      .lean();
+
+    let lastLogins = {};
+    try {
+      lastLogins = await lastLoginByUser(req);
+    } catch (aggError) {
+      // A missing/empty audit collection must not break user management.
+      console.error(`[rbac] last-login lookup failed: ${aggError.message}`);
+    }
+
+    res.json(users.map((u) => ({ ...u, last_login: lastLogins[u.id] || null })));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Login access history for this tenant (optionally one officer)
+// @route   GET /api/rbac/login-history
+// @access  Private (admin, or officer with access_management_tab_access)
+const getLoginHistory = async (req, res) => {
+  try {
+    const { user_id, status = 'all', days, limit = 200 } = req.query;
+
+    const filter = { resource_type: 'user', action: { $in: LOGIN_ACTIONS } };
+    if (status === 'success') filter.action = 'login';
+    if (status === 'failed') filter.action = 'login_failed';
+    if (user_id) filter.user_id = user_id;
+
+    const dayCount = parseInt(days, 10);
+    if (Number.isFinite(dayCount) && dayCount > 0) {
+      filter.timestamp = { $gte: new Date(Date.now() - dayCount * 24 * 60 * 60 * 1000) };
+    }
+
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
+
+    const logs = await AuditLog.find(withTenant(req, filter))
+      .sort({ timestamp: -1 })
+      .limit(safeLimit)
+      .lean();
+
+    res.json(logs.map((log) => ({
+      id: log.id,
+      user_id: log.user_id,
+      user_name: log.user_name,
+      user_email: log.user_email,
+      status: log.action === 'login' ? 'success' : 'failed',
+      reason: log.details?.reason || null,
+      ip: log.details?.ip || null,
+      device: log.details?.device || null,
+      user_agent: log.details?.user_agent || null,
+      timestamp: log.timestamp
+    })));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -195,7 +264,7 @@ const getAllUsers = async (req, res) => {
 // @access  Private (superadmin only)
 const createUser = async (req, res) => {
   try {
-    const { full_name, email, password, role, state, districts } = req.body;
+    const { full_name, email, password, role, state, districts, monitoring_limits } = req.body;
 
     if (!full_name || !email || !password || !role) {
       return res.status(400).json({ message: 'Please add all fields' });
@@ -273,6 +342,9 @@ const createUser = async (req, res) => {
       districts: normalizedRole === 'admin' ? [] : normalizedDistricts,
       tenant_id: req.tenantId,
       created_by: req.user.id,
+      // Per-officer monitoring volume caps (District Officers only). Absent =>
+      // system defaults apply. Admins are never capped, so never store it for them.
+      monitoring_limits: normalizedRole === 'admin' ? null : sanitizeLimitsInput(monitoring_limits),
     });
 
     // Seed default module permissions for officers (admins get everything via
@@ -464,13 +536,86 @@ const getMyPermissions = async (req, res) => {
   }
 };
 
+// Shared guard for activate/deactivate. Returns an error message when the change
+// would lock the tenant out (last active admin), lock the caller out of their own
+// account, or let an officer act on an admin — otherwise null.
+const validateStatusChange = async (req, user, nextActive) => {
+  if (user.role === 'admin' && req.user.role !== 'admin') {
+    return 'Only an admin can change an admin account';
+  }
+  if (nextActive) return null;
+
+  if (user.id === req.user.id) {
+    return 'You cannot deactivate your own account';
+  }
+  if (user.role === 'admin') {
+    const activeAdmins = await User.countDocuments({ ...withTenant(req), role: 'admin', is_active: true });
+    if (activeAdmins <= 1) {
+      return 'Cannot deactivate the last active admin in this tenant';
+    }
+  }
+  return null;
+};
+
+// @desc    Activate / deactivate a user (an inactive user cannot log in)
+// @route   PATCH /api/rbac/users/:userId/status
+// @access  Private (admin, or officer with edit_user)
+const updateUserStatus = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const { is_active } = req.body;
+
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ message: 'is_active must be a boolean' });
+    }
+
+    const user = await User.findOne({ ...withTenant(req), id: userId });
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    const statusError = await validateStatusChange(req, user, is_active);
+    if (statusError) {
+      return res.status(400).json({ message: statusError });
+    }
+
+    user.is_active = is_active;
+    user.updated_by = req.user?.email || req.user?.id || '';
+    user.updated_at = new Date();
+    await user.save();
+
+    logHistory(req, {
+      module: 'users',
+      action: 'update',
+      recordId: user.id,
+      recordLabel: user.full_name || user.email,
+      state: user.state,
+      districts: user.districts,
+      changes: { is_active: user.is_active }
+    });
+
+    res.json({
+      message: `User ${is_active ? 'activated' : 'deactivated'} successfully`,
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: user.full_name,
+        role: user.role,
+        is_active: user.is_active
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 // @desc    Update user details (name, email, role, password)
 // @route   PUT /api/rbac/users/:userId
 // @access  Private (superadmin only)
 const updateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { full_name, email, role, password, state, districts } = req.body;
+    const { full_name, email, role, password, state, districts, monitoring_limits, is_active } = req.body;
 
     const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
@@ -524,10 +669,39 @@ const updateUser = async (req, res) => {
       user.districts = [];
     }
 
+    if (typeof is_active === 'boolean' && is_active !== user.is_active) {
+      const statusError = await validateStatusChange(req, user, is_active);
+      if (statusError) {
+        return res.status(400).json({ message: statusError });
+      }
+      user.is_active = is_active;
+    }
+
     user.full_name = full_name || user.full_name;
     // Normalize email so it matches the login lookup (lowercase + trim).
     if (email) user.email = String(email).toLowerCase().trim();
     user.role = role || user.role;
+
+    // Per-officer monitoring caps. Only meaningful for District Officers; if the
+    // account is (or becomes) an admin, clear any stored caps since admins are
+    // never enforced. Only touch the field when the admin actually submitted it.
+    let limitsChanged = false;
+    if (monitoring_limits !== undefined) {
+      if (effectiveRole === 'admin') {
+        user.monitoring_limits = null;
+      } else {
+        const nextLimits = sanitizeLimitsInput(monitoring_limits);
+        // Only treat this as a change (and thus run auto-pause reconciliation)
+        // when the submitted caps actually DIFFER from what's stored. The edit
+        // modal always includes monitoring_limits in the payload, so without
+        // this an unrelated edit (e.g. renaming the officer) would spuriously
+        // reconcile active profiles/events down to defaults.
+        if (!limitsEqual(nextLimits, user.monitoring_limits)) {
+          user.monitoring_limits = nextLimits;
+          limitsChanged = true;
+        }
+      }
+    }
 
     // Only update password if provided
     if (password && password.trim() !== '') {
@@ -540,10 +714,24 @@ const updateUser = async (req, res) => {
     user.updated_at = new Date();
     await user.save();
 
+    // Auto-pause reconciliation: if the admin lowered a cap below what's already
+    // active for this officer, bring the active count under the new cap by
+    // pausing the newest excess. Best-effort — a failure here must not fail the
+    // save (the caps are still persisted and enforced on the next activation).
+    let reconciled = { paused_profiles: 0, paused_events: 0 };
+    if (limitsChanged) {
+      try {
+        reconciled = await reconcileActiveToLimits(req, user);
+      } catch (reconcileErr) {
+        console.error(`[rbac] monitoring-limit reconciliation failed for ${user.email}:`, reconcileErr.message);
+      }
+    }
+
     logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, state: user.state, districts: user.districts, changes: { full_name: user.full_name, email: user.email, role: user.role, state: user.state, districts: user.districts } });
 
     res.json({
       message: 'User updated successfully',
+      reconciled,
       user: {
         id: user.id,
         email: user.email,
@@ -605,6 +793,73 @@ const deleteUser = async (req, res) => {
   }
 };
 
+// @desc    Delete several users at once
+// @route   POST /api/rbac/users/bulk-delete
+// @access  Private (admin, or officer with delete_user)
+// Partial success is the norm here: undeletable rows (yourself, an admin when
+// the caller isn't one, the last admin, ids from another tenant) are reported
+// back as `skipped` rather than failing the whole batch.
+const bulkDeleteUsers = async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.user_ids) ? uniqueStrings(req.body.user_ids) : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ message: 'user_ids must be a non-empty array' });
+    }
+
+    const users = await User.find({ ...withTenant(req), id: { $in: ids } }).lean();
+    const found = new Map(users.map((u) => [u.id, u]));
+    const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+    const adminsRequested = users.filter((u) => u.role === 'admin').length;
+
+    const deleted = [];
+    const skipped = [];
+
+    for (const id of ids) {
+      const user = found.get(id);
+      if (!user) {
+        skipped.push({ id, reason: 'User not found' });
+        continue;
+      }
+      if (user.id === req.user.id) {
+        skipped.push({ id, name: user.full_name, reason: 'Cannot delete your own account' });
+        continue;
+      }
+      if (user.role === 'admin' && req.user.role !== 'admin') {
+        skipped.push({ id, name: user.full_name, reason: 'Only an admin can delete an admin account' });
+        continue;
+      }
+      // Every admin in the batch must leave at least one admin behind.
+      if (user.role === 'admin' && adminCount - adminsRequested < 1) {
+        skipped.push({ id, name: user.full_name, reason: 'Cannot delete the last admin in this tenant' });
+        continue;
+      }
+
+      await User.findOneAndDelete({ ...withTenant(req), id });
+      await PagePermission.findOneAndDelete({ ...withTenant(req), user_id: id });
+      deleted.push(id);
+
+      logHistory(req, {
+        module: 'users',
+        action: 'delete',
+        recordId: id,
+        recordLabel: user.full_name || user.email,
+        state: user.state,
+        districts: user.districts,
+        changes: { full_name: user.full_name, email: user.email, role: user.role, bulk: true }
+      });
+    }
+
+    res.json({
+      message: `${deleted.length} user(s) deleted`,
+      deleted_count: deleted.length,
+      deleted,
+      skipped
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 
 module.exports = {
   createUser,
@@ -614,7 +869,10 @@ module.exports = {
   updateUserPermissions,
   getMyPermissions,
   updateUser,
+  updateUserStatus,
   deleteUser,
+  bulkDeleteUsers,
+  getLoginHistory,
   ALL_PAGES,
   PAGE_FEATURES
 };

@@ -5,6 +5,7 @@ import { Card } from '../../ui/card';
 import { useTenant } from '../../../context/TenantContext';
 import { useCandidate } from '../../../context/CandidateContext';
 import api from '../../../lib/api';
+import { getTenantScope, normAC, normDistrict } from '../../../lib/tenantScope';
 
 const DISTRICT_SOURCES = [
   '/andhra_pradesh_districts.geojson',
@@ -82,7 +83,13 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
   const [tooltip, setTooltip] = useState({ x: 0, y: 0 });
   const [loadingGeo, setLoadingGeo] = useState(true);
 
-  const stateSlug = tenant ? (tenant?.location_config?.state_slug || tenant?.state_config?.state_slug || 'telangana') : null;
+  // A single-politician tenant only owns part of the state, so its map is cut
+  // down to the constituencies (and the districts) its location_config lists.
+  // A state party keeps the whole state.
+  const scope = useMemo(() => getTenantScope(tenant), [tenant]);
+  const isSingleSeat = tenant?.type === 'political' && scope.level !== 'state' && scope.hasSegments;
+
+  const stateSlug = tenant ? (scope.stateSlug || 'telangana') : null;
 
   const getCandidateForConstituency = useCallback((acName) => {
     if (!acName) return null;
@@ -93,8 +100,16 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
         party: cand.party_name,
       };
     }
+    // Single-politician tenants have no Candidate rows — every segment of their
+    // seat belongs to their own leader, so the party view stays meaningful.
+    if (isSingleSeat && scope.acKeys.has(normAC(acName)) && tenant?.political_config?.politician_name) {
+      return {
+        mla: tenant.political_config.politician_name,
+        party: tenant.political_config.party_name || '',
+      };
+    }
     return null;
-  }, [candidates]);
+  }, [candidates, isSingleSeat, scope, tenant]);
 
   // Zoom/Pan State
   const [zoom, setZoom] = useState(1);
@@ -133,7 +148,23 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
     })();
   }, [stateSlug]);
 
-  const geojson = viewLevel === 'district' ? districtGeo : acGeo;
+  const rawGeojson = viewLevel === 'district' ? districtGeo : acGeo;
+
+  // Cut the polygons down to the tenant's own geography. In Assembly view that's
+  // its assembly segments; in District view every polygon sitting in one of its
+  // districts — so the same map re-cuts by district or by constituency.
+  const geojson = useMemo(() => {
+    if (!rawGeojson) return null;
+    if (!isSingleSeat) return rawGeojson;
+    const features = rawGeojson.features.filter((f) => (
+      viewLevel === 'district'
+        ? scope.districtKeys.has(normDistrict(getDistrictName(f.properties)))
+        : scope.acKeys.has(normAC(getAcName(f.properties)))
+    ));
+    // A name mismatch between config and map data would blank the map — keep the
+    // full state in that case rather than showing nothing.
+    return features.length ? { ...rawGeojson, features } : rawGeojson;
+  }, [rawGeojson, isSingleSeat, viewLevel, scope]);
 
   // D3 Projection
   const projection = useMemo(() => {
@@ -179,7 +210,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
     }
 
     return '#e2e8f0';
-  }, [viewMode]);
+  }, [viewMode, getCandidateForConstituency]);
 
   // Map mouse handlers
   const handleMouseMove = (e, name) => {
@@ -242,7 +273,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
           <Search className="h-3.5 w-3.5 text-slate-400" />
           <input
             type="text"
-            placeholder="Search constituency..."
+            placeholder={viewLevel === 'district' ? 'Search district...' : 'Search constituency...'}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="text-xs bg-transparent border-none outline-none w-full text-slate-700"
@@ -285,6 +316,17 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
             District
           </button>
         </div>
+
+        {/* What the map is currently showing — spells out that a single seat's
+            district view opens up to the whole districts that seat covers. */}
+        {isSingleSeat && (
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-yellow-500" />
+            {viewLevel === 'district'
+              ? `${scope.districts.length} district${scope.districts.length !== 1 ? 's' : ''} covering ${scope.displayLabel}`
+              : `${scope.displayLabel} ${scope.levelShort} · ${scope.acKeys.size} assembly segment${scope.acKeys.size !== 1 ? 's' : ''}`}
+          </div>
+        )}
       </div>
 
       {/* Hero Interactive Map Canvas */}
@@ -304,7 +346,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
             transition: isPanning ? 'none' : 'transform 0.15s ease-out'
           }}
         >
-          {geojson.features.map((feature, idx) => {
+          {filteredFeatures.map((feature, idx) => {
             const name = viewLevel === 'ac' ? getAcName(feature.properties) : getDistrictName(feature.properties);
             const lowerName = name.toLowerCase();
 
@@ -326,7 +368,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
                 className="transition-colors duration-100 ease-out cursor-pointer"
                 onMouseMove={(e) => handleMouseMove(e, name)}
                 onMouseLeave={handleMouseLeave}
-                onClick={() => onConstituencyClick(name)}
+                onClick={() => onConstituencyClick(name, viewLevel)}
               />
             );
           })}
@@ -426,7 +468,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
               <div className="space-y-1 text-slate-600">
                 {mla && (
                   <div className="text-[10px] text-slate-400 font-semibold mb-1">
-                    MLA: {mla.mla} ({mla.party})
+                    {isSingleSeat ? (scope.seatTitle || 'Leader') : 'MLA'}: {mla.mla}{mla.party ? ` (${mla.party})` : ''}
                   </div>
                 )}
                 <div>Mentions: <span className="font-semibold text-slate-800">{stats?.total || 0}</span></div>

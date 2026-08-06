@@ -3,6 +3,7 @@ const OpenAI = require("openai");
 const axios = require("axios");
 const mappingService = require("./mappingService");
 const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
+const ollamaConfig = require("./pipeline/ollamaConfig");
 const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
 
 /**
@@ -60,7 +61,16 @@ const GRIEVANCE_TOPICS_BLOCK = `- Political Criticism — criticism of politicia
 - Law & Order — police inaction, crime reports, drug menace, theft, safety concerns
 - Normal — neutral content with no complaint, grievance, or praise (greetings, casual chat, memes, jokes, blessings)`;
 
-async function categorizeText(text, retryCount = 1, tenantContext = null) {
+/**
+ * @param {string} text
+ * @param {number} retryCount
+ * @param {object|null} tenantContext
+ * @param {{ tenantId?: string, constituency?: string, priority?: 'live'|'routine'|'bulk' }} [opts]
+ *        Scheduling hints for the shared Ollama queue: `tenantId`/`constituency`
+ *        form the fairness bucket, `priority` lets user-facing work jump ahead of
+ *        background churn. All optional — omitted means global bucket / 'routine'.
+ */
+async function categorizeText(text, retryCount = 1, tenantContext = null, opts = {}) {
   const primaryProvider = process.env.PRIMARY_LLM_PROVIDER || 'ollama';
   const currentProvider = (retryCount === 1) ? primaryProvider : 'github';
 
@@ -75,8 +85,9 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
   };
 
   if (currentProvider === 'ollama') {
-    config.baseURL = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
-    config.model = process.env.OLLAMA_MODEL || "qwen2.5:14b-instruct-q4_K_M";
+    // Shared config — single source of truth for server + model (see ollamaConfig).
+    config.baseURL = ollamaConfig.BASE_URL;
+    config.model = ollamaConfig.MODEL;
     config.apiKey = "ollama"; // Dummy key for OpenAI SDK compatibility
   } else if (currentProvider === 'github') {
     config.apiKey = process.env.GITHUB_TOKEN;
@@ -127,6 +138,11 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
   try {
     // The actual LLM network call is bounded by a shared concurrency semaphore so
     // many tenants' analysis requests saturate Ollama without overloading it.
+    // Fairness bucket = tenant + constituency. The shared queue rotates evenly
+    // across buckets so one tenant's burst can never starve another (and within
+    // a tenant, one constituency can't starve the rest). Priority lets live
+    // user-facing work jump ahead of routine monitoring and bulk backfills.
+    const fairnessKey = `${opts.tenantId || 'none'}::${opts.constituency || '_tenant'}`;
     const result = await ollamaSemaphore.run(async () => {
       if (currentProvider === 'ollama') {
         // Use direct axios for Ollama as it's often more reliable for local setup than SDK
@@ -155,7 +171,7 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
         });
         return JSON.parse(response.choices[0].message.content);
       }
-    });
+    }, { key: fairnessKey, priority: opts.priority });
 
     // --- CATEGORY VALIDATION ---
     const availableCategories = (mappingService.mappingData.category_mappings || []).map(c => c.category_id);
@@ -230,7 +246,7 @@ async function categorizeText(text, retryCount = 1, tenantContext = null) {
     // Automatic Fallback to GitHub on first error
     if (currentProvider === 'ollama' && retryCount > 0) {
       console.log("[LLM] Local Ollama unavailable. Falling back to GitHub Models...");
-      return categorizeText(text, retryCount - 1, tenantContext);
+      return categorizeText(text, retryCount - 1, tenantContext, opts);
     }
 
     return null;

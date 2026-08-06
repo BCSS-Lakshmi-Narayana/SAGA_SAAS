@@ -1,8 +1,21 @@
 const PagePermission = require('../models/PagePermission');
 const User = require('../models/User');
 const Tenant = require('../models/Tenant');
+const AuditLog = require('../models/AuditLog');
 const { withTenant } = require('../utils/tenantFilter');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+const {
+  PAGE_PATHS,
+  FEATURE_IDS_BY_PAGE,
+  normalizePath,
+  uniqueStrings,
+  buildPermissionsFromAllowedPages,
+  buildDefaultPermissions,
+  buildAdminPermissions,
+  normalizePermissionsForRead,
+  enabledPagesFromPermissions,
+  resolveUserPermissions
+} = require('../services/rbacService');
 
 // Candidates only exist for state-party tenants (type: 'state') — a single
 // politician tenant (type: 'political') has no Candidate docs and the page is
@@ -10,72 +23,6 @@ const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const pagesForTenantType = (tenantType) => (
   tenantType === 'political' ? ALL_PAGES.filter((page) => page.path !== '/candidates') : ALL_PAGES
 );
-
-const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
-const FEATURE_IDS_BY_PAGE = Object.fromEntries(
-  Object.entries(PAGE_FEATURES).map(([path, features]) => [path, new Set(features.map((feature) => feature.id))])
-);
-
-const normalizePath = (value) => {
-  if (!value || typeof value !== 'string') return '/';
-  const path = value.replace(/\/+$/, '') || '/';
-  return path.startsWith('/') ? path : `/${path}`;
-};
-
-const uniqueStrings = (value) => {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((entry) => typeof entry === 'string'))];
-};
-
-const buildPermissionsFromAllowedPages = (allowedPages = []) => {
-  const permissions = {};
-  uniqueStrings(allowedPages).forEach((rawPath) => {
-    const pagePath = normalizePath(rawPath);
-    if (!PAGE_PATHS.has(pagePath)) return;
-    const featureIds = PAGE_FEATURES[pagePath]?.map((feature) => feature.id) || [];
-    permissions[pagePath] = { enabled: true, features: featureIds };
-  });
-  return permissions;
-};
-
-const buildDefaultPermissions = () => ({
-  '/dashboard': { enabled: true, features: [] }
-});
-
-const buildAdminPermissions = () => {
-  const permissions = {};
-  ALL_PAGES.forEach((page) => {
-    permissions[page.path] = {
-      enabled: true,
-      features: PAGE_FEATURES[page.path]?.map((feature) => feature.id) || []
-    };
-  });
-  return permissions;
-};
-
-const normalizePermissionsForRead = (rawPermissions = {}, { fillMissingFeatures = false } = {}) => {
-  const permissions = {};
-  Object.entries(rawPermissions || {}).forEach(([rawPagePath, rawPermission]) => {
-    const pagePath = normalizePath(rawPagePath);
-    if (!PAGE_PATHS.has(pagePath)) return;
-
-    const enabled = Boolean(rawPermission?.enabled);
-    const featureSet = FEATURE_IDS_BY_PAGE[pagePath];
-    let features = uniqueStrings(rawPermission?.features);
-
-    if (featureSet && featureSet.size > 0) {
-      features = features.filter((featureId) => featureSet.has(featureId));
-      if (enabled && fillMissingFeatures && features.length === 0) {
-        features = [...featureSet];
-      }
-    } else {
-      features = [];
-    }
-
-    permissions[pagePath] = { enabled, features };
-  });
-  return permissions;
-};
 
 const validateAndNormalizePermissions = (rawPermissions = {}) => {
   const sanitized = {};
@@ -119,12 +66,6 @@ const validateAndNormalizePermissions = (rawPermissions = {}) => {
   return { sanitized, errors };
 };
 
-const enabledPagesFromPermissions = (permissions = {}) => (
-  Object.entries(permissions)
-    .filter(([, permission]) => permission?.enabled)
-    .map(([pagePath]) => pagePath)
-);
-
 // @access  Private (superadmin only)
 const getAllPages = async (req, res) => {
   try {
@@ -139,6 +80,22 @@ const getAllPages = async (req, res) => {
   }
 };
 
+// Login attempts are recorded on the audit trail (authController), so the most
+// recent successful one per user doubles as "last login" without a second field
+// on the User document.
+const LOGIN_ACTIONS = ['login', 'login_failed'];
+
+const lastLoginByUser = async (req) => {
+  const rows = await AuditLog.aggregate([
+    { $match: withTenant(req, { resource_type: 'user', action: 'login' }) },
+    { $group: { _id: '$user_id', last_login: { $max: '$timestamp' } } }
+  ]);
+  return rows.reduce((acc, row) => {
+    acc[row._id] = row.last_login;
+    return acc;
+  }, {});
+};
+
 // @desc    Get all users (for admin dropdown)
 // @route   GET /api/rbac/users
 // @access  Private (superadmin only)
@@ -146,8 +103,58 @@ const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
       .select('id email full_name role is_active')
-      .sort({ full_name: 1 });
-    res.json(users);
+      .sort({ full_name: 1 })
+      .lean();
+
+    let lastLogins = {};
+    try {
+      lastLogins = await lastLoginByUser(req);
+    } catch (aggError) {
+      // A missing/empty audit collection must not break user management.
+      console.error(`[rbac] last-login lookup failed: ${aggError.message}`);
+    }
+
+    res.json(users.map((u) => ({ ...u, last_login: lastLogins[u.id] || null })));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Login access history for this tenant (optionally one user)
+// @route   GET /api/rbac/login-history
+// @access  Private (tenant admin)
+const getLoginHistory = async (req, res) => {
+  try {
+    const { user_id, status = 'all', days, limit = 200 } = req.query;
+
+    const filter = { resource_type: 'user', action: { $in: LOGIN_ACTIONS } };
+    if (status === 'success') filter.action = 'login';
+    if (status === 'failed') filter.action = 'login_failed';
+    if (user_id) filter.user_id = user_id;
+
+    const dayCount = parseInt(days, 10);
+    if (Number.isFinite(dayCount) && dayCount > 0) {
+      filter.timestamp = { $gte: new Date(Date.now() - dayCount * 24 * 60 * 60 * 1000) };
+    }
+
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
+
+    const logs = await AuditLog.find(withTenant(req, filter))
+      .sort({ timestamp: -1 })
+      .limit(safeLimit)
+      .lean();
+
+    res.json(logs.map((log) => ({
+      id: log.id,
+      user_id: log.user_id,
+      user_name: log.user_name,
+      user_email: log.user_email,
+      status: log.action === 'login' ? 'success' : 'failed',
+      reason: log.details?.reason || null,
+      ip: log.details?.ip || null,
+      user_agent: log.details?.user_agent || null,
+      timestamp: log.timestamp
+    })));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -256,38 +263,8 @@ const updateUserPermissions = async (req, res) => {
 // @access  Private
 const getMyPermissions = async (req, res) => {
   try {
-    if (req.user.role === 'admin') {
-      const permissions = buildAdminPermissions();
-      return res.json({
-        allowed_pages: enabledPagesFromPermissions(permissions),
-        permissions,
-        is_admin: true
-      });
-    }
-
-    const permissionDoc = await PagePermission.findOne({ user_id: req.user.id });
-    if (!permissionDoc) {
-      const defaultPermissions = buildDefaultPermissions();
-      return res.json({
-        allowed_pages: enabledPagesFromPermissions(defaultPermissions),
-        permissions: defaultPermissions,
-        has_custom_permissions: false
-      });
-    }
-
-    let permissions = permissionDoc.permissions
-      ? normalizePermissionsForRead(permissionDoc.permissions, { fillMissingFeatures: true })
-      : buildPermissionsFromAllowedPages(permissionDoc.allowed_pages || []);
-
-    if (Object.keys(permissions).length === 0) {
-      permissions = buildDefaultPermissions();
-    }
-
-    res.json({
-      allowed_pages: enabledPagesFromPermissions(permissions),
-      permissions,
-      has_custom_permissions: true
-    });
+    const result = await resolveUserPermissions(req.user);
+    res.json(result);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -349,13 +326,71 @@ const createUser = async (req, res) => {
   }
 };
 
+// Shared guard for activate/deactivate. Returns an error message when the
+// change would lock the tenant out (last active admin) or the caller out of
+// their own account, otherwise null.
+const validateStatusChange = async (req, user, nextActive) => {
+  if (nextActive) return null;
+
+  if (user.id === req.user.id) {
+    return 'You cannot deactivate your own account';
+  }
+  if (user.role === 'admin') {
+    const activeAdmins = await User.countDocuments({ ...withTenant(req), role: 'admin', is_active: true });
+    if (activeAdmins <= 1) {
+      return 'Cannot deactivate the last active admin in this tenant';
+    }
+  }
+  return null;
+};
+
+// @desc    Activate / deactivate a user (an inactive user cannot log in)
+// @route   PATCH /api/rbac/users/:userId/status
+// @access  Private (tenant admin)
+const updateUserStatus = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const { is_active } = req.body;
+
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ message: 'is_active must be a boolean' });
+    }
+
+    const user = await User.findOne({ ...withTenant(req), id: userId });
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    const statusError = await validateStatusChange(req, user, is_active);
+    if (statusError) {
+      return res.status(400).json({ message: statusError });
+    }
+
+    user.is_active = is_active;
+    await user.save();
+
+    res.json({
+      message: `User ${is_active ? 'activated' : 'deactivated'} successfully`,
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: user.full_name,
+        role: user.role,
+        is_active: user.is_active
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 // @desc    Update user details (name, email, role, password)
 // @route   PUT /api/rbac/users/:userId
 // @access  Private (superadmin only)
 const updateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { full_name, email, role, password } = req.body;
+    const { full_name, email, role, password, is_active } = req.body;
 
     const user = await User.findOne({ ...withTenant(req), id: userId });
     if (!user) {
@@ -368,6 +403,14 @@ const updateUser = async (req, res) => {
       if (adminCount <= 1) {
         return res.status(400).json({ message: 'Cannot change the role of the last admin in this tenant' });
       }
+    }
+
+    if (typeof is_active === 'boolean' && is_active !== user.is_active) {
+      const statusError = await validateStatusChange(req, user, is_active);
+      if (statusError) {
+        return res.status(400).json({ message: statusError });
+      }
+      user.is_active = is_active;
     }
 
     user.full_name = full_name || user.full_name;
@@ -389,7 +432,8 @@ const updateUser = async (req, res) => {
         id: user.id,
         email: user.email,
         full_name: user.full_name,
-        role: user.role
+        role: user.role,
+        is_active: user.is_active
       }
     });
 
@@ -436,6 +480,59 @@ const deleteUser = async (req, res) => {
   }
 };
 
+// @desc    Delete several users at once
+// @route   POST /api/rbac/users/bulk-delete
+// @access  Private (tenant admin)
+// Partial success is the norm here: undeletable rows (yourself, the last admin,
+// ids from another tenant) are reported back as `skipped` rather than failing
+// the whole batch.
+const bulkDeleteUsers = async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.user_ids) ? uniqueStrings(req.body.user_ids) : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ message: 'user_ids must be a non-empty array' });
+    }
+
+    const users = await User.find({ ...withTenant(req), id: { $in: ids } }).lean();
+    const found = new Map(users.map((u) => [u.id, u]));
+    const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+    const adminsRequested = users.filter((u) => u.role === 'admin').length;
+
+    const deleted = [];
+    const skipped = [];
+
+    for (const id of ids) {
+      const user = found.get(id);
+      if (!user) {
+        skipped.push({ id, reason: 'User not found' });
+        continue;
+      }
+      if (user.id === req.user.id) {
+        skipped.push({ id, name: user.full_name, reason: 'Cannot delete your own account' });
+        continue;
+      }
+      // Every admin in the batch must leave at least one admin behind.
+      if (user.role === 'admin' && adminCount - adminsRequested < 1) {
+        skipped.push({ id, name: user.full_name, reason: 'Cannot delete the last admin in this tenant' });
+        continue;
+      }
+
+      await User.findOneAndDelete({ ...withTenant(req), id });
+      await PagePermission.findOneAndDelete({ user_id: id });
+      deleted.push(id);
+    }
+
+    res.json({
+      message: `${deleted.length} user(s) deleted`,
+      deleted_count: deleted.length,
+      deleted,
+      skipped
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 
 module.exports = {
   getAllPages,
@@ -445,7 +542,10 @@ module.exports = {
   getMyPermissions,
   createUser,
   updateUser,
+  updateUserStatus,
   deleteUser,
+  bulkDeleteUsers,
+  getLoginHistory,
   ALL_PAGES,
   PAGE_FEATURES
 };

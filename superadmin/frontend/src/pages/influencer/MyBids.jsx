@@ -27,6 +27,10 @@ const getStatusLabel = (status) => {
   return status; // Withdrawn, etc.
 };
 
+// The campaign brief rides along with every bid (`bid.campaign`); it is only ever
+// missing when the campaign itself was deleted, which is worth saying explicitly.
+const campaignName = (campaign) => campaign?.title || 'Campaign no longer available';
+
 const formatDate = (isoString) => {
   if (!isoString) return '—';
   try {
@@ -112,7 +116,10 @@ const MyBids = () => {
 
   const submitEdit = async (e) => {
     e.preventDefault();
-    if (!editAmount || Number(editAmount) <= 0) {
+    // A fixed-price offer is accepted at the published payout — only the pitch and
+    // declared stats can be revised, so the amount is left out of the payload.
+    const isFixedOffer = selectedBid?.campaign?.offerType === 'fixed';
+    if (!isFixedOffer && (!editAmount || Number(editAmount) <= 0)) {
       setEditError('Please enter a valid bid amount.');
       return;
     }
@@ -120,7 +127,7 @@ const MyBids = () => {
     setEditError('');
     try {
       await inf.put(`/bids/${selectedBid._id}`, {
-        amount: Number(editAmount),
+        ...(isFixedOffer ? {} : { amount: Number(editAmount) }),
         note: editNote,
         declaredFollowers: Number(editFollowers) || 0,
         declaredLikes: Number(editLikes) || 0,
@@ -139,9 +146,9 @@ const MyBids = () => {
     let list = [...bids];
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      list = list.filter(b => 
+      list = list.filter(b =>
         (b.campaign?.title || '').toLowerCase().includes(q) ||
-        (b.campaign?.tenantName || '').toLowerCase().includes(q) ||
+        (b.campaign?.description || '').toLowerCase().includes(q) ||
         (b.note || '').toLowerCase().includes(q)
       );
     }
@@ -398,8 +405,8 @@ const MyBids = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredBids.map((b, idx) => {
-                  const campaignTitle = b.campaign?.title || 'Unknown Campaign';
-                  const brandName    = b.campaign?.tenantName || 'Brand Sponsor';
+                  const campaignTitle = campaignName(b.campaign);
+                  const brandName    = 'Brand Sponsor';
                   const statusLabel  = getStatusLabel(b.status);
                   const statusClass  = STATUS_CLS[b.status] || STATUS_CLS.Active;
                   const bidId        = `BID-${String(b._id).slice(-4).toUpperCase()}`;
@@ -518,7 +525,7 @@ const MyBids = () => {
             <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Proposal Details</h3>
-                <p className="text-[10px] text-gray-450 mt-0.5">{selectedBid.campaign?.title || 'Campaign'}</p>
+                <p className="text-[10px] text-gray-450 mt-0.5">{campaignName(selectedBid.campaign)}</p>
               </div>
               <button onClick={() => setShowDetailsModal(false)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
                 <X className="h-5 w-5" />
@@ -526,6 +533,34 @@ const MyBids = () => {
             </div>
 
             <div className="p-6 space-y-5">
+              {/* Campaign this proposal was submitted against */}
+              <div className="p-4 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800 space-y-2">
+                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Campaign</span>
+                <p className="text-sm font-bold text-gray-900 dark:text-slate-100 leading-snug">
+                  {campaignName(selectedBid.campaign)}
+                </p>
+                {selectedBid.campaign?.description && (
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400 leading-relaxed line-clamp-3">
+                    {selectedBid.campaign.description}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-semibold text-gray-400 pt-1">
+                  {!!selectedBid.campaign?.platforms?.length && (
+                    <span>{selectedBid.campaign.platforms.join(' · ')}</span>
+                  )}
+                  {selectedBid.campaign?.deadline && (
+                    <span className="flex items-center gap-1">
+                      <Calendar className="h-3 w-3" /> Due {formatDate(selectedBid.campaign.deadline).split(' ·')[0]}
+                    </span>
+                  )}
+                  {selectedBid.campaign?.offerType === 'fixed' ? (
+                    <span>Fixed payout ₹{Number(selectedBid.campaign.fixedAmount || 0).toLocaleString('en-IN')}</span>
+                  ) : !!selectedBid.campaign?.budgetMax && (
+                    <span>Budget cap ₹{Number(selectedBid.campaign.budgetMax).toLocaleString('en-IN')}</span>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div className="p-3.5 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800">
                   <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Submitted Valuation</span>
@@ -581,7 +616,7 @@ const MyBids = () => {
             <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Update Proposal Valuation</h3>
-                <p className="text-[10px] text-gray-450 mt-0.5">{selectedBid.campaign?.title}</p>
+                <p className="text-[10px] text-gray-450 mt-0.5">{campaignName(selectedBid.campaign)}</p>
               </div>
               <button type="button" onClick={() => setShowEditModal(false)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
                 <X className="h-5 w-5" />
@@ -591,14 +626,20 @@ const MyBids = () => {
             <div className="p-6 space-y-4">
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Bid Amount (₹)</label>
-                <input 
-                  type="number" 
-                  min={1} 
-                  required 
+                <input
+                  type="number"
+                  min={1}
+                  required={selectedBid.campaign?.offerType !== 'fixed'}
+                  disabled={selectedBid.campaign?.offerType === 'fixed'}
                   value={editAmount}
                   onChange={(e) => setEditAmount(e.target.value)}
-                  className="w-full h-11 px-3.5 text-sm border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
+                  className="w-full h-11 px-3.5 text-sm border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] disabled:bg-slate-50 dark:disabled:bg-slate-900 disabled:text-gray-400"
                 />
+                {selectedBid.campaign?.offerType === 'fixed' && (
+                  <p className="text-[10px] font-semibold text-gray-400">
+                    Fixed-price offer — the payout is set by the brand and cannot be changed.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-2">

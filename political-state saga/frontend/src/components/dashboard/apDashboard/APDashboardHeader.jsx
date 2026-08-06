@@ -1,16 +1,46 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { RefreshCw, SlidersHorizontal, Calendar, X, ChevronDown } from 'lucide-react';
+import { useTenant } from '../../../context/TenantContext';
+import { getTenantScope, describeScope } from '../../../lib/tenantScope';
 
-const DISTRICTS = [
+// Last-resort district list for legacy AP tenants whose location_config carries
+// no districts of its own. Tenant districts always win.
+const FALLBACK_DISTRICTS = [
   'Visakhapatnam', 'Vizianagaram', 'Srikakulam', 'East Godavari', 'West Godavari',
   'Krishna', 'Guntur', 'Prakasam', 'SPSR Nellore', 'Chittoor',
   'YSR Kadapa', 'Kurnool', 'Ananthapuramu'
 ];
 
+const titleCase = (v) => String(v || '').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+
 /**
  * APDashboardHeader — Executive Filter Header with Dropdown Preset Date Range Picker.
+ * Titles and the district filter follow the tenant's own geography: a state party
+ * sees its whole state, a single-politician tenant sees its PC / AC / district.
  */
 const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => {
+  const { tenant } = useTenant() || {};
+  const scope = useMemo(() => getTenantScope(tenant), [tenant]);
+  const isSingleSeat = tenant?.type === 'political' && scope.level !== 'state';
+
+  // Config values are stored upper-case ("HIMACHAL PRADESH", "UNA"), so everything
+  // shown to the user is title-cased on the way out.
+  const stateName = titleCase(scope.stateName);
+
+  const title = isSingleSeat
+    ? `${titleCase(scope.displayLabel) || 'Constituency'} Intelligence Dashboard`
+    : (stateName ? `${stateName} Political Intelligence Dashboard` : 'Political Intelligence Dashboard');
+
+  const subtitle = isSingleSeat
+    ? `Real-time intelligence across ${titleCase(scope.displayLabel)} ${scope.levelLabel.toLowerCase()}${describeScope(scope) ? ` — ${titleCase(describeScope(scope))}` : ''}`
+    : (scope.acNames.length
+        ? `Real-time intelligence across all ${scope.acNames.length} ${stateName} constituencies`.replace(/\s+/g, ' ').trim()
+        : `Real-time intelligence across ${stateName || 'your monitored region'}`);
+
+  const districtOptions = useMemo(() => {
+    const configured = scope.districts.filter(Boolean).map(titleCase);
+    return configured.length ? configured : FALLBACK_DISTRICTS;
+  }, [scope]);
   const [showFilters, setShowFilters] = useState(false);
   const [showDatePickerDropdown, setShowDatePickerDropdown] = useState(false);
   const dropdownRef = useRef(null);
@@ -172,10 +202,10 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
         {/* Title */}
         <div className="flex-1 min-w-0">
           <h1 className="text-lg font-bold text-slate-900 leading-tight">
-            AP Political Intelligence Dashboard
+            {title}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5 hidden sm:block">
-            Real-time intelligence across all 175 Andhra Pradesh constituencies
+            {subtitle}
           </p>
         </div>
 
@@ -277,7 +307,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
               className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 outline-none focus:border-yellow-400 min-w-[160px]"
             >
               <option value="">All Districts</option>
-              {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+              {districtOptions.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
 
