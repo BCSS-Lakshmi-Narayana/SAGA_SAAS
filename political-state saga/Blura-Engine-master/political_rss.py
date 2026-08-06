@@ -29,22 +29,37 @@ from DB.mongo_insert import upsert_article
 from DB.mongo_similarity import check_duplicate
 
 
+# ── Tenant scope ──────────────────────────────────────────────────────────────
+# In the shared multi-tenant DB, keywords and articles are separated by
+# `tenant_id`. Set TENANT_ID in the environment and run ONE engine instance per
+# tenant. Empty = legacy single-tenant/dev mode (NOT isolated — a warning is
+# printed, and it reads every tenant's keywords as before).
+TENANT_ID = os.getenv('TENANT_ID', '').strip()
+
+
 # ── Load user-managed keywords from MongoDB ───────────────────────────────────
 
 def load_relevance_keywords() -> List[str]:
-    """Merge config defaults with user-added keywords from DB. Respect disabled ones."""
-    base = list(POLITICAL_RELEVANCE_KEYWORDS)
+    """Load THIS tenant's active RSS keywords from the DB — fully dynamic and
+    tenant-isolated.
+
+    Scoped to TENANT_ID so one tenant never sees another's keywords. There is NO
+    static fallback: if the tenant has added no keywords the engine simply has
+    nothing to match (nothing is invented from a hardcoded config list).
+    """
     try:
         col = get_db()['rsskeywords']
-        docs = list(col.find({}, {'keyword': 1, 'is_active': 1, '_id': 0}))
-        user_active   = {d['keyword'] for d in docs if d.get('is_active', True)}
-        user_disabled = {d['keyword'] for d in docs if not d.get('is_active', True)}
-        merged = list(dict.fromkeys(base + list(user_active)))   # dedup, preserve order
-        merged = [k for k in merged if k not in user_disabled]
-        return merged
+        query = {}
+        if TENANT_ID:
+            query['tenant_id'] = TENANT_ID
+        else:
+            print('[WARN] TENANT_ID not set — RSS keywords are NOT tenant-scoped. '
+                  'Set TENANT_ID to isolate this engine to a single tenant.')
+        docs = list(col.find(query, {'keyword': 1, 'is_active': 1, '_id': 0}))
+        return [d['keyword'] for d in docs if d.get('is_active', True)]
     except Exception as e:
-        print(f"[WARN] Could not load keywords from DB: {e}. Using config defaults.")
-        return base
+        print(f"[WARN] Could not load keywords from DB: {e}")
+        return []
 
 # Optional Cohere — only used when COHERE_API_KEY is set in .env.political
 _cohere_client = None

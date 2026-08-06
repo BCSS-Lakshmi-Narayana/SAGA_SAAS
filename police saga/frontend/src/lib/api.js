@@ -1,5 +1,11 @@
 import axios from 'axios';
 
+// Port the backend listens on when it is reachable directly (localhost dev, or a
+// raw-IP deployment with no reverse proxy). Override per environment with
+// REACT_APP_BACKEND_PORT — it is only a fallback; REACT_APP_BACKEND_URL, when
+// set, wins outright.
+const BACKEND_PORT = (process.env.REACT_APP_BACKEND_PORT || '8001').trim();
+
 const getDefaultBackendUrl = () => {
   const env = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');
   if (env) {
@@ -14,19 +20,20 @@ const getDefaultBackendUrl = () => {
     return env;
   }
 
-  if (typeof window === 'undefined') return 'http://localhost:8001';
+  if (typeof window === 'undefined') return `http://localhost:${BACKEND_PORT}`;
 
   const { hostname, port } = window.location;
   const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname);
 
-  // Local development (police backend runs on :8001)
+  // Local development
   if (hostname === 'localhost' || hostname === '127.0.0.1') {
-    return 'http://localhost:8001';
+    return `http://localhost:${BACKEND_PORT}`;
   }
 
-  // Raw IP / CRA dev port → backend on :8001 on the same host
+  // Raw IP (no domain / no reverse proxy) or CRA dev server → backend on the
+  // same host, direct.
   if (isIP || port === '3000') {
-    return `http://${hostname}:8001`;
+    return `http://${hostname}:${BACKEND_PORT}`;
   }
 
   // Production behind nginx → ABSOLUTE same-origin URL (https://<slug>.domain).

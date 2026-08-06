@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import ProfilesManager from '../components/ProfilesManager';
 import CandidatesManager from '../components/CandidatesManager';
+import BoothDataManager from '../components/BoothDataManager';
 import KeywordsManager from '../components/KeywordsManager';
 import EventsManager from '../components/EventsManager';
 import GrievancesManager from '../components/GrievancesManager';
@@ -330,6 +331,10 @@ const TenantDetail = () => {
               { key: 'configuration', label: 'Configuration', icon: SlidersHorizontal },
               // Candidate management is the STATE product's core (party candidates + geo).
               ...(type === 'state' ? [{ key: 'candidates', label: 'Candidates', icon: UserSquare2 }] : []),
+              // Booth-level ECI rolls, keyed by constituency rather than by
+              // candidate — so political tenants get this too, not just state.
+              ...(['state', 'political'].includes(type)
+                ? [{ key: 'booth-rolls', label: 'Booth Rolls', icon: Database }] : []),
               { key: 'profiles', label: 'Profiles', icon: UserSquare2 },
               { key: 'keywords', label: 'Keywords', icon: Hash },
               { key: 'events', label: 'Events', icon: CalendarDays },
@@ -379,6 +384,10 @@ const TenantDetail = () => {
             <CandidatesManager tenantId={tenant.id} type={type}
               stateSlug={tenant?.state_config?.state_slug}
               stateName={tenant?.state_config?.state} />
+          )}
+
+          {configTab === 'booth-rolls' && ['state', 'political'].includes(type) && (
+            <BoothDataManager tenantId={tenant.id} type={type} />
           )}
 
           {configTab === 'profiles' && (

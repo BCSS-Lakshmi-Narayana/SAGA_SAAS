@@ -1,4 +1,5 @@
 const Notification = require('../models/Notification');
+const AdminNotification = require('../models/AdminNotification');
 const Influencer = require('../models/Influencer');
 
 // Notifications are best-effort: a failure here must never break the admin action
@@ -33,4 +34,13 @@ const notifyAllApproved = async (payload) => {
   }
 };
 
-module.exports = { notifyInfluencer, notifyInfluencers, notifyAllApproved };
+// Raise an item on the super-admin bell (platform team queue).
+const notifyAdmins = async (payload) => {
+  try {
+    await AdminNotification.create(payload);
+  } catch (err) {
+    console.error('[notify:admins]', err.message);
+  }
+};
+
+module.exports = { notifyInfluencer, notifyInfluencers, notifyAllApproved, notifyAdmins };

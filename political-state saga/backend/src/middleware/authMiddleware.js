@@ -1,23 +1,31 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { hasAnyRole } = require('../utils/authIdentity');
+const { getTenantContext, runWithTenant } = require('../config/tenantContext');
+const { forTenant, isPerTenant } = require('../config/tenantConnections');
+const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const protect = async (req, res, next) => {
-  let token;
+  if (!(req.headers.authorization && req.headers.authorization.startsWith('Bearer'))) {
+    console.log('[protect] No token provided');
+    return res.status(401).json({ message: 'Not authorized, no token' });
+  }
 
-  if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith('Bearer')
-  ) {
+  const token = req.headers.authorization.split(' ')[1];
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
+    console.log('[protect] JWT decoded successfully:', { sub: decoded.sub, email: decoded.email });
+  } catch (error) {
+    console.error('[protect] Error:', error.message);
+    return res.status(401).json({ message: 'Not authorized, token failed' });
+  }
+
+  // Everything below reads User, which is tenant-scoped — so it must run with a
+  // tenant in scope. Kept as one function so it can be invoked either directly
+  // (a scope already exists) or wrapped in one (see below).
+  const authorizeRequest = async () => {
     try {
-      // Get token from header
-      token = req.headers.authorization.split(' ')[1];
-      console.log('[protect] Token found, verifying...');
-
-      // Verify token
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
-      console.log('[protect] JWT decoded successfully:', { sub: decoded.sub, email: decoded.email });
-
       // Get user from the token (use 'sub' for new JWT format, fallback to 'user_id' for backward compatibility)
       const userId = decoded.sub || decoded.user_id;
       console.log('[protect] Looking for user with id:', userId);
@@ -32,9 +40,6 @@ const protect = async (req, res, next) => {
 
       // Set tenantId from JWT payload
       req.tenantId = decoded.tenantId || req.user.tenant_id;
-      console.log('[protect] TenantId set from JWT:', decoded.tenantId);
-      console.log('[protect] TenantId from User DB:', req.user.tenant_id);
-      console.log('[protect] Final req.tenantId:', req.tenantId);
       if (!req.tenantId) {
         console.log('[protect] ⚠ WARNING: req.tenantId is not set!');
       }
@@ -42,14 +47,35 @@ const protect = async (req, res, next) => {
       next();
     } catch (error) {
       console.error('[protect] Error:', error.message);
-      res.status(401).json({ message: 'Not authorized, token failed' });
+      return res.status(401).json({ message: 'Not authorized, token failed' });
     }
+  };
+
+  // A router mounted ahead of tenantMiddleware reaches protect() with no tenant
+  // in scope, and under TENANT_DB_MODE=per-tenant the User model refuses to
+  // resolve without one. Nothing in this app mounts that way today, but the
+  // police saga does (/api/media, for native <img>/<video> that cannot send
+  // headers) and hit exactly that. The token names its own tenant, so derive the
+  // scope from it; routes behind the tenant gate already have one and keep it.
+  if (isPerTenant() && !getTenantContext()) {
+    const tenantId = decoded.tenantId;
+    if (!tenantId) {
+      return res.status(401).json({ message: 'Not authorized, token carries no tenant' });
+    }
+    let tenant;
+    try {
+      tenant = await findActiveTenantById(tenantId);
+    } catch (error) {
+      console.error('[protect] tenant lookup failed:', error.message);
+      return res.status(500).json({ message: 'Tenant resolution failed' });
+    }
+    if (!tenant) {
+      return res.status(403).json({ message: 'Tenant not found or inactive' });
+    }
+    return runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, authorizeRequest);
   }
 
-  if (!token) {
-    console.log('[protect] No token provided');
-    res.status(401).json({ message: 'Not authorized, no token' });
-  }
+  return authorizeRequest();
 };
 
 const authorize = (...roles) => {

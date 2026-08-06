@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * CampaignSuggestion — an AI-generated awareness-campaign idea derived from THIS tenant's
  * own grievances + alerts. Tenant-scoped (tenant_id) and generated on demand by the Super
@@ -44,4 +45,4 @@ const campaignSuggestionSchema = new mongoose.Schema(
   { collection: 'campaign_suggestions' }
 );
 
-module.exports = mongoose.model('CampaignSuggestion', campaignSuggestionSchema);
+module.exports = tenantModel('CampaignSuggestion', campaignSuggestionSchema);

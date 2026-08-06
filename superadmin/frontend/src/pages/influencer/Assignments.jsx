@@ -9,6 +9,10 @@ import {
 } from 'lucide-react';
 import inf, { API_URL } from './api';
 import { useTheme } from './ThemeContext';
+// Shared with the super admin's campaign detail view so both show the same numbers.
+import {
+  statusLabel, contractAmount, formatDate, expectedDeliverables, assignmentProgress,
+} from '../../components/assignmentProgress';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
@@ -39,7 +43,7 @@ const Assignments = () => {
   // Search & Filter states
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
-  const [brandFilter, setBrandFilter] = useState('All');
+  const [platformFilter, setPlatformFilter] = useState('All');
   const [sortBy, setSortBy] = useState('Newest');
 
   // Log post form states
@@ -50,6 +54,10 @@ const Assignments = () => {
   const [postComments, setPostComments] = useState('');
   const [loggingPost, setLoggingPost] = useState(false);
   const [logError, setLogError] = useState('');
+
+  // Marking the work delivered (only offered once every deliverable is in).
+  const [completingId, setCompletingId] = useState(null);
+  const [completeError, setCompleteError] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -74,21 +82,41 @@ const Assignments = () => {
 
   const postsFor = (assignmentId) => posts.filter((p) => String(p.assignmentId) === String(assignmentId));
 
+  const handleViewDetails = (assignment) => {
+    setSelectedAssignment(assignment);
+    setActiveView('detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const backToList = () => {
+    setActiveView('list');
+    setSelectedAssignment(null);
+    setLogPostFor(null); // never carry an open dialog back to the list
+    setLogError('');
+  };
+
+  // Keep the open detail view in sync after a reload (e.g. once a post is logged).
+  useEffect(() => {
+    if (!selectedAssignment) return;
+    const fresh = assignments.find((a) => String(a._id) === String(selectedAssignment._id));
+    if (fresh && fresh !== selectedAssignment) setSelectedAssignment(fresh);
+  }, [assignments]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const getFilteredAssignments = () => {
     let list = [...assignments];
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      list = list.filter(a => 
+      list = list.filter(a =>
         (a.campaign?.title || '').toLowerCase().includes(q) ||
         (a.campaign?.description || '').toLowerCase().includes(q) ||
-        (a.campaign?.tenantName || '').toLowerCase().includes(q)
+        (a.campaign?.platforms || []).join(' ').toLowerCase().includes(q)
       );
     }
     if (statusFilter !== 'All') {
-      list = list.filter(a => (a.status || '').toLowerCase() === statusFilter.toLowerCase());
+      list = list.filter(a => statusLabel(a.status).toLowerCase() === statusFilter.toLowerCase());
     }
-    if (brandFilter !== 'All') {
-      list = list.filter(a => (a.campaign?.tenantName || '').toLowerCase() === brandFilter.toLowerCase());
+    if (platformFilter !== 'All') {
+      list = list.filter(a => (a.campaign?.platforms || []).some(p => p.toLowerCase() === platformFilter.toLowerCase()));
     }
     list.sort((x, y) => {
       if (sortBy === 'Newest') return new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime();
@@ -103,9 +131,9 @@ const Assignments = () => {
     return list;
   };
 
-  const getUniqueBrands = () => {
-    const brands = assignments.map(a => a.campaign?.tenantName).filter(Boolean);
-    return ['All', ...new Set(brands)];
+  const getUniquePlatforms = () => {
+    const platforms = assignments.flatMap(a => a.campaign?.platforms || []).filter(Boolean);
+    return ['All', ...new Set(platforms)];
   };
 
   const getRemainingDays = (deadlineStr) => {
@@ -127,8 +155,7 @@ const Assignments = () => {
     setLoggingPost(true);
     setLogError('');
     try {
-      await inf.post('/posts', {
-        assignmentId: logPostFor._id,
+      await inf.post(`/assignments/${logPostFor._id}/posts`, {
         platform: postPlatform,
         postUrl,
         reach: Number(postReach) || 0,
@@ -148,13 +175,120 @@ const Assignments = () => {
     }
   };
 
+  // Built once and rendered by BOTH the list and the detail view — "Submit Link"
+  // lives on the detail screen, so a modal rendered only in the list markup would
+  // stay invisible until the user navigated back.
+  const logPostModal = logPostFor && (
+    <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
+      <div className="absolute inset-0 cursor-default" onClick={() => setLogPostFor(null)} />
+
+      <form
+        onSubmit={submitLogPost}
+        className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-150 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col z-10 text-left animate-fade-in"
+      >
+        <div className="px-6 py-5 border-b border-gray-150 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Log Live Deliverable Link</h3>
+            <p className="text-[10px] text-gray-455 dark:text-slate-455 mt-0.5">{logPostFor.campaign?.title}</p>
+          </div>
+          <button type="button" onClick={() => setLogPostFor(null)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4">
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Platform</label>
+            <select
+              value={postPlatform}
+              onChange={(e) => setPostPlatform(e.target.value)}
+              className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none"
+            >
+              <option value="Instagram">Instagram</option>
+              <option value="YouTube">YouTube</option>
+              <option value="Twitter">Twitter/X</option>
+              <option value="Facebook">Facebook</option>
+              <option value="LinkedIn">LinkedIn</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Post URL</label>
+            <input
+              type="text"
+              required
+              value={postUrl}
+              onChange={(e) => setPostUrl(e.target.value)}
+              placeholder="https://instagram.com/p/..."
+              className="w-full h-11 px-3.5 text-sm border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-gray-500 uppercase">Reach</label>
+              <input type="number" min={0} value={postReach} onChange={(e) => setPostReach(e.target.value)}
+                className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-gray-500 uppercase">Likes</label>
+              <input type="number" min={0} value={postLikes} onChange={(e) => setPostLikes(e.target.value)}
+                className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-gray-500 uppercase">Comments</label>
+              <input type="number" min={0} value={postComments} onChange={(e) => setPostComments(e.target.value)}
+                className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+            </div>
+          </div>
+
+          {logError && (
+            <div className="text-xs font-semibold text-red-555 dark:text-red-405 bg-red-50 dark:bg-red-955/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
+              <AlertCircle className="h-4 w-4" /> <span>{logError}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
+          <button type="button" onClick={() => setLogPostFor(null)} className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer">
+            Cancel
+          </button>
+          <button type="submit" disabled={loggingPost} className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
+            <Paperclip className="h-4 w-4" /> <span>{loggingPost ? 'Logging...' : 'Log Post'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+
+  const markCompleted = async (assignment) => {
+    const { expected, submitted } = assignmentProgress(assignment, postsFor(assignment._id).length);
+    if (!window.confirm(
+      `Mark “${assignment.campaign?.title || 'this assignment'}” as completed?\n\n` +
+      `${submitted} of ${expected} deliverables submitted. The campaign team will be notified to review and release your payout.`
+    )) return;
+
+    setCompletingId(assignment._id);
+    setCompleteError('');
+    try {
+      await inf.put(`/assignments/${assignment._id}/complete`);
+      await load();
+    } catch (e) {
+      setCompleteError(e.response?.data?.message || 'Could not mark this assignment as completed.');
+    } finally {
+      setCompletingId(null);
+    }
+  };
+
   const filteredAssignments = getFilteredAssignments();
-  const uniqueBrands = getUniqueBrands();
+  const uniquePlatforms = getUniquePlatforms();
 
   // Statistics calculation from live data
-  const statActive = assignments.filter(a => a.status === 'Assigned' || a.status === 'In Progress').length;
-  const statPending = assignments.filter(a => a.status === 'Submitted' || a.status === 'Under Review').length;
-  const statCompleted = assignments.filter(a => a.status === 'Completed' || a.status === 'Approved').length;
+  const statActive = assignments.filter(a => ['Assigned', 'In Progress'].includes(statusLabel(a.status))).length;
+  // Work that is with the campaign team: deliverables have been logged but the
+  // assignment has not been closed out yet.
+  const statPending = assignments.filter(a => statusLabel(a.status) !== 'Completed' && postsFor(a._id).length > 0).length;
+  const statCompleted = assignments.filter(a => statusLabel(a.status) === 'Completed').length;
   const statDueThisWeek = assignments.filter(a => {
     if (!a.campaign?.deadline) return false;
     const diff = new Date(a.campaign.deadline).getTime() - Date.now();
@@ -164,46 +298,179 @@ const Assignments = () => {
 
   if (activeView === 'detail' && selectedAssignment) {
     const a = selectedAssignment;
-    const isFixed = a.campaign?.offerType === 'fixed';
-    const amountVal = isFixed ? a.campaign.fixedAmount : (a.bid?.amount || 0);
-    const deadlineInfo = getRemainingDays(a.campaign?.deadline);
+    const c = a.campaign;
+    const isFixed = c?.offerType === 'fixed';
+    const amountVal = contractAmount(a);
+    const deadlineInfo = getRemainingDays(c?.deadline);
     const loggedPosts = postsFor(a._id);
+    const label = statusLabel(a.status);
+    const progress = assignmentProgress(a, loggedPosts.length);
+    const totals = loggedPosts.reduce(
+      (t, p) => ({
+        reach: t.reach + (p.reach || 0),
+        likes: t.likes + (p.likes || 0),
+        comments: t.comments + (p.comments || 0),
+      }),
+      { reach: 0, likes: 0, comments: 0 }
+    );
 
     return (
       <div className="space-y-6 max-w-6xl mx-auto animate-fade-in text-slate-800 dark:text-slate-100 pb-16 text-left">
         <div className="flex items-center gap-3">
-          <button onClick={() => setActiveView('list')}
+          <button onClick={backToList}
             className="p-2 border border-gray-250 hover:bg-gray-50 dark:hover:bg-slate-800 rounded-xl text-gray-500 transition cursor-pointer" title="Back to workspace">
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div>
-            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Workspace / Assignment Tracker</p>
-            <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 mt-1">{a.campaign?.title}</h2>
+            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+              Workspace / Assignment Tracker · ASN-{String(a._id).slice(-5).toUpperCase()}
+            </p>
+            <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 mt-1">
+              {c?.title || 'Campaign no longer available'}
+            </h2>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
           <div className="lg:col-span-2 space-y-6">
-            <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-4">
+            <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-5">
               <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Campaign Guidelines</h3>
-              <p className="text-sm text-gray-600 dark:text-slate-350 leading-relaxed whitespace-pre-line">{a.campaign?.description}</p>
+              <p className="text-sm text-gray-600 dark:text-slate-350 leading-relaxed whitespace-pre-line">
+                {c?.description || 'No brief was provided for this campaign.'}
+              </p>
+
+              {!!c?.platforms?.length && (
+                <div className="pt-1">
+                  <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider mb-2">Publish on</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {c.platforms.map((p) => (
+                      <span key={p} className="text-[10px] font-bold px-2 py-0.5 rounded bg-orange-500/10 text-[#F97316] border border-[#F97316]/10">
+                        {p}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!!c?.targetReach && (
+                <p className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+                  Target reach: <span className="text-gray-800 dark:text-slate-200">{Number(c.targetReach).toLocaleString('en-IN')}</span>
+                </p>
+              )}
+
+              {a.notes && (
+                <div className="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/10 border border-blue-100 dark:border-blue-900/30">
+                  <p className="text-[9px] font-bold text-blue-500 uppercase tracking-wider mb-1 flex items-center gap-1">
+                    <Info className="h-3 w-3" /> Note from the campaign team
+                  </p>
+                  <p className="text-xs text-gray-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">{a.notes}</p>
+                </div>
+              )}
             </div>
+
+            {/* Campaign content to publish + reference links */}
+            {(!!c?.assets?.length || !!c?.referenceUrls?.length) && (
+              <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-5">
+                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Campaign Content</h3>
+
+                {!!c?.assets?.length && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {c.assets.map((asset, i) => {
+                      const src = asset.url?.startsWith('/uploads') ? `${API_URL}${asset.url}` : asset.url;
+                      return (
+                        <a key={i} href={src} target="_blank" rel="noreferrer"
+                          className="block rounded-xl border border-slate-100 dark:border-slate-800 overflow-hidden hover:border-[#F97316]/40 transition group">
+                          {asset.type === 'image' ? (
+                            <img src={src} alt={asset.originalName || 'Campaign asset'} className="h-24 w-full object-cover" />
+                          ) : (
+                            <div className="h-24 w-full flex items-center justify-center bg-slate-50 dark:bg-slate-900/40 text-gray-400">
+                              <FileText className="h-6 w-6" />
+                            </div>
+                          )}
+                          <p className="text-[10px] font-semibold text-gray-500 truncate px-2 py-1.5 group-hover:text-[#F97316]">
+                            {asset.originalName || asset.type || 'Asset'}
+                          </p>
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!!c?.referenceUrls?.length && (
+                  <div className="space-y-1.5">
+                    <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Reference links</p>
+                    {c.referenceUrls.map((url, i) => (
+                      <a key={i} href={url} target="_blank" rel="noreferrer"
+                        className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1.5 truncate">
+                        <LinkIcon className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{url}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-5">
               <div className="flex justify-between items-center pb-2 border-b border-slate-50 dark:border-slate-800">
-                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Submitted Deliverables ({loggedPosts.length})</h3>
-                {a.status !== 'Completed' && (
-                  <button onClick={() => setLogPostFor(a)}
-                    className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition cursor-pointer">
-                    <Plus className="h-3.5 w-3.5" /> Submit Link
-                  </button>
+                <div>
+                  <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">
+                    Submitted Deliverables ({loggedPosts.length} of {progress.expected})
+                  </h3>
+                  <p className="text-[11px] font-semibold mt-0.5" style={{ color: progress.barColor }}>
+                    {progress.pct}% · {progress.stage}
+                  </p>
+                </div>
+                {label !== 'Completed' && (
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => setLogPostFor(a)}
+                      className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition cursor-pointer">
+                      <Plus className="h-3.5 w-3.5" /> Submit Link
+                    </button>
+                    {/* Offered only once every deliverable is in — the API enforces the same rule. */}
+                    {progress.pct >= 90 && (
+                      <button onClick={() => markCompleted(a)} disabled={completingId === a._id}
+                        className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {completingId === a._id ? 'Submitting…' : 'Mark as Completed'}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
+
+              {completeError && (
+                <div className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" /> <span>{completeError}</span>
+                </div>
+              )}
+
+              {label === 'Completed' && (
+                <div className="text-xs font-semibold text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-950/20 border border-green-100 dark:border-green-800/30 p-3 rounded-xl flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                  <span>
+                    Marked complete{a.completedAt ? ` on ${formatDate(a.completedAt)}` : ''} — with the campaign team for sign-off
+                    {a.paymentStatus === 'paid' ? ' · payout released' : ' and payout'}.
+                  </span>
+                </div>
+              )}
 
               {!loggedPosts.length ? (
                 <p className="text-xs text-gray-400 py-2">No live post URLs logged for this assignment yet.</p>
               ) : (
                 <div className="space-y-3.5">
+                  <div className="grid grid-cols-3 gap-3">
+                    {[
+                      { label: 'Total reach', value: totals.reach },
+                      { label: 'Total likes', value: totals.likes },
+                      { label: 'Total comments', value: totals.comments },
+                    ].map((t) => (
+                      <div key={t.label} className="p-3 rounded-xl bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800">
+                        <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">{t.label}</span>
+                        <span className="text-sm font-bold text-gray-900 dark:text-slate-100">{t.value.toLocaleString('en-IN')}</span>
+                      </div>
+                    ))}
+                  </div>
+
                   {loggedPosts.map((post) => (
                     <div key={post._id} className="p-4 bg-slate-50/10 dark:bg-slate-900/10 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 text-xs font-semibold">
                       <div className="space-y-1 min-w-0 flex-1">
@@ -239,29 +506,58 @@ const Assignments = () => {
           <div className="space-y-6">
             <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-6 shadow-xs space-y-5">
               <div className="flex justify-between items-start">
-                <span className={`inline-flex px-2.5 py-0.5 rounded text-[9px] font-bold uppercase border ${STATUS_CLASSES[a.status]}`}>
-                  {a.status}
+                <span className={`inline-flex px-2.5 py-0.5 rounded text-[9px] font-bold uppercase border ${STATUS_CLASSES[label] || STATUS_CLASSES['Assigned']}`}>
+                  {label}
                 </span>
-                <span className="text-xs font-bold text-gray-900 dark:text-slate-100">₹{amountVal.toLocaleString()}</span>
+                <span className="text-xs font-bold text-gray-900 dark:text-slate-100">₹{amountVal.toLocaleString('en-IN')}</span>
               </div>
 
               <div className="border-t border-slate-50 dark:border-slate-800 pt-4 space-y-3.5 text-xs font-semibold">
-                <div className="flex justify-between">
-                  <span className="text-gray-400 font-normal">Brand sponsor</span>
-                  <span className="text-gray-805 dark:text-slate-100">{a.campaign?.tenantName}</span>
-                </div>
-                <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
-                  <span className="text-gray-400 font-normal">Timeframe deadline</span>
-                  <span className={deadlineInfo.isOverdue ? 'text-red-500 font-bold' : ''}>{deadlineInfo.text}</span>
-                </div>
-                <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
-                  <span className="text-gray-400 font-normal">Offer structure</span>
-                  <span className="capitalize">{a.campaign?.offerType} payout</span>
-                </div>
+                <DetailRow label="Brand sponsor" value="Brand Sponsor" />
+                <DetailRow label="Contract amount" value={`₹${amountVal.toLocaleString('en-IN')}`} bordered />
+                <DetailRow
+                  label="Timeframe deadline"
+                  value={c?.deadline ? formatDate(c.deadline) : 'No deadline set'}
+                  hint={deadlineInfo.text}
+                  hintClass={deadlineInfo.isOverdue ? 'text-red-500 font-bold' : 'text-gray-400'}
+                  bordered
+                />
+                <DetailRow label="Offer structure" value={`${isFixed ? 'Fixed' : 'Auction'} payout`} bordered />
+                {!isFixed && !!c?.budgetMax && (
+                  <DetailRow label="Budget cap" value={`₹${Number(c.budgetMax).toLocaleString('en-IN')}`} bordered />
+                )}
+                <DetailRow label="Content type" value={c?.mediaType ? c.mediaType : '—'} capitalize bordered />
+                <DetailRow label="Campaign status" value={c?.status || '—'} bordered />
+                <DetailRow label="Assigned on" value={formatDate(a.createdAt)} bordered />
+                <DetailRow
+                  label="Payment"
+                  value={a.paymentStatus === 'paid' ? `Paid ${a.paidAt ? `· ${formatDate(a.paidAt)}` : ''}` : 'Pending'}
+                  valueClass={a.paymentStatus === 'paid' ? 'text-green-600 dark:text-green-400' : ''}
+                  bordered
+                />
               </div>
             </div>
+
+            {a.bid && (
+              <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-6 shadow-xs space-y-3.5">
+                <h4 className="text-xs font-bold text-gray-800 dark:text-slate-200 uppercase tracking-wider">Your winning proposal</h4>
+                <div className="text-xs font-semibold space-y-3">
+                  <DetailRow label="Bid amount" value={`₹${Number(a.bid.amount || 0).toLocaleString('en-IN')}`} />
+                  <DetailRow label="Declared followers" value={Number(a.bid.declaredFollowers || 0).toLocaleString('en-IN')} bordered />
+                  <DetailRow label="Declared likes" value={Number(a.bid.declaredLikes || 0).toLocaleString('en-IN')} bordered />
+                  <DetailRow label="Declared comments" value={Number(a.bid.declaredComments || 0).toLocaleString('en-IN')} bordered />
+                </div>
+                {a.bid.note && (
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400 leading-relaxed border-t border-slate-50 dark:border-slate-800 pt-3 whitespace-pre-line">
+                    {a.bid.note}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
+
+        {logPostModal}
       </div>
     );
   }
@@ -354,22 +650,19 @@ const Assignments = () => {
               <option value="All">All Statuses</option>
               <option value="Assigned">Assigned</option>
               <option value="In Progress">In Progress</option>
-              <option value="Submitted">Submitted</option>
-              <option value="Under Review">Under Review</option>
-              <option value="Approved">Approved</option>
               <option value="Completed">Completed</option>
             </select>
           </div>
 
           <div className="flex items-center gap-2">
-            <span>Brand:</span>
+            <span>Platform:</span>
             <select
-              value={brandFilter}
-              onChange={(e) => setBrandFilter(e.target.value)}
+              value={platformFilter}
+              onChange={(e) => setPlatformFilter(e.target.value)}
               className="portal-select h-10 text-xs border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none cursor-pointer font-semibold text-gray-700 dark:text-slate-200"
             >
-              {uniqueBrands.map(b => (
-                <option key={b} value={b}>{b === 'All' ? 'All Brands' : b}</option>
+              {uniquePlatforms.map(p => (
+                <option key={p} value={p}>{p === 'All' ? 'All Platforms' : p}</option>
               ))}
             </select>
           </div>
@@ -512,55 +805,21 @@ const Assignments = () => {
         /* ── Premium Assignment Workspace Cards: 2-col grid ── */
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {filteredAssignments.map((a) => {
-            const isFixed    = a.campaign?.offerType === 'fixed';
-            const amountVal  = isFixed ? (a.campaign?.fixedAmount || 0) : (a.bid?.amount || 0);
+            const amountVal  = contractAmount(a);
             const deadlineInfo = getRemainingDays(a.campaign?.deadline);
             const loggedPosts  = postsFor(a._id);
+            const label        = statusLabel(a.status);
 
             /* ── Assignment short ID ── */
             const asnId = `ASN-${String(a._id).slice(-5).toUpperCase()}`;
 
-            /* ── Deliverables summary from mediaType ── */
-            const deliverablesSummary = (() => {
-              const mt = a.campaign?.mediaType;
-              if (mt === 'video') return '1 Reel · 2 Stories';
-              if (mt === 'image') return '1 Carousel · 2 Stories';
-              return '1 Main Post · 2 Stories';
-            })();
+            /* ── Progress + stage, both driven by the deliverables logged ── */
+            const { expected, pct: progressPct, stage: currentStage, barColor } =
+              assignmentProgress(a, loggedPosts.length);
 
-            /* ── Current stage derived from status ── */
-            const currentStage = (() => {
-              const s = a.status;
-              if (s === 'Assigned')           return 'Awaiting Brief';
-              if (s === 'In Progress')        return 'Filming / Content Creation';
-              if (s === 'Submitted')          return 'Deliverables Submitted';
-              if (s === 'Under Review')       return 'Brand Review';
-              if (s === 'Revision Requested') return 'Revision Requested';
-              if (s === 'Approved')           return 'Sponsor Approved';
-              if (s === 'Completed')          return 'Completed & Paid';
-              return s;
-            })();
-
-            /* ── Progress % from status ── */
-            const progressPct = (() => {
-              const s = a.status;
-              if (s === 'Assigned')           return 10;
-              if (s === 'In Progress')        return 40;
-              if (s === 'Submitted')          return 65;
-              if (s === 'Under Review')       return 75;
-              if (s === 'Revision Requested') return 55;
-              if (s === 'Approved')           return 90;
-              if (s === 'Completed')          return 100;
-              return 0;
-            })();
-
-            /* ── Progress bar color ── */
-            const barColor = (() => {
-              if (progressPct === 100)     return '#22C55E'; // green
-              if (a.status === 'Revision Requested') return '#F97316'; // orange
-              if (progressPct >= 65)       return '#3B82F6'; // blue
-              return '#F97316';                               // orange default
-            })();
+            /* ── What the campaign asked for ── */
+            const deliverablesSummary = `${expected} post${expected > 1 ? 's' : ''}`
+              + (a.campaign?.platforms?.length ? ` · ${a.campaign.platforms.join(', ')}` : '');
 
             /* ── Last updated "X ago" ── */
             const lastUpdatedAgo = (() => {
@@ -582,7 +841,7 @@ const Assignments = () => {
               ? new Date(a.campaign.deadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
               : 'No deadline set';
 
-            const statusCls = STATUS_CLASSES[a.status] || STATUS_CLASSES['Assigned'];
+            const statusCls = STATUS_CLASSES[label] || STATUS_CLASSES['Assigned'];
 
             return (
               <div
@@ -598,11 +857,11 @@ const Assignments = () => {
                     </p>
                     {/* Campaign Name */}
                     <h3 className="font-bold text-base text-gray-900 dark:text-slate-100 leading-snug truncate">
-                      {a.campaign?.title || 'Active Collaboration'}
+                      {a.campaign?.title || 'Campaign no longer available'}
                     </h3>
                     {/* Brand + Deliverables */}
                     <p className="text-[11px] font-semibold text-gray-400 dark:text-slate-500">
-                      {a.campaign?.tenantName || 'Brand Sponsor'}
+                      Brand Sponsor
                       <span className="mx-1.5 text-gray-300 dark:text-slate-700">·</span>
                       {deliverablesSummary}
                     </p>
@@ -610,7 +869,7 @@ const Assignments = () => {
 
                   {/* Status Badge */}
                   <span className={`flex-shrink-0 inline-flex px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide border mt-0.5 ${statusCls}`}>
-                    {a.status}
+                    {label}
                   </span>
                 </div>
 
@@ -658,7 +917,7 @@ const Assignments = () => {
                       />
                     </div>
                     <p className="text-[9px] text-gray-400 dark:text-slate-500 font-medium">
-                      {loggedPosts.length} deliverable{loggedPosts.length !== 1 ? 's' : ''} submitted
+                      {loggedPosts.length} of {expected} deliverable{expected !== 1 ? 's' : ''} submitted
                     </p>
                   </div>
 
@@ -681,13 +940,25 @@ const Assignments = () => {
                   </p>
 
                   {/* CTA */}
-                  <button
-                    onClick={() => handleViewDetails(a)}
-                    className="h-8.5 px-4 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    View Details
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {progressPct >= 90 && label !== 'Completed' && (
+                      <button
+                        onClick={() => markCompleted(a)}
+                        disabled={completingId === a._id}
+                        className="h-8.5 px-3 rounded-xl font-bold text-xs text-white bg-green-600 hover:bg-green-700 transition shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95 disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {completingId === a._id ? 'Submitting…' : 'Mark Completed'}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleViewDetails(a)}
+                      className="h-8.5 px-4 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      View Details
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -695,93 +966,21 @@ const Assignments = () => {
         </div>
       )}
 
-      {/* Log Post Link Modal */}
-      {logPostFor && (
-        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
-          <div className="absolute inset-0 cursor-default" onClick={() => setLogPostFor(null)} />
-          
-          <form 
-            onSubmit={submitLogPost}
-            className="relative bg-white dark:bg-[#162033] rounded-[24px] shadow-2xl border border-gray-150 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col z-10 text-left animate-fade-in"
-          >
-            <div className="px-6 py-5 border-b border-gray-150 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Log Live Deliverable Link</h3>
-                <p className="text-[10px] text-gray-455 dark:text-slate-455 mt-0.5">{logPostFor.campaign?.title}</p>
-              </div>
-              <button type="button" onClick={() => setLogPostFor(null)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Platform</label>
-                <select 
-                  value={postPlatform}
-                  onChange={(e) => setPostPlatform(e.target.value)}
-                  className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none"
-                >
-                  <option value="Instagram">Instagram</option>
-                  <option value="Youtube">YouTube</option>
-                  <option value="Twitter">Twitter/X</option>
-                  <option value="Facebook">Facebook</option>
-                  <option value="Linkedin">LinkedIn</option>
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Post URL</label>
-                <input 
-                  type="text" 
-                  required 
-                  value={postUrl}
-                  onChange={(e) => setPostUrl(e.target.value)}
-                  placeholder="https://instagram.com/p/..."
-                  className="w-full h-11 px-3.5 text-sm border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold text-gray-500 uppercase">Reach</label>
-                  <input type="number" min={0} value={postReach} onChange={(e) => setPostReach(e.target.value)}
-                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
-                </div>
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold text-gray-500 uppercase">Likes</label>
-                  <input type="number" min={0} value={postLikes} onChange={(e) => setPostLikes(e.target.value)}
-                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
-                </div>
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold text-gray-500 uppercase">Comments</label>
-                  <input type="number" min={0} value={postComments} onChange={(e) => setPostComments(e.target.value)}
-                    className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
-                </div>
-              </div>
-
-              {logError && (
-                <div className="text-xs font-semibold text-red-555 dark:text-red-405 bg-red-50 dark:bg-red-955/20 border border-red-100 dark:border-red-800/30 p-2.5 rounded-lg flex items-center gap-1.5">
-                  <AlertCircle className="h-4 w-4" /> <span>{logError}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
-              <button type="button" onClick={() => setLogPostFor(null)} className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer">
-                Cancel
-              </button>
-              <button type="submit" disabled={loggingPost} className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
-                <Paperclip className="h-4 w-4" /> <span>{loggingPost ? 'Logging...' : 'Log Post'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {logPostModal}
 
     </div>
   );
 };
+
+const DetailRow = ({ label, value, hint, hintClass = 'text-gray-400', valueClass = '', capitalize, bordered }) => (
+  <div className={`flex justify-between gap-3 ${bordered ? 'border-t border-slate-50 dark:border-slate-800 pt-3' : ''}`}>
+    <span className="text-gray-400 font-normal flex-shrink-0">{label}</span>
+    <span className="text-right min-w-0">
+      <span className={`text-gray-805 dark:text-slate-100 block truncate ${capitalize ? 'capitalize' : ''} ${valueClass}`}>{value}</span>
+      {hint && <span className={`block text-[10px] font-medium mt-0.5 ${hintClass}`}>{hint}</span>}
+    </span>
+  </div>
+);
 
 const StatCard = ({ label, value, subtitle, icon: Icon, iconBgClass, iconTextClass }) => (
   <div className="bg-white dark:bg-[#162033] pl-7 pr-4.5 py-4.5 rounded-xl border border-[#EAECEF] dark:border-slate-800 shadow-xs flex items-center gap-[18px] text-left transition-all duration-300 hover:-translate-y-0.5 min-h-[96px]">

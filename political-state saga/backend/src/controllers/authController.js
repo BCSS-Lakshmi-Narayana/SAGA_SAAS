@@ -6,6 +6,8 @@ const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { buildEmailLookup, normalizeEmail } = require('../utils/authIdentity');
 const { sendUserOtpEmail, sendUserPasswordResetEmail } = require('../utils/mailer');
+const { resolveUserPermissions } = require('../services/rbacService');
+const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const generateToken = (user) => {
   return jwt.sign(
@@ -75,6 +77,29 @@ const register = async (req, res) => {
   }
 };
 
+// Where the attempt came from — surfaced in Access Management > Login History.
+const requestOrigin = (req) => ({
+  ip: (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip,
+  user_agent: req.headers['user-agent'] || null
+});
+
+// A rejected attempt is logged against the account it targeted so admins can see
+// repeated failures. Unknown emails have no account (and no tenant) to attach to,
+// so they are logged against the host tenant with the attempted address.
+const logFailedLogin = async (req, user, reason, attemptedEmail) => {
+  const tenantId = user?.tenant_id || req.tenant?.id || req.tenantId;
+  if (!tenantId) return;
+
+  await createAuditLog(
+    user || { id: 'unknown', email: attemptedEmail || 'unknown', full_name: 'Unknown user' },
+    'login_failed',
+    'user',
+    user?.id || null,
+    { ...requestOrigin(req), reason, attempted_email: attemptedEmail },
+    tenantId
+  );
+};
+
 // @desc    Authenticate a user
 // @desc    Authenticate a user (Step 1: Check password, Send OTP)
 // @route   POST /api/auth/login
@@ -99,6 +124,7 @@ const login = async (req, res) => {
 
     if (!user) {
       console.log('[LOGIN] User not found, returning 401');
+      await logFailedLogin(req, null, 'user_not_found', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
@@ -107,11 +133,13 @@ const login = async (req, res) => {
 
     if (!passwordMatch) {
       console.log('[LOGIN] Password mismatch, returning 401');
+      await logFailedLogin(req, user, 'invalid_password', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
     if (!user.is_active) {
       console.log('[LOGIN] User inactive, returning 403');
+      await logFailedLogin(req, user, 'account_inactive', email);
       return res.status(403).json({ message: 'Account is inactive' });
     }
 
@@ -121,11 +149,15 @@ const login = async (req, res) => {
       return res.status(403).json({ message: 'User has no tenant assigned' });
     }
 
-    const tenant = await Tenant.findOne({ id: user.tenant_id, status: { $in: ['trial', 'active'] } });
+    // Existence/active check only — use the slim cached lookup rather than
+    // pulling the tenant's full ~0.5MB location_config, which dominated the
+    // login response time.
+    const tenant = await findActiveTenantById(user.tenant_id);
     console.log('[LOGIN] Tenant found:', tenant ? tenant.slug : 'NOT FOUND');
 
     if (!tenant) {
       console.log('[LOGIN] Tenant not found or inactive, returning 403');
+      await logFailedLogin(req, user, 'tenant_inactive', email);
       return res.status(403).json({ message: 'Tenant inactive or not found' });
     }
 
@@ -204,7 +236,12 @@ const verifyOtp = async (req, res) => {
     await user.save();
 
     console.log('[LOGIN] OTP verified successfully, generating token');
-    await createAuditLog(user, 'login', 'user', user.id, { ip: req.ip });
+    await createAuditLog(user, 'login', 'user', user.id, requestOrigin(req));
+
+    // Include allowed_pages/permissions directly so the frontend's RbacContext
+    // can use them immediately instead of costing a separate round trip to
+    // GET /api/rbac/my-permissions right after login.
+    const { allowed_pages, permissions } = await resolveUserPermissions(user);
 
     res.json({
       access_token: generateToken(user),
@@ -214,7 +251,9 @@ const verifyOtp = async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
-        tenant_id: user.tenant_id
+        tenant_id: user.tenant_id,
+        allowed_pages,
+        permissions
       }
     });
   } catch (error) {
@@ -354,7 +393,11 @@ const getMe = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
     console.log('[getMe] Returning user data');
-    res.status(200).json(user);
+    // Same reasoning as login(): include allowed_pages/permissions so a page
+    // refresh (which re-hits /auth/me) doesn't also cost RbacContext a
+    // separate GET /api/rbac/my-permissions round trip.
+    const { allowed_pages, permissions } = await resolveUserPermissions(user);
+    res.status(200).json({ ...user.toObject(), allowed_pages, permissions });
   } catch (error) {
     console.error('[getMe] Error:', error.message);
     res.status(500).json({ message: error.message });

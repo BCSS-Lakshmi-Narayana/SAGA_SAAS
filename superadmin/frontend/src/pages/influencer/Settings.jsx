@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Lock, Eye, EyeOff, Save, Shield, Bell, Globe, Sparkles, AlertCircle, X, ShieldAlert } from 'lucide-react';
 import inf from './api';
+import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
@@ -67,6 +68,10 @@ const Settings = () => {
   // Handle general settings update
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
+    if (!isValidPhone(generalForm.phone)) {
+      setMsgGeneral('Enter a valid phone number for the selected country, or leave it blank.');
+      return;
+    }
     setSavingGeneral(true);
     setMsgGeneral('');
     try {
@@ -162,11 +167,11 @@ const Settings = () => {
 
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Phone Number</label>
-                <input 
-                  type="text" 
-                  value={generalForm.phone} 
-                  onChange={(e) => setGeneralForm({ ...generalForm, phone: e.target.value })} 
-                  className="w-full h-11 px-3.5 text-sm border border-gray-200 rounded-xl bg-gray-50/50 focus:outline-none focus:border-[#F97316] transition"
+                <PhoneInput
+                  className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-gray-50/50 dark:bg-slate-800 focus:outline-none focus:border-[#F97316] transition"
+                  value={generalForm.phone}
+                  onChange={(v) => setGeneralForm((f) => ({ ...f, phone: v }))}
+                  invalid={!!generalForm.phone && !isValidPhone(generalForm.phone)}
                 />
               </div>
             </div>

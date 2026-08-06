@@ -4,7 +4,10 @@ const Source = require('../models/Source');
 const Content = require('../models/Content');
 const Settings = require('../models/Settings');
 const Keyword = require('../models/Keyword');
+const Tenant = require('../models/Tenant');
 const { performFullAnalysis } = require('./monitorService');
+const { isPerTenant } = require('../config/tenantConnections');
+const { forEachTenant } = require('../config/tenantContext');
 
 const BATCH_SIZE = Number(process.env.ENGINE_TEMP_BATCH_SIZE || 40);
 const POLL_MS = Number(process.env.ENGINE_TEMP_POLL_MS || 30000);
@@ -360,12 +363,13 @@ async function runWithConcurrency(items, limit, worker) {
   await Promise.all(workers);
 }
 
-async function runCycle() {
-  if (running) return;
-  running = true;
-  lastCycleBacklogLikely = false;
-
-  try {
+/**
+ * One drain pass over the temp queue for whichever tenant is currently in scope.
+ * Every model it touches (TempContent, Source, Content, Settings, Keyword) is
+ * tenant-scoped, so this must always run inside a tenant context — runCycle()
+ * below is what establishes one.
+ */
+async function runCycleForTenant() {
     // Telegram sync records are control items, not analyzable social posts.
     await TempContent.updateMany(
       { status: 'pending', module: 'telegram' },
@@ -454,6 +458,47 @@ async function runCycle() {
     const cutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
     await TempContent.deleteMany({ status: 'done', processed_at: { $lt: cutoff } });
     return claimedCount;
+}
+
+/**
+ * Drive one drain pass. In shared mode that is a single cycle on the default
+ * connection; under per-tenant databases the queue is per tenant, so each active
+ * tenant gets its own cycle inside its own context. forEachTenant isolates them:
+ * one tenant's failure is logged and the sweep continues.
+ */
+async function runCycle() {
+  if (running) return 0;
+  running = true;
+  lastCycleBacklogLikely = false;
+
+  try {
+    if (!isPerTenant()) return await runCycleForTenant();
+
+    const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } })
+      .select('id slug').lean();
+    if (tenants.length === 0) return 0;
+
+    let claimed = 0;
+    let backlog = false;
+    const results = await forEachTenant(tenants, async () => {
+      const n = await runCycleForTenant();
+      // runCycleForTenant sets the module-level flag for the tenant it just ran;
+      // capture it per tenant so one busy tenant still triggers a fast re-drain.
+      if (lastCycleBacklogLikely) backlog = true;
+      return n;
+    });
+
+    for (const r of results) {
+      if (r.error) continue;
+      claimed += r.value || 0;
+    }
+    const failed = results.filter((r) => r.error);
+    if (failed.length) {
+      console.error(`[TempProcessor] ${failed.length}/${tenants.length} tenant(s) failed this cycle`);
+    }
+
+    lastCycleBacklogLikely = backlog;
+    return claimed;
   } finally {
     running = false;
   }

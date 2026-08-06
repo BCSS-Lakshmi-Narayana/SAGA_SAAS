@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const telegramMessageSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -77,5 +78,4 @@ const telegramMessageSchema = new mongoose.Schema({
 telegramMessageSchema.index({ group_id: 1, telegram_message_id: 1 }, { unique: true });
 telegramMessageSchema.index({ date: -1 });
 
-module.exports = mongoose.model('TelegramMessage', telegramMessageSchema);
-
+module.exports = tenantModel('TelegramMessage', telegramMessageSchema);

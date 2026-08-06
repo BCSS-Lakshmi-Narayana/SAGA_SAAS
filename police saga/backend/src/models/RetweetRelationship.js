@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const retweetRelationshipSchema = new mongoose.Schema(
   {
     id: {
@@ -105,4 +106,4 @@ retweetRelationshipSchema.index({ source_id: 1, platform: 1, last_seen_at: -1, o
 // Targeted lifetime lookup by handle set
 retweetRelationshipSchema.index({ source_id: 1, platform: 1, retweeter_handle: 1, original_tweet_id: 1 });
 
-module.exports = mongoose.model('RetweetRelationship', retweetRelationshipSchema);
+module.exports = tenantModel('RetweetRelationship', retweetRelationshipSchema);

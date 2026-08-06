@@ -8,6 +8,7 @@ const { scanEventOnce } = require('../services/eventMonitorService');
 const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { checkEventActivation, checkKeywordCount, isCappedRole } = require('../utils/monitoringLimits');
 
 const normalizeEventPayload = (body) => {
   const payload = { ...body };
@@ -123,6 +124,32 @@ const createEvent = async (req, res) => {
     payload.status = payload.status || 'active';
     payload.auto_archive = false;
 
+    // Officers may NOT self-declare a calendar origin — that would exempt the
+    // event from the active-manual-events cap. Their created events are always
+    // 'manual'. (Calendar-origin events are materialised by the sync service,
+    // never through this officer-facing endpoint.)
+    if (isCappedRole(req.user?.role)) payload.origin = 'manual';
+
+    // Keyword-per-event cap (District Officers only; admins exempt). Rejected up
+    // front so the officer can trim before saving — never silently truncated.
+    if (Array.isArray(payload.keywords)) {
+      const kc = checkKeywordCount(req.user, payload.keywords.length);
+      if (!kc.ok) return res.status(400).json({ message: kc.message });
+    }
+
+    // Active manual-events cap: if activating this event would exceed the
+    // officer's cap, STAGE it paused instead of rejecting (consistent with
+    // profiles — create always succeeds, activation is what's capped). Only
+    // manual events count; calendar-origin recurring events are exempt.
+    let eventLimitNote = null;
+    if (payload.status === 'active' && (payload.origin || 'manual') === 'manual') {
+      const ec = await checkEventActivation(req, Event);
+      if (!ec.ok) {
+        payload.status = 'paused';
+        eventLimitNote = ec.message;
+      }
+    }
+
     const event = await Event.create({
       ...payload,
       tenant_id: req.tenantId,
@@ -132,7 +159,9 @@ const createEvent = async (req, res) => {
     await createAuditLog(req.user, 'create', 'event', event.id, { name: event.name });
     logHistory(req, { module: 'events', action: 'create', recordId: event.id, recordLabel: event.name, state: event.state, districts: event.districts, changes: { name: event.name, location: event.location, start_date: event.start_date, end_date: event.end_date } });
 
-    res.status(201).json(event);
+    const eventBody = event.toObject ? event.toObject() : event;
+    if (eventLimitNote) eventBody.limit_note = eventLimitNote;
+    res.status(201).json(eventBody);
 
     // Fire an initial scan in the background (tenant-scoped) so the dashboard
     // isn't empty when the user lands on the new event. Errors are logged but
@@ -164,6 +193,25 @@ const updateEvent = async (req, res) => {
 
     if (payload.start_date && payload.end_date && payload.end_date < payload.start_date) {
       return res.status(400).json({ message: 'end_date must be after start_date' });
+    }
+
+    // Officers cannot rewrite an event's origin (which would dodge the cap) —
+    // strip any client-supplied origin so the stored value is preserved.
+    if (isCappedRole(req.user?.role)) delete payload.origin;
+
+    // Keyword-per-event cap (officers only), enforced ONLY when the keyword set
+    // GROWS relative to what's stored. This still blocks adding keywords past
+    // the cap, but doesn't block unrelated edits (or keyword reductions) on an
+    // event that is already over an admin-lowered cap.
+    if (Array.isArray(payload.keywords) && payload.keywords.length > (existing.keywords?.length || 0)) {
+      const kc = checkKeywordCount(req.user, payload.keywords.length);
+      if (!kc.ok) return res.status(400).json({ message: kc.message });
+    }
+
+    // Active manual-events cap when this update flips a manual event to active.
+    if (payload.status === 'active' && existing.status !== 'active' && existing.origin === 'manual') {
+      const ec = await checkEventActivation(req, Event, { excludeId: existing.id });
+      if (!ec.ok) return res.status(400).json({ message: ec.message });
     }
 
     const updated = await Event.findOneAndUpdate(
@@ -228,9 +276,16 @@ const resumeEvent = async (req, res) => {
     const event = await Event.findOne(withTenant(req, { id: req.params.id, ...scopedDistrictQuery(req) }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
+    // Active manual-events cap: resuming to active must not exceed the officer's
+    // cap. Only manual events are capped; calendar-origin events resume freely.
+    if (event.origin === 'manual' && event.status !== 'active') {
+      const ec = await checkEventActivation(req, Event, { excludeId: event.id });
+      if (!ec.ok) return res.status(400).json({ message: ec.message });
+    }
+
     // Resume always sets status to 'active' — no date-based auto-computation
     event.status = 'active';
-    
+
     await event.save();
 
     await createAuditLog(req.user, 'resume', 'event', req.params.id, { name: event.name });

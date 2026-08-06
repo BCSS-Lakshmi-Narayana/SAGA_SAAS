@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const keywordSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -68,5 +69,4 @@ keywordSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
 // District-scoped officer list
 keywordSchema.index({ tenant_id: 1, districts: 1 });
 
-module.exports = mongoose.model('Keyword', keywordSchema);
-
+module.exports = tenantModel('Keyword', keywordSchema);

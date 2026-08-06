@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const reportSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -106,5 +107,4 @@ reportSchema.index(
     }
 );
 
-module.exports = mongoose.model('Report', reportSchema);
-
+module.exports = tenantModel('Report', reportSchema);

@@ -1186,7 +1186,11 @@ const investigateLink = async (req, res) => {
         },
         analysisId: manualAnalysisId,
         skipForensics: true,
-        tenantContext: invTenantContext
+        tenantContext: invTenantContext,
+        // A user clicked "Investigate" and is watching a spinner — this jumps
+        // ahead of routine monitoring and bulk backfills on the shared Ollama.
+        tenantId: req.tenantId || null,
+        priority: 'live'
       });
       console.log(`[Investigation] Analysis completed for ID: ${contentId}. Risk: ${analysis.risk_level}`);
     } catch (analysisError) {

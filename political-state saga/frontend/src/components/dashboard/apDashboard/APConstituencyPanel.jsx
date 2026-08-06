@@ -5,7 +5,7 @@ import api from '../../../lib/api';
 /**
  * APConstituencyPanel — Slide-in side panel containing detailed analytics for a constituency.
  */
-const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate }) => {
+const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate, level = 'ac' }) => {
   const [loading, setLoading] = useState(true);
   const [details, setDetails] = useState(null);
 
@@ -42,7 +42,7 @@ const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate }) =>
       <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-yellow-50/50 to-white">
         <div>
           <span className="text-[10px] font-bold text-yellow-600 uppercase tracking-widest">
-            Constituency Intelligence
+            {level === 'district' ? 'District Intelligence' : 'Constituency Intelligence'}
           </span>
           <h3 className="text-base font-bold text-slate-800 capitalize leading-tight mt-0.5">
             {constituencyName}
@@ -69,7 +69,7 @@ const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate }) =>
             <span className="text-3xl">🗳️</span>
             <div className="text-xs font-semibold">No monitored activity found</div>
             <p className="text-[10px] max-w-[200px] leading-normal">
-              There are no mentions or alerts generated for this constituency in the selected period.
+              There are no mentions or alerts generated for this {level === 'district' ? 'district' : 'constituency'} in the selected period.
             </p>
           </div>
         ) : (

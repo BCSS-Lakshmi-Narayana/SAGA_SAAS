@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * Candidate — a party candidate/leader monitored by a STATE‑party tenant (CM / MP / MLA / …).
  * Tenant‑scoped (tenant_id). Each candidate owns its OWN constituency‑geo and monitoring
@@ -35,6 +36,11 @@ const candidateSchema = new mongoose.Schema(
       state_name: { type: String },
       constituency_level: { type: String, enum: ['state', 'pc', 'ac'], default: 'ac' },
       selected_constituency: { type: String },
+      // The assembly seat the leader personally holds. A CM's SCOPE is the whole
+      // state, but they still represent one AC — this records which, so their
+      // profile can open on their own seat before widening to the state.
+      // Empty for pc/ac levels, where selected_constituency already is the seat.
+      home_constituency: { type: String, default: '' },
       geojson_url: { type: String },
       districts: { type: [String], default: [] },
       assembly_segments: [{
@@ -56,6 +62,28 @@ const candidateSchema = new mongoose.Schema(
       }]
     },
 
+    // Verified voter/booth reference data for THIS candidate's constituency,
+    // stored in the exact JSON shape AP.Blura.Saga serves (so a tenant can paste
+    // it in as-is). Tenant isolation is automatic — this lives on the
+    // tenant‑scoped Candidate document, so one tenant never sees another's data.
+    //   voter_profile: full demographic/election record (electors_male/female/
+    //     other/total, socio_economic, mla bio, election_2024, …).
+    //   booth_data.booths[]: { part, locality, polling_station, electors_male,
+    //     electors_female, electors_total, electors_third_gender,
+    //     electors_unclassified }; total_booths is the official booth count for
+    //     coverage reporting (defaults to booths.length).
+    //   booth_data.active_import_id: points at the live BoothRollImport. The
+    //     full voter roll (~250k rows/seat) is far too large for this document,
+    //     so it lives in the `booths` / `booth_voters` collections and every
+    //     read filters on this id. Flipping it is what makes an import go live.
+    voter_profile: { type: mongoose.Schema.Types.Mixed, default: null },
+    booth_data: {
+      booths: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      total_booths: { type: Number, default: 0 },
+      active_import_id: { type: String, default: null },
+      imported_at: { type: Date, default: null }
+    },
+
     created_by: { type: String, default: '' },
     created_at: { type: Date, default: Date.now },
     updated_at: { type: Date, default: Date.now }
@@ -68,4 +96,4 @@ candidateSchema.index({ tenant_id: 1, party_name: 1 });
 candidateSchema.index({ tenant_id: 1, position: 1 });
 candidateSchema.pre('save', function (next) { this.updated_at = new Date(); next(); });
 
-module.exports = mongoose.model('Candidate', candidateSchema);
+module.exports = tenantModel('Candidate', candidateSchema);

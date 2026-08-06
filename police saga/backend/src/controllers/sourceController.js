@@ -6,6 +6,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const mongoose = require('mongoose');
 const { resolvePlatformIdentity, refreshPlatformIdentity } = require('../services/platformIdentityService');
 const { validateScopedDistricts, scopedDistrictQuery, districtErrorMessage } = require('../utils/scopedDistricts');
+const { checkProfileActivation, isCappedRole, resolveLimits, PLATFORMS, officerDistrictFilter } = require('../utils/monitoringLimits');
 
 const normalizeFacebookIdentifier = (rawIdentifier) => {
   if (!rawIdentifier) return '';
@@ -394,6 +395,20 @@ const createSource = async (req, res) => {
       return res.status(400).json({ message: 'profile already exist in sources' });
     }
 
+    // Monitoring volume cap (District Officers only): a profile may always be
+    // ADDED, but if activating it would exceed the officer's active-per-platform
+    // limit it is staged PAUSED instead of rejected — the officer can pause
+    // another profile to free a slot. Admins are never capped.
+    let effectiveActive = is_active !== false;
+    let limitNote = null;
+    if (effectiveActive) {
+      const cap = await checkProfileActivation(req, Source, platform, { count: 1 });
+      if (!cap.ok) {
+        effectiveActive = false;
+        limitNote = cap.message;
+      }
+    }
+
     const source = await Source.create({
       tenant_id: req.tenantId,
       platform,
@@ -404,7 +419,7 @@ const createSource = async (req, res) => {
       priority: priority || 'medium',
       follower_count: follower_count || '',
       joined_date: joined_date || '',
-      is_active: is_active !== false,
+      is_active: effectiveActive,
       profile_image_url: resolvedProfileImage || undefined,
       is_verified: resolvedIsVerified === true,
       created_by: req.user.id,
@@ -620,7 +635,12 @@ const createSource = async (req, res) => {
     await createAuditLog(req.user, 'create', 'source', source.id, { display_name });
     logHistory(req, { module: 'sources', action: 'create', recordId: source.id, recordLabel: display_name, state: source.state, districts: source.districts, changes: { platform, identifier, display_name, category: source.category, priority: source.priority } });
 
-    res.status(201).json(source);
+    // The source object serialises normally; `limit_note` is an extra sibling
+    // field the UI can surface as an info toast when a profile was added paused
+    // because the active-per-platform cap was already full.
+    const responseBody = source.toObject ? source.toObject() : source;
+    if (limitNote) responseBody.limit_note = limitNote;
+    res.status(201).json(responseBody);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -645,6 +665,18 @@ const updateSource = async (req, res) => {
     const query = source.id ? { id: source.id } : { _id: source._id };
 
     const updateData = sanitizeSourceUpdatePayload(req.body || {}, source);
+
+    // Monitoring volume cap: if this update flips the profile from paused ->
+    // active, it must not exceed the officer's active-per-platform limit —
+    // checked against the TARGET platform (an update can switch platform in the
+    // same call, so using the old platform would count the wrong pool).
+    if (updateData.is_active === true && source.is_active === false) {
+      const targetPlatform = String(updateData.platform || source.platform || '').toLowerCase().trim();
+      const cap = await checkProfileActivation(req, Source, targetPlatform, { count: 1, excludeId: source.id });
+      if (!cap.ok) {
+        return res.status(400).json({ message: cap.message });
+      }
+    }
 
     const oldIdentifier = String(source.identifier || '').trim();
     const nextPlatform = String(updateData.platform || source.platform || '').toLowerCase().trim();
@@ -881,6 +913,17 @@ const toggleSourceStatus = async (req, res) => {
       return res.status(404).json({ message: 'Source not found' });
     }
 
+    // Monitoring volume cap: activating (paused -> active) must not exceed the
+    // officer's active-per-platform limit. Pausing is always allowed. Exclude
+    // this source from the count (it isn't active yet). Admins are never capped.
+    const willActivate = !source.is_active;
+    if (willActivate) {
+      const cap = await checkProfileActivation(req, Source, source.platform, { count: 1, excludeId: source.id });
+      if (!cap.ok) {
+        return res.status(400).json({ message: cap.message });
+      }
+    }
+
     const query = source.id ? { id: source.id } : { _id: source._id };
     const updatedSource = await Source.findOneAndUpdate(
       withTenant(req, query),
@@ -940,6 +983,22 @@ const createSourcesBulk = async (req, res) => {
     const skipped = [];
     const failed = [];
 
+    // Monitoring volume cap (District Officers only). For an officer, bulk-added
+    // profiles are tagged with the officer's district(s) — so they're visible to
+    // that officer AND counted toward the cap — and any beyond the active-per-
+    // platform headroom are staged PAUSED rather than active. Admins are never
+    // capped and keep the original behaviour (no district tag, active by default).
+    const capped = isCappedRole(req.user?.role);
+    const officerDistricts = capped ? (req.user.districts || []).filter(Boolean) : [];
+    let headroom = Infinity;
+    if (capped) {
+      const limit = resolveLimits(req.user).per_platform[platform];
+      if (limit !== undefined) {
+        const activeNow = await Source.countDocuments(withTenant(req, { ...officerDistrictFilter(req), platform, is_active: true }));
+        headroom = Math.max(0, limit - activeNow);
+      }
+    }
+
     for (const raw of identifiers) {
       try {
         let identifier = String(raw || '').trim();
@@ -978,6 +1037,14 @@ const createSourcesBulk = async (req, res) => {
           continue;
         }
 
+        // Decide active vs paused under the cap (officers only). Each active
+        // create consumes one unit of headroom; once exhausted, the rest are
+        // staged paused.
+        let makeActive = true;
+        if (capped) {
+          if (headroom > 0) { headroom -= 1; } else { makeActive = false; }
+        }
+
         const source = await Source.create({
           tenant_id: req.tenantId,
           platform,
@@ -988,7 +1055,10 @@ const createSourcesBulk = async (req, res) => {
           priority: priority || 'medium',
           profile_image_url: identity?.profileImageUrl || undefined,
           is_verified: identity?.isVerified === true,
-          created_by: req.user.id
+          created_by: req.user.id,
+          // Officers: tag their district so bulk sources are visible to them and
+          // counted by the cap. Admins: unchanged (schema defaults).
+          ...(capped ? { is_active: makeActive, districts: officerDistricts } : {})
         });
 
         // Auto-create or link POI profile
@@ -1042,7 +1112,7 @@ const createSourcesBulk = async (req, res) => {
         // Fire and forget
         linkOrCreatePOIFromSource(source);
 
-        created.push({ id: source.id, identifier: source.identifier, display_name: source.display_name });
+        created.push({ id: source.id, identifier: source.identifier, display_name: source.display_name, is_active: source.is_active });
       } catch (e) {
         failed.push({ identifier: raw, reason: e.message || 'Failed to create' });
       }
@@ -1530,6 +1600,53 @@ const resolveSourceIdentity = async (req, res) => {
   }
 };
 
+// @desc    Monitoring volume usage vs limits for the caller (officer meter)
+// @route   GET /api/sources/monitoring-usage
+// @access  Private
+// Returns, per platform, the officer's active/total profile counts (in their
+// district scope) and the effective active limit — so the monitoring UI can
+// render "12 / 100 active" and disable "activate" at the cap. `enforced` is
+// false for admins (unlimited), letting the UI hide the meter for them.
+const getMonitoringUsage = async (req, res) => {
+  try {
+    const limits = resolveLimits(req.user);
+    const enforced = isCappedRole(req.user?.role);
+    // Meter counts must use the SAME basis as the enforcement gate (header-
+    // independent officer-district union) so the meter can never show "2/2"
+    // while a header-narrowed activation slipped extra profiles through.
+    const dscope = enforced ? officerDistrictFilter(req) : scopedDistrictQuery(req);
+    const per_platform = {};
+    for (const platform of PLATFORMS) {
+      const scope = withTenant(req, { ...dscope, platform });
+      const [active, total] = await Promise.all([
+        Source.countDocuments({ ...scope, is_active: true }),
+        Source.countDocuments(scope),
+      ]);
+      per_platform[platform] = { active, total, limit: limits.per_platform[platform] };
+    }
+
+    // Manual-event usage, counted on the SAME district basis as the profile
+    // meter and the activation gate. Calendar-origin (recurring/non-recurring)
+    // events are excluded because they are never capped.
+    const Event = require('../models/Event');
+    const eventScope = withTenant(req, { ...dscope, origin: 'manual' });
+    const [activeEvents, totalEvents] = await Promise.all([
+      Event.countDocuments({ ...eventScope, status: 'active' }),
+      Event.countDocuments(eventScope),
+    ]);
+
+    res.status(200).json({
+      enforced,
+      per_platform,
+      events: { active: activeEvents, total: totalEvents, limit: limits.max_active_events },
+      max_active_events: limits.max_active_events,
+      max_keywords_per_event: limits.max_keywords_per_event,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
   getSources,
   createSource,
@@ -1542,5 +1659,6 @@ module.exports = {
   createSourcesBulk,
   getInstagramProfile,
   resolveSourceIdentity,
-  refreshSourceIdentity
+  refreshSourceIdentity,
+  getMonitoringUsage
 };

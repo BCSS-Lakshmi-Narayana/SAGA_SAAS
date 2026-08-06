@@ -32,6 +32,8 @@ const invalidateGrievanceCaches = async () => {
     await cacheService.invalidatePrefix('grievances:sentiment-leaders:');
     await cacheService.invalidatePrefix('grievances:location-stats:v1');
     await cacheService.invalidatePrefix('grievances:list:v1');
+    await cacheService.invalidatePrefix('geo:');
+    await cacheService.invalidatePrefix('consint:');
 };
 
 const logAudit = async (req, action, resourceType, resourceId, details = null) => {

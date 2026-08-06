@@ -28,9 +28,14 @@ const campaignSchema = new mongoose.Schema(
     mediaType: { type: String, enum: ['topic', 'image', 'video'], default: 'topic' },
     platforms: { type: [String], default: [] },
     assets: { type: [assetSchema], default: [] },
+    caption: { type: String, default: '' },   // copy the influencer should post
+    hashtags: { type: [String], default: [] },
     referenceUrls: { type: [String], default: [] },
 
     budgetMax: { type: Number, default: 0 },
+    // How many posts the awarded creator owes. 0 means "not stated", in which case
+    // everything that needs a number falls back to one post per platform.
+    deliverablesCount: { type: Number, default: 0, min: 0 },
     deadline: { type: Date },
     biddingStart: { type: Date },
     biddingEnd: { type: Date },
@@ -46,6 +51,11 @@ const campaignSchema = new mongoose.Schema(
     awardedInfluencerIds: { type: [mongoose.Schema.Types.ObjectId], ref: 'Influencer', default: [] },
 
     createdBy: { type: String, default: '' }, // super admin id
+
+    // Set by the automatic closure sweep when the campaign passes its expiry.
+    closedAt: { type: Date },
+    closureReason: { type: String, default: '' },
+    autoClosed: { type: Boolean, default: false },
 
     // Set when the campaign originated from a tenant's Viral Campaign request.
     offerType: { type: String, enum: ['auction', 'fixed'], default: 'auction' },

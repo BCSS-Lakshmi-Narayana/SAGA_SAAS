@@ -1,0 +1,183 @@
+/**
+ * rssAnalysisService
+ * ─────────────────────────────────────────────────────────────────────
+ * Enriches ingested RSS news with SENTIMENT and LOCATION, reusing the exact
+ * same tenant-scoped pipeline that powers mentions and alerts:
+ *
+ *   sentiment → analysisService.analyzeContent() → Ollama, driven by THIS
+ *               tenant's own AI context (politician / party / opposition /
+ *               custom prompts) so values match the mentions feed exactly
+ *               (positive | negative | neutral — rendered as "Moderate").
+ *   location  → grievanceService.detectConstituencyFromText() against THIS
+ *               tenant's own assembly-segment / village index — never a
+ *               static keyword list.
+ *
+ * Nothing is static and nothing is shared: every read/write is scoped by
+ * tenant_id, and a tenant with no constituency configured simply gets no
+ * location tag (we never guess). The Python engine stays a pure fetcher.
+ */
+
+const NewsArticle = require('../models/NewsArticle');
+const { forEachTenant } = require('../config/tenantContext');
+const { getActiveTenants } = require('./pipeline/tenantScheduler');
+const { analyzeContent } = require('./analysisService');
+const tenantContextService = require('./pipeline/tenantContextService');
+const { buildTenantLocationConfig, detectConstituencyFromText } = require('./grievanceService');
+
+const POLL_MS = Number(process.env.RSS_ANALYSIS_POLL_MS || 60000);
+const BATCH = Number(process.env.RSS_ANALYSIS_BATCH || 25);
+
+let timer = null;
+let running = false;
+
+const log = (msg) => console.log(`[RssAnalysis] ${msg}`);
+
+// Matches articles the worker has not stamped yet (engine-written docs have no
+// `analysis` sub-document at all).
+const PENDING_FILTER = {
+  $or: [
+    { 'analysis.analyzed_at': { $exists: false } },
+    { 'analysis.analyzed_at': null },
+  ],
+};
+
+// What the model actually reads — prefer the translated/English variants.
+const articleText = (a) => [
+  a.title_english || a.title,
+  a.summary_english || a.summary,
+  a.content,
+].filter(Boolean).join('. ').trim().slice(0, 4000);
+
+/**
+ * Build the $set payload for ONE article. Sentiment and location are independent:
+ * if one fails the other still applies, and `analyzed_at` is always stamped so a
+ * permanently-unanalysable article is not retried forever.
+ */
+const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg }) => {
+  const text = articleText(article);
+  const $set = {};
+
+  if (text) {
+    // ── Sentiment: identical path to mentions/alerts ──
+    try {
+      const result = await analyzeContent(text, {
+        platform: 'rss',
+        skipForensics: true,
+        tenantContext,
+        // Shared-Ollama scheduling: this is a continuous background backfill, so
+        // it runs in the 'bulk' lane and can never sit in front of a user's live
+        // request or routine mention/alert monitoring. Bucketed per tenant so one
+        // tenant's news backlog cannot starve another's.
+        tenantId,
+        priority: 'bulk',
+      });
+      if (result) {
+        $set['analysis.sentiment'] = result.sentiment || result.client_sentiment || 'neutral';
+        $set['analysis.risk_level'] = result.risk_level || '';
+        $set['analysis.risk_score'] = result.risk_score || 0;
+        $set['analysis.category'] = result.category || '';
+        $set['analysis.stance'] = result.stance || '';
+        $set['analysis.provider'] = result.provider || '';
+      }
+    } catch (err) {
+      log(`sentiment failed for ${article._id}: ${err.message}`);
+    }
+
+    // ── Location: this tenant's own AC / village index ──
+    try {
+      if (locCfg && locCfg.hasConfig) {
+        const detected = await detectConstituencyFromText(text, locCfg);
+        if (detected) {
+          $set.detected_location = {
+            tenant_id: tenantId,
+            location_found: true,
+            constituency: detected.constituency || '',
+            district: detected.district || locCfg.defaultDistrict || '',
+            city: detected.city || detected.constituency || '',
+            state: locCfg.stateName || '',
+            keyword_matched: detected.keyword_matched || '',
+            confidence: detected.confidence ?? 0.8,
+            source: detected.source || 'tenant_match',
+            lat: null,
+            lng: null,
+          };
+        }
+      }
+    } catch (err) {
+      log(`location failed for ${article._id}: ${err.message}`);
+    }
+  }
+
+  $set['analysis.analyzed_at'] = new Date();
+  return $set;
+};
+
+/** Analyse pending articles for ONE tenant. Strictly tenant-scoped. */
+const analyzePendingForTenant = async (tenantId, limit = BATCH) => {
+  if (!tenantId) return { analyzed: 0 };
+
+  const pending = await NewsArticle.find({ tenant_id: tenantId, ...PENDING_FILTER })
+    .sort({ scraped_at: -1 })
+    .limit(limit)
+    .lean();
+  if (!pending.length) return { analyzed: 0 };
+
+  // Built once per tenant per batch (both are cached internally).
+  const [tenantContext, locCfg] = await Promise.all([
+    tenantContextService.getContext(tenantId).catch(() => null),
+    buildTenantLocationConfig(tenantId).catch(() => null),
+  ]);
+
+  let analyzed = 0;
+  for (const article of pending) {
+    try {
+      const $set = await buildAnalysisUpdate(article, tenantId, { tenantContext, locCfg });
+      // Scoped by _id AND tenant_id — can never touch another tenant's row.
+      await NewsArticle.updateOne({ _id: article._id, tenant_id: tenantId }, { $set });
+      analyzed += 1;
+    } catch (err) {
+      log(`article ${article._id} failed: ${err.message}`);
+    }
+  }
+  if (analyzed) log(`tenant ${tenantId}: analysed ${analyzed} article(s)`);
+  return { analyzed };
+};
+
+/**
+ * One pass across every tenant that currently has unanalysed news. Enumerating
+ * tenants is a worker-level operation (like any cron); the actual analysis and
+ * every write below it are scoped to a single tenant.
+ */
+const tick = async () => {
+  if (running) return;
+  running = true;
+  try {
+    // Tenants come from the registry rather than from a distinct() over the
+    // articles: with a database per tenant there is no collection spanning all
+    // of them to ask, and the registry is the authority on who exists anyway.
+    // Each tenant's pass then runs inside its own context, so every read and
+    // write below lands in that tenant's database.
+    const tenants = await getActiveTenants();
+    await forEachTenant(tenants, async (tenant) => {
+      const pending = await NewsArticle.countDocuments({ ...PENDING_FILTER, tenant_id: tenant.id });
+      if (pending) await analyzePendingForTenant(tenant.id);
+    });
+  } catch (err) {
+    log(`tick error: ${err.message}`);
+  } finally {
+    running = false;
+  }
+};
+
+const start = () => {
+  if (timer) return;
+  log(`Started (poll every ${Math.floor(POLL_MS / 1000)}s, batch ${BATCH})`);
+  tick();
+  timer = setInterval(tick, POLL_MS);
+};
+
+const stop = () => {
+  if (timer) { clearInterval(timer); timer = null; }
+};
+
+module.exports = { start, stop, tick, analyzePendingForTenant };

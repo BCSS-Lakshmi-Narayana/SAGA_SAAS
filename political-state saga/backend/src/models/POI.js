@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const poiSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -134,5 +135,4 @@ poiSchema.index({ tenant_id: 1, 'socialMedia.handle': 1, 'socialMedia.platform':
 poiSchema.index({ tenant_id: 1, 'socialMedia.sourceId': 1 });
 poiSchema.index({ tenant_id: 1, createdAt: -1 });
 
-module.exports = mongoose.model('POI', poiSchema);
-
+module.exports = tenantModel('POI', poiSchema);

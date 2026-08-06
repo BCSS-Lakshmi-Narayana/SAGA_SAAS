@@ -138,7 +138,15 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- PASS A: LLM FULL ANALYSIS (Category + Intent + Sentiment + Risk) ---
     log("Running Pass A (LLM Full Analysis)...");
-    let llmResult = await categorizeText(text, { tenantContext: options.tenantContext || null, tenant_id: options.tenant_id, districts: options.districts || null });
+    let llmResult = await categorizeText(text, {
+      tenantContext: options.tenantContext || null,
+      tenant_id: options.tenant_id,
+      districts: options.districts || null,
+      // Fair-queue priority ('live'|'routine'|'bulk'); undefined → 'routine'.
+      // Lets the caller (fresh monitoring vs. bulk retry sweep) place its work in
+      // the right lane so urgent analysis is never stuck behind bulk churn.
+      priority: options.priority,
+    });
 
     if (!llmResult) {
       if (options.requireLLM) {

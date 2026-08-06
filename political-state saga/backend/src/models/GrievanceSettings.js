@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 /**
  * GrievanceSettings Model
  * Stores configuration settings for the Grievances module
@@ -76,5 +77,4 @@ grievanceSettingsSchema.pre('save', function(next) {
   next();
 });
 
-module.exports = mongoose.model('GrievanceSettings', grievanceSettingsSchema);
-
+module.exports = tenantModel('GrievanceSettings', grievanceSettingsSchema);

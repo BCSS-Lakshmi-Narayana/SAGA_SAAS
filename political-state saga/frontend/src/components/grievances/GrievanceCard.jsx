@@ -12,6 +12,8 @@ import { normalizeMediaList } from '../AlertCards';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../../lib/grievanceUiPermissions';
+import api from '../../lib/api';
+import { toast } from 'sonner';
 const GlobeIcon = ({ className }) => (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className={className}>
         <path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zM1.6 8a6.4 6.4 0 0 1 12.8 0 6.4 6.4 0 0 1-12.8 0z" />
@@ -123,6 +125,49 @@ const highlightMentions = (text) => {
         part.startsWith('@') || part.startsWith('#')
             ? <span key={i} className="text-[#1d9bf0] hover:underline cursor-pointer">{part}</span>
             : <span key={i}>{part}</span>
+    );
+};
+
+// Post text with an inline Translate / Show Original toggle — mirrors the Alerts
+// card behaviour. Uses the shared generic /alerts/translate endpoint and swaps
+// between the original and translated text in place. `render` (e.g.
+// highlightMentions) is applied to whichever text is shown.
+const TranslatableText = ({ text, className, render }) => {
+    const [isTranslated, setIsTranslated] = useState(false);
+    const [translatedText, setTranslatedText] = useState('');
+    const [isTranslating, setIsTranslating] = useState(false);
+
+    const handleTranslate = async (e) => {
+        e.stopPropagation();
+        if (isTranslated) { setIsTranslated(false); return; }
+        if (translatedText) { setIsTranslated(true); return; }
+        setIsTranslating(true);
+        try {
+            const res = await api.post('/alerts/translate', { text });
+            setTranslatedText(res.data.translatedText);
+            setIsTranslated(true);
+        } catch (err) {
+            console.error('Translation failed:', err);
+            toast.error('Translation failed. Please try again.');
+        } finally {
+            setIsTranslating(false);
+        }
+    };
+
+    const shown = isTranslated ? translatedText : text;
+    return (
+        <>
+            <div className={className}>{render ? render(shown) : shown}</div>
+            <button
+                type="button"
+                onClick={handleTranslate}
+                disabled={isTranslating}
+                className="mt-1 text-[11px] font-medium text-blue-600 hover:text-blue-800 flex items-center gap-1 transition-colors active:scale-95"
+            >
+                {isTranslating ? <Loader2 className="h-3 w-3 animate-spin" /> : <GlobeIcon className="h-3 w-3" />}
+                <span>{isTranslated ? 'Show Original' : (isTranslating ? 'Translating...' : 'Translate')}</span>
+            </button>
+        </>
     );
 };
 
@@ -934,7 +979,7 @@ const XLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState = {} }
                             <span className="text-[#1d9bf0] hover:underline cursor-pointer">@{(ctx.in_reply_to.posted_by.handle || '').replace('@', '')}</span>
                         </div>
                     )}
-                    {text && <div className="text-[15px] text-[#0f1419] leading-5 mt-1 whitespace-pre-wrap break-words">{highlightMentions(text)}</div>}
+                    {text && <TranslatableText text={text} className="text-[15px] text-[#0f1419] leading-5 mt-1 whitespace-pre-wrap break-words" render={highlightMentions} />}
                     {media.length > 0 && <MediaGrid media={media} getProxiedMediaUrl={getProxiedMediaUrl} onAction={onAction} grievance={grievance} />}
                     <QuotedTweet context={ctx.quoted} getProxiedMediaUrl={getProxiedMediaUrl} onAction={onAction} grievance={grievance} />
                     <div className="flex items-center justify-between mt-3 max-w-[425px] -ml-2">
@@ -1072,7 +1117,7 @@ const FacebookLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState
                     </div>
                     <ActionButtons grievance={grievance} onAction={onAction} isDownloading={!!downloadState?.downloading} />
                 </div>
-                {text && <div className="mt-3 text-[15px] text-[#050505] leading-5 whitespace-pre-wrap break-words">{highlightMentions(text)}</div>}
+                {text && <TranslatableText text={text} className="mt-3 text-[15px] text-[#050505] leading-5 whitespace-pre-wrap break-words" render={highlightMentions} />}
                 {media.length > 0 && <div className="mt-3 -mx-4"><FacebookMediaGrid media={media} getProxiedMediaUrl={getProxiedMediaUrl} onAction={onAction} grievance={grievance} /></div>}
                 {totalReactions > 0 && (
                     <div className="flex items-center justify-between px-1 py-2.5 border-b border-[#ced0d4]">
@@ -1176,7 +1221,7 @@ const WhatsAppLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState
                             })}
                         </div>
                     )}
-                    {text && <p className="text-[14.2px] text-[#111b21] leading-[19px] whitespace-pre-wrap break-words">{text}</p>}
+                    {text && <TranslatableText text={text} className="text-[14.2px] text-[#111b21] leading-[19px] whitespace-pre-wrap break-words" />}
                     <div className="flex items-center justify-end gap-1 mt-1">
                         <span className="text-[11px] text-[#667781]">{grievance.post_date ? format(new Date(grievance.post_date), 'h:mm a') : ''}</span>
                     </div>

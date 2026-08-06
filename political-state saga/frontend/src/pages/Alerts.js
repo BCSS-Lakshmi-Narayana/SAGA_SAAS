@@ -368,9 +368,22 @@ const Alerts = () => {
   // Removed fetchContentFeed as we now use /api/alerts for everything
 
   const fetchAlerts = useCallback(async (isLoadMore = false) => {
-    if (isFetchingRef.current) return;
+    // Only a "load more" page is dropped while another request is in flight; a
+    // fresh page-1 fetch must always win and abort whatever is running. Dropping
+    // it left the list permanently empty whenever the very first fetch was still
+    // pending — StrictMode's dev remount aborts request #1 and the remounted
+    // effect's request #2 used to be swallowed by this guard, so nothing ever
+    // populated `alerts` until a filter change happened to fire a third fetch.
+    if (isFetchingRef.current && isLoadMore) return;
     isFetchingRef.current = true;
     setError(null);
+
+    // Claim the sequence number before the first await so the `finally` below
+    // can tell whether this request is still the newest one.
+    const requestSeq = ++fetchRequestSeqRef.current;
+    if (!isLoadMore && fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
 
     if (isFirstLoadRef.current && !isLoadMore) {
       setLoading(true);
@@ -381,10 +394,6 @@ const Alerts = () => {
     }
 
     try {
-      const requestSeq = ++fetchRequestSeqRef.current;
-      if (!isLoadMore && fetchAbortRef.current) {
-        fetchAbortRef.current.abort();
-      }
       const controller = new AbortController();
       if (!isLoadMore) fetchAbortRef.current = controller;
 
@@ -447,11 +456,16 @@ const Alerts = () => {
       setError('Failed to load alerts');
       toast.error('Failed to load alerts');
     } finally {
-      setLoading(false);
-      setIsRefreshing(false);
       setIsFetchingMore(false);
-      isFirstLoadRef.current = false;
-      isFetchingRef.current = false;
+      // A superseded request must not clear the flags owned by the request that
+      // replaced it, otherwise the newer fetch renders as "No alerts found"
+      // while it is still loading.
+      if (requestSeq === fetchRequestSeqRef.current) {
+        setLoading(false);
+        setIsRefreshing(false);
+        isFirstLoadRef.current = false;
+        isFetchingRef.current = false;
+      }
     }
   }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, buildCacheKey, writeCache, page]);
 
@@ -885,7 +899,6 @@ const Alerts = () => {
       setPage(1);
       setNextCursor(null);
       setHasMore(true);
-      isFetchingRef.current = false; // Reset so fetchAlerts can run
       fetchAlerts(false);
 
       // Also refresh stats to update counts
@@ -1428,7 +1441,19 @@ const Alerts = () => {
             {visibleCategoryChips.map((cat) => (
               <button
                 key={cat.value}
-                onClick={() => setAlertCategory(cat.value)}
+                onClick={() => {
+                  // Re-clicking the already-active chip (usually "All", the
+                  // default) is a manual reload: React bails out of a same-value
+                  // state update, so nothing else would re-trigger the fetch.
+                  if (alertCategory === cat.value) {
+                    setPage(1);
+                    setNextCursor(null);
+                    setHasMore(true);
+                    fetchAlerts(false);
+                    return;
+                  }
+                  setAlertCategory(cat.value);
+                }}
                 className={`px-3 py-1 font-medium transition-all rounded-full text-xs ${alertCategory === cat.value
                   ? 'bg-secondary text-secondary-foreground shadow-sm border border-border'
                   : 'text-muted-foreground hover:text-foreground hover:bg-accent'

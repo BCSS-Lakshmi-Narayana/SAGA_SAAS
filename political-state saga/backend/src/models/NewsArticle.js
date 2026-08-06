@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const detectedLocationSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -10,8 +11,28 @@ const detectedLocationSchema = new mongoose.Schema({
   district:       { type: String, default: '' },
   city:           { type: String, default: '' },
   state:          { type: String, default: '' },
+  // Resolved against THIS tenant's own assembly-segment / village index (same
+  // matcher the grievance feed uses), so news rolls up onto the constituency
+  // map alongside mentions instead of using a static keyword list.
+  constituency:   { type: String, default: '' },
+  keyword_matched: { type: String, default: '' },
+  confidence:     { type: Number, default: 0 },
+  source:         { type: String, default: '' },
   lat:            { type: Number, default: null },
   lng:            { type: Number, default: null },
+}, { _id: false });
+
+// Sentiment/analysis produced by the SAME pipeline that powers mentions and
+// alerts (analysisService.analyzeContent → Ollama, with this tenant's own AI
+// context), so RSS news is scored identically and stays tenant-isolated.
+const newsAnalysisSchema = new mongoose.Schema({
+  sentiment:   { type: String, enum: ['positive', 'negative', 'neutral'], default: null },
+  risk_level:  { type: String, default: '' },
+  risk_score:  { type: Number, default: 0 },
+  category:    { type: String, default: '' },
+  stance:      { type: String, default: '' },
+  provider:    { type: String, default: '' },
+  analyzed_at: { type: Date, default: null },
 }, { _id: false });
 
 const newsArticleSchema = new mongoose.Schema({
@@ -44,6 +65,7 @@ const newsArticleSchema = new mongoose.Schema({
   keywords_matched: [String],
   is_translated:    { type: Boolean, default: false },
   detected_location: { type: detectedLocationSchema, default: () => ({}) },
+  analysis:          { type: newsAnalysisSchema, default: () => ({}) },
 }, {
   timestamps: false,
   collection: 'newsarticles',
@@ -57,6 +79,12 @@ newsArticleSchema.index({ category: 1 });
 newsArticleSchema.index({ language: 1 });
 newsArticleSchema.index({ source_type: 1 });
 newsArticleSchema.index({ 'detected_location.district': 1 });
+newsArticleSchema.index({ tenant_id: 1, 'detected_location.constituency': 1 });
+// Sentiment filtering + the worker's "not yet analysed" lookup.
+newsArticleSchema.index({ tenant_id: 1, 'analysis.sentiment': 1 });
+newsArticleSchema.index({ tenant_id: 1, 'analysis.analyzed_at': 1 });
+// Geographic Intelligence: tenant-scoped district/city news counts within a date window
+newsArticleSchema.index({ tenant_id: 1, 'detected_location.district': 1, published_date: -1 });
+newsArticleSchema.index({ tenant_id: 1, 'detected_location.city': 1, published_date: -1 });
 
-module.exports = mongoose.model('NewsArticle', newsArticleSchema);
-
+module.exports = tenantModel('NewsArticle', newsArticleSchema);

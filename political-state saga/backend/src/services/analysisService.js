@@ -81,9 +81,18 @@ const analyzeContent = async (text, options = {}) => {
   try {
     log(`Starting Dual-Pass analysis for: "${text.substring(0, 50)}..."`);
 
+    // Shared-Ollama scheduling hints, threaded into BOTH LLM passes so every
+    // call lands in the right fairness bucket (tenant+constituency) and priority
+    // lane ('live' user-facing > 'routine' monitoring > 'bulk' backfills).
+    const sched = {
+      tenantId: options.tenantId || options.tenant_id || null,
+      constituency: options.constituency || options.tenantContext?.constituency || null,
+      priority: options.priority,
+    };
+
     // --- PASS A: LLM INTENT ANALYSIS ---
     log("Running Pass A (Primary AI Content Understanding)...");
-    let llmResult = await categorizeText(text, 1, options.tenantContext || null);
+    let llmResult = await categorizeText(text, 1, options.tenantContext || null, sched);
 
     if (!llmResult) {
       log("Pass A failed. Using fallback categorization (Normal).");
@@ -102,6 +111,10 @@ const analyzeContent = async (text, options = {}) => {
     let allViolatedPolicies = [];
     let aggregatedLegalSections = []; // Should be same across platforms for same country
     let aggregatedKeywords = [];
+
+    // Mappings are cached per tenant and loaded on demand, so make sure this
+    // tenant's are in before resolving against them.
+    await mappingService.ensureLoaded();
 
     // We run mapping for all platforms to show "Cyber Simulation" results
     supportedPlatforms.forEach(p => {
@@ -185,7 +198,7 @@ const analyzeContent = async (text, options = {}) => {
     log(`Political context: mode=${politicalCtx.mode} target=${politicalCtx.primary_target || 'none'} relevance=${politicalCtx.client_relevance.toFixed(2)}`);
 
     log("Running Stage 4 (Target-Aware Political Sentiment LLM)...");
-    const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null);
+    const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null, sched);
     log(`Stance=${political.stance} client_sentiment=${political.client_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
 
     // ── Political-risk elevation (sync risk with stance/sentiment) ──

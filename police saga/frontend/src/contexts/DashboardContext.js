@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect } fr
 import api from '../lib/api';
 import { toast } from 'sonner';
 import { useTenant } from '../context/TenantContext';
+import { useDistrictFilter } from '../hooks/useDistrictFilter';
 
 const DashboardContext = createContext(null);
 
@@ -10,36 +11,56 @@ const CACHE_KEY = 'dashboardCache_v2';
 
 export const DashboardProvider = ({ children }) => {
   const { tenant } = useTenant();
+  // This provider lives ABOVE the routed page, so the Layout's <Outlet key>
+  // remount does NOT reset it. The cache key must therefore include the active
+  // district — otherwise switching district would re-serve the previous
+  // district's counts (both from state and from localStorage) until a manual
+  // reload. Keying on it makes the switch reset and refetch automatically.
+  const districtFilter = useDistrictFilter();
   const [dashboardData, setDashboardData] = useState(null);
   const [lastFetchTime, setLastFetchTime] = useState(null);
   const [loading, setLoading] = useState(false);
+  // Which tenant+district the data in state actually belongs to. Effects run
+  // child-first, so the page can call fetchDashboardData() before this
+  // provider's restore effect clears the previous district's data. Comparing
+  // this against the current key makes serving the wrong district impossible,
+  // independent of effect ordering.
+  const [dataKey, setDataKey] = useState(null);
 
-  const tenantCacheKey = tenant?.id ? `${CACHE_KEY}_${tenant.id}` : CACHE_KEY;
+  const tenantCacheKey = `${CACHE_KEY}_${tenant?.id || 'none'}_${districtFilter}`;
 
-  // Restore from localStorage on mount and when tenant changes
+  // Restore from localStorage on mount, and reset whenever the tenant OR the
+  // selected district changes (the key changes → stale data is dropped).
   useEffect(() => {
     try {
       const cached = localStorage.getItem(tenantCacheKey);
       if (!cached) {
         setDashboardData(null);
         setLastFetchTime(null);
+        setDataKey(tenantCacheKey);
         return;
       }
       const parsed = JSON.parse(cached);
       if (parsed?.data && parsed?.ts) {
         setDashboardData(parsed.data);
         setLastFetchTime(parsed.ts);
+        setDataKey(tenantCacheKey);
       }
     } catch (error) {
       console.error('Failed to read dashboard cache:', error);
       setDashboardData(null);
       setLastFetchTime(null);
+      setDataKey(tenantCacheKey);
     }
   }, [tenantCacheKey]);
 
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
-    // Return cached data if available and not expired
-    if (!forceRefresh && dashboardData && lastFetchTime) {
+    // Data belonging to a different tenant/district is never reusable — always
+    // refetch, and never return it to the caller.
+    const keyMatches = dataKey === tenantCacheKey;
+
+    // Return cached data if it's for THIS tenant+district and not expired
+    if (!forceRefresh && keyMatches && dashboardData && lastFetchTime) {
       const timeSinceLastFetch = Date.now() - lastFetchTime;
       if (timeSinceLastFetch < CACHE_DURATION) {
         return dashboardData;
@@ -47,9 +68,12 @@ export const DashboardProvider = ({ children }) => {
     }
 
     // Prevent multiple simultaneous fetches
-    if (loading) return dashboardData;
+    if (loading) return keyMatches ? dashboardData : null;
 
-    const isColdStart = !dashboardData;
+    // Switching district is a cold start too: there is nothing valid on screen
+    // for the newly selected district, so show the loading state rather than
+    // leaving the previous district's numbers visible.
+    const isColdStart = !dashboardData || !keyMatches;
     if (isColdStart) setLoading(true);
 
     try {
@@ -165,6 +189,7 @@ export const DashboardProvider = ({ children }) => {
 
       setDashboardData(newData);
       setLastFetchTime(Date.now());
+      setDataKey(tenantCacheKey);
       try {
         localStorage.setItem(tenantCacheKey, JSON.stringify({ data: newData, ts: Date.now() }));
       } catch (error) {
@@ -174,23 +199,29 @@ export const DashboardProvider = ({ children }) => {
     } catch (error) {
       toast.error('Failed to load dashboard data');
       console.error(error);
-      return dashboardData; // Return cached data on error
+      // Only fall back to cached data if it belongs to the CURRENT
+      // tenant+district — never show another district's numbers.
+      return keyMatches ? dashboardData : null;
     } finally {
       if (isColdStart) setLoading(false);
     }
-  }, [dashboardData, lastFetchTime, loading, tenantCacheKey]);
+  }, [dashboardData, lastFetchTime, loading, tenantCacheKey, dataKey]);
 
   const refreshDashboard = useCallback(() => {
     return fetchDashboardData(true);
   }, [fetchDashboardData]);
 
+  // Never expose data that belongs to a different tenant/district, even for the
+  // brief window before the reset effect runs.
+  const dataIsCurrent = dataKey === tenantCacheKey;
+
   return (
     <DashboardContext.Provider value={{
-      dashboardData,
+      dashboardData: dataIsCurrent ? dashboardData : null,
       loading,
       fetchDashboardData,
       refreshDashboard,
-      hasCachedData: !!dashboardData
+      hasCachedData: dataIsCurrent && !!dashboardData
     }}>
       {children}
     </DashboardContext.Provider>

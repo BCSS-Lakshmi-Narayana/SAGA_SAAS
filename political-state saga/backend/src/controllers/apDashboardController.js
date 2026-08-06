@@ -95,6 +95,9 @@ const buildExtraFilters = (req) => {
   return withTenant(req, extra);
 };
 
+// Every key MUST carry req.tenantId. The queries below are tenant-scoped, but the
+// cache is process-wide — without the tenant in the key one tenant's dashboard
+// would be served straight out of another tenant's cached payload.
 const cacheKey = (...parts) => parts.join(':');
 
 // ─── 1. KPI Snapshot ─────────────────────────────────────────────────────────
@@ -110,7 +113,7 @@ const getAPKpis = async (req, res) => {
     const effectiveFrom = from || new Date(to.getTime() - 7 * 24 * 60 * 60 * 1000);
 
     const { prevFrom, prevTo } = previousPeriod(effectiveFrom, to);
-    const ck = cacheKey('ap:kpis:v2', effectiveFrom.toISOString(), to.toISOString(), JSON.stringify(req.query.district || ''));
+    const ck = cacheKey('ap:kpis:v2', req.tenantId, effectiveFrom.toISOString(), to.toISOString(), JSON.stringify(req.query.district || ''));
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -236,7 +239,7 @@ const getAPSentimentTrend = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:sentiment-trend:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:sentiment-trend:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -284,7 +287,7 @@ const getAPMentionTrend = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:mention-trend:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:mention-trend:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -318,7 +321,7 @@ const getAPSourceDistribution = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:source-dist:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:source-dist:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -360,7 +363,7 @@ const getAPDistrictPerformance = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:district-perf:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:district-perf:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -421,7 +424,7 @@ const getAPTopTopics = async (req, res) => {
     const from  = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to    = parseTo(req.query.to)   || endOfDay(new Date());
     const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const ck = cacheKey('ap:top-topics:v2', from.toISOString(), to.toISOString(), limit);
+    const ck = cacheKey('ap:top-topics:v2', req.tenantId, from.toISOString(), to.toISOString(), limit);
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -499,7 +502,7 @@ const getAPAlertsSummary = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:alerts:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:alerts:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -564,7 +567,7 @@ const getAPAlertsSummary = async (req, res) => {
 const getAPRecentActivity = async (req, res) => {
   try {
     const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const ck = cacheKey('ap:recent:v2', limit);
+    const ck = cacheKey('ap:recent:v2', req.tenantId, limit);
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -609,7 +612,7 @@ const getAPMapData = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 30 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:map-data:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:map-data:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -713,7 +716,7 @@ const getAPAiInsights = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:ai-insights:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:ai-insights:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -889,7 +892,7 @@ const getAPGeoHighlights = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:geo-highlights:v2', from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:geo-highlights:v2', req.tenantId, from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 

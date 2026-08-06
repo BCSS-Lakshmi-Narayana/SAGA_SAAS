@@ -1,5 +1,6 @@
 ﻿const mongoose = require('mongoose');
 
+const tenantModel = require('./tenantModel');
 const PolicyMappingSchema = new mongoose.Schema({
   tenant_id: {
     type: String,
@@ -61,5 +62,4 @@ PolicyMappingSchema.pre('save', function (next) {
     next();
 });
 
-module.exports = mongoose.model('PolicyMapping', PolicyMappingSchema);
-
+module.exports = tenantModel('PolicyMapping', PolicyMappingSchema);

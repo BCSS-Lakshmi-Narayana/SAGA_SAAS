@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 // Single active session for a District Officer (role 'level-1'). Populated only
 // for enforced roles; null/absent for admins and superadmins. `_id: false` — it
 // is a plain embedded record, not its own document.
@@ -12,6 +13,25 @@ const activeSessionSchema = new mongoose.Schema({
   login_at: { type: Date, default: null },
   last_active_at: { type: Date, default: null },
   expires_at: { type: Date, default: null },         // mirrors the access-token 24h lifetime
+}, { _id: false });
+
+// Per-officer monitoring VOLUME caps, set by the State Admin in Access Management
+// (District Officers / role 'level-1' only; admins are exempt). These ration the
+// shared social-API quota: an officer may STAGE any number of monitoring profiles
+// but only a capped number may be ACTIVE (fetching) per platform, plus caps on
+// actively-monitored manual events and keywords per event. `null`/absent on a
+// field means "use the system default" (see utils/monitoringLimits.js) — so
+// existing officers and un-configured officers keep working with generous
+// defaults, never a hard break.
+const monitoringLimitsSchema = new mongoose.Schema({
+  per_platform: {
+    x: { type: Number, default: null, min: 0 },
+    instagram: { type: Number, default: null, min: 0 },
+    facebook: { type: Number, default: null, min: 0 },
+    youtube: { type: Number, default: null, min: 0 },
+  },
+  max_active_events: { type: Number, default: null, min: 0 },
+  max_keywords_per_event: { type: Number, default: null, min: 0 },
 }, { _id: false });
 
 const userSchema = new mongoose.Schema({
@@ -99,10 +119,16 @@ const userSchema = new mongoose.Schema({
     default: null,
     select: false
   },
+  // Per-officer monitoring volume caps (District Officers only). Additive and
+  // optional — absent means "use system defaults", so nothing existing breaks.
+  monitoring_limits: {
+    type: monitoringLimitsSchema,
+    default: null
+  },
   created_at: {
     type: Date,
     default: Date.now
   }
 });
 
-module.exports = mongoose.model('User', userSchema);
+module.exports = tenantModel('User', userSchema);

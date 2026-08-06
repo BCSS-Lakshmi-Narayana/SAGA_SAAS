@@ -18,6 +18,36 @@ const serviceKeyAuth = (req, res, next) => {
 
 router.use(serviceKeyAuth);
 
+// Every route below that names a :tenantId acts on that tenant's data, and that
+// data lives in the tenant's own database. These routes are mounted ABOVE
+// tenantMiddleware — a super admin arrives without a tenant subdomain — so
+// nothing else puts a database in scope, and the tenant models would refuse to
+// resolve one.
+//
+// This is deliberately a router param rather than a helper the handlers call:
+// the context has to be established around next(), so that every handler, and
+// everything it awaits, runs inside it. A helper that returns after an await
+// cannot do that — AsyncLocalStorage.enterWith does not propagate back to the
+// caller across the await boundary.
+//
+// An unresolvable tenant is passed through untouched so each handler still
+// answers with its own 404 shape.
+const Tenant = require('../models/Tenant');
+const { runWithTenant } = require('../config/tenantContext');
+const { forTenant } = require('../config/tenantConnections');
+
+router.param('tenantId', async (req, res, next, tenantId) => {
+  try {
+    const tenant = await Tenant.findOne({ id: tenantId });
+    if (!tenant) return next();
+    req.superAdminTenant = tenant;
+    runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, next);
+  } catch (error) {
+    console.error(`[superAdminRoutes] tenant scope for ${tenantId}:`, error.message);
+    next(error);
+  }
+});
+
 // Tenant Management
 router.get('/tenants', superAdminController.getAllTenants);
 router.get('/tenants/:tenantId', superAdminController.getTenantDetail);
@@ -72,6 +102,18 @@ router.put('/tenants/:tenantId/candidates/:candidateId', superAdminController.up
 router.put('/tenants/:tenantId/candidates/:candidateId/constituency', superAdminController.setTenantCandidateConstituency);
 router.delete('/tenants/:tenantId/candidates/:candidateId', superAdminController.deleteTenantCandidate);
 
+// Booth-level roll import (STATE product). Staged upload of a constituency's ECI
+// roll: summary creates the session, part files stream in as batches, commit
+// flips it live atomically. See boothImportController for the full flow.
+router.get('/tenants/:tenantId/booth-imports', superAdminController.listTenantBoothImports);
+router.post('/tenants/:tenantId/booth-imports', superAdminController.createTenantBoothImport);
+router.get('/tenants/:tenantId/booth-imports/:importId', superAdminController.getTenantBoothImport);
+router.post('/tenants/:tenantId/booth-imports/:importId/parts', superAdminController.uploadTenantBoothParts);
+router.post('/tenants/:tenantId/booth-imports/:importId/commit', superAdminController.commitTenantBoothImport);
+router.delete('/tenants/:tenantId/booth-imports/:importId', superAdminController.abortTenantBoothImport);
+// Rolls are retained per year; this labels one imported before roll_year existed.
+router.put('/tenants/:tenantId/booth-imports/:importId/year', superAdminController.setTenantBoothImportYear);
+
 // Tenant Grievance Management (POLITICAL). Config = monitored "mention handles"
 // (GrievanceSource); the rest are read-only analytics for the grievance visuals.
 // Delegates to the same grievanceController the tenant app uses (id read from :id).
@@ -104,6 +146,7 @@ router.put('/tenants/:tenantId/users/:userId/permissions', superAdminController.
 // Viral Campaign requests (cross-tenant). The orchestrator lists all tenants' requests
 // to validate them, and updates review fields (status / money / offer type / link).
 router.get('/viral-campaigns', superAdminController.listAllViralCampaigns);
+router.post('/tenants/:tenantId/viral-campaigns', superAdminController.createViralCampaignForTenant);
 router.put('/viral-campaigns/:id', superAdminController.updateViralCampaignAdmin);
 
 // AI Campaign Suggestions (cross-tenant). Generated on demand from a tenant's own

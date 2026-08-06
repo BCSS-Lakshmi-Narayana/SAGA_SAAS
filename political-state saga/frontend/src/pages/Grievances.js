@@ -178,17 +178,10 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 /* ═══════════════════════════════════════════════════════════════ */
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
-    const { politicianName, constituency, locationConfig } = useTenant();
-    // Districts for the news filter come from THIS tenant's configured region
-    // (super-admin map), never a hardcoded state list.
-    const tenantDistricts = useMemo(() => {
-        const fromCfg = Array.isArray(locationConfig?.districts) ? locationConfig.districts.filter(Boolean) : [];
-        if (fromCfg.length) return fromCfg;
-        const fromSegments = Array.isArray(locationConfig?.assembly_segments)
-            ? [...new Set(locationConfig.assembly_segments.map((s) => s?.district).filter(Boolean))]
-            : [];
-        return fromSegments;
-    }, [locationConfig]);
+    const { politicianName, locationConfig } = useTenant();
+    // NOTE: the news Location filter no longer uses the tenant's configured
+    // district list — it is built from the locations the pipeline actually
+    // detected in this tenant's articles (see rssFacets / GET /news/facets).
     const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
     // Get logged-in user from AuthContext (full_name is the canonical field)
@@ -443,6 +436,7 @@ const Grievances = () => {
     const [loadingMore, setLoadingMore] = useState(false);
     const [activeTab, setActiveTab] = useState('all');
     const [stats, setStats] = useState({ total: 0, pending: 0, escalated: 0, closed: 0, converted_to_fir: 0 });
+    const [statsLoading, setStatsLoading] = useState(true);
     const [workflowStats, setWorkflowStats] = useState({ total: 0, pending: 0, escalated: 0, closed: 0, fir: 0 });
     const [activeReportSubTab, setActiveReportSubTab] = useState('grievance'); // grievance, suggestion, criticism
     const [pagination, setPagination] = useState({ hasMore: false, nextCursor: null, total: 0 });
@@ -623,9 +617,16 @@ const Grievances = () => {
     const [rssLoadingMore, setRssLoadingMore] = useState(false);
     const [rssPagination, setRssPagination] = useState({ page: 1, pages: 1, total: 0, limit: 20 });
     const [rssSearch, setRssSearch] = useState('');
-    const [rssDistrict, setRssDistrict] = useState('all');
+    const [rssLocation, setRssLocation] = useState('all');
     const [rssCategory, setRssCategory] = useState('all');
     const [rssSourceType, setRssSourceType] = useState('all');
+    // Sentiment facet for news — same positive/negative/neutral buckets as the
+    // mentions feed ('neutral' is labelled "Moderate" in the UI).
+    const [rssSentiment, setRssSentiment] = useState('all');
+    // Filter options derived from THIS tenant's actual articles (locations the
+    // pipeline detected in the content + categories they were classified into).
+    // Never a hardcoded district/category list.
+    const [rssFacets, setRssFacets] = useState({ locations: [], categories: [] });
     const rssSearchTimer = useRef(null);
     const rssPollTimer   = useRef(null);
     const rssLatestIdRef = useRef(null);
@@ -634,58 +635,122 @@ const Grievances = () => {
     const [rssReadArticle, setRssReadArticle]   = useState(null);   // article object for modal
     const [rssCanDelete,   setRssCanDelete]     = useState(false);
     const [rssKeywords,    setRssKeywords]      = useState([]);
-    const [rssKwOpen,      setRssKwOpen]        = useState(false);
-    const [rssKwLoading,   setRssKwLoading]     = useState(false);
-    const [rssKwInput,     setRssKwInput]       = useState('');
-    const [rssKwSaving,    setRssKwSaving]      = useState(false);
+    const [rssKeywordsLoading, setRssKeywordsLoading] = useState(false);
     const [rssClearConfirm, setRssClearConfirm] = useState(false);
+    // RSS keywords — inline "Articles Feed / Keywords" sub-tab (matches AP), fully
+    // DB-managed and tenant-isolated. Keywords are grouped into language buckets;
+    // both keywords and languages are added/deleted at runtime — nothing is seeded.
+    const [rssSubTab, setRssSubTab] = useState('articles'); // 'articles' | 'keywords'
+    const [rssLanguages, setRssLanguages] = useState([]);
+    const [newRssKeyword, setNewRssKeyword] = useState('');
+    const [newRssKeywordLang, setNewRssKeywordLang] = useState('en');
+    const [isAddRssKeywordOpen, setIsAddRssKeywordOpen] = useState(false);
+    const [rssKeywordError, setRssKeywordError] = useState('');
+    const [rssKeywordSuccess, setRssKeywordSuccess] = useState('');
+    const [isAddRssLanguageOpen, setIsAddRssLanguageOpen] = useState(false);
+    const [newRssLanguageName, setNewRssLanguageName] = useState('');
+    const [newRssLanguageCode, setNewRssLanguageCode] = useState('');
+    const [rssLanguageError, setRssLanguageError] = useState('');
 
     const fetchRssKeywords = useCallback(async () => {
-        setRssKwLoading(true);
+        setRssKeywordsLoading(true);
+        setRssKeywordError('');
         try {
             const res = await api.get('/news/keywords');
             setRssKeywords(Array.isArray(res.data) ? res.data : []);
         } catch (err) {
-            toast.error('Failed to load RSS keywords');
+            setRssKeywordError('Failed to fetch RSS keywords.');
         } finally {
-            setRssKwLoading(false);
+            setRssKeywordsLoading(false);
         }
     }, []);
 
-    const handleAddRssKeyword = useCallback(async () => {
-        const kw = rssKwInput.trim();
-        if (!kw) return;
-        setRssKwSaving(true);
+    const fetchRssLanguages = useCallback(async () => {
         try {
-            await api.post('/news/keywords', { keyword: kw });
-            toast.success(`Keyword "${kw}" added — takes effect on next scrape`);
-            setRssKwInput('');
+            const res = await api.get('/news/languages');
+            const list = Array.isArray(res.data) ? res.data : [];
+            setRssLanguages(list);
+            // Keep the add-keyword language selector pointed at a code that still
+            // exists, so it never sticks on a language that was just deleted.
+            setNewRssKeywordLang(prev => (list.some(l => l.code === prev) ? prev : (list[0]?.code || 'en')));
+        } catch (err) {
+            setRssLanguages([]);
+        }
+    }, []);
+
+    const handleAddRssKeyword = async (e) => {
+        e.preventDefault();
+        const kw = newRssKeyword.trim();
+        if (!kw) return;
+        setRssKeywordError('');
+        setRssKeywordSuccess('');
+        try {
+            await api.post('/news/keywords', { keyword: kw, language: newRssKeywordLang });
+            setNewRssKeyword('');
+            toast.success(`Added keyword: "${kw}"`);
+            setIsAddRssKeywordOpen(false);
             fetchRssKeywords();
         } catch (err) {
-            toast.error(err?.response?.data?.message || 'Failed to add keyword');
-        } finally {
-            setRssKwSaving(false);
+            const errMsg = err?.response?.data?.message || 'Failed to add RSS keyword.';
+            setRssKeywordError(errMsg);
+            toast.error(errMsg);
         }
-    }, [rssKwInput, fetchRssKeywords]);
+    };
 
-    const handleToggleRssKeyword = useCallback(async (id) => {
+    const handleAddRssLanguage = async (e) => {
+        e.preventDefault();
+        const name = newRssLanguageName.trim();
+        if (!name) return;
+        setRssLanguageError('');
         try {
-            const res = await api.patch(`/news/keywords/${id}`);
-            setRssKeywords(prev => prev.map(k => k._id === id ? res.data : k));
+            const res = await api.post('/news/languages', { name, code: newRssLanguageCode.trim() });
+            setNewRssLanguageName('');
+            setNewRssLanguageCode('');
+            toast.success(`Added language: "${name}"`);
+            setIsAddRssLanguageOpen(false);
+            await fetchRssLanguages();
+            // Point the keyword form at the language just added, for convenience.
+            if (res.data?.code) setNewRssKeywordLang(res.data.code);
         } catch (err) {
-            toast.error('Failed to toggle keyword');
+            const errMsg = err?.response?.data?.message || 'Failed to add language.';
+            setRssLanguageError(errMsg);
+            toast.error(errMsg);
         }
-    }, []);
+    };
 
-    const handleDeleteRssKeyword = useCallback(async (id) => {
+    const handleDeleteRssLanguage = useCallback(async (lang) => {
+        const count = rssKeywords.filter(k => k.language === lang.code).length;
+        const msg = count > 0
+            ? `Delete the "${lang.label}" language and its ${count} keyword${count === 1 ? '' : 's'}? This cannot be undone.`
+            : `Delete the "${lang.label}" language?`;
+        if (!window.confirm(msg)) return;
         try {
-            await api.delete(`/news/keywords/${id}`);
-            setRssKeywords(prev => prev.filter(k => k._id !== id));
-            toast.success('Keyword removed');
+            await api.delete(`/news/languages/${encodeURIComponent(lang.code)}`);
+            await Promise.all([fetchRssLanguages(), fetchRssKeywords()]);
+            toast.success(`Language "${lang.label}" removed`);
         } catch (err) {
-            toast.error('Failed to delete keyword');
+            toast.error(err?.response?.data?.message || 'Failed to delete language');
         }
-    }, []);
+    }, [rssKeywords, fetchRssLanguages, fetchRssKeywords]);
+
+    const handleDeleteRssKeyword = async (kw) => {
+        if (!window.confirm(`Delete the keyword "${kw.keyword}"?`)) return;
+        try {
+            await api.delete(`/news/keywords/${kw._id}`);
+            toast.success(`Deleted keyword: "${kw.keyword}"`);
+            fetchRssKeywords();
+        } catch (err) {
+            toast.error('Failed to delete RSS keyword.');
+        }
+    };
+
+    // Load keywords + languages whenever the RSS "Keywords" sub-tab is opened.
+    useEffect(() => {
+        if (navbarPlatform === 'rss' && rssSubTab === 'keywords') {
+            fetchRssKeywords();
+            fetchRssLanguages();
+        }
+    }, [navbarPlatform, rssSubTab, fetchRssKeywords, fetchRssLanguages]);
 
     const handleDeleteRssArticle = useCallback(async (articleId) => {
         try {
@@ -1022,9 +1087,10 @@ const Grievances = () => {
                     page,
                     limit: 20,
                     search:      rssSearch   || undefined,
-                    district:    rssDistrict  !== 'all' ? rssDistrict  : undefined,
+                    location:    rssLocation  !== 'all' ? rssLocation  : undefined,
                     category:    rssCategory  !== 'all' ? rssCategory  : undefined,
                     source_type: rssSourceType !== 'all' ? rssSourceType : undefined,
+                    sentiment:   rssSentiment  !== 'all' ? rssSentiment  : undefined,
                 },
             });
             const { articles = [], pagination, can_delete } = res.data;
@@ -1038,14 +1104,32 @@ const Grievances = () => {
             setRssLoading(false);
             setRssLoadingMore(false);
         }
-    }, [rssSearch, rssDistrict, rssCategory, rssSourceType]);
+    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
+
+    // Filter options come from the tenant's own articles, so they stay in step
+    // with whatever the pipeline has actually detected/classified.
+    const fetchRssFacets = useCallback(async () => {
+        try {
+            const res = await api.get('/news/facets');
+            setRssFacets({
+                locations: Array.isArray(res.data?.locations) ? res.data.locations : [],
+                categories: Array.isArray(res.data?.categories) ? res.data.categories : [],
+            });
+        } catch (err) {
+            setRssFacets({ locations: [], categories: [] });
+        }
+    }, []);
 
     useEffect(() => {
         if (navbarPlatform !== 'rss') return;
         setRssArticles([]);
         rssLatestIdRef.current = null;
         fetchNewsArticles(1, false);
-    }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType, fetchNewsArticles]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, fetchNewsArticles]);
+
+    useEffect(() => {
+        if (navbarPlatform === 'rss') fetchRssFacets();
+    }, [navbarPlatform, fetchRssFacets]);
 
     // ── Silent background poll — prepend new articles without any loader ──────
     useEffect(() => {
@@ -1059,9 +1143,10 @@ const Grievances = () => {
                     params: {
                         page: 1, limit: 20,
                         search:      rssSearch      || undefined,
-                        district:    rssDistrict    !== 'all' ? rssDistrict    : undefined,
+                        location:    rssLocation    !== 'all' ? rssLocation    : undefined,
                         category:    rssCategory    !== 'all' ? rssCategory    : undefined,
                         source_type: rssSourceType  !== 'all' ? rssSourceType  : undefined,
+                        sentiment:   rssSentiment   !== 'all' ? rssSentiment   : undefined,
                     },
                 });
                 const { articles = [], pagination, can_delete } = res.data;
@@ -1085,7 +1170,7 @@ const Grievances = () => {
             } catch (_) {}
         }, 30000); // poll every 30 seconds
         return () => clearInterval(rssPollTimer.current);
-    }, [navbarPlatform, rssSearch, rssDistrict, rssCategory, rssSourceType]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -1100,8 +1185,16 @@ const Grievances = () => {
     };
 
     const fetchDashboardStats = async () => {
+        setStatsLoading(true);
         try {
-            const requests = [api.get('/grievances/stats')];
+            // The stat tiles must answer for the SAME slice the list shows, so the
+            // active date range goes to /grievances/stats too (it runs the same
+            // buildListQuery); otherwise the counts contradict the rows below.
+            const statsParams = {};
+            if (dateRange.from) statsParams.from = dateRange.from.toISOString();
+            if (dateRange.to) statsParams.to = dateRange.to.toISOString();
+
+            const requests = [api.get('/grievances/stats', { params: statsParams })];
             if (canAccessGrievanceReports) {
                 requests.push(api.get('/grievance-workflow/reports', { params: { page: 1, limit: 1 } }));
             }
@@ -1115,6 +1208,8 @@ const Grievances = () => {
             }
         } catch (error) {
             console.error('Failed to fetch stats', error);
+        } finally {
+            setStatsLoading(false);
         }
     };
 
@@ -1773,6 +1868,11 @@ const Grievances = () => {
     }, [sentimentLeadersTab]);
 
     const hasActiveFilters = platformFilter !== 'all' || dateRange.from || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle || locationFilter;
+
+    // Anything on the page still in flight. Changing a filter refetches several
+    // sections at once, so the header shows one indicator for all of them rather
+    // than leaving stale numbers on screen with no sign that they're updating.
+    const isPageLoading = loading || statsLoading || rssLoading || sourcesLoading;
     const isReportsTab = navbarStatus === 'reports';
 
     // No more client-side location filtering — backend handles it via location_city param
@@ -1792,6 +1892,11 @@ const Grievances = () => {
                 <div className="flex items-center gap-3 min-w-0">
                     <h1 className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">Grievance Management</h1>
                     <span className="hidden sm:inline text-xs text-muted-foreground border-l border-slate-200 pl-3">Monitor and resolve public complaints from social platforms</span>
+                    {isPageLoading && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Loading…
+                        </span>
+                    )}
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                     <div className="relative">
@@ -1834,8 +1939,79 @@ const Grievances = () => {
                         <Shield className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                         <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                     </div>
+
+                    {/* ─── Date range ───
+                      * Filters on post_date. The list and the stat tiles both refetch
+                      * from this (see the filter effect), so counts and rows agree. */}
+                    <div className="flex items-center">
+                        <Popover>
+                            <PopoverTrigger asChild>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className={cn(
+                                        'h-7 gap-1 text-xs px-2 font-normal',
+                                        dateRange.from
+                                            ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 hover:border-indigo-400 rounded-r-none border-r-0'
+                                            : 'text-slate-600'
+                                    )}
+                                >
+                                    <Calendar className="h-3 w-3" />
+                                    {dateRange.from
+                                        ? (dateRange.to
+                                            ? <>{format(dateRange.from, 'LLL dd')} – {format(dateRange.to, 'LLL dd, y')}</>
+                                            : format(dateRange.from, 'LLL dd, y'))
+                                        : 'Date range'}
+                                </Button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-auto p-0" align="end">
+                                <div className="flex items-center gap-1 border-b border-slate-100 p-2">
+                                    {[
+                                        { label: 'Last 7 days', days: 6 },
+                                        { label: 'Last 30 days', days: 29 },
+                                        { label: 'Last 90 days', days: 89 },
+                                    ].map((preset) => (
+                                        <button
+                                            key={preset.days}
+                                            type="button"
+                                            onClick={() => {
+                                                const to = new Date();
+                                                const from = new Date();
+                                                from.setDate(from.getDate() - preset.days);
+                                                setDateRange({ from, to });
+                                            }}
+                                            className="px-2 py-1 text-[11px] font-semibold rounded text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
+                                        >
+                                            {preset.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <CalendarComponent
+                                    initialFocus
+                                    mode="range"
+                                    defaultMonth={dateRange.from || new Date()}
+                                    selected={{ from: dateRange.from || undefined, to: dateRange.to || undefined }}
+                                    onSelect={(range) => setDateRange({ from: range?.from || null, to: range?.to || null })}
+                                    numberOfMonths={2}
+                                    disabled={{ after: new Date() }}
+                                />
+                            </PopoverContent>
+                        </Popover>
+                        {dateRange.from && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setDateRange({ from: null, to: null })}
+                                title="Clear date range"
+                                className="h-7 px-1.5 rounded-l-none border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 hover:border-indigo-400"
+                            >
+                                <X className="h-3 w-3" />
+                            </Button>
+                        )}
+                    </div>
+
                     <Button variant="outline" size="sm" onClick={() => { fetchGrievances(); fetchDashboardStats(); fetchLocationStats(); }} className="h-7 gap-1 text-xs px-2">
-                        <RefreshCw className="h-3 w-3" /> Refresh
+                        <RefreshCw className={cn('h-3 w-3', isPageLoading && 'animate-spin')} /> Refresh
                     </Button>
                     {canAccessSentimentLeaders && (
                     <Button variant="outline" size="sm" onClick={() => { setSentimentLeadersSearch(''); setSentimentLeadersTab('positive'); setSentimentLeadersOpen(true); }} className="h-7 gap-1 text-xs px-2 border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-400">
@@ -1902,7 +2078,7 @@ const Grievances = () => {
                     </DialogHeader>
                     <div className="space-y-3 pt-1">
                         <p className="text-xs text-muted-foreground">
-                            These keywords are what the auto-fetcher searches every 10–30 minutes. Add anything related to {politicianName || 'the leader'} — names, hashtags, opposition keywords, {(constituency || 'constituency')} landmarks. Telugu, Hindi and English all work.
+                            These keywords are what the auto-fetcher searches on each run. Add names, hashtags, phrases or local landmarks you want tracked — any language works.
                         </p>
                         <div className="flex gap-2">
                             <input
@@ -1910,7 +2086,7 @@ const Grievances = () => {
                                 value={newKeywordInput}
                                 onChange={(e) => setNewKeywordInput(e.target.value)}
                                 onKeyDown={(e) => { if (e.key === 'Enter') handleAddKeyword(); }}
-                                placeholder={`e.g. #${politicianName?.split(' ')[0] || 'Leader'}  ·  ${(constituency || 'Constituency')} paddy procurement  ·  Keywords`}
+                                placeholder="Add a keyword, hashtag or phrase"
                                 disabled={keywordSaving}
                                 className="flex-1 bg-white border border-slate-200 rounded-md px-2.5 py-2 text-sm hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-400 placeholder:text-slate-400"
                             />
@@ -1996,7 +2172,7 @@ const Grievances = () => {
                             )}
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span>{trackedKeywords.length} keywords tracked · auto-fetched every 10 min</span>
+                            <span>{trackedKeywords.length} keywords tracked · auto-fetched in the background</span>
                             <Button
                                 size="sm"
                                 variant="outline"
@@ -2273,72 +2449,110 @@ const Grievances = () => {
                         </div>
                     )}
 
-                    {/* ── Keywords Modal ── */}
-                    {rssKwOpen && (
-                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setRssKwOpen(false)}>
-                            <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full mx-4 max-h-[80vh] flex flex-col" onClick={e => e.stopPropagation()}>
-                                <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-                                    <div>
-                                        <h3 className="font-bold text-slate-900">RSS Relevance Keywords</h3>
-                                        <p className="text-xs text-slate-500 mt-0.5">Articles matching ≥1 keyword are imported. Toggle to disable, or delete to remove permanently. Changes take effect on the next scrape run.</p>
-                                    </div>
-                                    <button onClick={() => setRssKwOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="h-4 w-4" /></button>
-                                </div>
-                                {/* Add keyword */}
-                                <div className="px-5 py-3 border-b border-slate-100 flex gap-2">
-                                    <input
-                                        type="text"
-                                        value={rssKwInput}
-                                        onChange={e => setRssKwInput(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter') handleAddRssKeyword(); }}
-                                        placeholder={`Add keyword, e.g. ${constituency || 'city'}, party, region...`}
-                                        disabled={rssKwSaving}
-                                        className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
-                                    />
-                                    <Button size="sm" onClick={handleAddRssKeyword} disabled={rssKwSaving || !rssKwInput.trim()} className="bg-violet-600 hover:bg-violet-700 text-white gap-1">
-                                        {rssKwSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />} Add
+                    {/* ── RSS Sub Tabs (Articles Feed / Keywords) — matches AP ── */}
+                    <div className="flex gap-4 border-b border-slate-200 pb-1 mb-1">
+                        <button
+                            type="button"
+                            onClick={() => setRssSubTab('articles')}
+                            className={`pb-2 text-xs font-semibold border-b-2 transition-all ${rssSubTab === 'articles' ? 'border-violet-600 text-violet-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+                        >
+                            Articles Feed
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setRssSubTab('keywords')}
+                            className={`pb-2 text-xs font-semibold border-b-2 transition-all ${rssSubTab === 'keywords' ? 'border-violet-600 text-violet-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+                        >
+                            Keywords
+                        </button>
+                    </div>
+
+                    {/* ── Keywords panel — inline chips grouped by language ── */}
+                    {rssSubTab === 'keywords' && (
+                        <div className="bg-white border border-slate-200 rounded-xl p-5 md:p-6 space-y-6">
+                            <div className="flex justify-between items-center pb-4 border-b border-slate-100">
+                                <h3 className="text-base font-bold text-slate-800">Keywords</h3>
+                                <div className="flex gap-2">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => { setRssLanguageError(''); setNewRssLanguageName(''); setNewRssLanguageCode(''); setIsAddRssLanguageOpen(true); }}
+                                        className="border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold text-xs flex items-center gap-1"
+                                    >
+                                        <span className="text-sm font-light">+</span> Language
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        onClick={() => { setRssKeywordError(''); setRssKeywordSuccess(''); setNewRssKeyword(''); setNewRssKeywordLang(rssLanguages[0]?.code || 'en'); setIsAddRssKeywordOpen(true); }}
+                                        className="bg-[#0f172a] hover:bg-slate-800 text-white font-semibold text-xs flex items-center gap-1"
+                                    >
+                                        <span className="text-sm font-light">+</span> Add
                                     </Button>
                                 </div>
-                                {/* List */}
-                                <div className="flex-1 overflow-y-auto px-5 py-3">
-                                    {rssKwLoading ? (
-                                        <div className="flex items-center justify-center py-8 text-xs text-slate-400 gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Loading…</div>
-                                    ) : rssKeywords.length === 0 ? (
-                                        <div className="text-center py-8 text-xs text-slate-400">No user-added keywords yet. The scraper uses built-in defaults from political_config.py.</div>
-                                    ) : (
-                                        <div className="space-y-1.5">
-                                            {rssKeywords.map(kw => (
-                                                <div key={kw._id} className={cn('flex items-center justify-between px-3 py-2 rounded-lg border', kw.is_active ? 'bg-white border-slate-200' : 'bg-slate-50 border-slate-100 opacity-60')}>
-                                                    <div className="flex items-center gap-2 min-w-0">
-                                                        <span className={cn('text-sm font-medium truncate', kw.is_active ? 'text-slate-800' : 'text-slate-400 line-through')}>{kw.keyword}</span>
-                                                        {kw.source === 'config' && (
-                                                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-500 border border-blue-100 shrink-0">default</span>
+                            </div>
+
+                            <div className="space-y-6">
+                                {rssKeywordsLoading ? (
+                                    <div className="flex items-center gap-2 text-xs text-slate-500 py-4">
+                                        <Loader2 className="h-4 w-4 animate-spin text-violet-600" /> Loading keywords...
+                                    </div>
+                                ) : rssLanguages.length === 0 ? (
+                                    <div className="text-xs text-slate-400 italic py-4">No languages configured yet. Use “+ Language” to add one.</div>
+                                ) : (
+                                    <div className="space-y-6">
+                                        {rssLanguages.map((lang, idx) => {
+                                            const palette = [
+                                                { chip: 'bg-violet-50 text-violet-700 border-violet-100', x: 'text-violet-400 hover:text-violet-600' },
+                                                { chip: 'bg-amber-50 text-amber-700 border-amber-100', x: 'text-amber-400 hover:text-amber-600' },
+                                                { chip: 'bg-emerald-50 text-emerald-700 border-emerald-100', x: 'text-emerald-400 hover:text-emerald-600' },
+                                                { chip: 'bg-sky-50 text-sky-700 border-sky-100', x: 'text-sky-400 hover:text-sky-600' },
+                                                { chip: 'bg-rose-50 text-rose-700 border-rose-100', x: 'text-rose-400 hover:text-rose-600' },
+                                                { chip: 'bg-indigo-50 text-indigo-700 border-indigo-100', x: 'text-indigo-400 hover:text-indigo-600' },
+                                            ];
+                                            const c = palette[idx % palette.length];
+                                            const langKeywords = rssKeywords.filter(k => k.language === lang.code);
+                                            return (
+                                                <div key={lang.code}>
+                                                    <div className="flex items-center gap-2 mb-2">
+                                                        <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{lang.label} Keywords</h4>
+                                                        <span className="text-[10px] text-slate-300">({langKeywords.length})</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDeleteRssLanguage(lang)}
+                                                            title={`Delete language "${lang.label}"`}
+                                                            className="ml-auto text-[10px] font-semibold text-slate-400 hover:text-red-600 inline-flex items-center gap-1 focus:outline-none"
+                                                        >
+                                                            <span className="font-bold">&times;</span> Remove language
+                                                        </button>
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {langKeywords.map((kw) => (
+                                                            <span key={kw._id} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-full border font-medium ${c.chip}`}>
+                                                                {kw.keyword}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleDeleteRssKeyword(kw)}
+                                                                    className={`ml-1 font-bold focus:outline-none ${c.x}`}
+                                                                >
+                                                                    &times;
+                                                                </button>
+                                                            </span>
+                                                        ))}
+                                                        {langKeywords.length === 0 && (
+                                                            <span className="text-xs text-slate-400 italic">No {lang.label} keywords found</span>
                                                         )}
                                                     </div>
-                                                    <div className="flex items-center gap-1.5 shrink-0">
-                                                        <button
-                                                            onClick={() => handleToggleRssKeyword(kw._id)}
-                                                            className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full border transition-colors', kw.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-red-50 hover:text-red-600 hover:border-red-200' : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200')}
-                                                        >{kw.is_active ? 'Active' : 'Disabled'}</button>
-                                                        <button onClick={() => handleDeleteRssKeyword(kw._id)} className="p-1 rounded hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"><Trash2 className="h-3 w-3" /></button>
-                                                    </div>
                                                 </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-                                <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-400 flex items-center gap-3">
-                                    <span>{rssKeywords.filter(k => k.is_active).length} active</span>
-                                    <span>·</span>
-                                    <span>{rssKeywords.filter(k => !k.is_active).length} disabled</span>
-                                    <span>·</span>
-                                    <span className="text-blue-400">{rssKeywords.filter(k => k.source === 'config').length} built-in defaults</span>
-                                    <span>·</span>
-                                    <span className="text-violet-400">{rssKeywords.filter(k => k.source !== 'config').length} user-added</span>
-                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
                         </div>
                     )}
+
+                    {rssSubTab === 'articles' && (
+                    <>
 
                     {/* Filter bar */}
                     <div className="flex items-center gap-2 flex-wrap bg-white border border-slate-200 rounded-xl px-4 py-3">
@@ -2359,28 +2573,27 @@ const Grievances = () => {
                             />
                         </div>
 
-                        {/* District */}
+                        {/* Location — only places actually detected in this tenant's articles */}
                         <select
-                            value={rssDistrict}
-                            onChange={(e) => setRssDistrict(e.target.value)}
+                            value={rssLocation}
+                            onChange={(e) => setRssLocation(e.target.value)}
                             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
                         >
-                            <option value="all">All Districts</option>
-                            {tenantDistricts.map(d => (
-                                <option key={d} value={d}>{d}</option>
+                            <option value="all">All Locations</option>
+                            {rssFacets.locations.map(loc => (
+                                <option key={loc} value={loc}>{loc}</option>
                             ))}
                         </select>
 
-                        {/* Category */}
+                        {/* Category — only categories the articles were classified into */}
                         <select
                             value={rssCategory}
                             onChange={(e) => setRssCategory(e.target.value)}
                             className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
                         >
                             <option value="all">All Categories</option>
-                            {['crime','politics','development','agriculture','health','education',
-                              'law_order','accident','sports','culture','general'].map(c => (
-                                <option key={c} value={c}>{c.replace('_',' ').replace(/\b\w/g,l=>l.toUpperCase())}</option>
+                            {rssFacets.categories.map(c => (
+                                <option key={c} value={c}>{String(c).replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</option>
                             ))}
                         </select>
 
@@ -2396,6 +2609,33 @@ const Grievances = () => {
                             <option value="domain">Web</option>
                         </select>
 
+                        {/* Sentiment — same buckets/labels as the mentions feed */}
+                        <div className="flex items-center gap-1">
+                            {[
+                                { id: 'all',      label: 'All',      active: 'bg-slate-900 text-white border-slate-900',     idle: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50' },
+                                { id: 'positive', label: 'Positive', active: 'bg-emerald-600 text-white border-emerald-600', idle: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
+                                { id: 'neutral',  label: 'Moderate', active: 'bg-amber-500 text-white border-amber-500',     idle: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100' },
+                                { id: 'negative', label: 'Negative', active: 'bg-rose-600 text-white border-rose-600',       idle: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                            ].map((p) => {
+                                const counts = rssPagination.sentiment_counts;
+                                const n = !counts ? null
+                                    : (p.id === 'all' ? (counts.positive + counts.neutral + counts.negative) : counts[p.id]);
+                                return (
+                                    <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() => setRssSentiment(p.id)}
+                                        className={cn(
+                                            'text-[11px] font-semibold px-2.5 py-1 rounded-full border transition-colors',
+                                            rssSentiment === p.id ? p.active : p.idle
+                                        )}
+                                    >
+                                        {p.label}{n != null ? ` ${n}` : ''}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
                         {/* Count + Actions */}
                         <div className="ml-auto flex items-center gap-2">
                             {!rssLoading && rssPagination.total > 0 && (
@@ -2403,15 +2643,6 @@ const Grievances = () => {
                                     <span className="font-semibold text-slate-700">{rssPagination.total}</span> articles
                                 </span>
                             )}
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => { setRssKwOpen(true); fetchRssKeywords(); }}
-                                className="h-7 gap-1.5 text-xs text-violet-600 border-violet-200 hover:bg-violet-50"
-                            >
-                                <Key className="h-3 w-3" />
-                                Keywords
-                            </Button>
                             {rssCanDelete && (
                                 <Button
                                     variant="outline"
@@ -2426,7 +2657,7 @@ const Grievances = () => {
                             <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => fetchNewsArticles(1, false)}
+                                onClick={() => { fetchNewsArticles(1, false); fetchRssFacets(); }}
                                 disabled={rssLoading}
                                 className="h-7 gap-1.5 text-xs text-violet-600 border-violet-200 hover:bg-violet-50"
                             >
@@ -2460,13 +2691,13 @@ const Grievances = () => {
                             <Rss className="h-12 w-12 mx-auto text-slate-200 mb-3" />
                             <h3 className="text-sm font-semibold text-slate-700">No news articles found</h3>
                             <p className="text-xs text-slate-400 mt-1">
-                                {(rssDistrict !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSearch)
+                                {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch)
                                     ? 'Try clearing some filters.'
                                     : 'Start the Blura Engine to populate news. See Blura-Engine-master/telangana_main.py (entry script for Telangana data).'}
                             </p>
-                            {(rssDistrict !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSearch) && (
+                            {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch) && (
                                 <Button variant="outline" size="sm" className="mt-3 text-xs"
-                                    onClick={() => { setRssSearch(''); setRssDistrict('all'); setRssCategory('all'); setRssSourceType('all'); }}>
+                                    onClick={() => { setRssSearch(''); setRssLocation('all'); setRssCategory('all'); setRssSourceType('all'); setRssSentiment('all'); }}>
                                     Clear Filters
                                 </Button>
                             )}
@@ -2510,6 +2741,107 @@ const Grievances = () => {
                         )}
                         </>
                     )}
+                    </>
+                    )}
+
+                    {/* ── Add Keyword / Add Language modals (match AP) ── */}
+                    <Dialog open={isAddRssKeywordOpen} onOpenChange={setIsAddRssKeywordOpen}>
+                        <DialogContent className="sm:max-w-md">
+                            <DialogHeader>
+                                <DialogTitle>Add Relevance Keyword</DialogTitle>
+                                <DialogDescription>
+                                    The scraper engine monitors these keywords to match and save relevant articles.
+                                </DialogDescription>
+                            </DialogHeader>
+                            <form onSubmit={handleAddRssKeyword} className="space-y-4">
+                                <div className="space-y-3">
+                                    <div>
+                                        <label className="text-xs font-semibold text-slate-600 block mb-1">Keyword Text</label>
+                                        <input
+                                            type="text"
+                                            placeholder="Enter a keyword"
+                                            value={newRssKeyword}
+                                            onChange={(e) => setNewRssKeyword(e.target.value)}
+                                            className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
+                                            required
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-semibold text-slate-600 block mb-1">Language</label>
+                                        <select
+                                            value={newRssKeywordLang}
+                                            onChange={(e) => setNewRssKeywordLang(e.target.value)}
+                                            className="w-full text-xs border border-slate-200 rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-violet-400/30"
+                                        >
+                                            {rssLanguages.length === 0 ? (
+                                                <option value="">No languages — add one first</option>
+                                            ) : (
+                                                rssLanguages.map((lang) => (
+                                                    <option key={lang.code} value={lang.code}>{lang.label}</option>
+                                                ))
+                                            )}
+                                        </select>
+                                    </div>
+                                </div>
+                                {rssKeywordError && (
+                                    <div className="p-3 text-xs bg-red-50 border border-red-150 text-red-700 rounded-lg">{rssKeywordError}</div>
+                                )}
+                                {rssKeywordSuccess && (
+                                    <div className="p-3 text-xs bg-green-50 border border-green-150 text-green-700 rounded-lg">{rssKeywordSuccess}</div>
+                                )}
+                                <DialogFooter className="gap-2 sm:gap-0">
+                                    <Button type="button" variant="outline" size="sm" onClick={() => setIsAddRssKeywordOpen(false)}>Cancel</Button>
+                                    <Button type="submit" size="sm" className="bg-[#0f172a] hover:bg-slate-800 text-white font-semibold">Add Keyword</Button>
+                                </DialogFooter>
+                            </form>
+                        </DialogContent>
+                    </Dialog>
+
+                    <Dialog open={isAddRssLanguageOpen} onOpenChange={setIsAddRssLanguageOpen}>
+                        <DialogContent className="sm:max-w-md">
+                            <DialogHeader>
+                                <DialogTitle>Add Language</DialogTitle>
+                                <DialogDescription>
+                                    Add a language bucket that keywords can be grouped under. It appears in the keyword form and as its own section.
+                                </DialogDescription>
+                            </DialogHeader>
+                            <form onSubmit={handleAddRssLanguage} className="space-y-4">
+                                <div className="space-y-3">
+                                    <div>
+                                        <label className="text-xs font-semibold text-slate-600 block mb-1">Language Name</label>
+                                        <input
+                                            type="text"
+                                            placeholder="e.g. Hindi"
+                                            value={newRssLanguageName}
+                                            onChange={(e) => setNewRssLanguageName(e.target.value)}
+                                            className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
+                                            required
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-semibold text-slate-600 block mb-1">
+                                            Code <span className="font-normal text-slate-400">(optional — auto-generated from the name)</span>
+                                        </label>
+                                        <input
+                                            type="text"
+                                            placeholder="e.g. hi"
+                                            value={newRssLanguageCode}
+                                            onChange={(e) => setNewRssLanguageCode(e.target.value)}
+                                            className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
+                                        />
+                                        <p className="text-[10px] text-slate-400 mt-1">Short identifier stored on each keyword. Lowercase letters/numbers only.</p>
+                                    </div>
+                                </div>
+                                {rssLanguageError && (
+                                    <div className="p-3 text-xs bg-red-50 border border-red-150 text-red-700 rounded-lg">{rssLanguageError}</div>
+                                )}
+                                <DialogFooter className="gap-2 sm:gap-0">
+                                    <Button type="button" variant="outline" size="sm" onClick={() => setIsAddRssLanguageOpen(false)}>Cancel</Button>
+                                    <Button type="submit" size="sm" className="bg-[#0f172a] hover:bg-slate-800 text-white font-semibold">Add Language</Button>
+                                </DialogFooter>
+                            </form>
+                        </DialogContent>
+                    </Dialog>
                 </div>
             )}
 

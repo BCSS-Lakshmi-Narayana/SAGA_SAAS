@@ -1,6 +1,7 @@
 ﻿const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
+const tenantModel = require('./tenantModel');
 const alertThresholdSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -54,5 +55,4 @@ const alertThresholdSchema = new mongoose.Schema({
 // One threshold per platform PER TENANT.
 alertThresholdSchema.index({ tenant_id: 1, platform: 1 }, { unique: true });
 
-module.exports = mongoose.model('AlertThreshold', alertThresholdSchema);
-
+module.exports = tenantModel('AlertThreshold', alertThresholdSchema);
