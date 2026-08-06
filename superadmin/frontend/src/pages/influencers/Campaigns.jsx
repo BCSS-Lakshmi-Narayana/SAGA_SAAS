@@ -1259,17 +1259,33 @@ const AwardedCreator = ({ a, posts }) => {
           <div className="divide-y divide-gray-100">
             {posts.map((p) => (
               <div key={p._id} className="px-4 py-2 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase text-gray-500">{p.platform || 'post'}</p>
-                  {p.postUrl ? (
-                    <a href={p.postUrl} target="_blank" rel="noreferrer"
-                      className="text-xs text-blue-700 hover:underline flex items-center gap-1 truncate">
-                      <ExternalLink className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{p.postUrl}</span>
+                <div className="min-w-0 flex items-center gap-2">
+                  {/* Proof screenshot the OCR read from (click to open full size). */}
+                  {p.screenshotUrl && (
+                    <a href={`${API_URL}${p.screenshotUrl}`} target="_blank" rel="noreferrer" title="View proof screenshot" className="flex-shrink-0">
+                      <img src={`${API_URL}${p.screenshotUrl}`} alt="proof" className="w-9 h-9 rounded-md border border-gray-200 object-cover" />
                     </a>
-                  ) : <p className="text-xs text-gray-400">No link provided</p>}
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase text-gray-500 flex items-center gap-1.5">
+                      {p.platform || 'post'}
+                      {p.metricsSource && p.metricsSource !== 'manual' && (
+                        <span title={p.metricsSource === 'ocr' ? 'Numbers auto-read from screenshot (PaddleOCR)' : 'Screenshot-assisted, then edited'}
+                          className="inline-flex items-center gap-0.5 text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100">
+                          <Eye className="h-2.5 w-2.5" /> {p.metricsSource === 'ocr' ? 'OCR' : 'OCR·edited'}
+                        </span>
+                      )}
+                    </p>
+                    {p.postUrl ? (
+                      <a href={p.postUrl} target="_blank" rel="noreferrer"
+                        className="text-xs text-blue-700 hover:underline flex items-center gap-1 truncate">
+                        <ExternalLink className="h-3 w-3 flex-shrink-0" /> <span className="truncate">{p.postUrl}</span>
+                      </a>
+                    ) : <p className="text-xs text-gray-400">No link provided</p>}
+                  </div>
                 </div>
                 <p className="text-[11px] text-gray-500 flex-shrink-0 text-right">
-                  {Number(p.reach || 0).toLocaleString('en-IN')} reach<br />
+                  {Number(p.reach || 0).toLocaleString('en-IN')} reach · {Number(p.views || 0).toLocaleString('en-IN')} views<br />
                   <span className="text-gray-400">{formatDate(p.postedAt)}</span>
                 </p>
               </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BarChart3, TrendingUp, Heart, MessageCircle, FileStack } from 'lucide-react';
+import { BarChart3, TrendingUp, Heart, MessageCircle, FileStack, Eye } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 
 const TENANT_TYPES = ['political', 'state', 'police'];
@@ -141,7 +141,9 @@ const Performance = () => {
                 <th className="text-left px-4 py-2 font-bold">Campaign</th>
                 <th className="text-left px-4 py-2 font-bold">Influencer</th>
                 <th className="text-left px-4 py-2 font-bold">Platform</th>
+                <th className="text-left px-4 py-2 font-bold">Proof</th>
                 <th className="text-right px-4 py-2 font-bold">Reach</th>
+                <th className="text-right px-4 py-2 font-bold">Views</th>
                 <th className="text-right px-4 py-2 font-bold">Likes</th>
                 <th className="text-right px-4 py-2 font-bold">Comments</th>
               </tr>
@@ -154,7 +156,23 @@ const Performance = () => {
                   </td>
                   <td className="px-4 py-2 text-gray-500">{p.influencerId?.name || p.influencerId?.email || '—'}</td>
                   <td className="px-4 py-2 text-gray-500">{p.platform}</td>
+                  <td className="px-4 py-2">
+                    <div className="flex items-center gap-1.5">
+                      {p.screenshotUrl ? (
+                        <a href={`${API_URL}${p.screenshotUrl}`} target="_blank" rel="noreferrer" title="View proof screenshot">
+                          <img src={`${API_URL}${p.screenshotUrl}`} alt="proof" className="w-8 h-8 rounded border border-gray-200 object-cover" />
+                        </a>
+                      ) : <span className="text-gray-300 text-xs">—</span>}
+                      {p.metricsSource && p.metricsSource !== 'manual' && (
+                        <span title={p.metricsSource === 'ocr' ? 'Numbers auto-read from screenshot (PaddleOCR)' : 'Screenshot-assisted, then edited'}
+                          className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100">
+                          <Eye className="h-2.5 w-2.5" /> {p.metricsSource === 'ocr' ? 'OCR' : 'edited'}
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-4 py-2 text-right font-semibold">{Number(p.reach).toLocaleString()}</td>
+                  <td className="px-4 py-2 text-right">{Number(p.views || 0).toLocaleString()}</td>
                   <td className="px-4 py-2 text-right">{Number(p.likes).toLocaleString()}</td>
                   <td className="px-4 py-2 text-right">{Number(p.comments).toLocaleString()}</td>
                 </tr>

@@ -29,11 +29,25 @@ const protectInfluencer = async (req, res, next) => {
 };
 
 // Some actions (bidding, submitting posts) require an approved onboarding status.
+// The message is status-specific so an INCOMPLETE profile isn't told it's "pending
+// approval" (it hasn't been submitted yet) — that was misleading. `status` and
+// `reason` are returned so the UI can branch (e.g. show a "Complete profile" CTA).
 const requireApproved = (req, res, next) => {
-  if (req.influencer?.status !== 'approved') {
-    return res.status(403).json({ message: 'Your account is pending admin approval' });
-  }
-  next();
+  const status = req.influencer?.status;
+  if (status === 'approved') return next();
+
+  const messages = {
+    incomplete: 'Complete your profile — add at least one social account — to submit it for admin approval.',
+    pending: 'Your account is pending admin approval.',
+    rejected: req.influencer?.rejectionReason
+      ? `Your account was not approved: ${req.influencer.rejectionReason}`
+      : 'Your account was not approved. Please update your profile and resubmit.',
+  };
+  return res.status(403).json({
+    message: messages[status] || 'Your account is not approved yet.',
+    status: status || 'incomplete',
+    reason: req.influencer?.rejectionReason || '',
+  });
 };
 
 module.exports = { protectInfluencer, requireApproved };

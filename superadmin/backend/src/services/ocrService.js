@@ -1,129 +1,99 @@
-const fs = require('fs');
-const path = require('path');
-
 /**
- * Robust OCR and attribute extraction service.
- * Tries to use tesseract.js if available and functional, otherwise falls back gracefully.
+ * Profile-screenshot OCR for the influencer "Social Accounts" section.
+ *
+ * Extracts the FOLLOWER count (and platform, when the name is on screen) from a
+ * profile screenshot. Order of preference:
+ *   1) PaddleOCR microservice (superadmin/ocr-service) — accurate, uses box geometry
+ *      so "155" above the word "followers" is matched correctly.
+ *   2) tesseract.js, if installed — a keyword-anchored "<n> followers" match only.
+ *
+ * IMPORTANT: this NEVER fabricates numbers. If nothing can be read, it returns 0s so
+ * the influencer types the real values in — a wrong auto-fill is worse than a blank.
+ * (The previous version invented 15,400 followers / 3.4% engagement / derived
+ * impressions, which is why a real 155-follower profile came back as nonsense.)
  */
+
+// Normalise "12.3k"/"1.2m"/"1,234" -> integer. Unit must not run into a word.
+const UNIT = { k: 1e3, m: 1e6, b: 1e9 };
+const normalize = (numStr, unit) => {
+  const n = parseFloat(String(numStr).replace(/,/g, ''));
+  if (Number.isNaN(n)) return 0;
+  return Math.round(n * (unit ? UNIT[unit.toLowerCase()] || 1 : 1));
+};
+
+const PLATFORMS = [
+  ['instagram', 'Instagram'], ['youtube', 'YouTube'], ['youtu.be', 'YouTube'],
+  ['twitter', 'Twitter'], ['x.com', 'Twitter'], ['facebook', 'Facebook'],
+  ['linkedin', 'LinkedIn'], ['tiktok', 'TikTok'],
+];
+
+const detectPlatform = (text) => {
+  const t = (text || '').toLowerCase();
+  for (const [key, name] of PLATFORMS) if (t.includes(key)) return name;
+  return '';
+};
+
+// Only accept a follower number that is anchored to the word followers/subscribers/fans.
+const followersFromText = (text) => {
+  const m = (text || '').match(/([\d][\d,\.]*)\s*(k|m|b)?\s*(followers|subscribers|fans)/i);
+  return m ? normalize(m[1], m[2]) : 0;
+};
+
 const ocrService = {
-  /**
-   * Performs OCR on an image file and extracts platform, followers, and raw text.
-   * @param {string} filePath - Absolute path to the uploaded image.
-   * @param {string} fileName - Original file name (useful for filename-based fallbacks).
-   * @returns {Promise<{ platform: string, followerCount: number, detectedText: string }>}
-   */
-  extractProfileDetails: async (filePath, fileName) => {
-    let detectedText = '';
-    let platform = '';
-    let followerCount = 0;
-
-    // 1. Try real OCR using tesseract.js
+  extractProfileDetails: async (filePath /*, fileName */) => {
+    // 1) PaddleOCR microservice — preferred (geometry-aware, accurate).
     try {
-      // Require tesseract.js dynamically to avoid crashing if it isn't fully installed yet
+      const { extractPostMetrics } = require('./postMetricsOcr');
+      const r = await extractPostMetrics(filePath);
+      if (r.ok) {
+        const m = r.metrics || {};
+        const followerCount = Number(m.followers) || followersFromText(r.text);
+        return {
+          platform: r.platform || detectPlatform(r.text),
+          username: r.username || '',
+          displayName: r.name || '',
+          bio: r.bio || '',
+          postsCount: Number(m.posts) || 0,
+          followerCount,                 // 0 if the profile didn't expose it
+          followingCount: Number(m.following) || 0,
+          engagementRate: 0,             // not derivable from a profile screenshot
+          avgImpressions: 0,             // ditto — the user fills these in
+          lastSyncDate: new Date().toISOString(),
+          detectedText: r.text || '',
+          source: 'rapidocr',
+        };
+      }
+    } catch (err) {
+      console.warn('[ocrService] PaddleOCR path unavailable:', err.message);
+    }
+
+    // 2) tesseract.js fallback (only if the package is installed).
+    let detectedText = '';
+    try {
       const { createWorker } = require('tesseract.js');
-      
-      console.log(`[ocrService] Starting OCR for: ${filePath}`);
       const worker = await createWorker();
-      
       const ret = await worker.recognize(filePath);
-      detectedText = ret.data.text || '';
+      detectedText = (ret.data && ret.data.text) || '';
       await worker.terminate();
-      console.log(`[ocrService] OCR Completed. Detected text length: ${detectedText.length}`);
-    } catch (ocrError) {
-      console.warn('[ocrService] Tesseract OCR failed or is not available. Using fallback parsing.', ocrError.message);
-    }
-
-    // If OCR returned nothing or failed, we can check the file name or use a smart mock fallback
-    const lowerName = (fileName || '').toLowerCase();
-    
-    // 2. Parse details from OCR text or fallback to filename / default rules
-    const textToParse = (detectedText + '\n' + lowerName).toLowerCase();
-
-    // -- PLATFORM DETECTION --
-    if (textToParse.includes('instagram') || textToParse.includes('instagr.am')) {
-      platform = 'Instagram';
-    } else if (textToParse.includes('youtube') || textToParse.includes('yt')) {
-      platform = 'YouTube';
-    } else if (textToParse.includes('twitter') || textToParse.includes('x.com')) {
-      platform = 'Twitter';
-    } else if (textToParse.includes('facebook') || textToParse.includes('fb')) {
-      platform = 'Facebook';
-    } else if (textToParse.includes('linkedin')) {
-      platform = 'LinkedIn';
-    } else if (textToParse.includes('tiktok')) {
-      platform = 'TikTok';
-    } else {
-      // Fallback platform
-      platform = 'Instagram';
-    }
-
-    // -- FOLLOWER COUNT DETECTION --
-    // We look for patterns like:
-    // - "12.5k" or "1.2m"
-    // - "150,000" or "100000"
-    // - "12k followers" or "1.2m subscribers"
-    
-    // Look for follower counts in the format: X.Xk or X.Xm or X,XXX or X.XXX
-    const followerRegexes = [
-      /([\d,.]+)\s*(k|m)\s*(followers|subscribers|fans)?/i,
-      /([\d,.]+)\s*(followers|subscribers|fans)/i,
-      /\b([\d,.]+)\s*(k|m)\b/i,
-      /\b(\d{3,10})\b/
-    ];
-
-    let matchedNumber = null;
-    let multiplier = 1;
-
-    for (const regex of followerRegexes) {
-      const match = textToParse.match(regex);
-      if (match) {
-        matchedNumber = match[1];
-        if (match[2]) {
-          const unit = match[2].toLowerCase();
-          if (unit === 'k') multiplier = 1000;
-          if (unit === 'm') multiplier = 1000000;
-        }
-        break;
-      }
-    }
-
-    if (matchedNumber) {
-      // Clean up commas and dots
-      const cleanNum = parseFloat(matchedNumber.replace(/,/g, ''));
-      if (!isNaN(cleanNum)) {
-        followerCount = Math.round(cleanNum * multiplier);
-      }
-    }
-
-    // 3. Fallback check for testing convenience:
-    // If the file name itself contains numbers, we can use them for testing
-    if (followerCount === 0) {
-      const numbersInName = lowerName.match(/\b(\d+)\b/);
-      if (numbersInName) {
-        followerCount = parseInt(numbersInName[1], 10);
-        // If the filename contains 'k', apply multiplier
-        if (lowerName.includes('k')) {
-          followerCount *= 1000;
-        } else if (lowerName.includes('m')) {
-          followerCount *= 1000000;
-        }
-      }
-    }
-
-    // Absolute fallback values to ensure the user gets a working demo even if they upload a blank image
-    if (followerCount === 0) {
-      followerCount = 15400; // standard mock value for visual validation
+    } catch (err) {
+      console.warn('[ocrService] Tesseract unavailable:', err.message);
     }
 
     return {
-      platform,
-      followerCount,
-      engagementRate: platform === 'Instagram' ? 3.4 : 4.2,
-      avgImpressions: followerCount ? Math.round(followerCount * 0.45) : 8500,
+      platform: detectPlatform(detectedText),
+      username: '',
+      displayName: '',
+      bio: '',
+      postsCount: 0,
+      followerCount: followersFromText(detectedText),
+      followingCount: 0,
+      engagementRate: 0,
+      avgImpressions: 0,
       lastSyncDate: new Date().toISOString(),
-      detectedText: detectedText || 'OCR fell back to heuristic/filename analysis (Tesseract offline or image low-res).'
+      detectedText: detectedText || 'Could not read the screenshot — please enter the values manually.',
+      source: detectedText ? 'tesseract' : 'none',
     };
-  }
+  },
 };
 
 module.exports = ocrService;
