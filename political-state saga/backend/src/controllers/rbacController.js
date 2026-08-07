@@ -4,7 +4,8 @@ const Tenant = require('../models/Tenant');
 const AuditLog = require('../models/AuditLog');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
-const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+const roleService = require('../services/roleService');
+const { ALL_PAGES, PAGE_FEATURES, DASHBOARD_WIDGETS, DASHBOARD_WIDGET_IDS } = require('../config/rbacConfig');
 const {
   PAGE_PATHS,
   FEATURE_IDS_BY_PAGE,
@@ -103,7 +104,7 @@ const lastLoginByUser = async (req) => {
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role is_active')
+      .select('id email full_name role is_active allow_all_profiles allowed_profiles allow_all_keywords allowed_keywords allow_all_constituencies allowed_constituencies allow_all_widgets enabled_widgets')
       .sort({ full_name: 1 })
       .lean();
 
@@ -116,6 +117,76 @@ const getAllUsers = async (req, res) => {
     }
 
     res.json(users.map((u) => ({ ...u, last_login: lastLogins[u.id] || null })));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    The profiles, keywords and constituencies an admin can assign to a user
+// @route   GET /api/rbac/scope-options
+// @access  Private (tenant admin)
+// Served from here rather than /sources and /keywords so assigning a scope does
+// not require the assigning admin to also hold those pages.
+const getScopeOptions = async (req, res) => {
+  try {
+    const Source = require('../models/Source');
+    const Keyword = require('../models/Keyword');
+    const GrievanceSource = require('../models/GrievanceSource');
+    const { resolveTenantGeo } = require('../services/tenantGeoService');
+
+    const [sources, grievanceSources, keywords, geo] = await Promise.all([
+      Source.find(withTenant(req), { id: 1, display_name: 1, identifier: 1, platform: 1 }).sort({ display_name: 1 }).lean(),
+      GrievanceSource.find(withTenant(req), { id: 1, display_name: 1, handle: 1, platform: 1 }).sort({ display_name: 1 }).lean(),
+      Keyword.find(withTenant(req), { id: 1, keyword: 1, category: 1 }).sort({ keyword: 1 }).lean(),
+      resolveTenantGeo(req.tenantId)
+    ]);
+
+    // The seats come from the tenant's own configured geography, so an MLA
+    // tenant offers its one segment and a state party offers all of them. The
+    // id IS the name — that is the vocabulary the location tagger writes.
+    const constituencies = (geo.constituencies || []).map((c) => ({
+      id: c.name,
+      label: c.name,
+      sublabel: c.district,
+      group: c.district || 'Unassigned district'
+    }));
+
+    // Only the widgets this tenant's dashboard actually renders — a state
+    // party has no single-leader card, a politician has no statewide board.
+    const tenantType = geo.tenantType || req.tenant?.type || null;
+    const widgets = DASHBOARD_WIDGETS
+      .filter((w) => !tenantType || w.tenant_types.includes(tenantType))
+      .map((w) => ({ id: w.id, label: w.label, sublabel: w.description }));
+
+    res.json({
+      constituencies,
+      widgets,
+      // Shown by the form as a caption; a single-seat tenant has nothing to
+      // divide, and saying so beats an assignment box with one entry in it.
+      geography: {
+        level: geo.constituencyLevel || null,
+        state_name: geo.stateName,
+        selected_constituency: geo.selectedConstituency,
+        total_constituencies: constituencies.length
+      },
+      // One list, two origins: monitored profiles drive Alerts, mention
+      // accounts drive Mentions. `group` lets the UI label them apart.
+      profiles: [
+        ...sources.map((s) => ({
+          id: s.id,
+          label: s.display_name || s.identifier,
+          sublabel: s.platform,
+          group: 'Monitored profiles (Alerts)'
+        })),
+        ...grievanceSources.map((s) => ({
+          id: s.id,
+          label: s.display_name || s.handle,
+          sublabel: s.platform,
+          group: 'Mention accounts'
+        }))
+      ],
+      keywords: keywords.map((k) => ({ id: k.id, label: k.keyword, sublabel: k.category }))
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -176,12 +247,19 @@ const getUserPermissions = async (req, res) => {
     const permissionDoc = await PagePermission.findOne({ user_id: userId });
 
     if (!permissionDoc) {
-      const defaultPermissions = buildDefaultPermissions();
+      // Users created before roles carried defaults have no document of their
+      // own. Show what they actually get — their role's defaults — rather than
+      // an empty checklist that contradicts the access they really have.
+      const roleDefaults = await roleService.defaultPermissionsFor(req.tenantId, user.role);
+      const defaultPermissions = roleDefaults
+        ? normalizePermissionsForRead(roleDefaults, { fillMissingFeatures: true })
+        : buildDefaultPermissions();
       return res.json({
         user_id: userId,
         allowed_pages: enabledPagesFromPermissions(defaultPermissions),
         permissions: defaultPermissions,
-        has_custom_permissions: false
+        has_custom_permissions: false,
+        from_role_defaults: Boolean(roleDefaults)
       });
     }
 
@@ -219,7 +297,8 @@ const updateUserPermissions = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (user.role === 'admin') {
+    // Admin-based roles always hold every page, so there is nothing to assign.
+    if (await isAdminUser(req.tenantId, user.role)) {
       return res.status(403).json({ message: 'Cannot modify admin permissions' });
     }
 
@@ -274,9 +353,115 @@ const getMyPermissions = async (req, res) => {
 // @desc    Create a new user for THIS tenant (officer)
 // @route   POST /api/rbac/users
 // @access  Private (admin only) — tenant resolved from the authenticated context
-// Only two tenant-assignable roles: 'admin' and 'level-1' (shown as "Officer" in
-// the UI). Legacy 'level-2' users keep working but the role is no longer offered.
-const ALLOWED_CREATE_ROLES = ['admin', 'level-1'];
+// Assignable roles come from the tenant's own Role Master rather than a fixed
+// list, so a role a tenant defines is immediately usable here. An unrecognised
+// slug falls back to Officer — never to an admin role.
+const resolveAssignableRole = async (tenantId, requested) => {
+  const allowed = await roleService.assignableSlugs(tenantId);
+  return allowed.includes(requested) ? requested : roleService.OFFICER;
+};
+
+/**
+ * Count of users holding an admin-based role. The last-admin guards below used
+ * to compare role === 'admin' literally, which would miss a tenant's own
+ * admin-based role and let the final administrator be removed.
+ */
+const countAdmins = async (req, extra = {}) => {
+  const roles = await roleService.listRoles(req.tenantId);
+  const adminSlugs = roles.filter((r) => r.base_role === roleService.ADMIN).map((r) => r.slug);
+  if (!adminSlugs.includes(roleService.ADMIN)) adminSlugs.push(roleService.ADMIN);
+  return User.countDocuments({ ...withTenant(req), role: { $in: adminSlugs }, ...extra });
+};
+
+const isAdminUser = async (tenantId, role) => roleService.isAdminRole(tenantId, role);
+
+/**
+ * Write the role's default page grant onto the user as their own permissions.
+ *
+ * Roles carry defaults, but leaving them implicit meant the Module Permissions
+ * screen opened blank for a freshly created user — the defaults were applied at
+ * login yet invisible (and un-editable) to the admin who assigned the role.
+ * Materialising them here makes what the user got the same thing the admin sees
+ * and can adjust.
+ *
+ * Admin-based roles hold every page implicitly, so they get no document at all —
+ * storing one would go stale the moment a page is added.
+ */
+const applyRoleDefaultPermissions = async (req, user) => {
+  if (await isAdminUser(req.tenantId, user.role)) {
+    await PagePermission.findOneAndDelete({ user_id: user.id });
+    return;
+  }
+
+  const defaults = await roleService.defaultPermissionsFor(req.tenantId, user.role);
+  const permissions = normalizePermissionsForRead(defaults || {}, { fillMissingFeatures: true });
+
+  await PagePermission.findOneAndUpdate(
+    { user_id: user.id },
+    {
+      user_id: user.id,
+      tenant_id: req.tenantId,
+      allowed_pages: enabledPagesFromPermissions(permissions),
+      permissions,
+      updated_by: req.user?.id,
+      updated_at: new Date()
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+};
+
+/**
+ * Read the data-scope fields off a request body.
+ *
+ * Absent fields mean "unrestricted" rather than "empty": a caller that never
+ * sends them (an older client, or a form that doesn't show the section) must
+ * not silently strip a user's access down to nothing.
+ */
+/** Widget ids the catalogue actually defines — an unknown id is dropped. */
+const knownWidgets = (value) => uniqueStrings(value).filter((id) => DASHBOARD_WIDGET_IDS.has(id));
+
+const readScopeFromBody = (body = {}) => {
+  const allowAllProfiles = body.allow_all_profiles !== false;
+  const allowAllKeywords = body.allow_all_keywords !== false;
+  const allowAllConstituencies = body.allow_all_constituencies !== false;
+  const allowAllWidgets = body.allow_all_widgets !== false;
+  return {
+    allow_all_profiles: allowAllProfiles,
+    // Only meaningful when the matching toggle is off; cleared otherwise so a
+    // stale list cannot resurface if the toggle is switched back later.
+    allowed_profiles: allowAllProfiles ? [] : uniqueStrings(body.allowed_profiles),
+    allow_all_keywords: allowAllKeywords,
+    allowed_keywords: allowAllKeywords ? [] : uniqueStrings(body.allowed_keywords),
+    allow_all_constituencies: allowAllConstituencies,
+    allowed_constituencies: allowAllConstituencies ? [] : uniqueStrings(body.allowed_constituencies),
+    allow_all_widgets: allowAllWidgets,
+    enabled_widgets: allowAllWidgets ? [] : knownWidgets(body.enabled_widgets)
+  };
+};
+
+/**
+ * Apply a scope change to an existing user, one half at a time.
+ *
+ * Each scope — profiles, keywords, constituencies — is updated independently: a
+ * request that mentions only profiles must leave the other two exactly as they
+ * were. Treating an absent field as "allow all" would mean a caller touching one
+ * silently wipes the others — which is precisely the kind of quiet permission
+ * widening this feature exists to prevent.
+ */
+const applyScopeFromBody = (user, body = {}) => {
+  const applyHalf = (allowKey, listKey, clean = uniqueStrings) => {
+    if (!(allowKey in body) && !(listKey in body)) return;
+    const allowAll = body[allowKey] !== false;
+    user[allowKey] = allowAll;
+    user[listKey] = allowAll ? [] : clean(body[listKey]);
+  };
+
+  applyHalf('allow_all_profiles', 'allowed_profiles');
+  applyHalf('allow_all_keywords', 'allowed_keywords');
+  applyHalf('allow_all_constituencies', 'allowed_constituencies');
+  applyHalf('allow_all_widgets', 'enabled_widgets', knownWidgets);
+};
+
 const createUser = async (req, res) => {
   try {
     const bcrypt = require('bcryptjs');
@@ -289,7 +474,7 @@ const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Tenant context missing' });
     }
 
-    const finalRole = ALLOWED_CREATE_ROLES.includes(role) ? role : 'level-1';
+    const finalRole = await resolveAssignableRole(req.tenantId, role);
     const normalizedEmail = String(email).trim().toLowerCase();
 
     // Email is unique across the platform (login is by email) — block duplicates.
@@ -309,8 +494,13 @@ const createUser = async (req, res) => {
       full_name: String(full_name).trim(),
       role: finalRole,
       tenant_id: req.tenantId,
-      is_active: true
+      is_active: true,
+      ...readScopeFromBody(req.body)
     });
+
+    // The new user starts with their role's default modules, visible and
+    // editable on the Module Permissions screen straight away.
+    await applyRoleDefaultPermissions(req, user);
 
     logHistory(req, { module: 'users', action: 'create', recordId: user.id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role } });
 
@@ -338,8 +528,8 @@ const validateStatusChange = async (req, user, nextActive) => {
   if (user.id === req.user.id) {
     return 'You cannot deactivate your own account';
   }
-  if (user.role === 'admin') {
-    const activeAdmins = await User.countDocuments({ ...withTenant(req), role: 'admin', is_active: true });
+  if (await isAdminUser(req.tenantId, user.role)) {
+    const activeAdmins = await countAdmins(req, { is_active: true });
     if (activeAdmins <= 1) {
       return 'Cannot deactivate the last active admin in this tenant';
     }
@@ -402,9 +592,12 @@ const updateUser = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Prevent downgrading the last admin (basic safeguard)
-    if (user.role === 'admin' && role !== 'admin') {
-      const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+    // Prevent downgrading the last admin (basic safeguard). Both sides go through
+    // the Role Master so an admin-based custom role counts on either side.
+    const wasAdmin = await isAdminUser(req.tenantId, user.role);
+    const staysAdmin = role ? await isAdminUser(req.tenantId, role) : wasAdmin;
+    if (wasAdmin && !staysAdmin) {
+      const adminCount = await countAdmins(req);
       if (adminCount <= 1) {
         return res.status(400).json({ message: 'Cannot change the role of the last admin in this tenant' });
       }
@@ -420,7 +613,15 @@ const updateUser = async (req, res) => {
 
     user.full_name = full_name || user.full_name;
     user.email = email || user.email;
-    user.role = role || user.role;
+    // Validated against the tenant's Role Master, so a stale or hand-crafted
+    // slug cannot be written onto the user.
+    const previousRole = user.role;
+    if (role) user.role = await resolveAssignableRole(req.tenantId, role);
+    const roleChanged = user.role !== previousRole;
+
+    // Each half is rewritten only when the caller actually sent it, so editing a
+    // name — or changing just the profile scope — leaves the rest untouched.
+    applyScopeFromBody(user, req.body);
 
     // Only update password if provided
     if (password && password.trim() !== '') {
@@ -430,6 +631,12 @@ const updateUser = async (req, res) => {
     }
 
     await user.save();
+
+    // A role change re-seeds the user's permissions from the new role's
+    // defaults: the grants that came with the old role no longer describe what
+    // this user is meant to have. Editing any other field leaves an admin's
+    // hand-tuned permissions alone.
+    if (roleChanged) await applyRoleDefaultPermissions(req, user);
 
     logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role, is_active: user.is_active } });
 
@@ -464,8 +671,8 @@ const deleteUser = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (user.role === 'admin') {
-      const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
+    if (await isAdminUser(req.tenantId, user.role)) {
+      const adminCount = await countAdmins(req);
       if (adminCount <= 1) {
         return res.status(400).json({ message: 'Cannot delete the last admin in this tenant' });
       }
@@ -504,8 +711,16 @@ const bulkDeleteUsers = async (req, res) => {
 
     const users = await User.find({ ...withTenant(req), id: { $in: ids } }).lean();
     const found = new Map(users.map((u) => [u.id, u]));
-    const adminCount = await User.countDocuments({ ...withTenant(req), role: 'admin' });
-    const adminsRequested = users.filter((u) => u.role === 'admin').length;
+    const adminCount = await countAdmins(req);
+    // Resolved once per batch rather than per user, so a tenant's own
+    // admin-based role is counted without a lookup inside the loop.
+    const adminSlugs = new Set(
+      (await roleService.listRoles(req.tenantId))
+        .filter((r) => r.base_role === roleService.ADMIN)
+        .map((r) => r.slug)
+        .concat(roleService.ADMIN)
+    );
+    const adminsRequested = users.filter((u) => adminSlugs.has(u.role)).length;
 
     const deleted = [];
     const skipped = [];
@@ -521,7 +736,7 @@ const bulkDeleteUsers = async (req, res) => {
         continue;
       }
       // Every admin in the batch must leave at least one admin behind.
-      if (user.role === 'admin' && adminCount - adminsRequested < 1) {
+      if (adminSlugs.has(user.role) && adminCount - adminsRequested < 1) {
         skipped.push({ id, name: user.full_name, reason: 'Cannot delete the last admin in this tenant' });
         continue;
       }
@@ -557,6 +772,7 @@ module.exports = {
   deleteUser,
   bulkDeleteUsers,
   getLoginHistory,
+  getScopeOptions,
   ALL_PAGES,
   PAGE_FEATURES
 };

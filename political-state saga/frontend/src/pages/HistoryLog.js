@@ -8,6 +8,7 @@ import { History, Search, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plu
 import { toast } from 'sonner';
 import api from '../lib/api';
 import { useTenant } from '../context/TenantContext';
+import { roleLabel, registerRoles } from '../lib/roles';
 
 // One entry per place in the sidebar (Layout.js allNavigation) that can change
 // data, listed in sidebar order so the filter reads top-to-bottom the same way
@@ -30,6 +31,7 @@ const ALL_MODULES = [
   { value: 'sources', label: 'Settings — Profiles' },
   { value: 'keywords', label: 'Settings — Keywords' },
   { value: 'users', label: 'Settings — Access Management' },
+  { value: 'roles', label: 'Settings — Role Master' },
   { value: 'settings', label: 'Settings — Configuration' },
   // Not a sidebar destination — /policies is routed but unlinked. Kept so the
   // edits it can still make are not silently missing from the trail.
@@ -39,14 +41,14 @@ const ALL_MODULES = [
 // existing row always renders a name rather than a raw key.
 const MODULE_LABELS = Object.fromEntries(ALL_MODULES.map((m) => [m.value, m.label]));
 
-// Matches AccessManagement.js — 'level-1'/'level-2' both display as "Officer".
-const ROLE_LABELS = {
-  'level-1': 'Officer',
-  'level-2': 'Officer',
-  admin: 'Admin',
-  superadmin: 'Super Admin',
+// A logged `changes` entry stores what was written, so a role reads back as its
+// stored value ('level-1'). Render it the way every other screen does.
+const ROLE_KEYS = new Set(['role', 'performed_by_role', 'previous_role']);
+const formatChangeValue = (key, value) => {
+  if (ROLE_KEYS.has(key)) return roleLabel(value);
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value ?? '—');
 };
-const roleLabel = (role) => ROLE_LABELS[role] || role;
 
 const ACTION_CONFIG = {
   create: { label: 'Created', icon: Plus, className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -77,6 +79,9 @@ const HistoryLog = () => {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
+  // Bumped once the tenant's roles land, so rows already on screen re-render
+  // with the real role names.
+  const [, setRoleRev] = useState(0);
 
   const [moduleFilter, setModuleFilter] = useState('all');
   const [actionFilter, setActionFilter] = useState('all');
@@ -107,6 +112,17 @@ const HistoryLog = () => {
   }, [moduleFilter, actionFilter, startDate, endDate, search]);
 
   useEffect(() => { load(1); }, [load]);
+
+  // Entries store the role slug that was written at the time. Load the tenant's
+  // roles once so a custom role reads as its name rather than its slug; the
+  // built-in labels stand in if this fails.
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/roles')
+      .then((res) => { if (!cancelled) { registerRoles(res.data || []); setRoleRev((n) => n + 1); } })
+      .catch(() => { /* built-in labels are enough */ });
+    return () => { cancelled = true; };
+  }, []);
 
   const resetFilters = () => {
     setModuleFilter('all'); setActionFilter('all'); setStartDate(''); setEndDate(''); setSearch('');
@@ -202,7 +218,7 @@ const HistoryLog = () => {
                                   <div key={key} className="flex gap-2 text-[12px]">
                                     <span className="font-semibold text-slate-500 shrink-0">{key}:</span>
                                     <span className="text-slate-700 dark:text-slate-300 break-all">
-                                      {typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—')}
+                                      {formatChangeValue(key, value)}
                                     </span>
                                   </div>
                                 ))}

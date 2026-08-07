@@ -1,4 +1,32 @@
 const Tenant = require('../models/Tenant');
+const { constituencyScopeFor } = require('../services/userScopeService');
+const { normalizeConstituencyKey } = require('../services/mlaReferenceService');
+
+/**
+ * Narrow the geography this response advertises to the seats the requesting user
+ * was assigned in Access Management.
+ *
+ * The frontend derives its whole geographic picture from location_config —
+ * lib/tenantScope.getTenantScope feeds the maps, the constituency pickers, the
+ * per-segment breakdowns and the dashboards. Trimming the config here is
+ * therefore what makes a user's assignment visible everywhere at once, instead
+ * of every screen having to re-implement the rule. The tenant's identity
+ * (state, level, selected seat) is left intact — only the lists narrow.
+ */
+const scopeLocationConfig = async (req, locationConfig) => {
+  const scope = await constituencyScopeFor(req);
+  if (scope.unrestricted) return locationConfig;
+
+  const inScope = (name) => scope.keys.has(normalizeConstituencyKey(name));
+  const districtNames = new Set(scope.districts.map((d) => d.name.toUpperCase()));
+
+  return {
+    ...locationConfig,
+    districts: (locationConfig.districts || []).filter((d) => districtNames.has(String(d).toUpperCase())),
+    constituencies: (locationConfig.constituencies || []).filter(inScope),
+    assembly_segments: (locationConfig.assembly_segments || []).filter((s) => s && inScope(s.name)),
+  };
+};
 
 const getTenantConfig = async (req, res) => {
   try {
@@ -36,7 +64,7 @@ const getTenantConfig = async (req, res) => {
       political_config: tenant.political_config || {},
       police_config: tenant.police_config || {},
       state_config: tenant.state_config || {},
-      location_config: tenant.location_config || {},
+      location_config: await scopeLocationConfig(req, tenant.location_config || {}),
       report_config: tenant.report_config || {},
       feature_flags: tenant.feature_flags || {}
     });

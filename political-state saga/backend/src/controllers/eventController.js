@@ -8,6 +8,20 @@ const { scanEventOnce } = require('../services/eventMonitorService');
 const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
 const tenantContextService = require('../services/pipeline/tenantContextService');
+const { ownRecordsFilter } = require('../services/userScopeService');
+
+/**
+ * Tenant filter plus, for a sub-user, "only what I created".
+ *
+ * Applied to the single-record lookups as well as the list: an event a sub-user
+ * cannot see is also one they must not be able to rename, pause or delete by id,
+ * and every mutation below starts from one of these lookups.
+ */
+const eventScope = async (req, extra = {}) => ({
+  ...withTenant(req),
+  ...(await ownRecordsFilter(req, ['created_by'])),
+  ...extra
+});
 
 const normalizeEventPayload = (body) => {
   const payload = { ...body };
@@ -68,7 +82,7 @@ const normalizeEventPayload = (body) => {
 const listEvents = async (req, res) => {
   try {
     const { status } = req.query;
-    const query = { ...withTenant(req) };
+    const query = await eventScope(req);
     if (status && status !== 'all') query.status = status;
 
     const events = await Event.find(query).sort({ start_date: -1 });
@@ -83,7 +97,7 @@ const listEvents = async (req, res) => {
 // @access  Private
 const getEvent = async (req, res) => {
   try {
-    const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
     res.status(200).json(event);
   } catch (error) {
@@ -130,7 +144,7 @@ const createEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const updateEvent = async (req, res) => {
   try {
-    const existing = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const existing = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!existing) return res.status(404).json({ message: 'Event not found' });
 
     const payload = normalizeEventPayload(req.body);
@@ -140,7 +154,7 @@ const updateEvent = async (req, res) => {
     }
 
     const updated = await Event.findOneAndUpdate(
-      { ...withTenant(req), id: req.params.id },
+      await eventScope(req, { id: req.params.id }),
       { ...payload, updated_at: new Date() },
       { new: true }
     );
@@ -159,7 +173,7 @@ const updateEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const archiveEvent = async (req, res) => {
   try {
-    const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     event.status = 'archived';
@@ -179,7 +193,7 @@ const archiveEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const pauseEvent = async (req, res) => {
   try {
-    const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     event.status = 'paused';
@@ -198,7 +212,7 @@ const pauseEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const resumeEvent = async (req, res) => {
   try {
-    const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
     // Resume always sets status to 'active' — no date-based auto-computation
@@ -219,10 +233,10 @@ const resumeEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const deleteEvent = async (req, res) => {
   try {
-    const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+    const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!event) return res.status(404).json({ message: 'Event not found' });
 
-    await Event.deleteOne({ ...withTenant(req), id: req.params.id });
+    await Event.deleteOne(await eventScope(req, { id: req.params.id }));
 
     await createAuditLog(req.user, 'delete', 'event', req.params.id, { name: event.name });
     logHistory(req, { module: 'events', action: 'delete', recordId: req.params.id, recordLabel: event.name, changes: { name: event.name, location: event.location } });
@@ -245,7 +259,7 @@ module.exports = {
   // Extra endpoints for dashboard
   getEventDashboard: async (req, res) => {
     try {
-      const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+      const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const content = await Content.find({ ...withTenant(req), event_ids: event.id })
@@ -318,7 +332,7 @@ module.exports = {
   },
   runEventScan: async (req, res) => {
     try {
-      const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+      const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const settings = await Settings.findOne({ ...withTenant(req) });
@@ -400,7 +414,9 @@ module.exports = {
   // ── Events Report: enrich events with discovered hashtags from content ──
   getEventsReport: async (req, res) => {
     try {
-      const events = await Event.find({ ...withTenant(req) }).sort({ start_date: -1 }).lean();
+      // Same scope as the list \u2014 the report is the list with hashtags attached,
+      // so a sub-user's report must not cover events they cannot see.
+      const events = await Event.find(await eventScope(req)).sort({ start_date: -1 }).lean();
       const HASHTAG_RE = /#[\w\u0C00-\u0C7F\u0900-\u097F]+/g;
 
       const enriched = await Promise.all(
@@ -455,7 +471,7 @@ module.exports = {
   // ── Generate PDF report for a single event and upload to S3 ──
   generateEventReportPdf: async (req, res) => {
     try {
-      const event = await Event.findOne({ ...withTenant(req), id: req.params.id });
+      const event = await Event.findOne(await eventScope(req, { id: req.params.id }));
       if (!event) return res.status(404).json({ message: 'Event not found' });
 
       const content = await Content.find({ ...withTenant(req), event_ids: event.id })

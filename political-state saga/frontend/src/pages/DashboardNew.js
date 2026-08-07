@@ -7,13 +7,14 @@ import {
   Shield, AlertTriangle, Send,
   Users, ChevronDown, Loader2, Info, Clock, FileText, MessageSquare,
   ArrowRight, RefreshCw, Sparkles, X, Video, Pencil, Play, ExternalLink, Settings,
-  BarChart3, Tag, Crown, TrendingUp, TrendingDown
+  BarChart3, Tag, Crown, TrendingUp, TrendingDown, LayoutDashboard
 } from 'lucide-react';
 import api, { resolveMediaUrl } from '../lib/api';
 import { Card } from '../components/ui/card';
 import { Avatar, AvatarImage, AvatarFallback } from '../components/ui/avatar';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/tooltip';
 import { useDashboard } from '../contexts/DashboardContext';
+import { useRbac } from '../contexts/RbacContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
 import { getTenantScope, describeScope, positiveShare, sentimentIndexOf } from '../lib/tenantScope';
@@ -591,6 +592,15 @@ const Dashboard = () => {
   const { selectedCandidate, selectCandidate, candidates } = useCandidate() || {};
   const { tenant, constituency, politicianName, locationKeywords } = useTenant();
   const { dashboardData, loading, fetchDashboardData, refreshDashboard, hasCachedData } = useDashboard();
+  // Which cards this user was given in Access Management. Defaults to all, so a
+  // card only disappears when an admin deliberately switched it off.
+  const { canSeeWidget } = useRbac();
+  const showLeaderSentiment = canSeeWidget('leader_sentiment');
+  const showConstituencyMap = canSeeWidget('constituency_map');
+  const showLeaderboard = canSeeWidget('leader_leaderboard');
+  const showStateMap = canSeeWidget('state_map');
+  const showGrievanceAnalytics = canSeeWidget('grievance_analytics');
+  const showAlerts = canSeeWidget('alerts_summary');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [alertType, setAlertType] = useState('active');
   const [alertPlatform, setAlertPlatform] = useState('all');
@@ -623,8 +633,10 @@ const Dashboard = () => {
 
   useEffect(() => {
     // Statewide leaderboard is a 'state'-type (state-party) concept — skip the
-    // fetch entirely for single-politician tenants, where it's never rendered.
+    // fetch entirely for single-politician tenants, where it's never rendered,
+    // and equally for a user whose leaderboard card is switched off.
     if (tenant && tenant.type !== 'state') { setMlaLeaderboardLoading(false); return; }
+    if (!showLeaderboard) { setMlaLeaderboardLoading(false); return; }
     if (!tenant) return; // wait for tenant to resolve before deciding
     let cancelled = false;
     const fetchLeaderboard = async () => {
@@ -644,7 +656,7 @@ const Dashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, [tenant]);
+  }, [tenant, showLeaderboard]);
 
   // Extract data from context
   const alertData = dashboardData?.alertData || {};
@@ -728,13 +740,29 @@ const Dashboard = () => {
         </button>
       </div>
 
+      {/* Every card switched off would otherwise leave a bare header that reads
+          as a broken page rather than a deliberate setting. */}
+      {!showLeaderSentiment && !showConstituencyMap && !showLeaderboard
+        && !showStateMap && !showGrievanceAnalytics && !showAlerts && (
+        <Card className="border border-border/50 shadow-sm p-10 flex flex-col items-center text-center gap-2">
+          <div className="p-2.5 bg-muted rounded-lg">
+            <LayoutDashboard className="h-5 w-5 text-muted-foreground" />
+          </div>
+          <p className="text-sm font-medium text-foreground">No dashboard widgets enabled</p>
+          <p className="text-xs text-muted-foreground max-w-sm">
+            An administrator can switch these on for your account under Access Management.
+          </p>
+        </Card>
+      )}
+
             {/* Single-politician tenants get a one-leader sentiment card + their
                 own seat's map (PC / AC / district, per location_config) instead
                 of the statewide leaderboard + state map below. */}
-            {tenant?.type === 'political' && (
+            {tenant?.type === 'political' && (showLeaderSentiment || showConstituencyMap) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Leader Sentiment — the single-leader counterpart of the
                   statewide leaderboard, opening the same /mla profile page. */}
+              {showLeaderSentiment && (
               <LeaderSentimentCard
                 tenant={tenant}
                 scope={tenantScope}
@@ -743,9 +771,13 @@ const Dashboard = () => {
                   if (tenantScope?.label) navigate(`/mla/${encodeURIComponent(tenantScope.label)}`);
                 }}
               />
+              )}
 
-              {/* Constituency Map — Always Visible */}
-              <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden lg:col-span-1">
+              {/* Constituency Map — the seat itself, already cut to whatever
+                  constituencies this user was assigned (the map reads the
+                  tenant config, which the backend narrows per user). */}
+              {showConstituencyMap && (
+              <Card className={`border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden ${showLeaderSentiment ? 'lg:col-span-1' : 'lg:col-span-2'}`}>
                 <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
                   <div className="flex items-center gap-2">
                     <div className="p-1.5 bg-orange-100 rounded-lg">
@@ -762,15 +794,17 @@ const Dashboard = () => {
                   </div>
                 </div>
               </Card>
+              )}
             </div>
             )}
 
             {/* Statewide leaderboard + AP constituency map are a state-party ('state'
                 type) concept — single-politician tenants have no candidates to rank
                 and this map isn't scoped to their own constituency. */}
-            {tenant?.type === 'state' && (
+            {tenant?.type === 'state' && (showLeaderboard || showStateMap) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Statewide MLA Sentiment Leaderboard */}
+        {showLeaderboard && (
         <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col min-h-[500px]">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
             <div className="flex items-center gap-2">
@@ -975,9 +1009,12 @@ const Dashboard = () => {
             })()}
           </div>
         </Card>
+        )}
 
-        {/* State Constituency Map — Always Visible */}
-        <Card className="border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden lg:col-span-1">
+        {/* State Constituency Map — already cut to whatever constituencies this
+            user was assigned, via the tenant config the backend narrows. */}
+        {showStateMap && (
+        <Card className={`border border-border/50 shadow-sm hover:shadow-md transition-all overflow-hidden ${showLeaderboard ? 'lg:col-span-1' : 'lg:col-span-2'}`}>
           <div className="flex items-center justify-between px-5 py-3 border-b border-border/30">
             <div className="flex items-center gap-2">
               <div className="p-1.5 bg-orange-100 rounded-lg">
@@ -993,15 +1030,18 @@ const Dashboard = () => {
             </div>
           </div>
         </Card>
+        )}
       </div>
             )}
 
       {/* Combined Analytics & Alerts Grid */}
+      {(showGrievanceAnalytics || showAlerts) && (
       <TooltipProvider>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 h-[280px] overflow-hidden">
-          
+
           {/* Col 1-2: Grievance Analytics (Pie) */}
-          <div className={`${categoryAnalytics ? 'lg:col-span-2' : 'lg:col-span-2'} h-[280px] overflow-hidden`}>
+          {showGrievanceAnalytics && (
+          <div className={`${showAlerts ? 'lg:col-span-2' : 'lg:col-span-3'} h-[280px] overflow-hidden`}>
             {categoryAnalytics && (() => {
               const rawTopics = categoryAnalytics.topics || [];
               const canonicalizeTopicName = (name) => {
@@ -1130,9 +1170,11 @@ const Dashboard = () => {
               );
             })()}
           </div>
+          )}
 
           {/* Col 3: Alerts Card */}
-          <div className={`${categoryAnalytics ? 'lg:col-span-1' : 'lg:col-span-3'} h-[280px] overflow-hidden`}>
+          {showAlerts && (
+          <div className={`${showGrievanceAnalytics ? 'lg:col-span-1' : 'lg:col-span-3'} h-[280px] overflow-hidden`}>
             <Card className="bg-gradient-to-br from-card via-card to-rose-500/5 border border-border/50 shadow-sm hover:shadow-lg transition-all overflow-hidden h-full flex flex-col">
               <div className="p-4 border-b border-border/50 bg-gradient-to-r from-rose-500/10 to-transparent shrink-0">
                 <div className="flex items-center justify-between mb-2">
@@ -1203,8 +1245,10 @@ const Dashboard = () => {
               </div>
             </Card>
           </div>
+          )}
         </div>
       </TooltipProvider>
+      )}
 
 
 

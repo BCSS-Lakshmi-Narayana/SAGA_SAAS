@@ -2,7 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from './components/ui/sonner';
 import { TooltipProvider } from "./components/ui/tooltip";
-import { AuthProvider } from './contexts/AuthContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { DashboardProvider } from './contexts/DashboardContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
@@ -69,13 +69,19 @@ const PageLoader = () => <FullPageLoader label="Loading" subLabel="Please waitâ€
 
 import { NotificationProvider } from './context/NotificationContext';
 import { InstagramCacheProvider } from './contexts/InstagramCacheContext';
-import { RbacProvider } from './contexts/RbacContext';
+import { RbacProvider, useRbac } from './contexts/RbacContext';
+import { landingPathFor } from './lib/landing';
 import { TenantProvider } from './context/TenantContext';
 import { CandidateProvider } from './context/CandidateContext';
 import './App.css';
 
+// "/" resolves to the first page the signed-in user actually holds. Sending
+// everyone to /constituency-map meant a role without that page landed on
+// Access Denied at the app's own entry point.
 const RootRedirect = () => {
-  return <Navigate to="/constituency-map" replace />;
+  const { user } = useAuth();
+  const { allowedPages } = useRbac();
+  return <Navigate to={landingPathFor(allowedPages, user?.role)} replace />;
 };
 
 const DashboardWrapper = () => {

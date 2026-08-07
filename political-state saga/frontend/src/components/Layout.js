@@ -6,6 +6,7 @@ import { useRbac } from '../contexts/RbacContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
 import { resolveMediaUrl } from '../lib/api';
+import { roleLabel } from '../lib/roles';
 import AccessDenied from './AccessDenied';
 import FullPageLoader from './FullPageLoader';
 import {
@@ -304,7 +305,7 @@ const Layout = () => {
                   {user?.full_name}
                 </div>
                 <div className="text-[10px] lg:text-xs text-amber-100 font-medium uppercase tracking-wide">
-                  {user?.role}
+                  {user?.role_label || roleLabel(user?.role)}
                 </div>
               </div>
               <Button

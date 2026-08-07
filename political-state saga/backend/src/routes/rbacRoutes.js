@@ -11,7 +11,8 @@ const {
     updateUserStatus,
     deleteUser,
     bulkDeleteUsers,
-    getLoginHistory
+    getLoginHistory,
+    getScopeOptions
 } = require('../controllers/rbacController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { loadUserPermissions, requireAnyPageAccess } = require('../middleware/rbacMiddleware');
@@ -28,6 +29,7 @@ router.get('/users', authorize('admin'), loadUserPermissions, requireAnyPageAcce
 router.post('/users', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), createUser);
 router.post('/users/bulk-delete', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), bulkDeleteUsers);
 router.get('/login-history', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getLoginHistory);
+router.get('/scope-options', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getScopeOptions);
 router.put('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUser);
 router.patch('/users/:userId/status', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUserStatus);
 router.delete('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), deleteUser);

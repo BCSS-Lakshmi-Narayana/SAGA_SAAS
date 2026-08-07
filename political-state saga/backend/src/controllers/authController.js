@@ -4,7 +4,7 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { buildEmailLookup, normalizeEmail } = require('../utils/authIdentity');
-const { resolveUserPermissions } = require('../services/rbacService');
+const { resolveUserPermissions, resolveRoleLabel } = require('../services/rbacService');
 const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const generateToken = (user) => {
@@ -164,7 +164,11 @@ const login = async (req, res) => {
     // Include allowed_pages/permissions directly so the frontend's RbacContext
     // can use them immediately instead of costing a separate round trip to
     // GET /api/rbac/my-permissions right after login.
-    const { allowed_pages, permissions } = await resolveUserPermissions(user);
+    const { allowed_pages, permissions, dashboard_widgets } = await resolveUserPermissions(user);
+    // Roles are tenant-defined, so the display name lives in the Role Master.
+    // Sending it with the login response means the UI can label the signed-in
+    // user without a second call just to translate the stored slug.
+    const role_label = await resolveRoleLabel(user.tenant_id, user.role);
 
     res.json({
       access_token: generateToken(user),
@@ -174,9 +178,11 @@ const login = async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
+        role_label,
         tenant_id: user.tenant_id,
         allowed_pages,
-        permissions
+        permissions,
+        dashboard_widgets
       }
     });
   } catch (error) {
@@ -202,8 +208,9 @@ const getMe = async (req, res) => {
     // Same reasoning as login(): include allowed_pages/permissions so a page
     // refresh (which re-hits /auth/me) doesn't also cost RbacContext a
     // separate GET /api/rbac/my-permissions round trip.
-    const { allowed_pages, permissions } = await resolveUserPermissions(user);
-    res.status(200).json({ ...user.toObject(), allowed_pages, permissions });
+    const { allowed_pages, permissions, dashboard_widgets } = await resolveUserPermissions(user);
+    const role_label = await resolveRoleLabel(user.tenant_id, user.role);
+    res.status(200).json({ ...user.toObject(), role_label, allowed_pages, permissions, dashboard_widgets });
   } catch (error) {
     console.error('[getMe] Error:', error.message);
     res.status(500).json({ message: error.message });

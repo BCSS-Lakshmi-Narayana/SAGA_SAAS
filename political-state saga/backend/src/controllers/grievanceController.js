@@ -7,6 +7,7 @@ const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { grievanceScopeFilter, constituencyMatch, scopeCacheKey } = require('../services/userScopeService');
 const Candidate = require('../models/Candidate');
 // Location-first candidate scope (same relevance the candidate dashboard uses). Only
 // applied when ?candidate_id is present; otherwise the grievance pool stays party-wide.
@@ -731,8 +732,11 @@ const getGrievances = async (req, res) => {
         // Cache only first-page loads (no cursor). Cursor loads only fire
         // when the user actively scrolls and are unique per session.
         const isFirstPage = !cursor;
+        // The scope is part of the cache identity: two users of one tenant can
+        // be assigned different profiles, and a shared key would serve one of
+        // them the other's rows.
         const cacheKey = isFirstPage
-            ? `grievances:list:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`
+            ? `grievances:list:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${JSON.stringify(req.query || {})}`
             : null;
         if (cacheKey) {
             const cached = await cacheService.get(cacheKey);
@@ -746,7 +750,8 @@ const getGrievances = async (req, res) => {
         const limitNum = Math.min(parseInt(limit, 10) || 50, 200); // cap at 200
         const pageNum = parseInt(page, 10);
         const skip = (pageNum - 1) * limitNum;
-        const findQuery = { ...withTenant(req), ...query };
+        // Narrow to the profiles this user was assigned in Access Management.
+        const findQuery = { ...withTenant(req), ...query, ...(await grievanceScopeFilter(req)) };
 
         // Optional candidate scope: when ?candidate_id is set, narrow the party-wide
         // pool to that candidate's area (location) / handles / keywords — tenant-scoped
@@ -1392,15 +1397,17 @@ const recordShare = async (req, res) => {
  */
 const getStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const baseQuery = buildListQuery(req.query, { includeTab: false });
+        // Counts must agree with the list, or the tiles contradict the rows below.
+        const scopeFilter = await grievanceScopeFilter(req);
 
         const [facetRows, activeSources] = await Promise.all([
             Grievance.aggregate([
-                { $match: { ...withTenant(req), ...baseQuery } },
+                { $match: { ...withTenant(req), ...baseQuery, ...scopeFilter } },
                 {
                     $facet: {
                         total: [{ $count: 'count' }],
@@ -1488,13 +1495,14 @@ const getDashboardStats = async (req, res) => {
         // Cache key reflects the BSK filter so toggling it returns the right
         // bucket. Default cache key = bsk_only=true.
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const scopeFilter = await grievanceScopeFilter(req);
         const rows = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, ...bskMatch, ...scopeFilter } },
             {
                 $group: {
                     _id: '$platform',
@@ -1694,15 +1702,16 @@ const analyzeAllGrievances = async (req, res) => {
 const getSentimentAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const scopeFilter = await grievanceScopeFilter(req);
 
         // 1) Sentiment distribution
         const sentimentRows = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...bskMatch, ...scopeFilter } },
             { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
         ]);
         const distribution = { positive: 0, neutral: 0, negative: 0 };
@@ -1712,7 +1721,7 @@ const getSentimentAnalytics = async (req, res) => {
 
         // 2) Top 5 profiles posting negative content
         const topNegative = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': 'negative', ...bskMatch } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': 'negative', ...bskMatch, ...scopeFilter } },
             {
                 $group: {
                     _id: '$posted_by.handle',
@@ -1750,10 +1759,11 @@ const getSentimentAnalytics = async (req, res) => {
 const getSentimentLeaders = async (req, res) => {
     try {
         const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 100));
-        const cacheKey = `grievances:sentiment-leaders:v1:tenant=${req.tenantId}:${limit}`;
+        const cacheKey = `grievances:sentiment-leaders:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${limit}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
+        const scopeFilter = await grievanceScopeFilter(req);
         const buildLeaderboard = async (sentimentValue) => {
             const rows = await Grievance.aggregate([
                 {
@@ -1761,7 +1771,8 @@ const getSentimentLeaders = async (req, res) => {
                         ...withTenant(req),
                         is_active: true,
                         'analysis.sentiment': sentimentValue,
-                        'posted_by.handle': { $exists: true, $ne: null, $ne: '' }
+                        'posted_by.handle': { $exists: true, $ne: null, $ne: '' },
+                        ...scopeFilter
                     }
                 },
                 {
@@ -1872,20 +1883,21 @@ const getDistinctCategories = async (req, res) => {
 const getCategoryAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
         const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const scopeFilter = await grievanceScopeFilter(req);
 
         const [categoryRows, topicRows] = await Promise.all([
             Grievance.aggregate([
-                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...bskMatch } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...bskMatch, ...scopeFilter } },
                 { $group: { _id: '$analysis.category', count: { $sum: 1 } } },
                 { $sort: { count: -1 } }
             ]),
             Grievance.aggregate([
-                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, ...bskMatch } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, ...bskMatch, ...scopeFilter } },
                 {
                     $project: {
                         topic: {
@@ -1950,7 +1962,8 @@ const getMapGrievances = async (req, res) => {
                 $match: {
                     ...withTenant(req),
                     is_active: true,
-                    post_date: { $gte: since }
+                    post_date: { $gte: since },
+                    ...(await grievanceScopeFilter(req))
                 }
             },
             {
@@ -2035,14 +2048,14 @@ const getMapGrievances = async (req, res) => {
  */
 const getLocationStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:location-stats:v1:tenant=${req.tenantId}`;
+        const cacheKey = `grievances:location-stats:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=30');
             return res.status(200).json(cached);
         }
 
-        const baseMatch = { ...withTenant(req), is_active: true };
+        const baseMatch = { ...withTenant(req), is_active: true, ...(await grievanceScopeFilter(req)) };
 
         const [cityAgg, districtAgg, constituencyAgg] = await Promise.all([
             Grievance.aggregate([
@@ -2085,7 +2098,10 @@ const getLocationStats = async (req, res) => {
                 {
                     $match: {
                         ...baseMatch,
-                        'detected_location.constituency': { $exists: true, $ne: null, $ne: '' }
+                        // Under $and rather than as a plain key: baseMatch may already
+                        // carry a constituency clause from the user's scope, and a
+                        // second key of the same name would silently replace it.
+                        $and: [{ 'detected_location.constituency': { $exists: true, $ne: null, $ne: '' } }]
                     }
                 },
                 {
@@ -2133,7 +2149,7 @@ const getLocationSummary = async (req, res) => {
         if (locationValue) params.location_city = locationValue;
         else delete params.location_city;
         const baseQuery = buildListQuery(params, { includeTab: true });
-        const query = { ...withTenant(req), ...baseQuery };
+        const query = { ...withTenant(req), ...baseQuery, ...(await grievanceScopeFilter(req)) };
 
         const [total, sentimentRows, categoryRows] = await Promise.all([
             Grievance.countDocuments(query),
@@ -2428,13 +2444,18 @@ const getConstituencyStats = async (req, res) => {
         const since = new Date();
         since.setDate(since.getDate() - parseInt(days, 10));
 
+        // The user's clause goes under $and rather than as a plain key: it targets
+        // the same field as the "is tagged at all" test below, and a second key of
+        // the same name would silently replace it.
+        const userMatch = await constituencyMatch(req);
         const rows = await Grievance.aggregate([
             {
                 $match: {
                     ...withTenant(req),
                     is_active: true,
                     post_date: { $gte: since },
-                    'detected_location.constituency': { $nin: [null, ''] }
+                    'detected_location.constituency': { $nin: [null, ''] },
+                    ...(Object.keys(userMatch).length > 0 ? { $and: [userMatch] } : {})
                 }
             },
             {

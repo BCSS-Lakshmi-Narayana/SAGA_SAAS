@@ -116,8 +116,64 @@ const GRIEVANCE_FEATURE_ALIASES = {
   escalated: 'pending'
 };
 
+/**
+ * The cards on /dashboard, as a catalogue an admin can switch on or off per
+ * user (Access Management > Dashboard widgets).
+ *
+ * `tenant_types` is which product this widget exists in at all: a
+ * single-politician tenant shows one leader and their own seat's map, a state
+ * party shows a statewide leaderboard and the state map. Offering a user a
+ * widget their tenant never renders would be a switch that does nothing, so the
+ * scope-options endpoint filters this list by the tenant's own type.
+ *
+ * Ids are stored on the user, so renaming one orphans an existing assignment —
+ * change the label, not the id.
+ */
+const DASHBOARD_WIDGETS = [
+  {
+    id: 'leader_sentiment',
+    label: 'Leader Sentiment',
+    description: "The tenant leader's positive / negative / neutral split.",
+    tenant_types: ['political']
+  },
+  {
+    id: 'constituency_map',
+    label: 'Constituency Map',
+    description: "The tenant's own seat, shaded by mention sentiment.",
+    tenant_types: ['political']
+  },
+  {
+    id: 'leader_leaderboard',
+    label: 'Statewide Leader Sentiment',
+    description: 'Every seat ranked by positivity, filterable by party.',
+    tenant_types: ['state']
+  },
+  {
+    id: 'state_map',
+    label: 'State Constituency Map',
+    description: 'The whole state by constituency, shaded by sentiment.',
+    tenant_types: ['state']
+  },
+  {
+    id: 'grievance_analytics',
+    label: 'Grievance Analytics',
+    description: 'Mentions broken down by category.',
+    tenant_types: ['political', 'state']
+  },
+  {
+    id: 'alerts_summary',
+    label: 'Alerts',
+    description: 'Alert counts by status and platform.',
+    tenant_types: ['political', 'state']
+  }
+];
+
+const DASHBOARD_WIDGET_IDS = new Set(DASHBOARD_WIDGETS.map((w) => w.id));
+
 module.exports = {
   ALL_PAGES,
   PAGE_FEATURES,
-  GRIEVANCE_FEATURE_ALIASES
+  GRIEVANCE_FEATURE_ALIASES,
+  DASHBOARD_WIDGETS,
+  DASHBOARD_WIDGET_IDS
 };

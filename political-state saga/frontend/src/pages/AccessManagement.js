@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { Navigate } from 'react-router-dom';
 import {
-    ShieldCheck, Users, Crown, Plus, X, UserPlus, Edit2, Trash2,
+    ShieldCheck, Users, Crown, Plus, Edit2, Trash2,
     Search, SlidersHorizontal, UserCheck, UserX, Power, History, Check, FileSpreadsheet
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -10,14 +10,11 @@ import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
 import ModulePermissions from './ModulePermissions';
 import LoginHistory from './LoginHistory';
+import RoleMaster from './RoleMaster';
+import UserForm from './UserForm';
 import TablePagination from '../components/TablePagination';
 import { exportRowsToExcel } from '../lib/excelExport';
-
-// role value -> display label. 'level-1' stays the stored role value (route-level
-// authorize() checks elsewhere still key off it) — only the label shown to admins
-// changed to "Officer". Legacy 'level-2' users also display as "Officer".
-const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer', 'level-2': 'Officer' };
-const roleLabel = (role) => ROLE_LABELS[role] || role;
+import { roleLabel, registerRoles } from '../lib/roles';
 
 const getInitials = (name) => {
     if (!name) return '?';
@@ -70,6 +67,7 @@ const AccessManagement = () => {
 
     // State
     const [users, setUsers] = useState([]);
+    const [roles, setRoles] = useState([]);
     const [loadingUsers, setLoadingUsers] = useState(true);
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
@@ -82,31 +80,15 @@ const AccessManagement = () => {
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
 
-    // When set, the Module Permissions / Login History screen replaces this list.
-    // Kept as local state (not a route push) so it also works inside the
-    // Settings > Access Management tab, where navigating away would drop the
-    // user out of Settings.
+    // When set, the Module Permissions / Login History / Role Master / user form
+    // screen replaces this list. Kept as local state (not a route push) so it
+    // also works inside the Settings > Access Management tab, where navigating
+    // away would drop the user out of Settings.
     const [view, setView] = useState({ type: 'list', userId: null });
 
-    // Create User Modal State
-    const [showCreateModal, setShowCreateModal] = useState(false);
-    const [newUserForm, setNewUserForm] = useState({
-        full_name: '',
-        email: '',
-        password: '',
-        role: 'level-1'
-    });
-    const [creatingUser, setCreatingUser] = useState(false);
-
-    // Edit User Modal State
-    const [editingUser, setEditingUser] = useState(null);
-    const [editUserForm, setEditUserForm] = useState({
-        full_name: '',
-        email: '',
-        password: '',
-        role: 'level-1'
-    });
-    const [updatingUser, setUpdatingUser] = useState(false);
+    // Profiles, keywords and constituencies an admin can assign, loaded once and
+    // handed to whichever user form is open.
+    const [scopeOptions, setScopeOptions] = useState({ profiles: [], keywords: [], constituencies: [], widgets: [], geography: {} });
     const [deletingId, setDeletingId] = useState(null);
 
     const fetchUsers = useCallback(async () => {
@@ -115,11 +97,37 @@ const AccessManagement = () => {
         return usersRes.data;
     }, []);
 
+    // The assignable roles come from the tenant's Role Master, so the dropdowns
+    // below list whatever this tenant defined rather than a hardcoded pair.
+    const fetchRoles = useCallback(async () => {
+        const rolesRes = await api.get('/roles');
+        const list = (rolesRes.data || []).filter((r) => r.is_active !== false);
+        setRoles(list);
+        registerRoles(rolesRes.data || []);
+        return list;
+    }, []);
+
+    const fetchScopeOptions = useCallback(async () => {
+        try {
+            const res = await api.get('/rbac/scope-options');
+            setScopeOptions({
+                profiles: res.data?.profiles || [],
+                keywords: res.data?.keywords || [],
+                constituencies: res.data?.constituencies || [],
+                widgets: res.data?.widgets || [],
+                geography: res.data?.geography || {}
+            });
+        } catch (error) {
+            // Not fatal: the forms still work, the pickers just show their empty hint.
+            console.error('Failed to load scope options', error);
+        }
+    }, []);
+
     useEffect(() => {
         const load = async () => {
             try {
                 setLoadingUsers(true);
-                await fetchUsers();
+                await Promise.all([fetchUsers(), fetchRoles(), fetchScopeOptions()]);
             } catch (error) {
                 toast.error('Failed to load users');
                 console.error(error);
@@ -128,7 +136,7 @@ const AccessManagement = () => {
             }
         };
         load();
-    }, [fetchUsers]);
+    }, [fetchUsers, fetchRoles, fetchScopeOptions]);
 
     const stats = useMemo(() => {
         const active = users.filter(isUserActive).length;
@@ -140,8 +148,9 @@ const AccessManagement = () => {
         return users.filter(u => {
             if (statusFilter === 'active' && !isUserActive(u)) return false;
             if (statusFilter === 'inactive' && isUserActive(u)) return false;
-            if (roleFilter === 'admin' && u.role !== 'admin') return false;
-            if (roleFilter === 'officer' && u.role === 'admin') return false;
+            // The filter now holds a role slug from the Role Master rather than
+            // the old admin/officer pair.
+            if (roleFilter !== 'all' && u.role !== roleFilter) return false;
             if (!term) return true;
             return (
                 (u.full_name || '').toLowerCase().includes(term) ||
@@ -188,65 +197,14 @@ const AccessManagement = () => {
         ));
     };
 
-    const handleCreateUser = async (e) => {
-        e.preventDefault();
-        try {
-            setCreatingUser(true);
-            // Tenant-scoped officer creation — the backend binds the new user to the
-            // authenticated admin's tenant (no tenant_id needed in the body).
-            await api.post('/rbac/users', newUserForm);
+    const backToList = () => setView({ type: 'list', userId: null });
 
-            toast.success(`User ${newUserForm.full_name} created successfully!`);
-            await fetchUsers();
-
-            setShowCreateModal(false);
-            setNewUserForm({
-                full_name: '',
-                email: '',
-                password: '',
-                role: 'level-1'
-            });
-        } catch (error) {
-            const msg = error.response?.data?.message || 'Failed to create user. Email may already exist.';
-            toast.error(msg);
-        } finally {
-            setCreatingUser(false);
-        }
-    };
-
-    const handleEditUserClick = (target) => {
-        setEditUserForm({
-            full_name: target.full_name,
-            email: target.email,
-            password: '', // Blank password means don't change it
-            role: target.role
-        });
-        setEditingUser(target);
-    };
-
-    const handleUpdateUser = async (e) => {
-        e.preventDefault();
-        if (!editingUser) return;
-
-        try {
-            setUpdatingUser(true);
-            const payload = { ...editUserForm };
-            // If password is empty, remove it from the payload
-            if (!payload.password) {
-                delete payload.password;
-            }
-
-            await api.put(`/rbac/users/${editingUser.id}`, payload);
-            toast.success('User updated successfully!');
-
-            await fetchUsers();
-            setEditingUser(null);
-        } catch (error) {
-            const msg = error.response?.data?.message || 'Failed to update user.';
-            toast.error(msg);
-        } finally {
-            setUpdatingUser(false);
-        }
+    // Creating or editing a user opens its own screen — the account fields and
+    // the data scope together are more than a dialog can hold, and a state party
+    // has dozens of constituencies to pick from.
+    const handleUserSaved = async () => {
+        await fetchUsers();
+        backToList();
     };
 
     const handleToggleStatus = async (target) => {
@@ -355,18 +313,46 @@ const AccessManagement = () => {
 
     // Permissions and history live on their own screens — the list is replaced entirely.
     if (view.type === 'permissions') {
-        return (
-            <ModulePermissions
-                userId={view.userId}
-                onBack={() => setView({ type: 'list', userId: null })}
-            />
-        );
+        return <ModulePermissions userId={view.userId} onBack={backToList} />;
     }
     if (view.type === 'history') {
+        return <LoginHistory userId={view.userId} onBack={backToList} />;
+    }
+    if (view.type === 'roles') {
         return (
-            <LoginHistory
-                userId={view.userId}
-                onBack={() => setView({ type: 'list', userId: null })}
+            <div className="p-6 max-w-7xl mx-auto">
+                <RoleMaster
+                    canManage={isAdmin}
+                    onBack={async () => {
+                        // Roles may have been renamed or added — refresh so the
+                        // list's role column and the dropdowns agree with them.
+                        await fetchRoles();
+                        backToList();
+                    }}
+                />
+            </div>
+        );
+    }
+    if (view.type === 'create-user' || view.type === 'edit-user') {
+        const target = view.type === 'edit-user'
+            ? users.find((u) => u.id === view.userId)
+            : null;
+        // The user could have been deleted in another tab between the click and
+        // the render; fall back rather than opening an empty form.
+        if (view.type === 'edit-user' && !target) {
+            backToList();
+            return null;
+        }
+        return (
+            <UserForm
+                // Remount when the target changes so the form re-seeds from it.
+                key={view.userId || 'new'}
+                mode={view.type === 'edit-user' ? 'edit' : 'create'}
+                user={target}
+                roles={roles}
+                scopeOptions={scopeOptions}
+                onBack={backToList}
+                onSaved={handleUserSaved}
             />
         );
     }
@@ -400,9 +386,16 @@ const AccessManagement = () => {
                         <History size={16} />
                         Login History
                     </button>
+                    <button
+                        onClick={() => setView({ type: 'roles', userId: null })}
+                        className="flex items-center gap-2 px-4 py-2.5 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium"
+                    >
+                        <ShieldCheck size={16} />
+                        Role Master
+                    </button>
                     {canAddUser && (
                         <button
-                            onClick={() => setShowCreateModal(true)}
+                            onClick={() => setView({ type: 'create-user', userId: null })}
                             className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors text-sm font-medium shadow-sm"
                         >
                             <Plus size={16} />
@@ -445,8 +438,9 @@ const AccessManagement = () => {
                             className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
                         >
                             <option value="all">All Roles</option>
-                            <option value="admin">Admin</option>
-                            <option value="officer">Officer</option>
+                            {roles.map((r) => (
+                                <option key={r.slug} value={r.slug}>{r.name}</option>
+                            ))}
                         </select>
                         <select
                             value={statusFilter}
@@ -633,7 +627,7 @@ const AccessManagement = () => {
                                                         )}
                                                         {canEditThis && (
                                                             <button
-                                                                onClick={() => handleEditUserClick(u)}
+                                                                onClick={() => setView({ type: 'edit-user', userId: u.id })}
                                                                 title="Edit user"
                                                                 className="p-1.5 border border-gray-300 text-gray-600 rounded-md hover:bg-gray-50 transition-colors"
                                                             >
@@ -671,189 +665,6 @@ const AccessManagement = () => {
                 )}
             </div>
 
-            {/* Create User Modal */}
-            {showCreateModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl max-w-md w-full shadow-xl animate-in fade-in zoom-in duration-200">
-                        <div className="p-6">
-                            <div className="flex items-center justify-between mb-6">
-                                <div className="flex items-center gap-3">
-                                    <div className="p-2 bg-indigo-50 rounded-lg">
-                                        <UserPlus size={20} className="text-indigo-600" />
-                                    </div>
-                                    <h2 className="text-lg font-semibold text-gray-900">Create New User</h2>
-                                </div>
-                                <button
-                                    onClick={() => setShowCreateModal(false)}
-                                    className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-                                >
-                                    <X size={18} className="text-gray-500" />
-                                </button>
-                            </div>
-
-                            <form onSubmit={handleCreateUser} className="space-y-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="e.g. Inspector John Doe"
-                                        value={newUserForm.full_name}
-                                        onChange={(e) => setNewUserForm({ ...newUserForm, full_name: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Email Address</label>
-                                    <input
-                                        type="email"
-                                        required
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="user@example.com"
-                                        value={newUserForm.email}
-                                        onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
-                                    <input
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="Minimum 6 characters"
-                                        value={newUserForm.password}
-                                        onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
-                                    <select
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        value={newUserForm.role}
-                                        onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
-                                    >
-                                        <option value="admin">Admin</option>
-                                        <option value="level-1">Officer</option>
-                                    </select>
-                                </div>
-                                <div className="flex gap-3 pt-4">
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowCreateModal(false)}
-                                        className="flex-1 px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
-                                    >
-                                        Cancel
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        disabled={creatingUser}
-                                        className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors disabled:bg-indigo-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                                    >
-                                        {creatingUser ? (
-                                            <>
-                                                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
-                                                Creating...
-                                            </>
-                                        ) : 'Create User'}
-                                    </button>
-                                </div>
-                            </form>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Edit User Modal */}
-            {editingUser && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-xl max-w-md w-full shadow-xl animate-in fade-in zoom-in duration-200">
-                        <div className="p-6">
-                            <div className="flex items-center justify-between mb-6">
-                                <div className="flex items-center gap-3">
-                                    <div className="p-2 bg-indigo-50 rounded-lg">
-                                        <Edit2 size={20} className="text-indigo-600" />
-                                    </div>
-                                    <h2 className="text-lg font-semibold text-gray-900">Edit User</h2>
-                                </div>
-                                <button
-                                    onClick={() => setEditingUser(null)}
-                                    className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-                                >
-                                    <X size={18} className="text-gray-500" />
-                                </button>
-                            </div>
-
-                            <form onSubmit={handleUpdateUser} className="space-y-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        value={editUserForm.full_name}
-                                        onChange={(e) => setEditUserForm({ ...editUserForm, full_name: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Email Address</label>
-                                    <input
-                                        type="email"
-                                        required
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        value={editUserForm.email}
-                                        onChange={(e) => setEditUserForm({ ...editUserForm, email: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">New Password (Optional)</label>
-                                    <input
-                                        type="password"
-                                        minLength={6}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        placeholder="Leave blank to keep current password"
-                                        value={editUserForm.password}
-                                        onChange={(e) => setEditUserForm({ ...editUserForm, password: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
-                                    <select
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                                        value={editUserForm.role}
-                                        onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
-                                    >
-                                        <option value="admin">Admin</option>
-                                        <option value="level-1">Officer</option>
-                                        {editUserForm.role === 'level-2' && <option value="level-2">Officer (legacy)</option>}
-                                    </select>
-                                </div>
-                                <div className="flex gap-3 pt-4">
-                                    <button
-                                        type="button"
-                                        onClick={() => setEditingUser(null)}
-                                        className="flex-1 px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
-                                    >
-                                        Cancel
-                                    </button>
-                                    <button
-                                        type="submit"
-                                        disabled={updatingUser}
-                                        className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors disabled:bg-indigo-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                                    >
-                                        {updatingUser ? (
-                                            <>
-                                                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
-                                                Saving...
-                                            </>
-                                        ) : 'Save Changes'}
-                                    </button>
-                                </div>
-                            </form>
-                        </div>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };

@@ -4,6 +4,7 @@ const RssLanguage = require('../models/RssLanguage');
 const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
+const { constituencyScopeFor, constituencyMatch } = require('../services/userScopeService');
 
 // Default language BUCKETS seeded once per tenant (English + Telugu, matching
 // AP.Blura.Saga). These are empty sections only — NO keywords are ever seeded.
@@ -84,6 +85,14 @@ exports.getArticles = async (req, res) => {
           { 'detected_location.district': location },
         ] },
       ];
+    }
+
+    // Narrow to the constituencies this user was assigned. Via $and because the
+    // ?constituency and ?location filters above target the same field, and a
+    // plain key would let a user simply ask for a seat they were not given.
+    const userMatch = await constituencyMatch(req);
+    if (Object.keys(userMatch).length > 0) {
+      filter.$and = [...(filter.$and || []), userMatch];
     }
 
     const pageNum  = Math.max(1, parseInt(page, 10));
@@ -182,8 +191,18 @@ exports.getFacets = async (req, res) => {
       (arr || []).map((s) => String(s || '').trim()).filter(Boolean)
     )].sort((a, b) => a.localeCompare(b));
 
+    // A scoped user must not be offered a location they cannot open — picking one
+    // would return an empty list and read as a broken filter rather than a limit.
+    const scope = await constituencyScopeFor(req);
+    const allowedLocation = (name) => {
+      if (scope.unrestricted) return true;
+      const key = String(name).trim().toUpperCase();
+      return scope.names.some((n) => n.toUpperCase() === key)
+        || scope.districts.some((d) => d.name.toUpperCase() === key);
+    };
+
     res.json({
-      locations: clean([...constituencies, ...districts]),
+      locations: clean([...constituencies, ...districts]).filter(allowedLocation),
       categories: clean(categories),
     });
   } catch (err) {

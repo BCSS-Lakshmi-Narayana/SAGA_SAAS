@@ -148,6 +148,7 @@ app.post('/api/location-extraction/:path*', async (req, res) => {
 app.get('/api/verify-v2', (req, res) => res.json({ status: 'ok', version: 'v2-diagnostic', timestamp: new Date() }));
 app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 app.use('/api/rbac', require('./routes/rbacRoutes'));
+app.use('/api/roles', require('./routes/roleRoutes'));
 //app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 
 // Catch-all 404 handler for debugging untracked routes
