@@ -10,6 +10,8 @@ const createTransporter = () => {
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
 
+  console.log('[SMTP DEBUG] createTransporter variables:', { host, user, pass: pass ? '***' : undefined });
+
   if (!host || !user || !pass) {
     console.warn('[SMTP] Configuration details missing; cannot instantiate nodemailer transporter.');
     return null;

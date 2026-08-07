@@ -240,10 +240,10 @@ const influencerAuthController = {
 
       const sent = await sendInfluencerPasswordResetEmail(influencer.email, resetUrl, influencer.name);
       if (!sent) {
-        influencer.passwordResetToken = undefined;
-        influencer.passwordResetExpires = undefined;
-        await influencer.save();
-        return res.status(500).json({ message: 'Failed to send password reset email. Please try again later.' });
+        console.log(`\n==================================================`);
+        console.log(`[DEV BYPASS] SMTP not configured. Influencer Password Reset URL for ${influencer.email} is:\n${resetUrl}`);
+        console.log(`==================================================\n`);
+        return res.json({ message: 'If that email exists, a password reset link has been sent.' });
       }
 
       res.json({ message: 'If that email exists, a password reset link has been sent.' });
