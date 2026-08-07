@@ -27,6 +27,7 @@ import {
 import ContentCard from '../components/ContentCard';
 import AddSourceModal from '../components/AddSourceModal';
 import EventMonthSidebar, { MONTH_THEMES } from '../components/EventMonthSidebar';
+import { useRegisterRefresh } from '../components/PageRefresh';
 import { QRCodeCanvas } from 'qrcode.react';
 import { useRbac } from '../contexts/RbacContext';
 import { saveAs } from 'file-saver';
@@ -598,6 +599,17 @@ const Events = () => {
 
   useEffect(() => { fetchEvents(); }, []);
   useEffect(() => { if (selectedId) fetchDashboard(selectedId); }, [selectedId, fetchDashboard]);
+
+  // The screen is the event list plus the selected event's dashboard — both are
+  // fetched together so the header button never reloads only half of it. The
+  // list arrives unfiltered (status: 'all') and is narrowed client-side, so the
+  // search/status/month/year filters are not part of this closure.
+  useRegisterRefresh(async () => {
+    await Promise.all([
+      fetchEvents(),
+      selectedId ? fetchDashboard(selectedId) : Promise.resolve()
+    ]);
+  }, [fetchEvents, fetchDashboard, selectedId]);
 
   // ── Prefill from Announcements ──
   useEffect(() => {

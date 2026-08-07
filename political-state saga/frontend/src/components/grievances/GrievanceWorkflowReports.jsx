@@ -32,6 +32,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '../ui/tabs';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { Separator } from '../ui/separator';
 import { cn } from '../../lib/utils';
+import { useRegisterRefresh } from '../PageRefresh';
 import { motion, AnimatePresence } from 'framer-motion';
 
 /* ─── Helpers ─── */
@@ -1031,6 +1032,16 @@ export const GrievanceWorkflowReports = ({ externalStatusFilter = 'all', onStats
     }, [page, platform, statusFilter, categoryFilter, fromDate, toDate, searchTerm, sortConfig]);
 
     useEffect(() => { fetchReports(); }, [fetchReports]);
+
+    // The header Refresh button reloads the rows the operator is reading, not just
+    // the page's stat tiles. Only the active report sub-tab is mounted, so exactly
+    // one report table is ever registered. deps list every value fetchReports puts
+    // on the wire — omit one and Refresh would re-run an older closure and quietly
+    // replace the table with page 1 of the unfiltered list.
+    useRegisterRefresh(fetchReports, [
+        page, platform, statusFilter, categoryFilter, fromDate, toDate, searchTerm,
+        sortConfig.key, sortConfig.direction
+    ]);
 
     useEffect(() => {
         const code = String(openReportCode || '').trim();

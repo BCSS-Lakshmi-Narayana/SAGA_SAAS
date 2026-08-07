@@ -29,6 +29,9 @@ const sanitizePlatformContent = (arr) => (Array.isArray(arr) ? arr : [])
   .slice(0, 8)
   .map((p) => ({
     platform: String(p.platform).slice(0, 40),
+    // Same 200-char cap the campaign's own title gets (see campaignSuggestionRoutes
+    // send-to-viral); blank means the override inherits the campaign title.
+    title: String(p.title || '').trim().slice(0, 200),
     content_type: sanitizeContentType(p.content_type) || '',
     caption: String(p.caption || '').slice(0, 2000),
     hashtags: sanitizeHashtags(p.hashtags),

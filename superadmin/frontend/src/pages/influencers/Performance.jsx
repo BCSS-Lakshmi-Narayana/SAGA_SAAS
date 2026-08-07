@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, TrendingUp, Heart, MessageCircle, FileStack, Eye } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const TENANT_TYPES = ['political', 'state', 'police'];
 
@@ -24,8 +25,10 @@ const Performance = () => {
     return m;
   }, [tenants]);
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (isRefresh = false) => {
+    // A background refresh must leave `loading` alone: flipping it swaps the
+    // analytics the operator is reading for the full-page placeholder below.
+    if (!isRefresh) setLoading(true);
     try {
       const qs = new URLSearchParams(tenantParams).toString();
       const [a, p, asg] = await Promise.all([
@@ -56,6 +59,12 @@ const Performance = () => {
 
   useEffect(() => { loadTenants(); }, []);
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [tenantFilter]);
+
+  // Both loaders: the client <select> is fed by loadTenants, so refreshing only the
+  // analytics would leave a newly onboarded tenant missing from the filter.
+  // isRefresh=true keeps the tables on screen — a full `loading` pass would drop
+  // the page back to "Loading analytics…" (see the early return below).
+  useRegisterRefresh(() => Promise.all([load(true), loadTenants()]), [tenantFilter]);
 
   if (loading || !analytics) return <div className="p-6 text-gray-400 text-sm">Loading analytics…</div>;
   const t = analytics.totals;

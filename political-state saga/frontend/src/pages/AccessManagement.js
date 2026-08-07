@@ -11,6 +11,7 @@ import { useRbac } from '../contexts/RbacContext';
 import ModulePermissions from './ModulePermissions';
 import LoginHistory from './LoginHistory';
 import TablePagination from '../components/TablePagination';
+import { useRegisterRefresh } from '../components/PageRefresh';
 import { exportRowsToExcel } from '../lib/excelExport';
 
 // role value -> display label. 'level-1' stays the stored role value (route-level
@@ -128,6 +129,24 @@ const AccessManagement = () => {
             }
         };
         load();
+    }, [fetchUsers]);
+
+    // Registered here rather than by the Settings page that hosts this as a tab:
+    // Radix unmounts inactive TabsContent, so this entry exists only while
+    // Access Management is genuinely on screen — and the same registration
+    // serves the standalone /access-management route. Called above every early
+    // return so the hook order never changes.
+    // loadingUsers is deliberately left alone: a header refresh swaps the rows
+    // in place instead of replacing the table with the mount spinner.
+    useRegisterRefresh(async () => {
+        try {
+            await fetchUsers();
+        } catch (error) {
+            // fetchUsers rejects on failure and the provider only logs, so the
+            // operator-facing toast has to be raised here.
+            toast.error('Failed to load users');
+            console.error(error);
+        }
     }, [fetchUsers]);
 
     const stats = useMemo(() => {

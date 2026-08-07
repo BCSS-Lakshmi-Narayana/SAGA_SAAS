@@ -6,6 +6,7 @@ import {
   UserPlus, RefreshCw, ChevronUp, ChevronDown, Users,
   Filter, Building2
 } from 'lucide-react';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#033A66';
@@ -68,6 +69,10 @@ const Tenants = () => {
   };
 
   useEffect(() => { load(); }, []);
+
+  // isRefresh=true keeps the table on screen — a full `loading` pass would swap
+  // the rows the operator is reading for the spinner.
+  useRegisterRefresh(() => load(true), []);
 
   const toggleSort = (key) => {
     setSort((s) => s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' });

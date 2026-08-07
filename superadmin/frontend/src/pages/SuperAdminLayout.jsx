@@ -3,8 +3,9 @@ import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import {
   LayoutDashboard, Building2, UserPlus, LogOut,
-  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell
+  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell, RefreshCw
 } from 'lucide-react';
+import { PageRefreshProvider, usePageRefresh } from '../components/PageRefresh';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
@@ -40,7 +41,36 @@ const timeAgo = (ts) => {
   return days === 1 ? '1 day ago' : `${days} days ago`;
 };
 
-const SuperAdminLayout = () => {
+// Re-runs the mounted page's loader. Disabled on routes that never registered one
+// (the onboarding wizard, for instance) so the icon can't lie about being live.
+const HeaderRefreshButton = ({ showCaption = false }) => {
+  const { refresh, refreshing, lastRefreshedAt, canRefresh } = usePageRefresh();
+  // timeAgo() is a pure formatter of a timestamp that never changes, so nothing
+  // would repaint the caption as the minutes pass — this counter forces it.
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const interval = setInterval(() => setTick((t) => t + 1), 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return (
+    <>
+      <button onClick={refresh} disabled={refreshing || !canRefresh}
+        title="Refresh this page" aria-label="Refresh this page"
+        className="h-9 w-9 grid place-items-center p-0 rounded-lg text-white/70 hover:text-white hover:bg-[#18716D] transition disabled:opacity-40 disabled:cursor-not-allowed">
+        <RefreshCw className={`h-5 w-5 block ${refreshing ? 'animate-spin' : ''}`} />
+      </button>
+      {showCaption && lastRefreshedAt && (
+        <span className="hidden xl:block text-[10px] text-white/50 leading-tight">
+          Updated {timeAgo(lastRefreshedAt).toLowerCase()}
+        </span>
+      )}
+    </>
+  );
+};
+
+const SuperAdminLayoutInner = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [superAdmin, setSuperAdmin] = useState(null);
@@ -224,6 +254,7 @@ const SuperAdminLayout = () => {
           <PageTitle pathname={location.pathname} />
         </div>
         <div className="flex items-center gap-3">
+          <HeaderRefreshButton showCaption />
           {/* Notifications Dropdown */}
           <div className="relative">
             <button onClick={() => setNotifDropdownOpen(!notifDropdownOpen)}
@@ -294,6 +325,7 @@ const SuperAdminLayout = () => {
           <PageTitle pathname={location.pathname} />
         </div>
         <div className="flex items-center gap-3">
+          <HeaderRefreshButton />
           {/* Notifications Dropdown */}
           <div className="relative">
             <button onClick={() => setNotifDropdownOpen(!notifDropdownOpen)}
@@ -361,6 +393,14 @@ const SuperAdminLayout = () => {
     </div>
   );
 };
+
+// The headers live inside the provider too — the refresh button reads the same
+// context the routed page writes to.
+const SuperAdminLayout = () => (
+  <PageRefreshProvider>
+    <SuperAdminLayoutInner />
+  </PageRefreshProvider>
+);
 
 const PAGE_TITLES = {
   '/dashboard': { title: 'Dashboard', sub: 'Platform overview' },

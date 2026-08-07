@@ -21,6 +21,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import { useRbac } from '../contexts/RbacContext';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // Reddit SVG icon (official Snoo shape)
 const RedditIcon = ({ size = 24, className = '', ...props }) => (
@@ -573,6 +574,24 @@ const GlobalSearch = () => {
             }
         }
     }, [query, platform, searchType, resultLimit]);
+
+    // Registered after handleSearch so both loaders exist by the time it reads
+    // them; in history mode the same button re-pulls the current history page.
+    // With an empty search box there is no query to re-run, but search history is
+    // still live server data behind this screen, so refresh that rather than let
+    // the button spin and stamp "Updated just now" without issuing a request.
+    // Skipped when the tenant lacks the history feature — that call would only 403.
+    useRegisterRefresh(async () => {
+        if (viewMode === 'history') {
+            await loadHistory(historyPagination.page);
+            return;
+        }
+        if (!query.trim()) {
+            if (canViewSearchHistory) await loadHistory(historyPagination.page);
+            return;
+        }
+        await handleSearch();
+    }, [viewMode, query, handleSearch, loadHistory, historyPagination.page, canViewSearchHistory]);
 
     const openMonitorDialog = useCallback((source) => {
         const sourcePlatform = source._platform || platform;

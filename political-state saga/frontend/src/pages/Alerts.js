@@ -18,6 +18,7 @@ import AddSourceModal from '../components/AddSourceModal';
 import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // Alert category tabs, gated per-officer via RBAC sub-permissions. Each visible
 // filter chip maps to a feature id; the alert list is filtered to the union of
@@ -765,6 +766,22 @@ const Alerts = () => {
 
     return () => clearInterval(interval);
   }, [checkForNewAlerts, fetchAlerts, fetchAlertStats, fetchSourcesMetadata, fetchCapturedStories, isCapturedStoriesView]);
+
+  // The header Refresh must reload the whole screen, not just the list: the
+  // alert page, the stat counters, the topic-classification counts, the
+  // monitored handles and (when that view is open) the captured stories. Each
+  // fetcher already carries the filters it sends to the server in its own
+  // useCallback deps, so listing the five identities keeps this closure current.
+  useRegisterRefresh(
+    () => Promise.all([
+      fetchAlerts(false),
+      fetchAlertStats(),
+      fetchTopicCounts(),
+      fetchSourcesMetadata(),
+      fetchCapturedStories()
+    ]),
+    [fetchAlerts, fetchAlertStats, fetchTopicCounts, fetchSourcesMetadata, fetchCapturedStories]
+  );
 
 
   useEffect(() => {

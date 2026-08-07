@@ -10,6 +10,23 @@ const assetSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// Per-platform creative override, carried over from the tenant's Viral Campaign
+// request. The client can brief each platform differently — a reel with one caption on
+// Instagram, a tweet with another on X — and the creator who actually publishes has to
+// be told which brief applies where. Without this the influencer only ever sees the
+// shared caption/hashtags below. Platforms absent here fall back to that shared creative.
+const platformContentSchema = new mongoose.Schema(
+  {
+    platform: { type: String, default: '' },    // Instagram | X | YouTube | Facebook
+    title: { type: String, default: '' },       // blank = the override runs under the campaign title
+    contentType: { type: String, default: '' }, // platform-appropriate format
+    caption: { type: String, default: '' },
+    hashtags: { type: [String], default: [] },
+    assets: { type: [assetSchema], default: [] },
+  },
+  { _id: false }
+);
+
 /**
  * InfluencerCampaign — an auction the super admin runs on behalf of a client tenant
  * ("trend this topic / image / video"). Tenant-scoped via tenantId + tenantType so
@@ -31,6 +48,7 @@ const campaignSchema = new mongoose.Schema(
     caption: { type: String, default: '' },   // copy the influencer should post
     hashtags: { type: [String], default: [] },
     referenceUrls: { type: [String], default: [] },
+    platformContent: { type: [platformContentSchema], default: [] },
 
     budgetMax: { type: Number, default: 0 },
     // How many posts the awarded creator owes. 0 means "not stated", in which case

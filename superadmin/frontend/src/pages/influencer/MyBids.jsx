@@ -1,17 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Trash2, Search, Filter, ArrowUpDown, X, Eye, Edit3, 
-  Gavel, Calendar, DollarSign, Clock, CheckCircle, XCircle, 
-  AlertCircle, Users, MessageSquare, Megaphone, Sparkles, Send,
-  ArrowRight, Landmark, FileText, Check, Info, ShieldCheck, MapPin,
-  Plus
+import {
+  Trash2, Search, X, Eye, Edit3, Gavel, Calendar, Clock,
+  CheckCircle, XCircle, AlertCircle, Sparkles, Send, Plus
 } from 'lucide-react';
 import inf from './api';
 import { useTheme } from './ThemeContext';
-
-const ORANGE = '#F97316';
-const ORANGE_HOVER = '#EA580C';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const STATUS_CLS = {
   Active: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-800/30',
@@ -20,11 +15,14 @@ const STATUS_CLS = {
   Withdrawn: 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800',
 };
 
+// Display labels for the bid enum (Active | Awarded | Lost | Withdrawn). A bid goes
+// `Lost` when the admin awarded another creator — no rejection is ever recorded against
+// it, so it must not be labelled as one.
 const getStatusLabel = (status) => {
   if (status === 'Active') return 'Pending';
   if (status === 'Awarded') return 'Accepted';
-  if (status === 'Lost') return 'Rejected';
-  return status; // Withdrawn, etc.
+  if (status === 'Lost') return 'Not Selected';
+  return status; // Withdrawn
 };
 
 // The campaign brief rides along with every bid (`bid.campaign`); it is only ever
@@ -87,6 +85,10 @@ const MyBids = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // load() fetches every bid and reads no state; search, status and sort are all
+  // applied client-side in getFilteredBids(), so the closure has nothing to stale on.
+  useRegisterRefresh(() => load(), []);
 
   const withdraw = async (id) => {
     if (!window.confirm('Withdraw this bid?')) return;
@@ -174,7 +176,7 @@ const MyBids = () => {
   const statSubmitted = bids.length;
   const statPending = bids.filter(b => b.status === 'Active').length;
   const statAccepted = bids.filter(b => b.status === 'Awarded').length;
-  const statRejected = bids.filter(b => b.status === 'Lost').length;
+  const statNotSelected = bids.filter(b => b.status === 'Lost').length;
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto animate-fade-in text-slate-800 dark:text-slate-100 pb-16 text-left relative">
@@ -228,11 +230,11 @@ const MyBids = () => {
           iconBgClass="bg-green-500/10" 
           iconTextClass="text-green-500" 
         />
-        <StatCard 
-          label="Rejected" 
-          value={statRejected} 
-          subtitle="Proposals declined" 
-          icon={XCircle} 
+        <StatCard
+          label="Not Selected"
+          value={statNotSelected}
+          subtitle="Awarded to another creator"
+          icon={XCircle}
           iconBgClass="bg-red-500/10" 
           iconTextClass="text-red-500" 
         />
@@ -264,7 +266,7 @@ const MyBids = () => {
               <option value="All">All Statuses</option>
               <option value="Pending">Pending</option>
               <option value="Accepted">Accepted</option>
-              <option value="Rejected">Rejected</option>
+              <option value="Not Selected">Not Selected</option>
               <option value="Withdrawn">Withdrawn</option>
             </select>
           </div>
@@ -335,15 +337,15 @@ const MyBids = () => {
           <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-6 text-left">
             <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">Proposal Pipeline Journey</h4>
             <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative">
-              <WorkflowStep num="1" title="Campaign Found" desc="Explore brand collaboration requests" />
+              <WorkflowStep num="1" title="Campaign Found" desc="Browse the open campaigns on Auctions" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="2" title="Bid Submitted" desc="Valuation pitch proposed" />
+              <WorkflowStep num="2" title="Bid Submitted" desc="Send your amount, pitch and declared stats" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="3" title="Under Review" desc="Sponsor audits profiles reach" />
+              <WorkflowStep num="3" title="Pending" desc="Your bid stays editable until it is decided" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="4" title="Accepted" desc="Valuation proposal accepted" />
+              <WorkflowStep num="4" title="Accepted" desc="The platform admin awards the campaign to you" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="5" title="Assignment" desc="Workspace contract released" />
+              <WorkflowStep num="5" title="Assignment" desc="The work order appears under Assignments" />
             </div>
           </div>
 
@@ -351,24 +353,24 @@ const MyBids = () => {
           <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-4 text-left">
             <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
               <Sparkles className="h-4.5 w-4.5 text-[#F97316]" />
-              <span>Valuation Guidelines Tips</span>
+              <span>Writing a Stronger Proposal</span>
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
                 <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Complete Profile</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Fully complete basic details to increase brand match scores.</p>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Fill in your niche, location and bio — the admin sees them when choosing a winner.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Add Portfolio</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reference past campaign live links in proposal pitches.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Use the Pitch Note</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Link past work in your proposal note so the admin can see your track record.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Verify Socials</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Connect platform handles to confirm real-time reach levels.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Declare Real Stats</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Followers, likes and comments are self-declared — keep them accurate and current.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Respond Quickly</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reply immediately to brand chat messages and inquiries.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Bid Before It Closes</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Bidding shuts at the campaign's closing time — no new bid can be placed after that.</p>
               </div>
             </div>
           </div>
@@ -399,26 +401,15 @@ const MyBids = () => {
                   <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap text-right">Bid Amount</th>
                   <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Submitted</th>
                   <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Status</th>
-                  <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap">Admin Response</th>
                   <th className="px-6 py-3 text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredBids.map((b, idx) => {
                   const campaignTitle = campaignName(b.campaign);
-                  const brandName    = 'Brand Sponsor';
                   const statusLabel  = getStatusLabel(b.status);
                   const statusClass  = STATUS_CLS[b.status] || STATUS_CLS.Active;
                   const bidId        = `BID-${String(b._id).slice(-4).toUpperCase()}`;
-
-                  /* Derive admin response from bid status */
-                  const adminResponse = (() => {
-                    if (b.status === 'Active')    return 'Under Review';
-                    if (b.status === 'Awarded')   return 'Approved — Contract Sent';
-                    if (b.status === 'Lost')      return 'Budget Exceeded';
-                    if (b.status === 'Withdrawn') return 'Withdrawn by Creator';
-                    return b.note?.split('\n')[0]?.slice(0, 48) || '—';
-                  })();
 
                   /* Submitted date — short readable */
                   const submittedDate = (() => {
@@ -438,7 +429,7 @@ const MyBids = () => {
                           {campaignTitle}
                         </p>
                         <p className="text-[10px] font-bold text-gray-400 dark:text-slate-500 mt-0.5 tracking-wide">
-                          {bidId} · {brandName}
+                          {bidId}
                         </p>
                       </td>
 
@@ -460,13 +451,6 @@ const MyBids = () => {
                       <td className="px-6 py-4">
                         <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide border ${statusClass}`}>
                           {statusLabel}
-                        </span>
-                      </td>
-
-                      {/* Admin Response */}
-                      <td className="px-6 py-4 max-w-[200px]">
-                        <span className="text-xs font-medium text-gray-500 dark:text-slate-400 truncate block" title={adminResponse}>
-                          {adminResponse}
                         </span>
                       </td>
 
@@ -553,8 +537,8 @@ const MyBids = () => {
                       <Calendar className="h-3 w-3" /> Due {formatDate(selectedBid.campaign.deadline).split(' ·')[0]}
                     </span>
                   )}
-                  {selectedBid.campaign?.offerType === 'fixed' ? (
-                    <span>Fixed payout ₹{Number(selectedBid.campaign.fixedAmount || 0).toLocaleString('en-IN')}</span>
+                  {selectedBid.campaign?.offerType === 'fixed' && !!selectedBid.campaign?.fixedAmount ? (
+                    <span>Fixed payout ₹{Number(selectedBid.campaign.fixedAmount).toLocaleString('en-IN')}</span>
                   ) : !!selectedBid.campaign?.budgetMax && (
                     <span>Budget cap ₹{Number(selectedBid.campaign.budgetMax).toLocaleString('en-IN')}</span>
                   )}
@@ -582,15 +566,16 @@ const MyBids = () => {
               <div className="grid grid-cols-3 gap-2 border-t border-slate-100 dark:border-slate-800 pt-4">
                 <div>
                   <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Followers</span>
-                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredFollowers?.toLocaleString() || '—'}</span>
+                  {/* Declared stats default to 0 server-side — nothing declared is "—", not zero reach. */}
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredFollowers ? selectedBid.declaredFollowers.toLocaleString('en-IN') : '—'}</span>
                 </div>
                 <div>
                   <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Avg Likes</span>
-                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredLikes?.toLocaleString() || '—'}</span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredLikes ? selectedBid.declaredLikes.toLocaleString('en-IN') : '—'}</span>
                 </div>
                 <div>
                   <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Avg Comments</span>
-                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredComments?.toLocaleString() || '—'}</span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-slate-100 mt-1 block">{selectedBid.declaredComments ? selectedBid.declaredComments.toLocaleString('en-IN') : '—'}</span>
                 </div>
               </div>
             </div>
@@ -637,7 +622,7 @@ const MyBids = () => {
                 />
                 {selectedBid.campaign?.offerType === 'fixed' && (
                   <p className="text-[10px] font-semibold text-gray-400">
-                    Fixed-price offer — the payout is set by the brand and cannot be changed.
+                    Fixed-price offer — the payout is set on the campaign and cannot be changed.
                   </p>
                 )}
               </div>
@@ -666,7 +651,7 @@ const MyBids = () => {
                   rows={4} 
                   value={editNote}
                   onChange={(e) => setEditNote(e.target.value)}
-                  placeholder="Explain why your profile matches this brand sponsor campaign..."
+                  placeholder="Explain why your profile is a good match for this campaign..."
                   className="w-full text-xs border border-gray-202 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
                 />
               </div>

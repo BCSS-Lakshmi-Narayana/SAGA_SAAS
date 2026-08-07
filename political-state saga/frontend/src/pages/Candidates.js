@@ -6,6 +6,7 @@ import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
 import { useRbac } from '../contexts/RbacContext';
 import MapPicker from '../components/MapPicker';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // Read a File as a base64 data-URL for the disk-storage upload endpoint.
 const readAsDataURL = (file) => new Promise((resolve, reject) => {
@@ -61,6 +62,12 @@ const Candidates = () => {
   useEffect(() => {
     if (tenant?.type === 'political') navigate('/dashboard', { replace: true });
   }, [tenant?.type, navigate]);
+
+  // The card grid is the candidate list, owned by CandidateContext — refetching
+  // it is the whole page. The grouping toggle is client-side, so it is not part
+  // of this closure; refreshCandidates' identity is (it changes with the
+  // context's selectedId, which decides whether a stale selection is dropped).
+  useRegisterRefresh(refreshCandidates, [refreshCandidates]);
 
   // Group candidates by party (default) or by position‑group.
   const groups = useMemo(() => {

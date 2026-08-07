@@ -6,6 +6,7 @@ import {
   ArrowRight, Users,
   Clock, RefreshCw, Shield, Zap, LayoutGrid, Send, Gavel, Sparkles, Megaphone, Star, ListChecks
 } from 'lucide-react';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#2E3742';
@@ -66,6 +67,10 @@ const Dashboard = () => {
   };
 
   useEffect(() => { load(); }, []);
+
+  // isRefresh=true so the header button spins this page's own Refresh control
+  // instead of dropping the whole dashboard back to the loading skeleton.
+  useRegisterRefresh(() => load(true), []);
 
   const recent = PRODUCT_TYPES
     .flatMap((type) => (tenants[type] || []).map((x) => ({ ...x, system: type })))

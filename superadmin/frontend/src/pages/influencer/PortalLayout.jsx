@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, NavLink, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon, X } from 'lucide-react';
+import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon, X, RefreshCw } from 'lucide-react';
 import inf, { INF_TOKEN_KEY, getInfluencerUser, clearInfluencerSession, API_URL } from './api';
 import { useTheme } from './ThemeContext';
+import { PageRefreshProvider, usePageRefresh } from '../../components/PageRefresh';
 import logoImg from '../../assets/logo.png';
 
 const ORANGE = '#F97316';
@@ -47,6 +48,15 @@ const PAGE_HEADERS = {
   }
 };
 
+// The only account state the API sends for the signed-in creator is `status`
+// (publicInfluencer in influencerAuthController) — there is no role field to show.
+const STATUS_LABEL = {
+  approved: 'Approved Creator',
+  pending: 'Pending Approval',
+  rejected: 'Not Approved',
+  incomplete: 'Profile Incomplete',
+};
+
 export const RequireInfluencerAuth = ({ children }) => {
   const token = localStorage.getItem(INF_TOKEN_KEY);
   return token ? children : <Navigate to="/influencer/login" replace />;
@@ -65,7 +75,53 @@ const ThemeToggle = ({ theme, setTheme }) => {
   );
 };
 
-const PortalLayout = () => {
+const timeAgo = (ts) => {
+  if (!ts) return '';
+  const mins = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+};
+
+// Re-runs whichever portal page is mounted. Its own component, not part of the shell,
+// so the caption's 30s tick repaints these two nodes instead of the whole layout
+// (which would drag the routed <Outlet /> subtree along with it every half minute).
+const HeaderRefreshButton = () => {
+  const { refresh, refreshing, lastRefreshedAt, canRefresh } = usePageRefresh();
+  // timeAgo() formats a timestamp that never changes, so nothing would repaint the
+  // caption as the minutes pass — this counter forces it.
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={refresh}
+        disabled={refreshing || !canRefresh}
+        className="text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200 p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg border border-transparent dark:border-slate-700/40 transition-colors duration-200 focus:outline-none cursor-pointer flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+        title="Refresh this page"
+        aria-label="Refresh this page"
+      >
+        <RefreshCw className={`h-[19px] w-[19px] ${refreshing ? 'animate-spin' : ''}`} />
+      </button>
+      {lastRefreshedAt && (
+        <span className="hidden xl:block text-[10px] text-[#64748B] dark:text-slate-500 leading-tight">
+          Updated {timeAgo(lastRefreshedAt).toLowerCase()}
+        </span>
+      )}
+    </>
+  );
+};
+
+const PortalLayoutInner = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const user = getInfluencerUser();
@@ -265,18 +321,12 @@ const PortalLayout = () => {
         {/* Global Toolbar Header */}
         <header className="sticky top-0 z-20 flex-shrink-0 flex items-center justify-between pl-14 pr-10 h-[76px] border-b border-[#D3DEEC] dark:border-slate-800 bg-[#E4ECF7]/95 dark:bg-[#0B1220]/95 backdrop-blur-md">
           {/* Global Search Bar on the far left */}
-          <div className="flex items-center relative w-full max-w-[650px]">
-            <Search className="absolute left-4 h-4.5 w-4.5 text-gray-450 pointer-events-none" />
-            <input 
-              type="text" 
-              placeholder="Search creators, auctions, bids, assignments..."
-              className="w-full h-11 pl-11 pr-4 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-1 focus:ring-orange-500 focus:border-orange-500 text-gray-700 transition-all duration-150 font-medium"
-            />
-          </div>
+          <GlobalSearch />
 
           {/* Right Actions */}
           <div className="flex items-center">
             <div className="flex items-center gap-3">
+              <HeaderRefreshButton />
               <ThemeToggle theme={theme} setTheme={setTheme} />
               <NotificationBell onOpenChat={() => setSupportPanelOpen(true)} />
               <button 
@@ -308,19 +358,15 @@ const PortalLayout = () => {
                 title="Open Profile Menu"
               >
                 <div className="h-10 w-10 rounded-full bg-[#FFF7ED] text-[#F97316] border border-[#F97316]/10 flex items-center justify-center text-sm font-extrabold flex-shrink-0 overflow-hidden">
-                  {user?.profilePicture ? (
-                    <img src={user.profilePicture} alt={user?.name} className="h-full w-full object-cover" />
-                  ) : (
-                    getInitials(user?.name)
-                  )}
+                  {getInitials(user?.name)}
                 </div>
-                
+
                 <div className="flex flex-col text-left ml-3 hidden sm:flex">
                   <span className="text-[15px] font-semibold text-[#111827] leading-tight group-hover:text-[#EA580C] transition-colors">
                     {user?.name || 'Creator'}
                   </span>
                   <span className="text-[13px] text-[#6B7280] font-normal mt-0.5">
-                    {user?.role || (user?.status === 'approved' ? 'Verified Creator' : 'Creator')}
+                    {STATUS_LABEL[user?.status] || 'Creator'}
                   </span>
                 </div>
                 
@@ -365,6 +411,205 @@ const PortalLayout = () => {
         open={supportPanelOpen} 
         onClose={() => setSupportPanelOpen(false)} 
       />
+    </div>
+  );
+};
+
+// The header lives inside the provider too — the refresh button reads the same
+// context the routed page writes to via useRegisterRefresh().
+const PortalLayout = () => (
+  <PageRefreshProvider>
+    <PortalLayoutInner />
+  </PageRefreshProvider>
+);
+
+// The header renders on every page, so the searchable corpus is pulled lazily on first
+// focus and kept at module scope — fetching three lists per page load would triple the
+// portal's API traffic for a control most creators never touch.
+const SEARCH_TTL_MS = 60000;
+const searchCache = { at: 0, campaigns: [], bids: [], assignments: [], blocked: '' };
+
+const matchesQuery = (text, q) => (text || '').toLowerCase().includes(q);
+
+const formatDate = (value) =>
+  new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+
+const formatAmount = (value) => `₹${Number(value || 0).toLocaleString('en-IN')}`;
+
+const GlobalSearch = () => {
+  const navigate = useNavigate();
+  const [query, setQuery] = useState('');
+  const [term, setTerm] = useState('');
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [blocked, setBlocked] = useState('');
+  const [data, setData] = useState(null);
+  const boxRef = useRef(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(query.trim().toLowerCase()), 200);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onMouseDown = (e) => {
+      if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [open]);
+
+  const loadCorpus = async () => {
+    if (inFlightRef.current) return;
+    const fresh = searchCache.at && Date.now() - searchCache.at < SEARCH_TTL_MS;
+    if (fresh) {
+      setData({ campaigns: searchCache.campaigns, bids: searchCache.bids, assignments: searchCache.assignments });
+      setBlocked(searchCache.blocked);
+      setFailed(false);
+      return;
+    }
+    inFlightRef.current = true;
+    setLoading(true);
+    setFailed(false);
+    setBlocked('');
+    try {
+      const [campaignsRes, bidsRes, assignmentsRes] = await Promise.all([
+        inf.get('/campaigns'),
+        inf.get('/bids'),
+        inf.get('/assignments'),
+      ]);
+      const next = {
+        campaigns: campaignsRes.data.campaigns || [],
+        bids: bidsRes.data.bids || [],
+        assignments: assignmentsRes.data.assignments || [],
+      };
+      Object.assign(searchCache, next, { at: Date.now(), blocked: '' });
+      setData(next);
+    } catch (err) {
+      // All three endpoints sit behind requireApproved — a creator awaiting approval
+      // genuinely has nothing to search yet, which is not a failure worth an error.
+      if (err?.response?.status === 403) {
+        const message = err.response.data?.message || 'Your account is not approved yet.';
+        Object.assign(searchCache, { campaigns: [], bids: [], assignments: [], at: Date.now(), blocked: message });
+        setData({ campaigns: [], bids: [], assignments: [] });
+        setBlocked(message);
+      } else {
+        setFailed(true);
+      }
+    } finally {
+      setLoading(false);
+      inFlightRef.current = false;
+    }
+  };
+
+  const groups = useMemo(() => {
+    if (!term || !data) return null;
+    const hits = (campaign) => matchesQuery(campaign?.title, term) || matchesQuery(campaign?.description, term);
+    return {
+      campaigns: data.campaigns.filter((c) => hits(c)),
+      bids: data.bids.filter((b) => hits(b.campaign)),
+      assignments: data.assignments.filter((a) => hits(a.campaign)),
+    };
+  }, [term, data]);
+
+  const totalHits = groups ? groups.campaigns.length + groups.bids.length + groups.assignments.length : 0;
+  const showPanel = open && (loading || failed || !!blocked || !!term);
+
+  const go = (path) => {
+    setOpen(false);
+    navigate(path);
+  };
+
+  const Row = ({ title, detail, onClick }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full text-left px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors focus:outline-none focus:bg-gray-50 dark:focus:bg-white/5"
+    >
+      <p className="text-sm font-semibold text-gray-800 dark:text-slate-100 truncate">{title}</p>
+      <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5 truncate">{detail}</p>
+    </button>
+  );
+
+  const Section = ({ label, children }) => (
+    <div className="border-b border-gray-100 dark:border-slate-800 last:border-b-0">
+      <p className="px-4 pt-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-[#64748B]">{label}</p>
+      {children}
+    </div>
+  );
+
+  return (
+    <div ref={boxRef} className="flex items-center relative w-full max-w-[650px]">
+      <Search className="absolute left-4 h-4.5 w-4.5 text-gray-450 pointer-events-none" />
+      <input
+        type="text"
+        value={query}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+        onFocus={() => { setOpen(true); loadCorpus(); }}
+        placeholder="Search auctions, bids and assignments..."
+        className="w-full h-11 pl-11 pr-4 py-2 text-sm bg-slate-50 dark:bg-[#162033] border border-slate-200 dark:border-slate-800 rounded-xl focus:bg-white dark:focus:bg-[#162033] focus:outline-none focus:ring-1 focus:ring-orange-500 focus:border-orange-500 text-gray-700 dark:text-slate-200 dark:placeholder-slate-500 transition-all duration-150 font-medium"
+      />
+
+      {showPanel && (
+        <div className="absolute left-0 right-0 top-full mt-2 max-h-96 overflow-y-auto bg-white dark:bg-[#162033] rounded-xl shadow-2xl border border-gray-150 dark:border-slate-800 z-50">
+          {loading ? (
+            <p className="px-4 py-6 text-sm text-gray-400 dark:text-slate-500 text-center">Loading your auctions, bids and assignments…</p>
+          ) : failed ? (
+            <p className="px-4 py-6 text-sm text-red-500 text-center font-medium">Search is unavailable — we couldn't load your auctions, bids and assignments.</p>
+          ) : blocked ? (
+            <p className="px-4 py-6 text-sm text-gray-500 dark:text-slate-400 text-center font-medium">{blocked}</p>
+          ) : !term ? null : totalHits === 0 ? (
+            <p className="px-4 py-6 text-sm text-gray-400 dark:text-slate-500 text-center">No matches for “{query.trim()}”.</p>
+          ) : (
+            <>
+              {groups.campaigns.length > 0 && (
+                <Section label="Auctions">
+                  {groups.campaigns.map((c) => (
+                    <Row
+                      key={c._id}
+                      title={c.title}
+                      detail={c.deadline ? `Deadline ${formatDate(c.deadline)}` : 'No deadline set'}
+                      onClick={() => go('/influencer/auctions')}
+                    />
+                  ))}
+                </Section>
+              )}
+              {groups.bids.length > 0 && (
+                <Section label="My Bids">
+                  {groups.bids.map((b) => (
+                    <Row
+                      key={b._id}
+                      title={b.campaign?.title}
+                      detail={`${formatAmount(b.amount)} · ${b.status}`}
+                      onClick={() => go('/influencer/bids')}
+                    />
+                  ))}
+                </Section>
+              )}
+              {groups.assignments.length > 0 && (
+                <Section label="Assignments">
+                  {groups.assignments.map((a) => (
+                    <Row
+                      key={a._id}
+                      title={a.campaign?.title}
+                      detail={a.finalAmount ? `${a.status} · ${formatAmount(a.finalAmount)}` : a.status}
+                      onClick={() => go('/influencer/assignments')}
+                    />
+                  ))}
+                </Section>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -661,18 +906,19 @@ const SupportPanel = ({ open, onClose }) => {
     });
   };
 
+  // A message with no server timestamp gets no timestamp — never a guessed one.
   const formatTime = (isoString) => {
-    if (!isoString) return 'Just now';
+    if (!isoString) return '';
     try {
       const d = new Date(isoString);
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     } catch {
-      return 'Just now';
+      return '';
     }
   };
 
   const getMessageDateLabel = (dateStr) => {
-    if (!dateStr) return 'Today';
+    if (!dateStr) return '';
     const d = new Date(dateStr);
     const today = new Date();
     const yesterday = new Date();
@@ -710,7 +956,6 @@ const SupportPanel = ({ open, onClose }) => {
         <div className="bg-[#0B2740] text-white px-6 py-5 flex items-center justify-between flex-shrink-0 relative overflow-hidden">
           <div className="relative z-10 flex flex-col text-left">
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
               <h3 className="font-extrabold text-base tracking-tight">Creator Support</h3>
             </div>
             <p className="text-[11px] text-blue-100/70 mt-1 font-medium">Chat with the Super Admin</p>
@@ -752,7 +997,7 @@ const SupportPanel = ({ open, onClose }) => {
 
               return (
                 <React.Fragment key={m._id || idx}>
-                  {showDivider && <DateSeparator label={dateLabel} />}
+                  {showDivider && dateLabel && <DateSeparator label={dateLabel} />}
                   
                   <div className={`flex gap-3 max-w-[85%] ${m.sender === 'influencer' ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}>
                     {m.sender !== 'influencer' && (
@@ -1085,15 +1330,11 @@ const ProfileDropdown = ({ user, onClose, position, logout, navigate }) => {
       {/* User Info Header Section */}
       <div className="flex items-center gap-3 p-3 border-b border-gray-100 flex-shrink-0">
         <div className="h-12 w-12 rounded-full bg-[#FFF7ED] text-[#F97316] border border-[#F97316]/10 flex items-center justify-center text-base font-extrabold flex-shrink-0 overflow-hidden">
-          {user?.profilePicture ? (
-            <img src={user.profilePicture} alt={user?.name} className="h-full w-full object-cover" />
-          ) : (
-            getInitials(user?.name)
-          )}
+          {getInitials(user?.name)}
         </div>
         <div className="min-w-0 flex-1 text-left">
           <p className="text-sm font-bold text-gray-900 truncate leading-tight">{user?.name || 'Creator'}</p>
-          <p className="text-xs text-[#F97316] font-semibold mt-0.5">Creator</p>
+          <p className="text-xs text-[#F97316] font-semibold mt-0.5">{STATUS_LABEL[user?.status] || 'Creator'}</p>
           <p className="text-[11px] text-gray-400 truncate mt-0.5">{user?.email}</p>
         </div>
       </div>

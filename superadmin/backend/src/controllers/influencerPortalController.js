@@ -57,6 +57,14 @@ const campaignBrief = (c) => ({
   mediaType: c.mediaType,
   platforms: c.platforms,
   assets: c.assets,
+  // The copy the awarded creator is contracted to publish — part of the brief, not
+  // the client's identity, and myAssignments() serves the same shape.
+  caption: c.caption || '',
+  hashtags: c.hashtags || [],
+  // Per-platform overrides of the above: the client may brief each platform differently,
+  // and the creator has to know which brief applies where. Brief material, not client
+  // identity — safe to send.
+  platformContent: c.platformContent || [],
   referenceUrls: c.referenceUrls,
   budgetMax: c.budgetMax,
   // Explicit scope when the admin set one; the UI falls back to platform count.

@@ -1906,8 +1906,9 @@ const superAdminController = {
   },
 
   // PUT /api/super-admin/viral-campaigns/:id
-  // Updates super-admin review fields (status / approved_budget / offer_type /
-  // fixed_amount / linked_campaign_id / rejection_reason) by the campaign's `id`.
+  // Updates super-admin review fields (status / approved_budget / approved_target_reach /
+  // approved_deadline / offer_type / fixed_amount / linked_campaign_id / rejection_reason)
+  // by the campaign's `id`.
   updateViralCampaignAdmin: async (req, res) => {
     try {
       const ViralCampaign = require('../models/ViralCampaign');
@@ -1915,7 +1916,7 @@ const superAdminController = {
       if (!campaign) return res.status(404).json({ message: 'Viral campaign not found' });
 
       const prevStatus = campaign.status;
-      const allowed = ['status', 'approved_budget', 'offer_type', 'fixed_amount', 'linked_campaign_id', 'rejection_reason', 'results'];
+      const allowed = ['status', 'approved_budget', 'approved_target_reach', 'approved_deadline', 'offer_type', 'fixed_amount', 'linked_campaign_id', 'rejection_reason', 'results'];
       allowed.forEach((f) => { if (req.body[f] !== undefined) campaign[f] = req.body[f]; });
 
       // Audit trail — the Super Admin passes actor_name/actor_role so we record WHO
@@ -1924,10 +1925,34 @@ const superAdminController = {
       const actor = req.body.actor_name || 'Super Admin';
       const role = req.body.actor_role || 'superadmin';
       const now = new Date();
+      // The reviewer can cut the reach / deadline the tenant asked for before approving.
+      // The requested fields are never overwritten, so the approval note spells out
+      // "requested → approved" for whichever of them actually moved, and degrades to the
+      // original bare `Budget ₹X (type)` line when the numbers were accepted as-is.
+      const inr = (v) => Number(v).toLocaleString('en-IN');
+      const day = (v) => new Date(v).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      const approvalNote = () => {
+        const parts = [];
+        if (campaign.approved_budget != null) parts.push(`Budget ₹${campaign.approved_budget} (${campaign.offer_type || 'auction'})`);
+        const reachWas = Number(campaign.target_reach);
+        const reachNow = Number(campaign.approved_target_reach);
+        if (Number.isFinite(reachNow) && reachNow !== reachWas) {
+          parts.push(`Reach ${Number.isFinite(reachWas) ? `${inr(reachWas)} → ` : ''}${inr(reachNow)}`);
+        }
+        const dueWas = campaign.deadline ? new Date(campaign.deadline) : null;
+        const dueNow = campaign.approved_deadline ? new Date(campaign.approved_deadline) : null;
+        const hadDue = dueWas && !Number.isNaN(dueWas.getTime());
+        // Same-day is not a change — the two sides arrive as a Date and an ISO string.
+        if (dueNow && !Number.isNaN(dueNow.getTime()) && !(hadDue && dueWas.toDateString() === dueNow.toDateString())) {
+          parts.push(`Deadline ${hadDue ? `${day(dueWas)} → ` : ''}${day(dueNow)}`);
+        }
+        return parts.join(' · ');
+      };
+
       if (req.body.status && req.body.status !== prevStatus) {
         if (req.body.status === 'open') {
           campaign.approved_by = actor; campaign.approved_at = now;
-          campaign.history.push({ action: 'approved', by: actor, role, note: campaign.approved_budget != null ? `Budget ₹${campaign.approved_budget} (${campaign.offer_type || 'auction'})` : '', at: now });
+          campaign.history.push({ action: 'approved', by: actor, role, note: approvalNote(), at: now });
         } else if (req.body.status === 'rejected') {
           campaign.rejected_by = actor; campaign.rejected_at = now;
           campaign.history.push({ action: 'rejected', by: actor, role, note: campaign.rejection_reason || '', at: now });
@@ -1955,6 +1980,11 @@ const superAdminController = {
 
       const { title, description, target_platforms, target_reach, budget, location, deadline, actor_name } = req.body;
       if (!title) return res.status(400).json({ message: 'title is required' });
+      // A campaign with no platform cannot be delivered or measured: deliverables fall back
+  // to one post per platform, the creator is never told where to post, and nothing can be
+  // matched or counted against it. Refuse it rather than publish an unworkable auction.
+      const platforms = (Array.isArray(target_platforms) ? target_platforms : []).filter(Boolean);
+      if (!platforms.length) return res.status(400).json({ message: 'Select at least one platform' });
 
       const actor = actor_name || 'Super Admin';
       const now = new Date();
@@ -1969,7 +1999,7 @@ const superAdminController = {
         title,
         description: description || '',
         ...buildCreative(req.body),   // content_type, content_url, caption, hashtags, media, platform_content
-        target_platforms: Array.isArray(target_platforms) ? target_platforms.filter(Boolean) : [],
+        target_platforms: platforms,
         target_reach: Number(target_reach) || undefined,
         budget: Number(budget) || undefined,
         location: location || undefined,
