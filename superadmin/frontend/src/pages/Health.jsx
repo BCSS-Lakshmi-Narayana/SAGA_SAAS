@@ -4,6 +4,7 @@ import {
   CheckCircle2, XCircle, RefreshCw, Landmark, ShieldCheck,
   AlertTriangle, Clock, Wifi, Server, Activity
 } from 'lucide-react';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#033A66';
@@ -44,6 +45,10 @@ const Health = () => {
     const interval = setInterval(() => load(true), 30000);
     return () => clearInterval(interval);
   }, [load]);
+
+  // Same call as the 30s poll, so an on-demand check behaves like an early tick
+  // rather than tearing the cards down to skeletons.
+  useRegisterRefresh(() => load(true), [load]);
 
   const overallUp = health?.ok;
   const upCount = health

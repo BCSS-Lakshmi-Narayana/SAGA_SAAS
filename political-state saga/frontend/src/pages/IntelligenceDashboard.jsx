@@ -63,6 +63,7 @@ import { cn } from '../lib/utils';
 import { exportAsPNG } from '../lib/chartExportUtils';
 import { useTenant } from '../context/TenantContext';
 import { useRbac } from '../contexts/RbacContext';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const EventsReportEmbed = lazy(() => import('./EventsReport'));
 const XBulkActionsEmbed = lazy(() => import('../components/reports/XBulkActions'));
@@ -2904,6 +2905,22 @@ const IntelligenceDashboard = () => {
   useEffect(() => {
     fetchData(activeTab);
   }, [activeTab, tenant]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Same call as the in-page Refresh button below: the header must re-fetch the
+  // tab currently on screen with the date range currently applied, so all three
+  // values the loader reads are listed as deps.
+  //
+  // On the 'events' and 'xactions' tabs this loader is deliberately a no-op —
+  // fetchData returns early because those tabs have no /intelligence/<tab>
+  // endpoint. That early return is still correct: EventsReport and XBulkActions
+  // own the data on those tabs and each calls useRegisterRefresh itself (see
+  // pages/EventsReport.jsx and components/reports/XBulkActions.jsx), so the
+  // header runs their loaders alongside this one and only stamps "Updated"
+  // after their requests resolve. Do not hoist their fetching up here.
+  useRegisterRefresh(
+    () => fetchData(activeTab, dateFrom, dateTo),
+    [fetchData, activeTab, dateFrom, dateTo]
+  );
 
   const handleApplyDateRange = () => {
     fetchData(activeTab, dateFrom, dateTo);

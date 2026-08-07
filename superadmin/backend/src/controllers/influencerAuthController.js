@@ -18,6 +18,8 @@ const publicInfluencer = (inf) => ({
   location: inf.location,
   bio: inf.bio,
   socialHandles: inf.socialHandles,
+  verificationDocuments: inf.verificationDocuments || [],
+  preferences: inf.preferences || {},
   status: inf.status,
   rejectionReason: inf.rejectionReason,
   totalFollowers: inf.totalFollowers,
@@ -64,9 +66,9 @@ const influencerAuthController = {
         console.log(`==================================================\n`);
       }
 
-      res.status(201).json({ 
-        ok: true, 
-        requireOtp: true, 
+      res.status(201).json({
+        ok: true,
+        requireOtp: true,
         email: influencer.email,
         message: emailSent ? 'Verification code sent to email.' : 'Verification code logged to console.'
       });
@@ -151,10 +153,11 @@ const influencerAuthController = {
   // Submitting a profile with at least one social handle moves the account from
   // `incomplete`/`rejected` into `pending` (awaiting admin approval). An already
   // approved influencer keeps their approved status when editing details.
+  // Also accepts a partial `preferences` object (Settings screen).
   updateProfile: async (req, res) => {
     try {
       const inf = req.influencer;
-      const { name, phone, niche, location, bio, socialHandles } = req.body;
+      const { name, phone, niche, location, bio, socialHandles, preferences } = req.body;
 
       if (name !== undefined) inf.name = name;
       if (phone !== undefined) inf.phone = phone;
@@ -162,10 +165,20 @@ const influencerAuthController = {
       if (location !== undefined) inf.location = location;
       if (bio !== undefined) inf.bio = bio;
       if (Array.isArray(socialHandles)) {
+        // Every field socialHandleSchema defines is mapped here. The list used to stop at
+        // followerCount, so username / displayName / bio / postsCount / followingCount —
+        // all of them read off the profile screenshot by the OCR service and all of them
+        // shown on the super-admin roster — were silently dropped on every save, and the
+        // creator watched their auto-filled values disappear.
         inf.socialHandles = socialHandles.map((h) => ({
           platform: h.platform || '',
           url: h.url || '',
+          username: h.username || '',
+          displayName: h.displayName || '',
+          bio: h.bio || '',
+          postsCount: Number(h.postsCount) || 0,
           followerCount: Number(h.followerCount) || 0,
+          followingCount: Number(h.followingCount) || 0,
           screenshotUrl: h.screenshotUrl || '',
           engagementRate: Number(h.engagementRate) || 0,
           avgImpressions: Number(h.avgImpressions) || 0,
@@ -173,8 +186,38 @@ const influencerAuthController = {
         }));
       }
 
+      if (preferences && typeof preferences === 'object' && !Array.isArray(preferences)) {
+        // Merged field by field: each screen saves only the subset it renders, so a
+        // blind assign would wipe preferences the influencer set somewhere else.
+        const current = inf.preferences || {};
+        const merged = {
+          language: current.language,
+          emailNotifications: current.emailNotifications,
+          smsNotifications: current.smsNotifications,
+          marketingEmails: current.marketingEmails,
+        };
+        if (typeof preferences.language === 'string' && preferences.language.trim()) {
+          merged.language = preferences.language.trim();
+        }
+        if (preferences.emailNotifications !== undefined) merged.emailNotifications = Boolean(preferences.emailNotifications);
+        if (preferences.smsNotifications !== undefined) merged.smsNotifications = Boolean(preferences.smsNotifications);
+        if (preferences.marketingEmails !== undefined) merged.marketingEmails = Boolean(preferences.marketingEmails);
+        inf.preferences = merged;
+      }
+
+      // Toggling a notification preference must never resubmit an account for
+      // approval, so the promotion below only runs when the request actually
+      // touched the onboarding profile itself.
+      const touchedProfile =
+        name !== undefined ||
+        phone !== undefined ||
+        niche !== undefined ||
+        location !== undefined ||
+        bio !== undefined ||
+        Array.isArray(socialHandles);
+
       const hasHandles = (inf.socialHandles || []).length > 0;
-      if (hasHandles && (inf.status === 'incomplete' || inf.status === 'rejected')) {
+      if (touchedProfile && hasHandles && (inf.status === 'incomplete' || inf.status === 'rejected')) {
         inf.status = 'pending';
         inf.rejectionReason = '';
       }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import api from '../lib/api';
+import { useRegisterRefresh } from '../components/PageRefresh';
 import {
   Sparkles, TrendingUp, ShieldAlert, Megaphone, Newspaper, X, Send, RefreshCw,
 } from 'lucide-react';
@@ -57,6 +58,11 @@ export default function AiSuggestions() {
   }, [statusTab]);
 
   useEffect(() => { load(); }, [load]);
+
+  // The card grid is this one request. `load` sends the status tab to the
+  // server and already carries it in its own useCallback deps, so listing
+  // load's identity keeps the header button on the tab the user is viewing.
+  useRegisterRefresh(load, [load]);
 
   const generate = async () => {
     setGenerating(true); setMsg('');

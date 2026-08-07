@@ -14,6 +14,7 @@ const XLogo = ({ className }) => (
     </svg>
 );
 import { Textarea } from '../ui/textarea';
+import { useRegisterRefresh } from '../PageRefresh';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 
@@ -400,6 +401,33 @@ const XBulkActions = () => {
     };
 
     useEffect(() => { if (historyOpen) fetchHistory(); }, [historyOpen]);
+
+    // ── Shell refresh ─────────────────────────────────────────────────────────
+
+    // Three endpoints feed this panel, so the header's Refresh re-runs all of
+    // them together and resolves only once the slowest has landed — resolving
+    // early would let the shell stamp "Updated" over stale posts. History is
+    // only re-fetched when its drawer is open, mirroring the effect above.
+    // Registered here (not in a parent) because this component is mounted from
+    // two different pages — the Reports "X Actions" section and the
+    // Intelligence Dashboard 'xactions' tab — and only ever one at a time, so
+    // this is a single registration in either context.
+    //
+    // fetchAccounts and fetchPosts are useCallbacks keyed on everything they
+    // read: fetchAccounts on selectedAccount, fetchPosts on the six filters and
+    // the page number it puts in the query string. Depending on their
+    // identities therefore re-registers whenever any of those change, so the
+    // header never calls a closure holding last render's filters. fetchHistory
+    // is not memoised, but it closes over nothing except setters and a constant
+    // limit, so an older copy of it behaves identically.
+    useRegisterRefresh(
+        () => Promise.all([
+            fetchAccounts(),
+            fetchPosts(),
+            historyOpen ? fetchHistory() : null
+        ]),
+        [fetchAccounts, fetchPosts, historyOpen]
+    );
 
     // ── Selection ─────────────────────────────────────────────────────────────
 

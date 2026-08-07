@@ -25,6 +25,7 @@ import AccessManagement from './AccessManagement';
 import UnrestPredictor from './UnrestPredictor';
 import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const SETTINGS_TABS = [
   { key: 'unrest', featureId: 'unrest_predictor_tab_access' },
@@ -146,6 +147,16 @@ const Settings = () => {
     fetchData();
     fetchThresholds();
   }, []);
+
+  // This page owns three server reads — settings, keywords and the velocity
+  // thresholds — which live in this component's state and back the Configuration
+  // and Keywords tabs, so they are reloaded whichever tab is open.
+  // It covers only those three: the tabs that fetch for themselves (Unrest
+  // predictor, Access Management) register their own loaders, and because Radix
+  // unmounts inactive TabsContent only the visible one is registered alongside
+  // this — which is what makes the header button reload what is on screen.
+  // Neither fetcher takes a parameter or reads page state: deps are empty.
+  useRegisterRefresh(() => Promise.all([fetchData(), fetchThresholds()]), []);
 
   const fetchData = async () => {
     try {

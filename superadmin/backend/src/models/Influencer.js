@@ -16,6 +16,43 @@ const socialHandleSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// KYC / credential document the influencer uploads from the portal (government ID,
+// PAN, bank proof…). The file lives on disk under public/uploads/influencer-docs;
+// only the public URL and the admin review status are stored here.
+const verificationDocumentSchema = new mongoose.Schema(
+  {
+    id: { type: String, default: uuidv4 },
+    name: { type: String, default: '' },
+    type: { type: String, default: 'file-text' }, // icon key: id-card | file-text | landmark | map-pin
+    url: { type: String, default: '' },
+    originalName: { type: String, default: '' },
+    mimeType: { type: String, default: '' },
+    size: { type: Number, default: 0 },
+    // Set by the super admin when the document is reviewed.
+    status: {
+      type: String,
+      enum: ['Pending Review', 'Verified', 'Rejected'],
+      default: 'Pending Review',
+    },
+    reviewNote: { type: String, default: '' }, // why it was rejected, shown to the influencer
+    reviewedAt: { type: Date },
+    uploadedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+// Portal preferences the influencer sets on the Settings screen. Embedded rather
+// than a separate collection because they are read on every /me call.
+const preferencesSchema = new mongoose.Schema(
+  {
+    language: { type: String, default: 'English' },
+    emailNotifications: { type: Boolean, default: true },
+    smsNotifications: { type: Boolean, default: false },
+    marketingEmails: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 /**
  * Influencer — a self-service portal account that ALSO carries the onboarding
  * profile and approval status in a single document. Lives in the Super Admin DB.
@@ -33,6 +70,10 @@ const influencerSchema = new mongoose.Schema(
     location: { type: String, default: '' },
     bio: { type: String, default: '' },
     socialHandles: { type: [socialHandleSchema], default: [] },
+    verificationDocuments: { type: [verificationDocumentSchema], default: [] },
+    // Defaulted so accounts created before this field existed still read back a
+    // complete object instead of undefined.
+    preferences: { type: preferencesSchema, default: () => ({}) },
     // incomplete → (profile submitted) pending → (admin) approved | rejected
     status: {
       type: String,

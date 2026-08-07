@@ -7,6 +7,7 @@ import {
 import {
   RefreshCw, ChevronRight, ArrowUpRight, ArrowDownRight, Minus, Info, Search
 } from 'lucide-react';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // ── Level config ─────────────────────────────────────────────────────────────
 const LEVELS = {
@@ -178,6 +179,20 @@ export default function UnrestPredictor() {
       setDetailLoading(false);
     }
   }, [windowDays]);
+
+  // Registered here rather than by the Settings page that hosts this as a tab:
+  // Radix unmounts inactive TabsContent, so this entry exists only while the
+  // Unrest predictor is genuinely on screen — and the same registration serves
+  // the standalone /unrest-predictor route. The detail panel and its trend are
+  // part of that screen once a constituency is picked, so refreshing only the
+  // overview would leave half of it stale.
+  useRegisterRefresh(
+    () => Promise.all([
+      fetchOverview(windowDays),
+      selectedConstituency ? openDetail(selectedConstituency) : Promise.resolve()
+    ]),
+    [fetchOverview, windowDays, openDetail, selectedConstituency]
+  );
 
   const districtOptions = Object.keys(overview?.districts || {}).sort((a, b) => a.localeCompare(b));
   const issueOptions = Array.from(new Set(

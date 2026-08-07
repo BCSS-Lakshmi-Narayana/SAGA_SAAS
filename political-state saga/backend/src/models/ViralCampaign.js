@@ -48,6 +48,9 @@ const viralCampaignSchema = new mongoose.Schema(
     platform_content: {
       type: [{
         platform: String,                            // Instagram | X | YouTube | Facebook
+        // Optional: a platform whose angle differs from the campaign's can name
+        // itself here. Left blank, the override simply runs under the campaign title.
+        title: { type: String, default: '' },
         content_type: { type: String, default: '' }, // platform-appropriate format
         caption: { type: String, default: '' },
         hashtags: { type: [String], default: [] },
@@ -71,6 +74,8 @@ const viralCampaignSchema = new mongoose.Schema(
     // Super-admin review fields (set when the request is validated → auction).
     offer_type: { type: String, enum: ['auction', 'fixed'], default: 'auction' },
     approved_budget: Number,   // money the super admin sets (may differ from requested)
+    approved_target_reach: Number, // reach the super admin actually approved (may differ from target_reach)
+    approved_deadline: Date,   // deadline the super admin actually set (may differ from deadline)
     fixed_amount: Number,      // payout when offer_type === 'fixed'
     linked_campaign_id: String,// the Super Admin InfluencerCampaign _id once in auction
     rejection_reason: String,

@@ -10,6 +10,7 @@ import {
   assignmentProgress, statusLabel, contractAmount, formatDate,
 } from '../../components/assignmentProgress';
 import Pagination, { paginate } from '../../components/Pagination';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 import { startOf, endOf, filterCampaigns } from './campaignFilters';
 import CampaignHistoryModal from './CampaignHistoryModal';
 
@@ -23,6 +24,13 @@ const STATUS_CLS = {
   Cancelled: 'bg-red-50 text-red-600',
 };
 const TENANT_TYPES = ['political', 'state', 'police'];
+
+// Today as YYYY-MM-DD in the operator's OWN timezone — not toISOString().slice(0,10),
+// which is UTC and reads as yesterday for the first 5½ hours of every IST day.
+const todayStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const PAGE_SIZE = 6;
 
 const Campaigns = () => {
@@ -55,6 +63,9 @@ const Campaigns = () => {
       try { await Promise.all([loadCampaigns(), loadTenants()]); } finally { setLoading(false); }
     })();
   }, []);
+
+  // Tenants come along too — the create-auction modal picks its client list from them.
+  useRegisterRefresh(() => Promise.all([loadCampaigns(), loadTenants()]), []);
 
   const publish = async (id) => { await axios.put(`${ADMIN_BASE}/campaigns/${id}/publish`, {}, auth()); loadCampaigns(); };
   const remove = async (id) => {
@@ -435,6 +446,7 @@ const CreateModal = ({ tenants, onClose, onDone }) => {
   const submit = async (e) => {
     if (e) e.preventDefault();
     if (!selectedTenant) { setErr('Please select a client tenant.'); return; }
+    if (!selectedPlatforms.length) { setErr('Please select at least one platform.'); setStep(1); return; }
     setSaving(true); setErr('');
     try {
       await axios.post(`${ADMIN_BASE}/campaigns`, {
@@ -456,6 +468,9 @@ const CreateModal = ({ tenants, onClose, onDone }) => {
     if (step === 1) {
       if (!form.tenantKey) { setErr('Please select a client tenant.'); return; }
       if (!form.title) { setErr('Please enter a campaign title.'); return; }
+      // Platforms live on this step, and everything downstream needs them: deliverables
+      // default to one post per platform, and the creator has to be told where to post.
+      if (!selectedPlatforms.length) { setErr('Please select at least one platform.'); return; }
       setErr('');
     }
     setStep(s => s + 1);
@@ -476,7 +491,7 @@ const CreateModal = ({ tenants, onClose, onDone }) => {
     );
   }, [tenants, tenantSearch]);
 
-  const PLATFORMS_LIST = ['Instagram', 'YouTube', 'Facebook', 'LinkedIn', 'X (Twitter)'];
+  const PLATFORMS_LIST = ['Instagram', 'YouTube', 'Facebook', 'X (Twitter)'];
   const MEDIA_TYPES = [
     { value: 'Any', label: 'Any' },
     { value: 'Image', label: 'Image' },
@@ -719,11 +734,17 @@ const CreateModal = ({ tenants, onClose, onDone }) => {
                     {durationMode === 'custom' && (
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Deadline Date</label>
-                        <input 
-                          type="date" 
-                          className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none" 
-                          value={form.deadline} 
-                          onChange={(e) => setForm({ ...form, deadline: e.target.value })} 
+                        {/* A past deadline makes the auction expired the moment it is
+                            published: isBiddingClosed() rejects every bid and the closure
+                            sweep cancels it on the next tick. The 7/15/30-day presets can
+                            only produce future dates, so only the custom picker needs the
+                            floor. */}
+                        <input
+                          type="date"
+                          min={todayStr()}
+                          className="w-full h-10 px-3 text-sm border border-[#D8E3E5] rounded-xl bg-[#F8F9FB] focus:outline-none"
+                          value={form.deadline}
+                          onChange={(e) => setForm({ ...form, deadline: e.target.value })}
                         />
                       </div>
                     )}

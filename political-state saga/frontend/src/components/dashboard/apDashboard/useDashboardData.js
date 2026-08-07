@@ -84,20 +84,31 @@ export function useDashboardData() {
     }
   }, [buildParams]);
 
+  // Returns a promise that settles only once every section has landed — the
+  // header's Refresh awaits this loader, and an un-awaited fan-out would let it
+  // stamp "Just now" while eleven requests were still in flight.
   const fetchAll = useCallback(() => {
     // Critical path — fetch in parallel
-    fetchSection('kpis',               '/dashboard/ap-kpis');
-    fetchSection('sentimentTrend',     '/dashboard/ap-sentiment-trend');
-    fetchSection('mentionTrend',       '/dashboard/ap-mention-trend');
-    fetchSection('sourceDistribution', '/dashboard/ap-source-distribution');
-    fetchSection('districtPerformance','/dashboard/ap-district-performance');
-    fetchSection('topTopics',          '/dashboard/ap-top-topics', { limit: 10 });
-    fetchSection('alertsSummary',      '/dashboard/ap-alerts-summary');
-    fetchSection('recentActivity',     '/dashboard/ap-recent-activity', { limit: 8 });
-    fetchSection('mapData',            '/dashboard/ap-map-data');
-    fetchSection('geoHighlights',      '/dashboard/ap-geo-highlights');
-    // AI insights — lazy, slightly delayed to not block critical path
-    setTimeout(() => fetchSection('aiInsights', '/dashboard/ap-ai-insights'), 800);
+    const critical = [
+      fetchSection('kpis',               '/dashboard/ap-kpis'),
+      fetchSection('sentimentTrend',     '/dashboard/ap-sentiment-trend'),
+      fetchSection('mentionTrend',       '/dashboard/ap-mention-trend'),
+      fetchSection('sourceDistribution', '/dashboard/ap-source-distribution'),
+      fetchSection('districtPerformance','/dashboard/ap-district-performance'),
+      fetchSection('topTopics',          '/dashboard/ap-top-topics', { limit: 10 }),
+      fetchSection('alertsSummary',      '/dashboard/ap-alerts-summary'),
+      fetchSection('recentActivity',     '/dashboard/ap-recent-activity', { limit: 8 }),
+      fetchSection('mapData',            '/dashboard/ap-map-data'),
+      fetchSection('geoHighlights',      '/dashboard/ap-geo-highlights')
+    ];
+    // AI insights — lazy, still fired 800ms late so it doesn't compete with the
+    // critical path; the timer is wrapped in a promise (resolve adopts
+    // fetchSection's own promise) so awaiting fetchAll covers this one too.
+    const aiInsights = new Promise((resolve) => {
+      setTimeout(() => resolve(fetchSection('aiInsights', '/dashboard/ap-ai-insights')), 800);
+    });
+    // fetchSection swallows its own errors, so this never rejects.
+    return Promise.all([...critical, aiInsights]);
   }, [fetchSection]);
 
   useEffect(() => {

@@ -47,6 +47,7 @@ import GrievanceAnalysisModal from '../components/grievances/GrievanceAnalysisMo
 import { RssNewsCard } from '../components/grievances/RssNewsCard';
 import { useRbac } from '../contexts/RbacContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
+import { useRegisterRefresh } from '../components/PageRefresh';
 //added
 
 const EMPTY_SENTIMENT_LEADERS = {
@@ -1076,6 +1077,32 @@ const Grievances = () => {
         fetchDashboardStats();
         fetchGrievances();
     }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
+
+    // Header Refresh button. The three views are mutually exclusive, so reload the
+    // stat tiles (always on screen via the top navbar) plus whichever list is
+    // mounted — the RSS feed or the grievance list.
+    // On the reports view fetchGrievances() would take its `navbarStatus === 'reports'`
+    // early return and only clear the (hidden) grievance list, so it is skipped. The
+    // report rows are covered instead by the report table itself: whichever of
+    // GrievanceWorkflowReports / SuggestionReports / CriticismReports the active
+    // sub-tab has mounted calls useRegisterRefresh with its own filters and page, so
+    // the header's batch reloads it alongside these stats.
+    // deps mirror the effect above (everything fetchGrievances/fetchDashboardStats
+    // send to the server) plus the RSS filters fetchNewsArticles sends.
+    useRegisterRefresh(async () => {
+        const jobs = [fetchDashboardStats()];
+        if (navbarPlatform === 'rss') {
+            jobs.push(fetchNewsArticles(1, false), fetchRssFacets());
+        } else if (navbarStatus !== 'reports') {
+            jobs.push(fetchGrievances());
+        }
+        await Promise.all(jobs);
+    }, [
+        activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus,
+        selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter,
+        searchParams.get('candidate_id'), canAccessGrievanceReports,
+        rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment
+    ]);
 
     // ── RSS fetch ─────────────────────────────────────────────────
     const fetchNewsArticles = useCallback(async (page = 1, append = false) => {

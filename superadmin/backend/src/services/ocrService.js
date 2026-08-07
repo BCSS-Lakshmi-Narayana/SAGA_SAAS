@@ -24,7 +24,7 @@ const normalize = (numStr, unit) => {
 const PLATFORMS = [
   ['instagram', 'Instagram'], ['youtube', 'YouTube'], ['youtu.be', 'YouTube'],
   ['twitter', 'Twitter'], ['x.com', 'Twitter'], ['facebook', 'Facebook'],
-  ['linkedin', 'LinkedIn'], ['tiktok', 'TikTok'],
+  ['tiktok', 'TikTok'],
 ];
 
 const detectPlatform = (text) => {

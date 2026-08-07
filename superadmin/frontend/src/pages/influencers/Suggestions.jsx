@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Sparkles, Rocket, X, TrendingUp, ShieldAlert, Megaphone, Users, Newspaper } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const ORANGE = '#E05F27';
 const PRIORITY_CLS = {
@@ -42,6 +43,9 @@ const Suggestions = () => {
   };
 
   useEffect(() => { loadTenants(); loadSuggestions(); }, []);
+
+  // Mirrors the mount effect — the client <select> is as stale as the cards otherwise.
+  useRegisterRefresh(() => Promise.all([loadTenants(), loadSuggestions()]), []);
 
   const generate = async () => {
     if (!tenantKey) { setMsg('Pick a tenant first.'); return; }

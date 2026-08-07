@@ -1,14 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Gavel, Image, Video, Hash, Search, Calendar, 
-  DollarSign, Clock, CheckCircle, XCircle, AlertCircle, Eye, 
-  ArrowLeft, FileText, ExternalLink, HelpCircle, Briefcase, Zap, Shield,
-  RefreshCw, Users, MessageSquare, Send, Award, ListChecks, Sparkles,
-  UserCheck, Bookmark, Smartphone, FolderHeart
+import {
+  Gavel, Image, Video, Hash, Search, Calendar,
+  DollarSign, Clock, CheckCircle, AlertCircle, Eye,
+  ArrowLeft, FileText, ExternalLink, Briefcase, Shield,
+  RefreshCw, Send, Award, ListChecks,
+  UserCheck, Smartphone, FolderHeart
 } from 'lucide-react';
 import inf, { API_URL } from './api';
 import { useTheme } from './ThemeContext';
+// Same rule the assignment workspace uses, so a creator is never quoted one scope
+// while bidding and a different one after winning.
+import { expectedDeliverables } from '../../components/assignmentProgress';
+// Campaign platforms are free-form strings written by the admin form ("X (Twitter)")
+// or carried in from a tenant request ("X"); canonicalPlatform collapses the
+// spellings so a filter and a match score both compare like for like.
+import { canonicalPlatform, SOCIAL_PLATFORMS } from '../../components/socialPlatforms';
+import PlatformBriefBoard from '../../components/PlatformBriefBoard';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const ORANGE = '#F97316';
 
@@ -18,6 +27,19 @@ const MEDIA_ICON = {
   video: Video 
 };
 
+// The brief withholds the client's identity by design, so the content format is the
+// only real way to categorise a campaign on a card.
+const MEDIA_LABEL = { topic: 'Topic', image: 'Image', video: 'Video' };
+
+// Cover gradients for campaigns with no image asset, keyed by the same format.
+const MEDIA_COVER = {
+  topic: '#FFF7ED, #FED7AA',
+  image: '#EFF6FF, #BFDBFE',
+  video: '#F5F3FF, #DDD6FE'
+};
+
+const mediaKey = (c) => (MEDIA_LABEL[c.mediaType] ? c.mediaType : 'topic');
+
 const Auctions = () => {
   const { theme } = useTheme();
   const navigate = useNavigate();
@@ -25,6 +47,10 @@ const Auctions = () => {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [profile, setProfile] = useState(null);
+  // Awarded campaigns leave /campaigns (the admin flips their status to Awarded and
+  // that endpoint serves Published only), so the won count can only come from
+  // /assignments. null = not known yet, and the tile shows a dash rather than a 0.
+  const [wonCount, setWonCount] = useState(null);
 
   // Three view states: 'list' | 'detail' | 'proposal'
   const [activeView, setActiveView] = useState('list'); // 'list' | 'detail' | 'proposal'
@@ -52,14 +78,16 @@ const Auctions = () => {
   const load = async () => {
     setLoading(true);
     try {
-      const [campaignsRes, profileRes] = await Promise.all([
+      const [campaignsRes, profileRes, assignmentsRes] = await Promise.all([
         inf.get('/campaigns'),
-        inf.get('/me').catch(() => null)
+        inf.get('/me').catch(() => null),
+        inf.get('/assignments').catch(() => null)
       ]);
       setCampaigns(campaignsRes.data.campaigns || []);
       if (profileRes && profileRes.data.influencer) {
         setProfile(profileRes.data.influencer);
       }
+      setWonCount(assignmentsRes ? (assignmentsRes.data.assignments || []).length : null);
       setErr('');
     } catch (e) {
       setErr(e.response?.data?.message || 'Could not load campaigns.');
@@ -72,6 +100,10 @@ const Auctions = () => {
     load();
   }, []);
 
+  // load() reads no state — it re-fetches all three endpoints and every filter is
+  // applied client-side — so there is nothing for the closure to go stale on.
+  useRegisterRefresh(() => load(), []);
+
   const accept = async (c) => {
     if (!window.confirm(`Accept this fixed-price offer of ₹${Number(c.fixedAmount || 0).toLocaleString()}?`)) return;
     try {
@@ -82,65 +114,61 @@ const Auctions = () => {
         setSelectedCampaign(refreshed);
       }
     } catch (e) {
-      console.error(e);
+      // The API refuses an offer that closed between render and click; say so
+      // instead of leaving the button looking like it did nothing.
+      window.alert(e.response?.data?.message || 'Could not accept this offer.');
     }
   };
 
+  /**
+   * Share of the campaign's platforms the creator has actually connected.
+   *
+   * Platform overlap is the only real signal in the brief — no niche reaches the
+   * portal, so there is nothing else to score against. Returns null when either
+   * side lists nothing, and the caller then renders no match line at all: a
+   * creator reads a percentage as fact when deciding where to spend a bid.
+   */
   const calculateMatchScore = (c) => {
-    if (!profile) return 0;
-    let score = 0;
-    const campaignPlatforms = (c.platforms || []).map(p => p.toLowerCase());
-    const creatorPlatforms = (profile.socialHandles || []).map(h => h.platform?.toLowerCase()).filter(Boolean);
-    if (campaignPlatforms.length === 0) {
-      score += 50;
-    } else {
-      const matchingPlatforms = campaignPlatforms.filter(p => creatorPlatforms.includes(p));
-      const platformRatio = matchingPlatforms.length / campaignPlatforms.length;
-      score += Math.round(platformRatio * 50);
-    }
-    const campaignNiches = getCampaignNiches(c).map(n => n.toLowerCase());
-    const creatorNicheStr = (profile.niche || '').toLowerCase();
-    let nicheMatches = 0;
-    campaignNiches.forEach(n => {
-      if (creatorNicheStr.includes(n) || n.includes(creatorNicheStr)) nicheMatches++;
-    });
-    if (campaignNiches.length > 0 && nicheMatches > 0) {
-      score += 50;
-    } else {
-      score += 30;
-    }
-    return Math.min(score, 100);
+    const campaignPlatforms = (c.platforms || []).map(p => canonicalPlatform(p).toLowerCase()).filter(Boolean);
+    const creatorPlatforms = (profile?.socialHandles || []).map(h => canonicalPlatform(h.platform).toLowerCase()).filter(Boolean);
+    if (!campaignPlatforms.length || !creatorPlatforms.length) return null;
+    const matching = campaignPlatforms.filter(p => creatorPlatforms.includes(p));
+    return Math.round((matching.length / campaignPlatforms.length) * 100);
+  };
+
+  /**
+   * When the campaign stops taking bids: whichever of the bidding window and the
+   * delivery deadline lands first, which is the same rule isBiddingClosed() applies
+   * server-side. Null when the admin set neither, i.e. it stays open until awarded.
+   */
+  const biddingCutoff = (c) => {
+    const ends = [c.biddingEnd, c.deadline].filter(Boolean).map(d => new Date(d).getTime());
+    return ends.length ? Math.min(...ends) : null;
   };
 
   const getCampaignStatus = (c) => {
-    if (!c.deadline) return { label: 'Open', cls: 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30' };
-    const diff = new Date(c.deadline).getTime() - Date.now();
-    if (diff < 0) return { label: 'Closed', cls: 'bg-slate-50 text-slate-500 border-slate-205 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800' };
-    if (diff < 3 * 24 * 3600000) return { label: 'Closing Soon', cls: 'bg-red-50 text-red-700 border-red-200 animate-pulse dark:bg-red-950/20 dark:text-red-400 dark:border-red-800/30' };
-    return { label: 'Open', cls: 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30' };
+    const OPEN = { label: 'Open', cls: 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30' };
+    const cutoff = biddingCutoff(c);
+    // biddingClosed is the server's own verdict; trust it over the local clock.
+    if (c.biddingClosed || (cutoff !== null && cutoff <= Date.now())) {
+      return { label: 'Closed', cls: 'bg-slate-50 text-slate-500 border-slate-205 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-800' };
+    }
+    if (cutoff === null) return OPEN;
+    if (cutoff - Date.now() < 3 * 24 * 3600000) {
+      return { label: 'Closing Soon', cls: 'bg-red-50 text-red-700 border-red-200 animate-pulse dark:bg-red-950/20 dark:text-red-400 dark:border-red-800/30' };
+    }
+    return OPEN;
   };
 
+  // Only budgetMax reaches the portal — there is no published floor, so an auction
+  // is quoted as a ceiling rather than a range the creator would read as agreed.
   const getBudgetRangeStr = (c) => {
     if (c.offerType === 'fixed') {
       return `₹${Number(c.fixedAmount || 0).toLocaleString()}`;
     }
     const max = c.budgetMax || 0;
     if (max === 0) return 'Undisclosed';
-    const min = Math.round(max * 0.75 / 1000) * 1000;
-    return `₹${min.toLocaleString()} – ₹${max.toLocaleString()}`;
-  };
-
-  const getCampaignNiches = (c) => {
-    if (c.tenantType === 'political') return ['Government', 'Citizen Engagement', 'Lifestyle'];
-    if (c.tenantType === 'state') return ['Education', 'Public Services', 'Technology'];
-    if (c.tenantType === 'police') return ['Public Safety', 'Road Safety', 'Community'];
-    return ['Government', 'Welfare', 'Awareness'];
-  };
-
-  const getDeliverablesList = (c) => {
-    if (c.mediaType === 'video') return ['1 Reel', '2 Stories', '1 Static Post'];
-    if (c.mediaType === 'image') return ['1 Carousel', '2 Stories', '1 Static Post'];
-    return ['1 Main Post', '2 Stories'];
+    return `Up to ₹${max.toLocaleString()}`;
   };
 
   const handleOpenProposal = (c) => {
@@ -180,6 +208,17 @@ const Auctions = () => {
     setSelectedCampaign(c);
     setActiveView('detail');
   };
+
+  // The detail and proposal screens render off the selectedCampaign snapshot taken
+  // at click time, so re-point it at the refreshed record whenever the list reloads
+  // — otherwise a Refresh leaves bid count, bidding-closed state and myBid stale.
+  // Depends on `campaigns` alone: including selectedCampaign would re-run on the
+  // very setState below and loop.
+  useEffect(() => {
+    if (!selectedCampaign) return;
+    const fresh = campaigns.find((c) => String(c._id) === String(selectedCampaign._id));
+    if (fresh && fresh !== selectedCampaign) setSelectedCampaign(fresh);
+  }, [campaigns]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitProposal = async (e) => {
     e.preventDefault();
@@ -229,21 +268,18 @@ const Auctions = () => {
     let list = [...campaigns];
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      list = list.filter(c => 
+      list = list.filter(c =>
         (c.title || '').toLowerCase().includes(q) ||
-        (c.description || '').toLowerCase().includes(q) ||
-        (c.tenantName || '').toLowerCase().includes(q)
+        (c.description || '').toLowerCase().includes(q)
       );
     }
     if (platformFilter !== 'All') {
-      list = list.filter(c => 
-        (c.platforms || []).some(p => p.toLowerCase() === platformFilter.toLowerCase())
+      list = list.filter(c =>
+        (c.platforms || []).some(p => canonicalPlatform(p).toLowerCase() === platformFilter.toLowerCase())
       );
     }
     if (categoryFilter !== 'All') {
-      list = list.filter(c => 
-        (c.tenantType || '').toLowerCase() === categoryFilter.toLowerCase()
-      );
+      list = list.filter(c => mediaKey(c) === categoryFilter);
     }
     if (statusFilter !== 'All') {
       list = list.filter(c => {
@@ -256,11 +292,11 @@ const Auctions = () => {
     list.sort((x, y) => {
       if (sortBy === 'Newest') return new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime();
       if (sortBy === 'Closing Soon') {
-        const dX = x.deadline ? new Date(x.deadline).getTime() : Infinity;
-        const dY = y.deadline ? new Date(y.deadline).getTime() : Infinity;
+        // Same cutoff the "Closing Soon" badge uses, so the order matches the badges.
+        const dX = biddingCutoff(x) ?? Infinity;
+        const dY = biddingCutoff(y) ?? Infinity;
         return dX - dY;
       }
-      if (sortBy === 'Recently Updated') return new Date(y.updatedAt || y.createdAt).getTime() - new Date(x.updatedAt || x.createdAt).getTime();
       if (sortBy === 'Highest Budget') {
         const bX = x.offerType === 'fixed' ? (x.fixedAmount || 0) : (x.budgetMax || 0);
         const bY = y.offerType === 'fixed' ? (y.fixedAmount || 0) : (y.budgetMax || 0);
@@ -272,21 +308,42 @@ const Auctions = () => {
   };
 
   const filteredCampaigns = getFilteredCampaigns();
+  // Distinguishes "nothing is published" from "your filters hid everything" so the
+  // empty state doesn't tell a creator the marketplace is bare when it isn't.
+  const filtersActive = Boolean(searchQuery.trim()) || platformFilter !== 'All' || categoryFilter !== 'All' || statusFilter !== 'All';
 
-  // Statistics calculation from live data
-  const statAvailableCount = campaigns.filter(c => getCampaignStatus(c).label !== 'Closed').length;
-  const statSubmittedCount = campaigns.filter(c => c.myBid).length;
-  const statSavedCount = campaigns.filter(c => c.isSaved).length;
-  const statWonCount = campaigns.filter(c => c.myBid && c.myBid.status === 'Accepted').length;
+  const clearFilters = () => {
+    setSearchQuery('');
+    setPlatformFilter('All');
+    setCategoryFilter('All');
+    setStatusFilter('All');
+  };
+
+  // Tile numbers, each counted straight off the loaded records.
+  const statOpenCount = campaigns.filter(c => getCampaignStatus(c).label !== 'Closed').length;
+  // Only an Active bid is still in the running — Lost/Withdrawn ones are decided.
+  const statActiveBidCount = campaigns.filter(c => c.myBid && c.myBid.status === 'Active').length;
+  const statClosingSoonCount = campaigns.filter(c => getCampaignStatus(c).label === 'Closing Soon').length;
 
   if (activeView === 'detail' && selectedCampaign) {
     const c = selectedCampaign;
     const Icon = MEDIA_ICON[c.mediaType] || Hash;
     const statusInfo = getCampaignStatus(c);
     const budgetRange = getBudgetRangeStr(c);
-    const niches = getCampaignNiches(c);
-    const deliverables = getDeliverablesList(c);
     const matchScore = calculateMatchScore(c);
+    const formatLabel = MEDIA_LABEL[mediaKey(c)];
+    const platforms = c.platforms || [];
+    const hashtags = c.hashtags || [];
+    const postCount = expectedDeliverables({ campaign: c });
+    const postWord = `post${postCount === 1 ? '' : 's'}`;
+
+    /* The admin states a count only sometimes; when they haven't, the contract is
+       literally one post per requested platform, so list it that way rather than
+       hand the creator a total they'd have to split themselves. */
+    const deliverables = Number(c.deliverablesCount) > 0 || platforms.length === 0
+      ? [platforms.length ? `${postCount} ${postWord} across ${platforms.join(', ')}` : `${postCount} ${postWord}`]
+      : platforms.map(p => `1 post on ${p}`);
+    deliverables.push(`${formatLabel} post`);
 
     return (
       <div className="space-y-6 max-w-6xl mx-auto animate-fade-in text-slate-800 dark:text-slate-100 pb-16 text-left">
@@ -309,7 +366,10 @@ const Auctions = () => {
             </div>
             
             <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 p-8 shadow-xs space-y-4">
-              <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Deliverables Required</h3>
+              <div className="flex items-baseline justify-between gap-3">
+                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Deliverables Required</h3>
+                <span className="text-xs font-bold text-[#F97316]">{postCount} {postWord} required</span>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {deliverables.map((d, idx) => (
                   <div key={idx} className="flex items-center gap-2.5 p-3.5 bg-slate-50/50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800 rounded-xl text-xs font-semibold text-gray-700 dark:text-slate-300">
@@ -317,7 +377,33 @@ const Auctions = () => {
                   </div>
                 ))}
               </div>
+
+              {c.caption && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Copy to post</p>
+                  <p className="text-xs text-gray-700 dark:text-slate-300 leading-relaxed whitespace-pre-line p-3.5 bg-slate-50/50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800 rounded-xl">
+                    {c.caption}
+                  </p>
+                </div>
+              )}
+
+              {hashtags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {/* Tags are stored bare, but ones carried in from a tenant request can arrive with the hash already on. */}
+                  {hashtags.map((h, idx) => (
+                    <span key={idx} className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#FFF7ED] dark:bg-orange-500/10 text-[#F97316] border border-[#F97316]/15">
+                      #{String(h).replace(/^#/, '')}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {/* The same board the awarded creator gets in their workspace. It belongs here
+                too: a bid is a price for a body of work, and the work is per-platform —
+                three tailored posts is not the same job as one caption reposted thrice.
+                Seeing it only after winning is too late to price. */}
+            <PlatformBriefBoard campaign={c} />
 
             {(c.assets || []).length > 0 && (
               <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 p-8 shadow-xs space-y-4">
@@ -340,12 +426,14 @@ const Auctions = () => {
                 <span className={`inline-flex px-2.5 py-0.5 rounded text-[9px] font-bold uppercase border ${statusInfo.cls}`}>
                   {statusInfo.label}
                 </span>
-                <span className="text-xs font-bold text-blue-600 dark:text-blue-400">{matchScore}% profile match</span>
+                {matchScore !== null && (
+                  <span className="text-xs font-bold text-blue-600 dark:text-blue-400">{matchScore}% platform match</span>
+                )}
               </div>
               
               <div className="border-t border-slate-50 dark:border-slate-800 pt-4 space-y-3.5 text-xs font-semibold">
                 <div className="flex justify-between">
-                  <span className="text-gray-400 font-normal">Budget range</span>
+                  <span className="text-gray-400 font-normal">Budget</span>
                   <span className="text-sm font-bold text-gray-900 dark:text-slate-100">{budgetRange}</span>
                 </div>
                 <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
@@ -353,8 +441,16 @@ const Auctions = () => {
                   <span className="capitalize">{c.offerType} payout</span>
                 </div>
                 <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
-                  <span className="text-gray-400 font-normal">Niches</span>
-                  <span>{niches.join(', ')}</span>
+                  <span className="text-gray-400 font-normal">Format</span>
+                  <span>{formatLabel} post</span>
+                </div>
+                <div className="flex justify-between gap-3 border-t border-slate-50 dark:border-slate-800 pt-3">
+                  <span className="text-gray-400 font-normal flex-shrink-0">Platforms</span>
+                  <span className="text-right">{platforms.length ? platforms.join(', ') : 'Not specified'}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
+                  <span className="text-gray-400 font-normal">Deliverables</span>
+                  <span>{postCount} {postWord}</span>
                 </div>
                 {c.deadline && (
                   <div className="flex justify-between border-t border-slate-50 dark:border-slate-800 pt-3">
@@ -370,7 +466,8 @@ const Auctions = () => {
                     Bidding closed for this campaign
                   </div>
                 ) : c.offerType === 'fixed' ? (
-                  c.myBid ? (
+                  /* A withdrawn bid is no longer an acceptance — the offer is open again. */
+                  c.myBid && c.myBid.status !== 'Withdrawn' ? (
                     <div className="w-full text-center p-3 rounded-xl bg-green-50 dark:bg-green-950/20 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800/30 text-xs font-bold">
                       Offer accepted · {c.myBid.status}
                     </div>
@@ -501,44 +598,45 @@ const Auctions = () => {
             Discover Campaigns
           </h1>
           <p className="text-xs text-[#64748B] dark:text-[#94A3B8] font-medium leading-relaxed">
-            Browse government and brand collaborations tailored to your creator profile.
+            Every campaign open for bidding, in one place. Pick one and send your proposal.
           </p>
         </div>
       </div>
 
       {/* 2. Redesigned Stats Cards - Height 90-100px, Left Icon Circle, Muted Colors */}
+      {/* A dash while the records are still in flight — a 0 would read as a fact. */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard 
-          label="Available" 
-          value={statAvailableCount} 
-          subtitle="Matching your profile" 
-          icon={Briefcase} 
-          iconBgClass="bg-blue-500/10" 
-          iconTextClass="text-blue-500" 
+        <StatCard
+          label="Open to bid"
+          value={loading ? '—' : statOpenCount}
+          subtitle="Still accepting bids"
+          icon={Briefcase}
+          iconBgClass="bg-blue-500/10"
+          iconTextClass="text-blue-500"
         />
-        <StatCard 
-          label="Applied" 
-          value={statSubmittedCount} 
-          subtitle="Awaiting brand review" 
-          icon={FileText} 
-          iconBgClass="bg-orange-500/10" 
-          iconTextClass="text-orange-500" 
+        <StatCard
+          label="Your live bids"
+          value={loading ? '—' : statActiveBidCount}
+          subtitle="Placed and not yet decided"
+          icon={FileText}
+          iconBgClass="bg-orange-500/10"
+          iconTextClass="text-orange-500"
         />
-        <StatCard 
-          label="Saved" 
-          value={statSavedCount} 
-          subtitle="Saved for later" 
-          icon={Bookmark} 
-          iconBgClass="bg-slate-500/10" 
-          iconTextClass="text-slate-500" 
+        <StatCard
+          label="Closing soon"
+          value={loading ? '—' : statClosingSoonCount}
+          subtitle="Bidding ends within 3 days"
+          icon={Clock}
+          iconBgClass="bg-red-500/10"
+          iconTextClass="text-red-500"
         />
-        <StatCard 
-          label="Won" 
-          value={statWonCount} 
-          subtitle="Ready for assignment" 
-          icon={Award} 
-          iconBgClass="bg-emerald-500/10" 
-          iconTextClass="text-emerald-500" 
+        <StatCard
+          label="Won"
+          value={wonCount === null ? '—' : wonCount}
+          subtitle="Campaigns awarded to you"
+          icon={Award}
+          iconBgClass="bg-emerald-500/10"
+          iconTextClass="text-emerald-500"
         />
       </div>
 
@@ -559,16 +657,16 @@ const Auctions = () => {
         {/* Dropdowns */}
         <div className="flex flex-wrap items-center gap-5 w-full lg:w-auto justify-start text-[10px] font-bold text-[#64748B] dark:text-[#94A3B8] tracking-wider uppercase">
           <div className="flex items-center gap-2">
-            <span>Niche:</span>
+            <span>Format:</span>
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               className="portal-select h-10 text-xs border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none cursor-pointer font-semibold text-gray-700 dark:text-slate-200"
             >
-              <option value="All">All Niches</option>
-              <option value="political">Political</option>
-              <option value="state">State</option>
-              <option value="police">Police</option>
+              <option value="All">All Formats</option>
+              <option value="topic">Topic</option>
+              <option value="image">Image</option>
+              <option value="video">Video</option>
             </select>
           </div>
 
@@ -580,11 +678,10 @@ const Auctions = () => {
               className="portal-select h-10 text-xs border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none cursor-pointer font-semibold text-gray-700 dark:text-slate-200"
             >
               <option value="All">All Platforms</option>
-              <option value="Instagram">Instagram</option>
-              <option value="Youtube">YouTube</option>
-              <option value="Twitter">Twitter/X</option>
-              <option value="Facebook">Facebook</option>
-              <option value="Linkedin">LinkedIn</option>
+              {/* Values are the canonical spellings campaigns are actually stored with. */}
+              {SOCIAL_PLATFORMS.map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
+              ))}
             </select>
           </div>
 
@@ -610,7 +707,6 @@ const Auctions = () => {
             >
               <option value="Newest">Newest</option>
               <option value="Closing Soon">Closing Soon</option>
-              <option value="Recently Updated">Recently Updated</option>
               <option value="Highest Budget">Highest Budget</option>
             </select>
           </div>
@@ -667,22 +763,36 @@ const Auctions = () => {
             {/* Right Side: Copywriting details & Actions */}
             <div className="flex-1 space-y-4">
               <div>
-                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">No Campaigns Available</h3>
+                <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">
+                  {filtersActive ? 'No campaigns match your filters' : 'No campaigns are open right now'}
+                </h3>
                 <p className="text-xs text-gray-450 dark:text-slate-400 font-semibold leading-relaxed mt-2 max-w-xl">
-                  There are currently no live collaborations matching your creator profile. Complete your profile to receive campaign recommendations or fetch updates from the system directory.
+                  {filtersActive
+                    ? 'Clear the search and filters above to see every campaign currently open for bidding.'
+                    : 'Nothing is open for bidding at the moment. New campaigns appear here as soon as they are published — every approved creator sees the same list.'}
                 </p>
               </div>
-              
+
               <div className="flex items-center gap-5 pt-1">
-                <button 
-                  onClick={() => navigate('/influencer/profile')}
-                  className="h-11 px-6 rounded-xl font-semibold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5"
-                >
-                  <UserCheck className="h-4 w-4" />
-                  <span>Complete Profile</span>
-                </button>
-                
-                <button 
+                {filtersActive ? (
+                  <button
+                    onClick={clearFilters}
+                    className="h-11 px-6 rounded-xl font-semibold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Search className="h-4 w-4" />
+                    <span>Clear Filters</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => navigate('/influencer/profile')}
+                    className="h-11 px-6 rounded-xl font-semibold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5"
+                  >
+                    <UserCheck className="h-4 w-4" />
+                    <span>Go to Profile</span>
+                  </button>
+                )}
+
+                <button
                   onClick={load}
                   className="h-11 px-6 rounded-xl font-semibold text-xs border border-slate-200 dark:border-slate-700 text-gray-700 dark:text-slate-250 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer flex items-center gap-1.5"
                 >
@@ -695,28 +805,28 @@ const Auctions = () => {
 
           {/* Workflow Timeline Illustration */}
           <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-6 text-left">
-            <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">Proposal Pipeline Journey</h4>
+            <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">How an auction works</h4>
             <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative">
-              <WorkflowStep num="1" title="Campaign Found" desc="Explore brand collaboration requests" />
+              <WorkflowStep num="1" title="Campaign published" desc="It appears here, open for bids" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="2" title="Bid Submitted" desc="Valuation pitch proposed" />
+              <WorkflowStep num="2" title="Bid submitted" desc="Your amount, pitch and reach" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="3" title="Under Review" desc="Sponsor audits profiles reach" />
+              <WorkflowStep num="3" title="Bidding closes" desc="At the deadline, no new bids" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="4" title="Accepted" desc="Valuation proposal accepted" />
+              <WorkflowStep num="4" title="Awarded" desc="The SAGA team picks the winners" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="5" title="Assignment" desc="Workspace contract released" />
+              <WorkflowStep num="5" title="Assignment" desc="Your workspace opens to deliver" />
             </div>
           </div>
 
-          {/* 9. Helpful guidance tips to unlock campaigns */}
+          {/* 9. Guidance while the board is empty — every item points at a field that exists. */}
           <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 p-6 shadow-xs space-y-4 text-left">
-            <h4 className="font-semibold text-xs text-gray-800 dark:text-slate-200 uppercase tracking-wider">Tips to unlock more campaigns</h4>
+            <h4 className="font-semibold text-xs text-gray-800 dark:text-slate-200 uppercase tracking-wider">What makes a bid stronger</h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-              <TipItem icon={UserCheck} title="Complete Profile" desc="Fill out profile fields" />
-              <TipItem icon={Smartphone} title="Connect Instagram" desc="Sync social channels reach" />
-              <TipItem icon={FolderHeart} title="Add Portfolio" desc="Showcase recent brand work" />
-              <TipItem icon={Shield} title="Verify Identity" desc="Audit identity credentials" />
+              <TipItem icon={UserCheck} title="Complete your profile" desc="Bio, niche and location" />
+              <TipItem icon={Smartphone} title="Add your handles" desc="Platform match uses them" />
+              <TipItem icon={FolderHeart} title="Link past work" desc="Portfolio field on the bid form" />
+              <TipItem icon={Shield} title="Upload your ID" desc="Verification documents in profile" />
             </div>
           </div>
         </div>
@@ -727,7 +837,8 @@ const Auctions = () => {
             const Icon = MEDIA_ICON[c.mediaType] || Hash;
             const statusInfo = getCampaignStatus(c);
             const budgetRange = getBudgetRangeStr(c);
-            const niches = getCampaignNiches(c);
+            const format = mediaKey(c);
+            const postCount = expectedDeliverables({ campaign: c });
 
             /* ── Cover image: use first asset if available ── */
             const coverAsset = (c.assets || []).find(a => a.type === 'image');
@@ -769,21 +880,15 @@ const Auctions = () => {
                     /* Gradient placeholder when no image */
                     <div
                       className="w-full h-full flex items-center justify-center"
-                      style={{
-                        background: `linear-gradient(135deg, 
-                          ${c.tenantType === 'political' ? '#FFF7ED, #FED7AA' :
-                            c.tenantType === 'state'     ? '#EFF6FF, #BFDBFE' :
-                            c.tenantType === 'police'    ? '#F0FDF4, #BBF7D0' :
-                                                           '#F5F3FF, #DDD6FE'})`
-                      }}
+                      style={{ background: `linear-gradient(135deg, ${MEDIA_COVER[format]})` }}
                     >
                       <Icon className="h-12 w-12 opacity-25 text-slate-500 dark:text-slate-400" />
                     </div>
                   )}
 
-                  {/* Category pill — top-left */}
+                  {/* Format pill — top-left */}
                   <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide bg-white/90 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 shadow-sm backdrop-blur-sm border border-white/60">
-                    {niches[0] || 'Campaign'}
+                    {MEDIA_LABEL[format]}
                   </span>
 
                   {/* Posted ago pill — top-right */}
@@ -803,9 +908,9 @@ const Auctions = () => {
                 {/* ── Card Body ── */}
                 <div className="flex flex-col flex-1 p-5 space-y-3">
 
-                  {/* Brand name */}
+                  {/* Commercial shape of the offer — the client behind it stays hidden. */}
                   <p className="text-[10px] font-bold text-[#F97316] uppercase tracking-wide truncate">
-                    {c.tenantName || 'Brand Sponsor'}
+                    {c.offerType === 'fixed' ? 'Fixed payout' : 'Open auction'}
                   </p>
 
                   {/* Campaign title */}
@@ -835,12 +940,7 @@ const Auctions = () => {
                     {/* Deliverables — how many posts winning this actually commits them to */}
                     <div className="flex items-center gap-1 text-[10px] font-semibold text-gray-500 dark:text-slate-400">
                       <ListChecks className="h-3 w-3 text-purple-400" />
-                      <span>
-                        {(() => {
-                          const n = Number(c.deliverablesCount) || Math.max(1, (c.platforms || []).length);
-                          return `${n} post${n === 1 ? '' : 's'}`;
-                        })()}
-                      </span>
+                      <span>{postCount} post{postCount === 1 ? '' : 's'}</span>
                     </div>
 
                     {/* Platforms */}
@@ -878,7 +978,7 @@ const Auctions = () => {
                         <Clock className="h-3.5 w-3.5 mr-1" /> Bidding closed
                       </span>
                     ) : c.offerType === 'fixed' ? (
-                      c.myBid ? (
+                      c.myBid && c.myBid.status !== 'Withdrawn' ? (
                         <span className="flex-1 h-9 rounded-xl flex items-center justify-center text-xs font-semibold bg-green-50 text-green-700 border border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30">
                           <CheckCircle className="h-3.5 w-3.5 mr-1" /> Accepted
                         </span>
