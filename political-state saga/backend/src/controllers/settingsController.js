@@ -1,5 +1,6 @@
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { hasAnyRole } = require('../utils/authIdentity');
 const tenantContextService = require('../services/pipeline/tenantContextService');
 
@@ -67,6 +68,7 @@ const updateSettings = async (req, res) => {
     );
 
     await createAuditLog(req.user, 'update', 'settings', req.tenantId, updateDoc);
+    logHistory(req, { module: 'settings', action: 'update', recordId: settings.id, recordLabel: 'Configuration', changes: updateDoc });
 
     // Drop the cached tenant context so the monitoring pipeline picks up the new
     // settings (frequencies / thresholds / on-off switches) on its next tick

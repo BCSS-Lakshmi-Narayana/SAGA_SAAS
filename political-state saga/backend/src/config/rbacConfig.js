@@ -21,6 +21,7 @@ const ALL_PAGES = [
   { path: '/ai-suggestions', name: 'AI Suggestions', icon: 'Sparkles' },
   { path: '/global-search', name: 'Search', icon: 'Globe' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
+  { path: '/history-log', name: 'History Log', icon: 'History' },
   { path: '/access-management', name: 'Access Management', icon: 'ShieldCheck' }
 ];
 

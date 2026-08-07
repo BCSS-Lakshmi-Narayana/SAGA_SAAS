@@ -1,6 +1,7 @@
 const AlertThreshold = require('../models/AlertThreshold');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { hasAnyRole } = require('../utils/authIdentity');
 const { ensureTenantThresholds } = require('../services/velocityAlertService');
 
@@ -56,6 +57,7 @@ const createAlertThreshold = async (req, res) => {
 
         await threshold.save();
         await createAuditLog(req.user, 'create', 'alert_threshold', threshold.id, req.body);
+        logHistory(req, { module: 'settings', action: 'create', recordId: threshold.id, recordLabel: `Viral Alerts threshold — ${threshold.platform}`, changes: req.body });
 
         res.status(201).json(threshold);
     } catch (error) {
@@ -90,6 +92,7 @@ const updateAlertThreshold = async (req, res) => {
         );
 
         await createAuditLog(req.user, 'update', 'alert_threshold', req.params.id, updateDoc);
+        logHistory(req, { module: 'settings', action: 'update', recordId: req.params.id, recordLabel: `Viral Alerts threshold — ${threshold.platform}`, changes: updateDoc });
 
         res.status(200).json(updatedThreshold);
     } catch (error) {
@@ -114,6 +117,7 @@ const deleteAlertThreshold = async (req, res) => {
 
         await AlertThreshold.findOneAndDelete({ ...withTenant(req), id: req.params.id });
         await createAuditLog(req.user, 'delete', 'alert_threshold', req.params.id, {});
+        logHistory(req, { module: 'settings', action: 'delete', recordId: req.params.id, recordLabel: `Viral Alerts threshold — ${threshold.platform}`, changes: { platform: threshold.platform } });
 
         res.status(200).json({ message: 'Threshold deleted successfully' });
     } catch (error) {
@@ -159,6 +163,13 @@ const bulkUpdateThresholds = async (req, res) => {
         }
 
         await createAuditLog(req.user, 'bulk_update', 'alert_threshold', 'bulk', { count: results.length });
+        // One entry for the Save on the Viral Alerts card, not one per platform row.
+        logHistory(req, {
+            module: 'settings',
+            action: 'update',
+            recordLabel: 'Viral Alerts thresholds',
+            changes: { platforms: results.map((r) => r.platform).join(', '), count: results.length }
+        });
 
         res.status(200).json(results);
     } catch (error) {

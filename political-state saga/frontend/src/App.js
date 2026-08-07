@@ -30,6 +30,7 @@ const Surveillance = lazy(() => import('./pages/Surveillance'));
 const IntelProcessed = lazy(() => import('./pages/IntelProcessed'));
 const CaseReports = lazy(() => import('./pages/CaseReports'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
+const HistoryLog = lazy(() => import('./pages/HistoryLog'));
 const HelpGuide = lazy(() => import('./pages/HelpGuide'));
 const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
@@ -143,6 +144,7 @@ function App() {
                           <Route path="reports/generate/:id" element={<GenerateReport />} />
                           <Route path="dial-100-incident-reporting" element={<Dial100IncidentReporting />} />
                           <Route path="audit-logs" element={<AuditLogs />} />
+                          <Route path="history-log" element={<HistoryLog />} />
                           <Route path="access-management" element={<AccessManagement />} />
                           <Route path="access-management/permissions/:userId" element={<ModulePermissions />} />
                           <Route path="access-management/login-history" element={<LoginHistory />} />

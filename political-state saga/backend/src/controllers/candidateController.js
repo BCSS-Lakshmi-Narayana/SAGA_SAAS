@@ -3,6 +3,7 @@ const Tenant = require('../models/Tenant');
 const Grievance = require('../models/Grievance');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const mapRef = require('../services/mapReferenceService');
 // Location-first candidate↔data relevance (shared with the grievance module so the
 // candidate dashboard and the grievance list/analytics scope data identically).
@@ -128,6 +129,7 @@ const candidateController = {
         created_by: req.user?.email || req.user?.id || 'system'
       });
       await createAuditLog(req.user, 'create', 'candidate', candidate.id, { name: candidate.name }, req.tenantId);
+      logHistory(req, { module: 'candidates', action: 'create', recordId: candidate.id, recordLabel: candidate.name, changes: { name: candidate.name, position: candidate.position, party_name: candidate.party_name, constituency: candidate.constituency?.value } });
       res.status(201).json(candidate);
     } catch (error) {
       res.status(500).json({ message: error.message });
@@ -188,6 +190,7 @@ const candidateController = {
 
       await candidate.save();
       await createAuditLog(req.user, 'update', 'candidate', candidate.id, null, req.tenantId);
+      logHistory(req, { module: 'candidates', action: 'update', recordId: candidate.id, recordLabel: candidate.name, changes: req.body });
       res.status(200).json(candidate);
     } catch (error) {
       res.status(500).json({ message: error.message });
@@ -207,6 +210,7 @@ const candidateController = {
       candidate.constituency = constituencyDoc;
       await candidate.save();
       await createAuditLog(req.user, 'update', 'candidate_constituency', candidate.id, { level, value, home_constituency }, req.tenantId);
+      logHistory(req, { module: 'candidates', action: 'update', recordId: candidate.id, recordLabel: candidate.name, changes: { constituency_level: level, constituency: value, home_constituency } });
       res.status(200).json(candidate);
     } catch (error) {
       res.status(500).json({ message: error.message });
@@ -220,6 +224,7 @@ const candidateController = {
       if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
       await candidate.deleteOne();
       await createAuditLog(req.user, 'delete', 'candidate', candidate.id, null, req.tenantId);
+      logHistory(req, { module: 'candidates', action: 'delete', recordId: candidate.id, recordLabel: candidate.name, changes: { name: candidate.name, party_name: candidate.party_name } });
       res.status(200).json({ ok: true });
     } catch (error) {
       res.status(500).json({ message: error.message });

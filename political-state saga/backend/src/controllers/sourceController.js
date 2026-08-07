@@ -1,6 +1,7 @@
 const Source = require('../models/Source');
 const POI = require('../models/POI');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const mongoose = require('mongoose');
@@ -431,6 +432,7 @@ const createSource = async (req, res) => {
     linkOrCreatePOIFromSource(source, poiData);
 
     await createAuditLog(req.user, 'create', 'source', source.id, { display_name });
+    logHistory(req, { module: 'sources', action: 'create', recordId: source.id, recordLabel: display_name, changes: { platform, identifier, display_name, category: source.category, priority: source.priority } });
 
     await invalidateSourcesCache();
     res.status(201).json(source);
@@ -533,6 +535,7 @@ const updateSource = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'update', 'source', source.id || source._id, req.body);
+    logHistory(req, { module: 'sources', action: 'update', recordId: source.id || source._id, recordLabel: updatedSource?.display_name || source.display_name, changes: updateData });
     await invalidateSourcesCache();
     res.status(200).json(updatedSource);
   } catch (error) {
@@ -568,6 +571,7 @@ const deleteSource = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'delete', 'source', source.id || source._id, {});
+    logHistory(req, { module: 'sources', action: 'delete', recordId: source.id || source._id, recordLabel: source.display_name, changes: { platform: source.platform, identifier: source.identifier } });
 
     await invalidateSourcesCache();
     res.status(204).json(null);

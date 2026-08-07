@@ -27,7 +27,8 @@ import {
   ChevronDown,
   ChevronUp,
   Map,
-  Sparkles
+  Sparkles,
+  History
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -169,7 +170,8 @@ const Layout = () => {
     { name: 'AI Suggestions', href: '/ai-suggestions', icon: Sparkles },
     { name: 'Search', href: '/global-search', icon: Globe },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
-    { name: 'Settings', href: '/settings', icon: Settings }
+    { name: 'Settings', href: '/settings', icon: Settings },
+    { name: 'History Log', href: '/history-log', icon: History }
   ].filter((item) => !item.stateOnly || !isSinglePolitician);
 
   const roleFilteredNavigation = user?.role === 'dial100'

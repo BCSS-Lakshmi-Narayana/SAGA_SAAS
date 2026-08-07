@@ -3,6 +3,7 @@ const RssKeyword  = require('../models/RssKeyword');
 const RssLanguage = require('../models/RssLanguage');
 const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 // Default language BUCKETS seeded once per tenant (English + Telugu, matching
 // AP.Blura.Saga). These are empty sections only — NO keywords are ever seeded.
@@ -306,6 +307,7 @@ exports.addKeyword = async (req, res) => {
       source:    'user',
       added_by:  req.user?.email || '',
     });
+    logHistory(req, { module: 'rss_keywords', action: 'create', recordId: kw._id, recordLabel: kw.keyword, changes: { keyword: kw.keyword, language: kw.language } });
     res.status(201).json(kw);
   } catch (err) {
     if (err.code === 11000) {
@@ -322,6 +324,7 @@ exports.toggleKeyword = async (req, res) => {
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
     kw.is_active = !kw.is_active;
     await kw.save();
+    logHistory(req, { module: 'rss_keywords', action: 'update', recordId: kw._id, recordLabel: kw.keyword, changes: { is_active: kw.is_active } });
     res.json(kw);
   } catch (err) {
     res.status(500).json({ message: 'Failed to toggle keyword' });
@@ -333,6 +336,7 @@ exports.deleteKeyword = async (req, res) => {
   try {
     const kw = await RssKeyword.findOneAndDelete(withTenant(req, { _id: req.params.id }));
     if (!kw) return res.status(404).json({ message: 'Keyword not found' });
+    logHistory(req, { module: 'rss_keywords', action: 'delete', recordId: kw._id, recordLabel: kw.keyword, changes: { keyword: kw.keyword } });
     res.json({ message: 'Keyword deleted' });
   } catch (err) {
     res.status(500).json({ message: 'Failed to delete keyword' });

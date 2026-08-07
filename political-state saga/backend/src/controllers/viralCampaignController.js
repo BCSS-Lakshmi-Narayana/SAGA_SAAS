@@ -1,6 +1,7 @@
 const ViralCampaign = require('../models/ViralCampaign');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 
 // This app's vertical (matches the hardcoded 'political' used elsewhere in index.js).
 const SAGA_TYPE = 'political';
@@ -60,6 +61,7 @@ const createRequest = async (req, res) => {
     });
 
     await createAuditLog(req.user, 'create', 'viral_campaign', request.id, { title: request.title }, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'create', recordId: request.id, recordLabel: request.title, changes: { title, content_type: request.content_type, target_reach, budget } });
     res.status(201).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -77,6 +79,7 @@ const cancelRequest = async (req, res) => {
     request.status = 'cancelled';
     await request.save();
     await createAuditLog(req.user, 'cancel', 'viral_campaign', request.id, null, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'update', recordId: request.id, recordLabel: request.title, changes: { status: 'cancelled' } });
     res.status(200).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });

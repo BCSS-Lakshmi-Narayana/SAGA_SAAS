@@ -1,6 +1,7 @@
 const Keyword = require('../models/Keyword');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -39,6 +40,7 @@ const createKeyword = async (req, res) => {
     } catch (auditErr) {
       console.warn('[Keyword] Audit log failed (non-fatal):', auditErr.message);
     }
+    logHistory(req, { module: 'keywords', action: 'create', recordId: keyword.id, recordLabel: keyword.keyword, changes: { keyword: keyword.keyword, category: keyword.category, language: keyword.language } });
 
     return res.status(201).json(keyword);
   } catch (error) {
@@ -68,6 +70,7 @@ const deleteKeyword = async (req, res) => {
 
     await keyword.deleteOne();
     await createAuditLog(req.user, 'delete', 'keyword', req.params.id, {});
+    logHistory(req, { module: 'keywords', action: 'delete', recordId: req.params.id, recordLabel: keyword.keyword, changes: { keyword: keyword.keyword } });
 
     res.status(204).json(null);
   } catch (error) {

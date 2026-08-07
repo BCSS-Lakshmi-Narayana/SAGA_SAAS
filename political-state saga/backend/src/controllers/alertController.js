@@ -3,6 +3,7 @@ const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
@@ -684,6 +685,7 @@ const updateAlert = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'update', 'alert', req.params.id, { status, source_id, risk_level: updateDoc.risk_level });
+    logHistory(req, { module: 'alerts', action: 'update', recordId: req.params.id, recordLabel: alert.title || req.params.id, changes: updateDoc });
 
     res.status(200).json(updatedAlert);
   } catch (error) {
@@ -703,6 +705,7 @@ const deleteAlert = async (req, res) => {
     await Alert.deleteOne(withTenant(req, { id: req.params.id }));
     await clearAlertCache();
     await createAuditLog(req.user, 'delete', 'alert', req.params.id, {});
+    logHistory(req, { module: 'alerts', action: 'delete', recordId: req.params.id, recordLabel: alert.title || req.params.id, changes: { platform: alert.platform, risk_level: alert.risk_level } });
     res.status(200).json({ message: 'Alert deleted successfully' });
   } catch (error) {
     console.error('[deleteAlert]', error);
@@ -1647,6 +1650,13 @@ const updateAlertAnalysisOverride = async (req, res) => {
     await createAuditLog(req.user, 'update_analysis', 'alert', id, {
       risk_level: rawLevel || undefined,
       sentiment: rawSentiment || undefined
+    });
+    logHistory(req, {
+      module: 'alerts',
+      action: 'update',
+      recordId: id,
+      recordLabel: alert.title || id,
+      changes: { analysis_override: true, risk_level: rawLevel || undefined, sentiment: rawSentiment || undefined }
     });
 
     res.status(200).json({

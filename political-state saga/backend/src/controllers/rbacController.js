@@ -3,6 +3,7 @@ const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const AuditLog = require('../models/AuditLog');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
 const {
   PAGE_PATHS,
@@ -311,6 +312,8 @@ const createUser = async (req, res) => {
       is_active: true
     });
 
+    logHistory(req, { module: 'users', action: 'create', recordId: user.id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role } });
+
     res.status(201).json({
       id: user.id,
       email: user.email,
@@ -369,6 +372,8 @@ const updateUserStatus = async (req, res) => {
     user.is_active = is_active;
     await user.save();
 
+    logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, changes: { is_active: user.is_active } });
+
     res.json({
       message: `User ${is_active ? 'activated' : 'deactivated'} successfully`,
       user: {
@@ -426,6 +431,8 @@ const updateUser = async (req, res) => {
 
     await user.save();
 
+    logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role, is_active: user.is_active } });
+
     res.json({
       message: 'User updated successfully',
       user: {
@@ -474,6 +481,8 @@ const deleteUser = async (req, res) => {
     // Cleanup related permissions
     await PagePermission.findOneAndDelete({ user_id: userId });
 
+    logHistory(req, { module: 'users', action: 'delete', recordId: userId, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role } });
+
     res.json({ message: 'User deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -520,6 +529,8 @@ const bulkDeleteUsers = async (req, res) => {
       await User.findOneAndDelete({ ...withTenant(req), id });
       await PagePermission.findOneAndDelete({ user_id: id });
       deleted.push(id);
+
+      logHistory(req, { module: 'users', action: 'delete', recordId: id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role, bulk: true } });
     }
 
     res.json({

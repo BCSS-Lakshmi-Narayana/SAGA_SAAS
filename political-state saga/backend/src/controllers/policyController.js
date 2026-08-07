@@ -1,6 +1,7 @@
 const PolicyMapping = require('../models/PolicyMapping');
 const mappingService = require('../services/mappingService');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Get all policy mappings
 // @route   GET /api/policies
@@ -37,6 +38,7 @@ exports.createPolicy = async (req, res) => {
         const policy = await PolicyMapping.create({ ...req.body, tenant_id: req.tenantId });
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'create', recordId: policy._id, recordLabel: policy.category_id, changes: { category_id: policy.category_id, severity_level: policy.severity_level } });
         res.status(201).json({ success: true, data: policy });
     } catch (err) {
         if (err.code === 11000) {
@@ -60,6 +62,7 @@ exports.updatePolicy = async (req, res) => {
         }
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'update', recordId: policy._id, recordLabel: policy.category_id, changes: req.body });
         res.status(200).json({ success: true, data: policy });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -77,6 +80,7 @@ exports.deletePolicy = async (req, res) => {
         }
         // Refresh cache
         await mappingService.forceRefresh();
+        logHistory(req, { module: 'policies', action: 'delete', recordId: policy._id, recordLabel: policy.category_id, changes: { category_id: policy.category_id } });
         res.status(200).json({ success: true, data: {} });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
