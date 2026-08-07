@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket, Plus, Clock, User, Video, Music, FileText, Link as LinkIcon, Upload, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Megaphone, Check, X, MapPin, Target, IndianRupee, Rocket, Plus, Clock, User, Video, Music, FileText, Link as LinkIcon, Upload, Trash2, Settings, ShieldCheck, ShieldAlert, Zap } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 
 const MediaThumb = ({ m }) => {
@@ -26,21 +26,62 @@ const STATUS_CLS = {
 const FILTERS = ['all', 'pending', 'open', 'rejected'];
 const TENANT_TYPES = ['political', 'state', 'police'];
 const PLATFORMS = ['Instagram', 'X', 'Facebook', 'YouTube'];
+// Every content_type a saga request can carry — used by the auto-approval "allowed
+// content types" filter (distinct from the create-form's shorter creative dropdown).
+const ALL_CONTENT_TYPES = ['post', 'video', 'reel', 'story', 'tweet', 'short', 'image', 'audio', 'text'];
 
 const fmt = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+// ── Auto-approval PASS/FAIL badge + expandable per-check reasons ───────────────
+const EvalBadge = ({ evaluation }) => {
+  const [open, setOpen] = useState(false);
+  if (!evaluation || !evaluation.total) {
+    // No enforced criteria — nothing to show against this request.
+    return null;
+  }
+  const pass = evaluation.result === 'pass';
+  return (
+    <div className="mt-2">
+      <button type="button" onClick={() => setOpen((o) => !o)}
+        className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide px-2 py-1 rounded-full ${pass ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}
+        title="Auto-approval evaluation">
+        {pass ? <ShieldCheck className="h-3 w-3" /> : <ShieldAlert className="h-3 w-3" />}
+        {pass ? 'Passes auto-approval' : `Fails auto-approval (${evaluation.failed})`}
+      </button>
+      {open && (
+        <ul className="mt-1.5 space-y-0.5 border-l-2 border-gray-100 pl-2.5">
+          {evaluation.checks.map((c, i) => (
+            <li key={i} className={`text-[11px] flex items-start gap-1.5 ${c.passed ? 'text-emerald-600' : 'text-amber-600'}`}>
+              {c.passed ? <Check className="h-3 w-3 mt-0.5 shrink-0" /> : <X className="h-3 w-3 mt-0.5 shrink-0" />}
+              <span><span className="font-semibold">{c.label}</span>{c.detail ? ` — ${c.detail}` : ''}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
 
 const ViralRequests = () => {
   const [requests, setRequests] = useState([]);
   const [filter, setFilter] = useState('all');
+  const [tenantFilter, setTenantFilter] = useState('all');   // filter by tenant_id
+  const [evalFilter, setEvalFilter] = useState('all');       // all | pass | fail
   const [loading, setLoading] = useState(true);
   const [tenants, setTenants] = useState([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [autoMeta, setAutoMeta] = useState({ enabled: false, offerType: 'auction', total_auto_approved: 0 });
+  const [autoMsg, setAutoMsg] = useState('');
+  const [running, setRunning] = useState(false);
+  const ranRef = useRef(false); // one auto-sweep per enabled session, avoids a run→reload loop
 
   const load = async () => {
     setLoading(true);
     try {
       const res = await axios.get(`${ADMIN_BASE}/viral-requests`, { ...auth(), params: { status: filter === 'all' ? undefined : filter } });
       setRequests(res.data.requests || []);
+      if (res.data.auto_approval) setAutoMeta(res.data.auto_approval);
     } finally {
       setLoading(false);
     }
@@ -54,14 +95,46 @@ const ViralRequests = () => {
     } catch { /* non-fatal — create modal just shows no tenants */ }
   };
 
+  // Run the server-side auto-approval sweep, then refresh so approved ones move out
+  // of the pending queue.
+  const runAuto = async () => {
+    setRunning(true); setAutoMsg('');
+    try {
+      const res = await axios.post(`${ADMIN_BASE}/viral-requests/auto-approval/run`, {}, auth());
+      const { approved = 0, evaluated = 0 } = res.data || {};
+      setAutoMsg(approved > 0 ? `Auto-approved ${approved} of ${evaluated} pending request${evaluated === 1 ? '' : 's'}.`
+        : evaluated > 0 ? `Checked ${evaluated} pending request${evaluated === 1 ? '' : 's'} — none met all criteria.`
+          : 'No pending requests to check.');
+      await load();
+    } catch (e) {
+      setAutoMsg(e.response?.data?.message || 'Auto-approval run failed.');
+    } finally { setRunning(false); }
+  };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter]);
   useEffect(() => { loadTenants(); }, []);
+
+  // When auto-approval is ON, sweep once per page-open (or when it's just been enabled).
+  // Toggling it off resets the guard so re-enabling sweeps again.
+  useEffect(() => {
+    if (autoMeta.enabled && !ranRef.current) { ranRef.current = true; runAuto(); }
+    if (!autoMeta.enabled) { ranRef.current = false; }
+    /* eslint-disable-next-line */
+  }, [autoMeta.enabled]);
 
   const reject = async (r) => {
     const reason = window.prompt('Rejection reason (optional):') || '';
     await axios.post(`${ADMIN_BASE}/viral-requests/${r.type}/${r.id}/reject`, { reason }, auth());
     load();
   };
+
+  // Client-side tenant + pass/fail filtering (evaluation is precomputed per request).
+  const visible = requests.filter((r) => {
+    if (tenantFilter !== 'all' && r.tenant_id !== tenantFilter) return false;
+    if (evalFilter === 'pass' && r.evaluation?.result !== 'pass') return false;
+    if (evalFilter === 'fail' && r.evaluation?.result !== 'fail') return false;
+    return true;
+  });
 
   return (
     <div className="p-6 space-y-5">
@@ -72,21 +145,55 @@ const ViralRequests = () => {
               className={`px-3 py-1.5 rounded-full text-xs font-bold capitalize transition ${filter === f ? 'text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
               style={filter === f ? { background: ORANGE } : {}}>{f === 'open' ? 'In auction' : f}</button>
           ))}
+          <select value={tenantFilter} onChange={(e) => setTenantFilter(e.target.value)}
+            className="h-8 px-2 text-xs font-semibold text-gray-600 border border-gray-200 rounded-lg bg-white">
+            <option value="all">All tenants</option>
+            {tenants.map((t) => <option key={t.id} value={t.id}>{t.name || t.slug}</option>)}
+          </select>
+          <select value={evalFilter} onChange={(e) => setEvalFilter(e.target.value)}
+            className="h-8 px-2 text-xs font-semibold text-gray-600 border border-gray-200 rounded-lg bg-white">
+            <option value="all">All requests</option>
+            <option value="pass">Passes criteria</option>
+            <option value="fail">Fails criteria</option>
+          </select>
         </div>
-        <button onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-bold text-white" style={{ background: ORANGE }}>
-          <Plus className="h-4 w-4" /> Create request
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setShowSettings(true)}
+            className={`flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold border transition ${autoMeta.enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+            title="Auto-approval settings">
+            <Settings className="h-4 w-4" /> Auto-approval
+            <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${autoMeta.enabled ? 'bg-emerald-600 text-white' : 'bg-gray-200 text-gray-500'}`}>{autoMeta.enabled ? 'ON' : 'OFF'}</span>
+          </button>
+          <button onClick={() => setShowCreate(true)}
+            className="flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-bold text-white" style={{ background: ORANGE }}>
+            <Plus className="h-4 w-4" /> Create request
+          </button>
+        </div>
       </div>
 
+      {autoMeta.enabled && (
+        <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl border border-emerald-100 bg-emerald-50/60 px-4 py-2.5">
+          <p className="text-xs text-emerald-800 flex items-center gap-1.5">
+            <Zap className="h-4 w-4" />
+            <span><b>Auto-approval is ON</b> — pending requests that pass all criteria are approved automatically.
+              {autoMsg ? ` ${autoMsg}` : ''}
+              {autoMeta.total_auto_approved ? ` (${autoMeta.total_auto_approved} auto-approved to date)` : ''}</span>
+          </p>
+          <button onClick={runAuto} disabled={running}
+            className="shrink-0 flex items-center gap-1 h-8 px-3 rounded-lg text-xs font-bold text-emerald-700 border border-emerald-200 bg-white hover:bg-emerald-50 disabled:opacity-60">
+            <Zap className="h-3.5 w-3.5" /> {running ? 'Running…' : 'Run now'}
+          </button>
+        </div>
+      )}
+
       {loading ? <div className="text-gray-400 text-sm">Loading…</div>
-        : !requests.length ? (
+        : !visible.length ? (
           <div className="flex flex-col items-center justify-center py-16 text-gray-300">
-            <Megaphone className="h-10 w-10 mb-2" /><p className="text-sm">No requests in “{filter}”.</p>
+            <Megaphone className="h-10 w-10 mb-2" /><p className="text-sm">No requests match these filters.</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {requests.map((r) => (
+            {visible.map((r) => (
               <RequestCard key={`${r.type}:${r.id}`} r={r} onReject={() => reject(r)} onApproved={load} />
             ))}
           </div>
@@ -94,6 +201,18 @@ const ViralRequests = () => {
 
       {showCreate && (
         <CreateRequestModal tenants={tenants} onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); }} />
+      )}
+      {showSettings && (
+        <AutoApprovalSettings
+          tenants={tenants}
+          onClose={() => setShowSettings(false)}
+          onSaved={(cfg) => {
+            setShowSettings(false);
+            setAutoMeta((m) => ({ ...m, enabled: cfg.enabled, offerType: cfg.offerType }));
+            // Reload the list (fresh evaluations) and, if enabled, sweep now.
+            if (cfg.enabled) { ranRef.current = true; runAuto(); } else { load(); }
+          }}
+        />
       )}
     </div>
   );
@@ -151,6 +270,9 @@ const RequestCard = ({ r, onReject, onApproved }) => {
         </div>
         <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded-full ${STATUS_CLS[r.status] || ''}`}>{r.status === 'open' ? 'In auction' : r.status}</span>
       </div>
+      {/* Auto-approval evaluation — shown whenever criteria are configured, so admins
+          see what would (not) auto-approve even while the feature is off. */}
+      {r.status === 'pending' && <EvalBadge evaluation={r.evaluation} />}
       {r.description && <p className="text-sm text-gray-600 mt-2">{r.description}</p>}
       {r.caption && <p className="text-sm text-gray-700 mt-2 bg-gray-50 rounded-lg p-2"><span className="font-semibold">Caption: </span>{r.caption}</p>}
       {Array.isArray(r.media) && r.media.length > 0 && (
@@ -278,47 +400,270 @@ const TagsInput = ({ value, onChange, placeholder }) => {
   );
 };
 
-const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
-  const [tenantKey, setTenantKey] = useState('');
-  const [form, setForm] = useState({ title: '', description: '', content_type: 'video', target_reach: '', budget: '', location: '', caption: '', hashtags: '' });
-  const [platforms, setPlatforms] = useState([]);
-  const [media, setMedia] = useState([]);          // [{ url, kind, name }]
+// Content types + upload plumbing shared by the main creative AND per-platform ones.
+const CONTENT_TYPES = ['post', 'video', 'reel', 'story'];
+const MAX_UPLOAD_MB = 200;
+const kindFromUrl = (u) => (
+  /\.(mp4|mov|webm|mkv)$/i.test(u) ? 'video'
+    : /\.(mp3|wav|ogg|m4a)$/i.test(u) ? 'audio'
+      : /\.(png|jpe?g|gif|webp|svg)$/i.test(u) ? 'image' : 'link'
+);
+// Upload to the super-admin backend → absolute { url, kind, name }[] (throws on failure).
+const uploadCreativeFiles = async (files) => {
+  const fd = new FormData();
+  files.forEach((f) => fd.append('files', f));
+  const res = await axios.post(`${ADMIN_BASE}/viral-requests/upload`, fd, {
+    ...auth(), headers: { ...auth().headers, 'Content-Type': 'multipart/form-data' }, timeout: 600000,
+  });
+  return res.data?.uploads || [];
+};
+
+// One creative block (content type + caption + hashtags + media). Used for the shared
+// creative and, per platform, for the optional overrides — same as the tenant form.
+const PlatformCreative = ({ value, onChange }) => {
   const [urlDraft, setUrlDraft] = useState('');
   const [uploading, setUploading] = useState(false);
   const [upErr, setUpErr] = useState('');
+  const media = value.media || [];
+  const patch = (v) => onChange({ ...value, ...v });
+  const addFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const tooBig = files.find((f) => f.size > MAX_UPLOAD_MB * 1024 * 1024);
+    if (tooBig) { setUpErr(`"${tooBig.name}" is ${(tooBig.size / 1048576).toFixed(0)}MB — max ${MAX_UPLOAD_MB}MB. Compress it or paste a URL instead.`); return; }
+    setUploading(true); setUpErr('');
+    try { patch({ media: [...media, ...(await uploadCreativeFiles(files))] }); }
+    catch (e) { setUpErr(e.response?.data?.message || (e.code === 'ECONNABORTED' ? 'Upload timed out — try a smaller file or paste a URL.' : 'Upload failed — you can paste a URL instead.')); }
+    finally { setUploading(false); }
+  };
+  const addUrl = () => { const u = urlDraft.trim(); if (!u) return; patch({ media: [...media, { url: u, kind: kindFromUrl(u), name: u }] }); setUrlDraft(''); };
+  const removeMedia = (i) => patch({ media: media.filter((_, idx) => idx !== i) });
+  return (
+    <div className="space-y-2.5">
+      <label className="block space-y-1">
+        <span className="text-xs font-bold text-gray-500">Content type</span>
+        <select value={value.content_type || 'post'} onChange={(e) => patch({ content_type: e.target.value })} className={inp}>
+          {CONTENT_TYPES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </label>
+      <label className="block space-y-1">
+        <span className="text-xs font-bold text-gray-500">Caption / post text</span>
+        <textarea value={value.caption || ''} onChange={(e) => patch({ caption: e.target.value })} rows={2} className={inp} placeholder="The exact copy the influencer should post…" />
+      </label>
+      <label className="block space-y-1">
+        <span className="text-xs font-bold text-gray-500">Hashtags</span>
+        <TagsInput value={value.hashtags || ''} onChange={(v) => patch({ hashtags: v })} placeholder="#campaign #topic — Enter or comma to add" />
+      </label>
+      <div className="space-y-1.5">
+        <span className="text-xs font-bold text-gray-500">Media <span className="font-normal text-gray-400">(image / video / audio — upload or paste a URL)</span></span>
+        <div className="flex items-center gap-2">
+          <label className={`shrink-0 h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-gray-300 text-xs font-semibold text-gray-500 cursor-pointer hover:bg-gray-50 ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>
+            <Upload className="h-4 w-4" /> {uploading ? 'Uploading…' : 'Upload'}
+            <input type="file" multiple accept="image/*,video/*,audio/*" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+          </label>
+          <input value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addUrl(); } }} className={inp} placeholder="…or paste a URL" />
+          <button type="button" onClick={addUrl} className="shrink-0 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-50">Add</button>
+        </div>
+        {upErr && <p className="text-xs text-red-500">{upErr}</p>}
+        {media.length > 0 && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {media.map((m, i) => (
+              <div key={i} className="relative group">
+                <MediaThumb m={m} />
+                <button type="button" onClick={() => removeMedia(i)} title="Remove"
+                  className="absolute -top-1.5 -right-1.5 bg-white rounded-full border border-gray-200 p-0.5 text-gray-400 hover:text-red-500 shadow-sm">
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ── Auto-approval settings drawer ─────────────────────────────────────────────
+const Switch = ({ checked, onChange }) => (
+  <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
+    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? '' : 'bg-gray-200'}`}
+    style={checked ? { background: '#059669' } : {}}>
+    <span className={`inline-block h-5 w-5 mt-0.5 rounded-full bg-white shadow transform transition ${checked ? 'translate-x-5' : 'translate-x-0.5'}`} />
+  </button>
+);
+
+// Multi-select "chip" group — click to toggle each value. Empty selection = "any".
+const ChipGroup = ({ options, selected, onToggle, labelOf }) => (
+  <div className="flex flex-wrap gap-1.5">
+    {options.map((o) => {
+      const on = selected.includes(o);
+      return (
+        <button key={o} type="button" onClick={() => onToggle(o)}
+          className={`text-xs px-2.5 py-1 rounded-full border transition-colors capitalize ${on ? 'text-white border-transparent' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}
+          style={on ? { background: ORANGE } : {}}>{labelOf ? labelOf(o) : o}</button>
+      );
+    })}
+  </div>
+);
+
+const AutoApprovalSettings = ({ tenants, onClose, onSaved }) => {
+  const [cfg, setCfg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await axios.get(`${ADMIN_BASE}/viral-requests/auto-approval/config`, auth());
+        const c = res.data.config || {};
+        setCfg({ enabled: !!c.enabled, offerType: c.offerType || 'auction', criteria: { budgetMin: 0, budgetMax: 0, minTargetReach: 0, allowedPlatforms: [], allowedContentTypes: [], requireMedia: false, requireCaption: false, allowedTenantTypes: [], tenantScope: 'all', tenantAllowlist: [], ...(c.criteria || {}) } });
+      } catch (e) { setErr(e.response?.data?.message || 'Could not load settings.'); }
+    })();
+  }, []);
+
+  const patchC = (v) => setCfg((s) => ({ ...s, criteria: { ...s.criteria, ...v } }));
+  const toggleIn = (key, val) => patchC({ [key]: cfg.criteria[key].includes(val) ? cfg.criteria[key].filter((x) => x !== val) : [...cfg.criteria[key], val] });
+
+  const save = async () => {
+    setBusy(true); setErr('');
+    try {
+      const res = await axios.put(`${ADMIN_BASE}/viral-requests/auto-approval/config`, {
+        enabled: cfg.enabled, offerType: cfg.offerType, criteria: cfg.criteria,
+      }, auth());
+      onSaved(res.data.config || cfg);
+    } catch (e) {
+      setErr(e.response?.data?.message || 'Failed to save.');
+    } finally { setBusy(false); }
+  };
+
+  const numField = (key, label, prefix) => (
+    <label className="block space-y-1">
+      <span className="text-xs font-bold text-gray-500">{label}</span>
+      <div className="flex items-center gap-1">
+        {prefix && <span className="text-sm text-gray-400">{prefix}</span>}
+        <input type="number" min={0} value={cfg.criteria[key] || ''} onChange={(e) => patchC({ [key]: Math.max(0, Number(e.target.value) || 0) })}
+          className={inp} placeholder="0 = no limit" />
+      </div>
+    </label>
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h3 className="font-bold text-gray-800 flex items-center gap-2"><Settings className="h-4 w-4 text-gray-400" /> Auto-approval settings</h3>
+          <button onClick={onClose}><X className="h-5 w-5 text-gray-400" /></button>
+        </div>
+
+        {!cfg ? (
+          err ? (
+            <div className="space-y-3">
+              <p className="text-sm text-red-500">{err}</p>
+              <button onClick={onClose} className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200">Close</button>
+            </div>
+          ) : <p className="text-sm text-gray-400">Loading…</p>
+        ) : (
+          <>
+            {err && <p className="text-sm text-red-500">{err}</p>}
+
+            {/* Master toggle */}
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-gray-100 bg-gray-50/50 p-3">
+              <div>
+                <p className="text-sm font-bold text-gray-800">Enable auto-approval</p>
+                <p className="text-[11px] text-gray-500 mt-0.5">When ON, pending requests that pass every criterion below are approved & published automatically. When OFF, you approve everything manually.</p>
+              </div>
+              <Switch checked={cfg.enabled} onChange={(v) => setCfg((s) => ({ ...s, enabled: v }))} />
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs font-bold text-gray-500 uppercase tracking-widest">Approve only when a request meets ALL of these</p>
+              <p className="text-[11px] text-gray-400 -mt-2">Leave a threshold at 0 or a list empty to not enforce it.</p>
+
+              <div className="grid grid-cols-2 gap-2">
+                {numField('budgetMin', 'Min budget', '₹')}
+                {numField('budgetMax', 'Max budget', '₹')}
+                {numField('minTargetReach', 'Min target reach')}
+              </div>
+
+              <div className="space-y-1">
+                <span className="text-xs font-bold text-gray-500">Allowed platforms</span>
+                <ChipGroup options={PLATFORMS} selected={cfg.criteria.allowedPlatforms} onToggle={(v) => toggleIn('allowedPlatforms', v)} />
+              </div>
+              <div className="space-y-1">
+                <span className="text-xs font-bold text-gray-500">Allowed content types</span>
+                <ChipGroup options={ALL_CONTENT_TYPES} selected={cfg.criteria.allowedContentTypes} onToggle={(v) => toggleIn('allowedContentTypes', v)} />
+              </div>
+              <div className="space-y-1">
+                <span className="text-xs font-bold text-gray-500">Allowed tenant types</span>
+                <ChipGroup options={TENANT_TYPES} selected={cfg.criteria.allowedTenantTypes} onToggle={(v) => toggleIn('allowedTenantTypes', v)} />
+              </div>
+
+              <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer">
+                  <input type="checkbox" checked={cfg.criteria.requireMedia} onChange={(e) => patchC({ requireMedia: e.target.checked })} /> Require media attached
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer">
+                  <input type="checkbox" checked={cfg.criteria.requireCaption} onChange={(e) => patchC({ requireCaption: e.target.checked })} /> Require a caption
+                </label>
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-gray-100 p-3">
+                <span className="text-xs font-bold text-gray-500">Which tenants</span>
+                <div className="flex gap-3 text-xs">
+                  <label className="flex items-center gap-1.5 cursor-pointer"><input type="radio" name="scope" checked={cfg.criteria.tenantScope === 'all'} onChange={() => patchC({ tenantScope: 'all' })} /> All tenants</label>
+                  <label className="flex items-center gap-1.5 cursor-pointer"><input type="radio" name="scope" checked={cfg.criteria.tenantScope === 'allowlist'} onChange={() => patchC({ tenantScope: 'allowlist' })} /> Only selected tenants</label>
+                </div>
+                {cfg.criteria.tenantScope === 'allowlist' && (
+                  <div className="pt-1 max-h-32 overflow-y-auto space-y-1">
+                    {tenants.length === 0 && <p className="text-[11px] text-gray-400">No tenants loaded.</p>}
+                    {tenants.map((t) => (
+                      <label key={t.id} className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                        <input type="checkbox" checked={cfg.criteria.tenantAllowlist.includes(t.id)}
+                          onChange={() => toggleIn('tenantAllowlist', t.id)} />
+                        {t.name || t.slug} <span className="text-gray-300">· {t.type}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-bold text-gray-500">Auto-approved auction offer type</span>
+                <select value={cfg.offerType} onChange={(e) => setCfg((s) => ({ ...s, offerType: e.target.value }))} className={inp}>
+                  <option value="auction">Auction (influencers bid)</option>
+                  <option value="fixed">Fixed payout (= requested budget)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={onClose} className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200">Cancel</button>
+              <button onClick={save} disabled={busy} className="h-9 px-4 rounded-lg text-xs font-bold text-white disabled:opacity-60" style={{ background: ORANGE }}>
+                {busy ? 'Saving…' : 'Save settings'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
+  const [tenantKey, setTenantKey] = useState('');
+  const [form, setForm] = useState({ title: '', description: '', content_type: 'video', target_reach: '', budget: '', location: '', caption: '', hashtags: '', media: [] });
+  const [platforms, setPlatforms] = useState([]);
+  const [overrides, setOverrides] = useState({});  // { [platform]: { content_type, caption, hashtags, media } }
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const togglePlatform = (p) => setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
-
-  // Upload picked files to the super-admin backend → absolute URLs (same media shape
-  // the tenant form produces), so the creative shows everywhere it's later rendered.
-  const MAX_MB = 200;
-  const addFiles = async (fileList) => {
-    const files = Array.from(fileList || []);
-    if (!files.length) return;
-    const tooBig = files.find((f) => f.size > MAX_MB * 1024 * 1024);
-    if (tooBig) { setUpErr(`"${tooBig.name}" is ${(tooBig.size / 1048576).toFixed(0)}MB — max ${MAX_MB}MB. Compress it or paste a URL instead.`); return; }
-    setUploading(true); setUpErr('');
-    try {
-      const fd = new FormData();
-      files.forEach((f) => fd.append('files', f));
-      const res = await axios.post(`${ADMIN_BASE}/viral-requests/upload`, fd, {
-        ...auth(), headers: { ...auth().headers, 'Content-Type': 'multipart/form-data' }, timeout: 600000,
-      });
-      setMedia((prev) => [...prev, ...(res.data?.uploads || [])]);
-    } catch (e) {
-      setUpErr(e.response?.data?.message || (e.code === 'ECONNABORTED' ? 'Upload timed out — try a smaller file or paste a URL.' : 'Upload failed — you can paste a URL instead.'));
-    } finally { setUploading(false); }
-  };
-  const addUrl = () => {
-    const u = urlDraft.trim();
-    if (!u) return;
-    const kind = /\.(mp4|mov|webm|mkv)$/i.test(u) ? 'video' : /\.(mp3|wav|ogg|m4a)$/i.test(u) ? 'audio' : /\.(png|jpe?g|gif|webp|svg)$/i.test(u) ? 'image' : 'link';
-    setMedia((prev) => [...prev, { url: u, kind, name: u }]);
-    setUrlDraft('');
-  };
-  const removeMedia = (i) => setMedia((prev) => prev.filter((_, idx) => idx !== i));
+  const toggleOverride = (p, on) => setOverrides((o) => {
+    const next = { ...o };
+    if (on) next[p] = { content_type: 'post', caption: '', hashtags: '', media: [] };
+    else delete next[p];
+    return next;
+  });
 
   const submit = async () => {
     if (!tenantKey) { setErr('Pick a tenant.'); return; }
@@ -336,7 +681,9 @@ const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
         location: form.location.trim() || undefined,
         caption: form.caption.trim(),
         hashtags: form.hashtags,
-        media,
+        media: form.media,
+        // Per-platform overrides (only the platforms the admin chose to customize).
+        platform_content: platforms.filter((p) => overrides[p]).map((p) => ({ platform: p, ...overrides[p] })),
       }, auth());
       onCreated();
     } catch (e) {
@@ -369,46 +716,15 @@ const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
           <span className="text-xs font-bold text-gray-500">Brief / context</span>
           <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={2} className={inp} />
         </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-bold text-gray-500">Caption / post text</span>
-          <textarea value={form.caption} onChange={(e) => set('caption', e.target.value)} rows={2} className={inp} placeholder="The exact copy the influencer should post…" />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-bold text-gray-500">Hashtags</span>
-          <TagsInput value={form.hashtags} onChange={(v) => set('hashtags', v)} placeholder="#campaign #topic — Enter or comma to add" />
-        </label>
-        <div className="space-y-1.5">
-          <span className="text-xs font-bold text-gray-500">Media <span className="font-normal text-gray-400">(image / video / audio — upload or paste a URL)</span></span>
-          <div className="flex items-center gap-2">
-            <label className={`shrink-0 h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-gray-300 text-xs font-semibold text-gray-500 cursor-pointer hover:bg-gray-50 ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>
-              <Upload className="h-4 w-4" /> {uploading ? 'Uploading…' : 'Upload'}
-              <input type="file" multiple accept="image/*,video/*,audio/*" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
-            </label>
-            <input value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addUrl(); } }} className={inp} placeholder="…or paste a URL" />
-            <button type="button" onClick={addUrl} className="shrink-0 h-9 px-3 rounded-lg text-xs font-bold text-gray-600 border border-gray-200 hover:bg-gray-50">Add</button>
-          </div>
-          {upErr && <p className="text-xs text-red-500">{upErr}</p>}
-          {media.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {media.map((m, i) => (
-                <div key={i} className="relative group">
-                  <MediaThumb m={m} />
-                  <button type="button" onClick={() => removeMedia(i)} title="Remove"
-                    className="absolute -top-1.5 -right-1.5 bg-white rounded-full border border-gray-200 p-0.5 text-gray-400 hover:text-red-500 shadow-sm">
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+        {/* Shared creative — used for every platform by default (mirrors the tenant form) */}
+        <div className="border border-gray-100 rounded-xl p-3 bg-gray-50/40">
+          <p className="text-xs font-bold text-gray-600 mb-2">Creative <span className="font-normal text-gray-400">— used for every platform by default</span></p>
+          <PlatformCreative
+            value={{ content_type: form.content_type, caption: form.caption, hashtags: form.hashtags, media: form.media }}
+            onChange={(v) => setForm((f) => ({ ...f, ...v }))}
+          />
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="block space-y-1">
-            <span className="text-xs font-bold text-gray-500">Content type</span>
-            <select value={form.content_type} onChange={(e) => set('content_type', e.target.value)} className={inp}>
-              {['post', 'video', 'reel', 'story'].map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </label>
+        <div className="grid grid-cols-3 gap-2">
           <label className="block space-y-1">
             <span className="text-xs font-bold text-gray-500">Location</span>
             <input value={form.location} onChange={(e) => set('location', e.target.value)} className={inp} />
@@ -432,6 +748,33 @@ const CreateRequestModal = ({ tenants, onClose, onCreated }) => {
             ))}
           </div>
         </div>
+
+        {/* Per-platform overrides — same as the tenant form. Toggle a platform to give
+            it its own format / caption / media; otherwise it uses the creative above. */}
+        {platforms.length > 0 && (
+          <div className="space-y-2">
+            <span className="text-xs font-bold text-gray-500">Platform-specific content <span className="font-normal text-gray-400">(optional)</span></span>
+            {platforms.map((p) => {
+              const on = !!overrides[p];
+              return (
+                <div key={p} className="border border-gray-100 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-gray-700">{p}</span>
+                    <label className="flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer">
+                      <input type="checkbox" checked={on} onChange={(e) => toggleOverride(p, e.target.checked)} /> Customize
+                    </label>
+                  </div>
+                  {on && (
+                    <div className="mt-3">
+                      <PlatformCreative value={overrides[p]} onChange={(v) => setOverrides((o) => ({ ...o, [p]: v }))} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <div className="flex justify-end gap-2 pt-2">
           <button onClick={onClose} className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200">Cancel</button>
           <button onClick={submit} disabled={busy} className="h-9 px-4 rounded-lg text-xs font-bold text-white disabled:opacity-60" style={{ background: ORANGE }}>
