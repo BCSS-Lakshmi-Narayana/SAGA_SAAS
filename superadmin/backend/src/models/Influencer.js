@@ -7,41 +7,11 @@ const socialHandleSchema = new mongoose.Schema(
   {
     platform: { type: String, default: '' },
     url: { type: String, default: '' },
-    username: { type: String, default: '' },       // @handle read from the profile
-    displayName: { type: String, default: '' },     // profile display name (readable words)
-    bio: { type: String, default: '' },             // bio lines read by OCR (emojis dropped)
-    postsCount: { type: Number, default: 0 },       // total posts shown on the profile
     followerCount: { type: Number, default: 0 },
-    followingCount: { type: Number, default: 0 },
     screenshotUrl: { type: String, default: '' },
     engagementRate: { type: Number, default: 0 },
     avgImpressions: { type: Number, default: 0 },
     lastSyncDate: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
-// KYC / credential document the influencer uploads from the portal (government ID,
-// PAN, bank proof…). The file lives on disk under public/uploads/influencer-docs;
-// only the public URL and the admin review status are stored here.
-const verificationDocumentSchema = new mongoose.Schema(
-  {
-    id: { type: String, default: uuidv4 },
-    name: { type: String, default: '' },
-    type: { type: String, default: 'file-text' }, // icon key: id-card | file-text | landmark | map-pin
-    url: { type: String, default: '' },
-    originalName: { type: String, default: '' },
-    mimeType: { type: String, default: '' },
-    size: { type: Number, default: 0 },
-    // Set by the super admin when the document is reviewed.
-    status: {
-      type: String,
-      enum: ['Pending Review', 'Verified', 'Rejected'],
-      default: 'Pending Review',
-    },
-    reviewNote: { type: String, default: '' }, // why it was rejected, shown to the influencer
-    reviewedAt: { type: Date },
-    uploadedAt: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -63,7 +33,6 @@ const influencerSchema = new mongoose.Schema(
     location: { type: String, default: '' },
     bio: { type: String, default: '' },
     socialHandles: { type: [socialHandleSchema], default: [] },
-    verificationDocuments: { type: [verificationDocumentSchema], default: [] },
     // incomplete → (profile submitted) pending → (admin) approved | rejected
     status: {
       type: String,
@@ -73,6 +42,12 @@ const influencerSchema = new mongoose.Schema(
     },
     rejectionReason: { type: String, default: '' },
     last_login: Date,
+    otp_hash: String,
+    otp_expires: Date,
+    isVerified: { type: Boolean, default: false },
+    passwordResetToken: String,
+    passwordResetExpires: Date,
+    passwordChangedAt: Date,
   },
   { timestamps: true, collection: 'influencers' }
 );
