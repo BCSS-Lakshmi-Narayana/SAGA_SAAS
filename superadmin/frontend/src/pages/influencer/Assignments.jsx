@@ -5,25 +5,30 @@ import {
   AlertCircle, Eye, MessageSquare, Send, Calendar, CheckCircle2, 
   ArrowLeft, Paperclip, Clipboard, Folder, Link as LinkIcon, 
   DollarSign, UserCheck, ShieldAlert, Award, ListChecks, Info, Clock,
-  Sparkles, Check, Bookmark, FileText, Upload
+  Sparkles, Check, Bookmark, FileText, Upload, Copy, ChevronDown, ChevronUp
 } from 'lucide-react';
 import inf, { API_URL } from './api';
 import { useTheme } from './ThemeContext';
+// The one platform list the whole app shares, so a dropdown can never offer a
+// network the product does not support. canonicalPlatform() also settles the
+// X/Twitter split, so an override saved as "X" still matches a campaign platform
+// stored as "Twitter".
+import { SOCIAL_PLATFORMS, canonicalPlatform } from '../../components/socialPlatforms';
+import PlatformBriefBoard from '../../components/PlatformBriefBoard';
 // Shared with the super admin's campaign detail view so both show the same numbers.
 import {
   statusLabel, contractAmount, formatDate, expectedDeliverables, assignmentProgress,
 } from '../../components/assignmentProgress';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
 
+// Keyed by statusLabel() output — the API's only assignment states are
+// Assigned | InProgress | Completed, so there is nothing else to style.
 const STATUS_CLASSES = {
   'Assigned': 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-800/30',
   'In Progress': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-800/30',
-  'Submitted': 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/20 dark:text-indigo-400 dark:border-indigo-800/30',
-  'Under Review': 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/20 dark:text-purple-400 dark:border-purple-800/30',
-  'Revision Requested': 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/20 dark:text-red-400 dark:border-red-800/30',
-  'Approved': 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-800/30',
   'Completed': 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30',
 };
 
@@ -124,6 +129,10 @@ const Assignments = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // load() re-fetches both assignments and posts and reads no state, so deps are
+  // empty; an open detail view is re-synced by the effect on `assignments` below.
+  useRegisterRefresh(() => load(), []);
 
   const postsFor = (assignmentId) => posts.filter((p) => String(p.assignmentId) === String(assignmentId));
 
@@ -282,11 +291,9 @@ const Assignments = () => {
               onChange={(e) => setPostPlatform(e.target.value)}
               className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none"
             >
-              <option value="Instagram">Instagram</option>
-              <option value="YouTube">YouTube</option>
-              <option value="Twitter">Twitter/X</option>
-              <option value="Facebook">Facebook</option>
-              <option value="LinkedIn">LinkedIn</option>
+              {SOCIAL_PLATFORMS.map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
+              ))}
             </select>
           </div>
 
@@ -368,9 +375,8 @@ const Assignments = () => {
 
   // Statistics calculation from live data
   const statActive = assignments.filter(a => ['Assigned', 'In Progress'].includes(statusLabel(a.status))).length;
-  // Work that is with the campaign team: deliverables have been logged but the
-  // assignment has not been closed out yet.
-  const statPending = assignments.filter(a => statusLabel(a.status) !== 'Completed' && postsFor(a._id).length > 0).length;
+  // Open assignments that already have at least one live link logged against them.
+  const statInDelivery = assignments.filter(a => statusLabel(a.status) !== 'Completed' && postsFor(a._id).length > 0).length;
   const statCompleted = assignments.filter(a => statusLabel(a.status) === 'Completed').length;
   const statDueThisWeek = assignments.filter(a => {
     if (!a.campaign?.deadline) return false;
@@ -494,6 +500,10 @@ const Assignments = () => {
               </div>
             )}
 
+            {/* The exact copy per platform. Keyed on the assignment so switching to
+                another one re-opens the board instead of inheriting a collapsed state. */}
+            <PlatformBriefBoard key={a._id} campaign={c} />
+
             <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-5">
               <div className="flex justify-between items-center pb-2 border-b border-slate-50 dark:border-slate-800">
                 <div>
@@ -510,8 +520,9 @@ const Assignments = () => {
                       className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition cursor-pointer">
                       <Plus className="h-3.5 w-3.5" /> Submit Link
                     </button>
-                    {/* Offered only once every deliverable is in — the API enforces the same rule. */}
-                    {progress.pct >= 90 && (
+                    {/* Offered only once every deliverable is in — completeAssignment()
+                        rejects the call on the same submitted < expected test. */}
+                    {progress.submitted >= progress.expected && (
                       <button onClick={() => markCompleted(a)} disabled={completingId === a._id}
                         className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60">
                         <CheckCircle2 className="h-3.5 w-3.5" />
@@ -608,8 +619,8 @@ const Assignments = () => {
               </div>
 
               <div className="border-t border-slate-50 dark:border-slate-800 pt-4 space-y-3.5 text-xs font-semibold">
-                <DetailRow label="Brand sponsor" value="Brand Sponsor" />
-                <DetailRow label="Contract amount" value={`₹${amountVal.toLocaleString('en-IN')}`} bordered />
+                {/* No sponsor row: campaignBrief() withholds client identity from the portal. */}
+                <DetailRow label="Contract amount" value={`₹${amountVal.toLocaleString('en-IN')}`} />
                 <DetailRow
                   label="Timeframe deadline"
                   value={c?.deadline ? formatDate(c.deadline) : 'No deadline set'}
@@ -693,19 +704,19 @@ const Assignments = () => {
           iconBgClass="bg-blue-500/10" 
           iconTextClass="text-blue-500" 
         />
-        <StatCard 
-          label="Pending Review" 
-          value={statPending} 
-          subtitle="Awaiting review" 
-          icon={Clock} 
-          iconBgClass="bg-amber-500/10" 
-          iconTextClass="text-amber-500" 
+        <StatCard
+          label="In Delivery"
+          value={statInDelivery}
+          subtitle="Links logged, not yet complete"
+          icon={Clock}
+          iconBgClass="bg-amber-500/10"
+          iconTextClass="text-amber-500"
         />
-        <StatCard 
-          label="Completed" 
-          value={statCompleted} 
-          subtitle="Approved deliverables" 
-          icon={CheckCircle2} 
+        <StatCard
+          label="Completed"
+          value={statCompleted}
+          subtitle="Marked complete by you"
+          icon={CheckCircle2}
           iconBgClass="bg-green-500/10" 
           iconTextClass="text-green-500" 
         />
@@ -829,7 +840,7 @@ const Assignments = () => {
               <div>
                 <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">No Active Assignments</h3>
                 <p className="text-xs text-gray-450 dark:text-slate-400 font-semibold leading-relaxed mt-2 max-w-xl">
-                  Once a proposal is accepted, your deliverables and deadlines will appear here.
+                  Once the platform awards you a campaign, its brief, deliverables and deadline appear here.
                 </p>
               </div>
               
@@ -856,17 +867,17 @@ const Assignments = () => {
           <div className="bg-white dark:bg-[#162033] rounded-xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-6 text-left">
             <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">Assignment Lifecycle Timeline</h4>
             <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative">
-              <WorkflowStep num="1" title="Bid Submitted" desc="Valuation pitch proposed" />
+              <WorkflowStep num="1" title="Bid Placed" desc="You pitch on a published auction, or accept a fixed offer" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="2" title="Accepted" desc="Valuation proposal accepted" />
+              <WorkflowStep num="2" title="Bid Awarded" desc="The platform admin picks the winning creator" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="3" title="Assignment" desc="Contract assignment released" />
+              <WorkflowStep num="3" title="Assignment Created" desc="Brief, deadline and contract amount appear here" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="4" title="Deliverables" desc="Upload links & screenshot guides" />
+              <WorkflowStep num="4" title="Deliverables Logged" desc="You submit each live post link with its metrics" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="5" title="Brand Review" desc="Sponsor audits live content" />
+              <WorkflowStep num="5" title="Marked Complete" desc="You confirm delivery once every link is logged" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="6" title="Completed" desc="Approved and payout released" />
+              <WorkflowStep num="6" title="Payout Released" desc="The platform signs off and marks the payment paid" />
             </div>
           </div>
 
@@ -878,20 +889,20 @@ const Assignments = () => {
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Upload Before Deadlines</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Submit drafts early to allow time for sponsor review cycle.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Log Links As They Go Live</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Each assignment shows the campaign deadline — submit every post URL before it passes.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Keep File Names Organized</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Structure assets clearly to prevent delivery confusion.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Upload A Screenshot</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">The log form reads reach, views, likes and comments straight off your post screenshot.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Respond Quickly</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reply immediately to brand sponsor revision requests.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Finish Every Deliverable</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Mark as Completed unlocks only once all expected posts are logged.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Check Requirements</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Audit briefs and brand guidelines carefully before filming.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Follow The Brief</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Publish on the listed platforms and use the campaign assets and reference links provided.</p>
               </div>
             </div>
           </div>
@@ -954,10 +965,8 @@ const Assignments = () => {
                     <h3 className="font-bold text-base text-gray-900 dark:text-slate-100 leading-snug truncate">
                       {a.campaign?.title || 'Campaign no longer available'}
                     </h3>
-                    {/* Brand + Deliverables */}
+                    {/* Deliverables asked for (the client's identity is not sent to the portal) */}
                     <p className="text-[11px] font-semibold text-gray-400 dark:text-slate-500">
-                      Brand Sponsor
-                      <span className="mx-1.5 text-gray-300 dark:text-slate-700">·</span>
                       {deliverablesSummary}
                     </p>
                   </div>
@@ -1036,7 +1045,8 @@ const Assignments = () => {
 
                   {/* CTA */}
                   <div className="flex items-center gap-2">
-                    {progressPct >= 90 && label !== 'Completed' && (
+                    {/* Same gate the API applies — every deliverable must be logged first. */}
+                    {loggedPosts.length >= expected && label !== 'Completed' && (
                       <button
                         onClick={() => markCompleted(a)}
                         disabled={completingId === a._id}
@@ -1086,18 +1096,6 @@ const StatCard = ({ label, value, subtitle, icon: Icon, iconBgClass, iconTextCla
       <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block truncate leading-tight">{label}</span>
       <span className="text-xl font-bold text-gray-905 dark:text-slate-100 block leading-none">{value}</span>
       <span className="text-[10px] text-gray-400 dark:text-slate-500 block truncate font-medium mt-1">{subtitle}</span>
-    </div>
-  </div>
-);
-
-const WorkflowStep = ({ num, title, desc }) => (
-  <div className="flex flex-col items-center text-center max-w-[140px] space-y-2 opacity-50 dark:opacity-40">
-    <div className="h-9 w-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xs font-bold text-gray-500 dark:text-slate-400">
-      {num}
-    </div>
-    <div className="space-y-0.5">
-      <p className="text-[11px] font-bold text-gray-800 dark:text-slate-200">{title}</p>
-      <p className="text-[9px] text-gray-400 dark:text-slate-500 leading-tight">{desc}</p>
     </div>
   </div>
 );

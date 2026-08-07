@@ -46,6 +46,18 @@ const verificationDocumentSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// Portal preferences the influencer sets on the Settings screen. Embedded rather
+// than a separate collection because they are read on every /me call.
+const preferencesSchema = new mongoose.Schema(
+  {
+    language: { type: String, default: 'English' },
+    emailNotifications: { type: Boolean, default: true },
+    smsNotifications: { type: Boolean, default: false },
+    marketingEmails: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 /**
  * Influencer — a self-service portal account that ALSO carries the onboarding
  * profile and approval status in a single document. Lives in the Super Admin DB.
@@ -64,6 +76,9 @@ const influencerSchema = new mongoose.Schema(
     bio: { type: String, default: '' },
     socialHandles: { type: [socialHandleSchema], default: [] },
     verificationDocuments: { type: [verificationDocumentSchema], default: [] },
+    // Defaulted so accounts created before this field existed still read back a
+    // complete object instead of undefined.
+    preferences: { type: preferencesSchema, default: () => ({}) },
     // incomplete → (profile submitted) pending → (admin) approved | rejected
     status: {
       type: String,

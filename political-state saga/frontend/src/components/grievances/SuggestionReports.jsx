@@ -30,6 +30,7 @@ import {
     TooltipProvider
 } from '../ui/tooltip';
 import { cn } from '../../lib/utils';
+import { useRegisterRefresh } from '../PageRefresh';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 
@@ -526,6 +527,16 @@ export const SuggestionReports = ({ openReportCode = '', onReportCodeHandled }) 
     useEffect(() => {
         fetchReports();
     }, [fetchReports]);
+
+    // The header Refresh button reloads the rows the operator is reading, not just
+    // the page's stat tiles. Only the active report sub-tab is mounted, so exactly
+    // one report table is ever registered. deps list every value fetchReports puts
+    // on the wire — omit one and Refresh would re-run an older closure and quietly
+    // replace the table with page 1 of the unfiltered list.
+    useRegisterRefresh(fetchReports, [
+        page, platform, categoryFilter, fromDate, toDate, searchTerm,
+        sortConfig.key, sortConfig.direction
+    ]);
 
     useEffect(() => {
         const code = String(openReportCode || '').trim();

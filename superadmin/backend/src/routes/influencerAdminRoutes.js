@@ -122,6 +122,10 @@ router.get('/analytics', influencerAdminController.analytics);
 
 // Viral Campaign requests (raised by tenants in their Saga app → reviewed here).
 router.get('/viral-requests', viralRequestController.getViralRequests);
+// Auto-approval: editable criteria config + the sweep that approves passing requests.
+router.get('/viral-requests/auto-approval/config', viralRequestController.getAutoApprovalConfig);
+router.put('/viral-requests/auto-approval/config', viralRequestController.updateAutoApprovalConfig);
+router.post('/viral-requests/auto-approval/run', viralRequestController.runAutoApproval);
 // Media upload for the create-request modal (returns absolute { uploads:[{url,kind,name}] }).
 router.post('/viral-requests/upload', withUploadErrors(mediaUpload.array('files', 10)), viralRequestController.uploadRequestMedia);
 router.post('/viral-requests/:type/:tenantId/create', viralRequestController.createViralRequest);

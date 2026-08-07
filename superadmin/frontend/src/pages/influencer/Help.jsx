@@ -1,44 +1,58 @@
 import React, { useState } from 'react';
 import { HelpCircle, Mail, Phone, MessageSquare, ChevronDown, ChevronUp, AlertCircle, CheckCircle } from 'lucide-react';
+import inf from './api';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
 
+// Deployment-specific contact channels. Anything not configured is simply not
+// rendered — a helpdesk address nobody reads is worse than no address at all.
+const SUPPORT_EMAIL = (import.meta.env.VITE_SUPPORT_EMAIL || '').trim();
+const SUPPORT_PHONE = (import.meta.env.VITE_SUPPORT_PHONE || '').trim();
+
+// Static copy, not state — only the expanded index below changes at runtime.
+const FAQS = [
+  {
+    q: 'How do I complete my profile?',
+    a: 'Go to My Profile, click "Edit Profile", and fill in your personal details (Full Name, Phone, Niche, Location, Bio) along with at least one social media handle. Saving a profile that has at least one handle moves your account to "Pending" — waiting for the platform team to review it.',
+  },
+  {
+    q: 'Where do campaigns come from, and how is one assigned to me?',
+    a: 'The platform team publishes campaigns on behalf of the client organisations they work with, and they appear on your Auctions page while bidding is open. Once your account is approved you can place a bid with your price and your declared reach, or — on a fixed-price offer — accept the stated amount. The platform team reviews the bids and awards the campaign; the one they award becomes an Assignment on your Assignments page.',
+  },
+  {
+    q: 'How do I update my social accounts?',
+    a: 'Update your platforms, profile links, follower counts and screenshot proof from the "Social Handles" section of the My Profile edit form. If your profile is Incomplete or Rejected, saving a handle resubmits it for review and your status returns to Pending. If you are already approved, editing your details does not affect your approved status.',
+  },
+  {
+    q: 'What does my verification status mean?',
+    a: 'It controls what you can do in the portal. "Incomplete" means your profile has no social handle yet, so it has never been submitted. "Pending" means the platform team is reviewing it. "Approved" means you can bid on campaigns and log posts. "Rejected" means changes were requested — the rejection reason is shown on your profile; fix it and save to resubmit.',
+  },
+  {
+    q: 'How do I get paid, and what does "Payout pending" mean?',
+    a: 'Your payout is the amount that was awarded on your bid (or the fixed amount you accepted). After you publish, log every deliverable on the assignment with its live post link and metrics, then mark the assignment complete — that puts it in front of the platform team for sign-off. Until they sign off and record the payment, the assignment shows "Payout pending"; it changes to "Paid" with the date once they do. The portal records the payout status, it does not move the money itself, so use Messages if a payment looks overdue.',
+  },
+];
+
 const Help = () => {
-  const [faqs, setFaqs] = useState([
-    {
-      q: 'How do I complete my profile?',
-      a: 'Go to your My Profile page, click on the "Edit Profile" button, and fill in your personal details (Full Name, Phone, Niche, Location, Bio) along with at least one social media channel. Once saved, your account moves to the "Pending admin approval" status.',
-      open: false,
-    },
-    {
-      q: 'How are campaign auctions assigned?',
-      a: 'Brands list campaign briefs in the Auctions page. If your account is approved, you can place a bid outlining your price and metrics. If the brand reviews and approves your bid, you will receive an active Assignment to fulfill.',
-      open: false,
-    },
-    {
-      q: 'How do I update my social accounts?',
-      a: 'You can update your platforms, profiles, follower counts, and screenshot proof links directly from the "Social Handles" section on the My Profile edit form. Adding or changing social handles will automatically resubmit your profile for administrative audit.',
-      open: false,
-    },
-    {
-      q: 'What is the verification status on my profile?',
-      a: 'Your verification status tracks your portal permissions. "Incomplete" profiles require social handles to submit. "Pending" accounts are in audit. "Approved" accounts are fully active to bid and create posts. "Rejected" status implies changes are requested; check the rejection reason for details.',
-      open: false,
-    },
-  ]);
+  const [openFaq, setOpenFaq] = useState(null);
 
   const [issueForm, setIssueForm] = useState({ subject: '', description: '' });
   const [submitting, setSubmitting] = useState(false);
   const [submitMsg, setSubmitMsg] = useState({ text: '', isError: false });
 
   const toggleFaq = (idx) => {
-    setFaqs(prev => prev.map((f, i) => (i === idx ? { ...f, open: !f.open } : f)));
+    setOpenFaq(prev => (prev === idx ? null : idx));
   };
 
-  const handleIssueSubmit = (e) => {
+  // There is no separate ticketing backend — the portal's real line to the platform
+  // team is the support chat, so an issue is posted as a chat message and answered
+  // in the same thread.
+  const handleIssueSubmit = async (e) => {
     e.preventDefault();
-    if (!issueForm.subject.trim() || !issueForm.description.trim()) {
+    const subject = issueForm.subject.trim();
+    const description = issueForm.description.trim();
+    if (!subject || !description) {
       setSubmitMsg({ text: 'Please fill in both fields.', isError: true });
       return;
     }
@@ -46,12 +60,22 @@ const Help = () => {
     setSubmitting(true);
     setSubmitMsg({ text: '', isError: false });
 
-    // Mock request sending
-    setTimeout(() => {
-      setSubmitMsg({ text: 'Thank you! Your issue has been submitted. Our support team will contact you shortly.', isError: false });
+    try {
+      await inf.post('/chat', { text: `Support request: ${subject}\n\n${description}`, attachments: [] });
+      setSubmitMsg({
+        text: 'Sent to the platform team as a support message. Their reply arrives in Messages — open the chat icon at the top of the page to follow the conversation.',
+        isError: false,
+      });
       setIssueForm({ subject: '', description: '' });
+    } catch (err) {
+      // Keep what they typed — a failed send must not cost them the write-up.
+      setSubmitMsg({
+        text: err.response?.data?.message || err.message || 'Could not send your message. Please try again.',
+        isError: true,
+      });
+    } finally {
       setSubmitting(false);
-    }, 1200);
+    }
   };
 
   return (
@@ -63,18 +87,18 @@ const Help = () => {
             <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5 border-b border-gray-100 pb-3">
               <HelpCircle className="h-4 w-4 text-[#F97316]" /> Frequently Asked Questions
             </h3>
-            
+
             <div className="space-y-3.5">
-              {faqs.map((faq, i) => (
+              {FAQS.map((faq, i) => (
                 <div key={i} className="border border-gray-100 rounded-xl overflow-hidden bg-gray-50/20 text-left">
-                  <button 
+                  <button
                     onClick={() => toggleFaq(i)}
                     className="w-full flex items-center justify-between p-4 focus:outline-none hover:bg-gray-50 transition-colors"
                   >
                     <span className="text-xs font-bold text-gray-800">{faq.q}</span>
-                    {faq.open ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+                    {openFaq === i ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
                   </button>
-                  {faq.open && (
+                  {openFaq === i && (
                     <div className="p-4 pt-0 border-t border-gray-50 text-xs text-gray-500 leading-relaxed bg-white">
                       {faq.a}
                     </div>
@@ -89,11 +113,15 @@ const Help = () => {
             <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5 border-b border-gray-100 pb-3">
               <MessageSquare className="h-4 w-4 text-[#F97316]" /> Report an Issue
             </h3>
-            
+
+            <p className="text-xs text-gray-400 leading-normal">
+              This sends a message to the platform team in your support chat. Their reply appears in Messages.
+            </p>
+
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Subject</label>
-                <input 
+                <input
                   type="text"
                   placeholder="Summarize the problem"
                   value={issueForm.subject}
@@ -104,7 +132,7 @@ const Help = () => {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Description</label>
-                <textarea 
+                <textarea
                   rows={4}
                   placeholder="Explain the details of your issue..."
                   value={issueForm.description}
@@ -121,15 +149,15 @@ const Help = () => {
               </p>
             )}
 
-            <button 
-              type="submit" 
+            <button
+              type="submit"
               disabled={submitting}
-              className="h-11 px-6 rounded-xl font-bold text-xs text-white disabled:opacity-60 transition active:scale-[0.98]" 
+              className="h-11 px-6 rounded-xl font-bold text-xs text-white disabled:opacity-60 transition active:scale-[0.98]"
               style={{ backgroundColor: ORANGE }}
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = ORANGE_HOVER}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = ORANGE}
             >
-              {submitting ? 'Submitting Issue…' : 'Submit Issue'}
+              {submitting ? 'Sending…' : 'Send to Support'}
             </button>
           </form>
         </div>
@@ -141,34 +169,40 @@ const Help = () => {
               Contact Support
             </h3>
             <p className="text-xs text-gray-400 leading-normal">
-              Need direct assistance? Get in touch with our helpdesk.
+              The support chat is the fastest way to reach the platform team — open the message icon at the top of the page to see your thread and their replies.
             </p>
-            
-            <div className="space-y-3.5 pt-2">
-              <div className="flex items-center gap-3 border-b border-gray-100 pb-3 text-left">
-                <div className="h-9 w-9 rounded-xl bg-orange-50 text-[#F97316] flex items-center justify-center flex-shrink-0">
-                  <Mail className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold text-gray-450 uppercase tracking-wide">Support Email</p>
-                  <a href="mailto:support@blurasaga.com" className="text-xs font-bold text-gray-700 hover:text-[#F97316] transition block truncate">
-                    support@blurasaga.com
-                  </a>
-                </div>
-              </div>
 
-              <div className="flex items-center gap-3 text-left">
-                <div className="h-9 w-9 rounded-xl bg-orange-50 text-[#F97316] flex items-center justify-center flex-shrink-0">
-                  <Phone className="h-5 w-5" />
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold text-gray-450 uppercase tracking-wide">Phone Number</p>
-                  <p className="text-xs font-bold text-gray-700">
-                    +91 98765 43210
-                  </p>
-                </div>
+            {(SUPPORT_EMAIL || SUPPORT_PHONE) && (
+              <div className="space-y-3.5 pt-2">
+                {SUPPORT_EMAIL && (
+                  <div className={`flex items-center gap-3 text-left ${SUPPORT_PHONE ? 'border-b border-gray-100 pb-3' : ''}`}>
+                    <div className="h-9 w-9 rounded-xl bg-orange-50 text-[#F97316] flex items-center justify-center flex-shrink-0">
+                      <Mail className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold text-gray-450 uppercase tracking-wide">Support Email</p>
+                      <a href={`mailto:${SUPPORT_EMAIL}`} className="text-xs font-bold text-gray-700 hover:text-[#F97316] transition block truncate">
+                        {SUPPORT_EMAIL}
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {SUPPORT_PHONE && (
+                  <div className="flex items-center gap-3 text-left">
+                    <div className="h-9 w-9 rounded-xl bg-orange-50 text-[#F97316] flex items-center justify-center flex-shrink-0">
+                      <Phone className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold text-gray-450 uppercase tracking-wide">Phone Number</p>
+                      <a href={`tel:${SUPPORT_PHONE.replace(/\s+/g, '')}`} className="text-xs font-bold text-gray-700 hover:text-[#F97316] transition block truncate">
+                        {SUPPORT_PHONE}
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>

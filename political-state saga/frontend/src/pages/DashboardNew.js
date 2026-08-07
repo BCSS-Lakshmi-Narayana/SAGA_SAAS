@@ -17,6 +17,7 @@ import { useDashboard } from '../contexts/DashboardContext';
 import { useTenant } from '../context/TenantContext';
 import { useCandidate } from '../context/CandidateContext';
 import { getTenantScope, describeScope, positiveShare, sentimentIndexOf } from '../lib/tenantScope';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // Lazy load heavy components
 const ManagedRibbonWidget = lazy(() => import('../components/dashboard/ManagedRibbonWidget'));
@@ -621,30 +622,34 @@ const Dashboard = () => {
     return ['ALL', ...set];
   }, [mlaLeaderboard]);
 
-  useEffect(() => {
+  // Lifted out of the effect below so the header Refresh can re-run the very
+  // same fetch. `isActive` is how the effect drops a response belonging to a
+  // tenant it has already moved on from; a manual refresh always keeps its own.
+  const fetchLeaderboard = useCallback(async (isActive = () => true) => {
     // Statewide leaderboard is a 'state'-type (state-party) concept — skip the
     // fetch entirely for single-politician tenants, where it's never rendered.
     if (tenant && tenant.type !== 'state') { setMlaLeaderboardLoading(false); return; }
     if (!tenant) return; // wait for tenant to resolve before deciding
+    setMlaLeaderboardLoading(true);
+    try {
+      const res = await api.get('/constituency-intel/leaderboard', {
+        params: { days: 365, sort: 'index', order: 'desc', limit: 200 },
+      });
+      if (isActive()) setMlaLeaderboard(res.data?.data || []);
+    } catch (_e) {
+      if (isActive()) setMlaLeaderboard([]);
+    } finally {
+      if (isActive()) setMlaLeaderboardLoading(false);
+    }
+  }, [tenant]);
+
+  useEffect(() => {
     let cancelled = false;
-    const fetchLeaderboard = async () => {
-      setMlaLeaderboardLoading(true);
-      try {
-        const res = await api.get('/constituency-intel/leaderboard', {
-          params: { days: 365, sort: 'index', order: 'desc', limit: 200 },
-        });
-        if (!cancelled) setMlaLeaderboard(res.data?.data || []);
-      } catch (_e) {
-        if (!cancelled) setMlaLeaderboard([]);
-      } finally {
-        if (!cancelled) setMlaLeaderboardLoading(false);
-      }
-    };
-    fetchLeaderboard();
+    fetchLeaderboard(() => !cancelled);
     return () => {
       cancelled = true;
     };
-  }, [tenant]);
+  }, [fetchLeaderboard]);
 
   // Extract data from context
   const alertData = dashboardData?.alertData || {};
@@ -661,6 +666,21 @@ const Dashboard = () => {
     }, 15000);
     return () => clearInterval(timer);
   }, [fetchDashboardData, refreshDashboard]);
+
+  // Two independent sources feed this screen — the shared dashboard context
+  // (alerts / reports / grievances / sentiment / categories) and the statewide
+  // leaderboard — so both are awaited together rather than half the page
+  // reloading. refreshDashboard() forces past the 30s context cache; the party
+  // filter and leaderboard paging are applied client-side, so neither is part
+  // of this closure.
+  //
+  // The embedded <AndhraPradeshMap> below registers its own loader for
+  // /dashboard/ap-map-data; the registry runs every registrant, so this one
+  // deliberately stays scoped to what this component actually fetches rather
+  // than reaching into the map's hook.
+  useRegisterRefresh(async () => {
+    await Promise.all([refreshDashboard(), fetchLeaderboard()]);
+  }, [refreshDashboard, fetchLeaderboard]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);

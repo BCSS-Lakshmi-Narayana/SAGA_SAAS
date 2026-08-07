@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Card } from '../components/ui/card';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 // Revamped Dashboard Component imports
 import { useDashboardData } from '../components/dashboard/apDashboard/useDashboardData';
@@ -37,7 +38,18 @@ const AndhraPradeshMap = ({ embedded = false }) => {
   // itself with the unit the user actually clicked.
   const [activeConstituency, setActiveConstituency] = useState(null);
 
-
+  // Every widget on this screen is fed by useDashboardData, so its own refresh()
+  // (a re-run of the whole parallel fetchAll) is exactly what the header button
+  // needs. refresh's identity changes whenever `filters` changes — listing it
+  // keeps the registered closure sending the dates/district the user picked.
+  //
+  // Registered above the `embedded` early return, so this component contributes
+  // exactly one loader either way: one on the standalone /andhra-pradesh-map
+  // route, and one when DashboardNew embeds it for a state-party tenant. In the
+  // embedded case that entry sits alongside DashboardNew's own — the registry is
+  // keyed per instance, so the two coexist instead of overwriting each other,
+  // which is what used to leave the map showing its page-open shading.
+  useRegisterRefresh(refresh, [refresh]);
 
   const isGlobalLoading = Object.values(loading).some(Boolean);
 

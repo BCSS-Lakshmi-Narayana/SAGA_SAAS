@@ -453,6 +453,11 @@ const influencerAdminController = {
         return res.status(400).json({ message: 'A valid client tenant (tenantId + tenantType) is required' });
       }
       if (!title) return res.status(400).json({ message: 'Title is required' });
+      // A campaign with no platform cannot be delivered or measured: deliverables fall back
+  // to one post per platform, the creator is never told where to post, and nothing can be
+  // matched or counted against it. Refuse it rather than publish an unworkable auction.
+      const platformList = (Array.isArray(platforms) ? platforms : []).filter(Boolean);
+      if (!platformList.length) return res.status(400).json({ message: 'At least one platform is required' });
 
       const campaign = await InfluencerCampaign.create({
         tenantId,
@@ -461,7 +466,7 @@ const influencerAdminController = {
         title,
         description: description || '',
         mediaType: mediaType || 'topic',
-        platforms: Array.isArray(platforms) ? platforms : [],
+        platforms: platformList,
         referenceUrls: Array.isArray(referenceUrls) ? referenceUrls : [],
         budgetMax: Number(budgetMax) || 0,
         deliverablesCount: Math.max(0, Number(deliverablesCount) || 0),

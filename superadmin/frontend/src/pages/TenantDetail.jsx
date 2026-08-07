@@ -23,6 +23,7 @@ import TenantAccountCard from '../components/TenantAccountCard';
 import BrandingManager from '../components/BrandingManager';
 import TenantMapCard from '../components/TenantMapCard';
 import TenantPromptsCard from '../components/TenantPromptsCard';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const DEEP_BLUE = '#033A66';
@@ -83,17 +84,63 @@ const TenantDetail = () => {
 
   useEffect(() => { load(); }, [tenantId, type]);
 
-  const load = async () => {
-    setLoading(true);
+  // Re-fetches /stats and then re-applies whichever per-module filters are on
+  // screen. Filtering is server-side state held in `moduleFilters`, but the base
+  // /stats call is unfiltered and replaces every module wholesale — so without
+  // this second pass a refresh would repaint a filtered tile with all-platform
+  // numbers while its <select> still reads the filter.
+  const fetchStats = async (filters = {}) => {
+    try {
+      const r = await axios.get(`${base}/stats`, auth());
+      if (!r.data?.ok) return;
+      let next = r.data.stats;
+      const active = Object.entries(filters).filter(
+        ([, f]) => f && Object.values(f).some((v) => v && v !== 'all')
+      );
+      if (active.length > 0 && Array.isArray(next.modules)) {
+        const results = await Promise.allSettled(active.map(([key, f]) =>
+          axios.get(`${base}/stats`, { ...auth(), params: { only: key, ...f } })
+        ));
+        const byKey = {};
+        results.forEach((res, i) => {
+          const mod = res.status === 'fulfilled' && res.value.data?.ok && res.value.data.stats?.modules?.[0];
+          if (mod) byKey[active[i][0]] = mod;
+        });
+        // Merged into ONE setStats: a two-step update would flash the unfiltered
+        // numbers into the filtered tiles before correcting them.
+        next = { ...next, modules: next.modules.map((m) => byKey[m.key] || m) };
+      }
+      setStats(next);
+    } catch (_) { /* leave previous data in place */ }
+  };
+
+  const load = async (isRefresh = false) => {
+    // A refresh keeps the tenant on screen instead of swapping it for the
+    // skeleton at the bottom of this component (same pattern as Tenants.jsx and
+    // Dashboard.jsx) — the operator is still reading the page it re-fetches.
+    if (!isRefresh) setLoading(true);
     try {
       const d = await axios.get(base, auth());
       if (d.data.ok) setTenant(d.data.tenant);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to load tenant');
-    } finally { setLoading(false); }
-    axios.get(`${base}/stats`, auth()).then((r) => r.data.ok && setStats(r.data.stats)).catch(() => {});
-    axios.get(`${base}/activity`, auth()).then((r) => r.data.ok && setActivity(r.data.activity || [])).catch(() => {});
+      const msg = err.response?.data?.message || 'Failed to load tenant';
+      // The `error` branch replaces the whole page, which on a refresh would
+      // blank the tenant already rendered — toast it instead.
+      if (isRefresh) showToast(msg, 'error'); else setError(msg);
+    } finally { if (!isRefresh) setLoading(false); }
+    // Awaited, not fire-and-forget: the header stamps "Updated just now" as soon
+    // as this resolves, so it must not resolve with numbers still in flight.
+    await Promise.allSettled([
+      fetchStats(moduleFilters),
+      axios.get(`${base}/activity`, auth()).then((r) => r.data.ok && setActivity(r.data.activity || [])).catch(() => {}),
+    ]);
   };
+
+  // Registered below `load` rather than beside the effect above: `load` is a const,
+  // so naming it any earlier in the body would hit its temporal dead zone.
+  // moduleFilters is a dep because `load` closes over it — omit it and the header
+  // would keep calling the first render's closure and refresh with no filters.
+  useRegisterRefresh(() => load(true), [tenantId, type, moduleFilters]);
 
   // Re-slice ONLY one module when the operator changes its filter (server-side,
   // via the `only=<key>` fast path — keeps the numbers tenant-synced).
@@ -441,7 +488,7 @@ const TenantDetail = () => {
               moduleFilters={moduleFilters}
               onModuleFilter={applyModuleFilter}
               loadingModule={loadingModule}
-              onRefresh={() => axios.get(`${base}/stats`, auth()).then((r) => r.data.ok && setStats(r.data.stats)).catch(() => {})}
+              onRefresh={() => fetchStats(moduleFilters)}
             />
           )}
         </div>

@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Megaphone, Plus, X, MapPin, Target, IndianRupee, Calendar,
-  Upload, Video, Music, FileText, Link as LinkIcon,
+  Upload, Video, Music, FileText, Link as LinkIcon, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const STATUS_BADGE = {
   pending: 'bg-amber-100 text-amber-700',
@@ -30,6 +31,14 @@ const CONTENT_TYPES_BY_PLATFORM = {
   Facebook: ['post', 'reel', 'story', 'image', 'video'],
 };
 
+// Today as YYYY-MM-DD in the user's OWN timezone. Deliberately not
+// toISOString().slice(0,10), which is UTC and reads as yesterday for the first 5½ hours
+// of every IST day — letting an actual past date slip past the min= guard.
+const todayStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 const kindOf = (file) => {
   const t = (file.type || '').split('/')[0];
   return ['image', 'video', 'audio'].includes(t) ? t : 'document';
@@ -53,6 +62,10 @@ const ViralCampaigns = () => {
   };
 
   useEffect(() => { load(); }, []);
+
+  // The whole screen is this one request. It always asks for status: 'all' and
+  // nothing narrows it afterwards, so the loader closes over no page state.
+  useRegisterRefresh(load, []);
 
   const cancel = async (id) => {
     if (!window.confirm('Cancel this request?')) return;
@@ -109,9 +122,11 @@ const ViralCampaigns = () => {
                     <span key={p} className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">{p}</span>
                   ))}
                 </div>
-                {Array.isArray(r.platform_content) && r.platform_content.length > 0 && (
-                  <p className="text-[11px] text-gray-400 mt-1">Custom content for: {r.platform_content.map((pc) => pc.platform).join(', ')}</p>
-                )}
+                <PlatformBreakdown
+                  platforms={r.target_platforms}
+                  shared={{ title: r.title, content_type: r.content_type, caption: r.caption, hashtags: r.hashtags, media: r.media }}
+                  overrides={r.platform_content}
+                />
                 <div className="grid grid-cols-2 gap-2 mt-3 text-xs text-gray-500">
                   {r.budget != null && <span className="flex items-center gap-1"><IndianRupee className="h-3 w-3" /> Requested ₹{Number(r.budget).toLocaleString()}</span>}
                   {r.target_reach != null && <span className="flex items-center gap-1"><Target className="h-3 w-3" /> {Number(r.target_reach).toLocaleString()} reach</span>}
@@ -194,7 +209,7 @@ const TagsInput = ({ value, onChange, placeholder }) => {
 };
 
 // ── Reusable creative editor (used for the shared creative AND per-platform) ──
-const CreativeEditor = ({ value, onChange, platform, compact }) => {
+const CreativeEditor = ({ value, onChange, platform, compact, withTitle }) => {
   const types = CONTENT_TYPES_BY_PLATFORM[platform || '_shared'] || CONTENT_TYPES_BY_PLATFORM._shared;
   const [uploading, setUploading] = useState(false);
   const [urlInput, setUrlInput] = useState('');
@@ -239,6 +254,17 @@ const CreativeEditor = ({ value, onChange, platform, compact }) => {
 
   return (
     <div className="space-y-2.5">
+      {/* Per-platform only. The shared creative already runs under the campaign's own
+          Title field above this editor, so rendering a second one there would just
+          duplicate it. Left blank the override inherits that campaign title — so it is
+          deliberately NOT pre-filled: a copy would silently stop tracking the original. */}
+      {withTitle && (
+        <Field label="Title (optional)">
+          <input className={inp} value={value.title || ''}
+            placeholder="Defaults to the campaign title"
+            onChange={(e) => patch({ title: e.target.value })} />
+        </Field>
+      )}
       <Field label="Content type">
         <select className={inp} value={value.content_type} onChange={(e) => patch({ content_type: e.target.value })}>
           {types.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -300,6 +326,120 @@ const MediaThumb = ({ m }) => {
   );
 };
 
+// ── "What gets posted where" ─────────────────────────────────────────────────
+// The per-platform creative IS the answer to "what will actually be published",
+// so it renders as a first-class section rather than the grey "Custom content
+// for: …" footnote it used to be — a tenant could not tell their per-platform
+// copy had saved at all.
+//
+// Two rules make it honest:
+//  · EVERY selected platform gets a row, not only the customized ones. A platform
+//    running on the shared creative is a decision worth showing, not an absence
+//    the reader has to infer.
+//  · Fields fall back individually, so a row shows what really goes out: the
+//    override's value when it has one, otherwise the shared value rendered muted.
+
+// Hashtags arrive as an array from the API but as a raw string from the live form,
+// so normalise before rendering pills.
+const asTags = (v) => (Array.isArray(v) ? v : splitTags(v));
+
+// -> { value, inherited }. `inherited` drives the visual de-emphasis, so a reader
+// can always tell a typed-per-platform value from one showing through from above.
+const pickValue = (own, sharedValue) => {
+  const filled = Array.isArray(own) ? own.length > 0 : String(own ?? '').trim() !== '';
+  return filled ? { value: own, inherited: false } : { value: sharedValue, inherited: true };
+};
+
+// An override toggled on but never filled in is not a custom variant — it inherits.
+const isCustomised = (pc) => !!pc && !!(
+  String(pc.title || '').trim() || String(pc.content_type || '').trim() || String(pc.caption || '').trim()
+  || asTags(pc.hashtags).length || (pc.media || []).length
+);
+
+const PlatformRow = ({ platform, pc, shared }) => {
+  const custom = isCustomised(pc);
+  const title = pickValue(pc && pc.title, shared.title);
+  const type = pickValue(pc && pc.content_type, shared.content_type);
+  const caption = pickValue(pc && pc.caption, shared.caption);
+  const hashtags = pickValue(pc && pc.hashtags, shared.hashtags);
+  const media = pickValue(pc && pc.media, shared.media);
+  const tagList = asTags(hashtags.value);
+  const mediaList = Array.isArray(media.value) ? media.value : [];
+  const empty = !String(caption.value || '').trim() && !tagList.length && !mediaList.length;
+
+  return (
+    <div className="rounded-lg border border-gray-100 bg-white px-2.5 py-2">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-bold text-gray-800">{platform}</span>
+            {type.value && (
+              <span className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${type.inherited ? 'bg-gray-50 text-gray-400' : 'bg-gray-100 text-gray-600'}`}>
+                {type.value}
+              </span>
+            )}
+          </div>
+          {title.value && (
+            <p className={`text-xs mt-0.5 break-words ${title.inherited ? 'text-gray-400' : 'font-semibold text-gray-700'}`}>
+              {title.value}
+            </p>
+          )}
+        </div>
+        <span className={`shrink-0 whitespace-nowrap text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${
+          custom ? 'bg-orange-50 text-orange-700 border-orange-100' : 'bg-white text-gray-400 border-gray-200'}`}>
+          {custom ? 'Custom' : 'Uses shared creative'}
+        </span>
+      </div>
+      {String(caption.value || '').trim() && (
+        <p className={`text-xs mt-1.5 whitespace-pre-wrap break-words ${caption.inherited ? 'text-gray-400' : 'text-gray-700'}`}>
+          {caption.value}
+        </p>
+      )}
+      {tagList.length > 0 && (
+        <p className={`text-[11px] mt-1 break-words ${hashtags.inherited ? 'text-gray-400' : 'text-orange-600'}`}>
+          {tagList.map((h) => `#${h}`).join(' ')}
+        </p>
+      )}
+      {mediaList.length > 0 && (
+        <div className={`flex flex-wrap gap-2 mt-1.5 ${media.inherited ? 'opacity-60' : ''}`}>
+          {mediaList.map((m, i) => <MediaThumb key={i} m={m} />)}
+        </div>
+      )}
+      {empty && <p className="text-[11px] text-gray-300 mt-1">No creative attached — the brief is the description above.</p>}
+    </div>
+  );
+};
+
+const PlatformBreakdown = ({ platforms, shared, overrides, defaultOpen = true, className = '' }) => {
+  // One toggle for the WHOLE section, open by default — never one per platform.
+  // The reader's question is "is the X copy right?", which a click can only delay.
+  const [open, setOpen] = useState(defaultOpen);
+  const list = (platforms || []).filter(Boolean);
+  if (!list.length) return null; // nothing selected → nothing to say
+
+  const byPlatform = {};
+  (overrides || []).forEach((pc) => { if (pc && pc.platform) byPlatform[pc.platform] = pc; });
+  const customCount = list.filter((p) => isCustomised(byPlatform[p])).length;
+
+  return (
+    <div className={`mt-3 rounded-xl border border-gray-100 bg-gray-50/40 ${className}`}>
+      <button type="button" onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left">
+        <span className="text-[11px] font-bold text-gray-500 uppercase tracking-widest">What gets posted where</span>
+        <span className="flex items-center gap-1 text-[10px] text-gray-400 shrink-0">
+          {customCount ? `${customCount} of ${list.length} custom` : 'all shared'}
+          {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </span>
+      </button>
+      {open && (
+        <div className="px-3 pb-3 space-y-2">
+          {list.map((p) => <PlatformRow key={p} platform={p} pc={byPlatform[p]} shared={shared || {}} />)}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const RequestModal = ({ onClose, onDone }) => {
   const [form, setForm] = useState({
     title: '', description: '', target_platforms: [],
@@ -320,7 +460,7 @@ const RequestModal = ({ onClose, onDone }) => {
 
   const toggleOverride = (p, on) => setOverrides((o) => {
     const next = { ...o };
-    if (on) next[p] = { content_type: (CONTENT_TYPES_BY_PLATFORM[p] || ['post'])[0], caption: '', hashtags: '', media: [] };
+    if (on) next[p] = { title: '', content_type: (CONTENT_TYPES_BY_PLATFORM[p] || ['post'])[0], caption: '', hashtags: '', media: [] };
     else delete next[p];
     return next;
   });
@@ -328,8 +468,15 @@ const RequestModal = ({ onClose, onDone }) => {
   const submit = async (e) => {
     e.preventDefault();
     // Deadline can't be in the past — a campaign that hasn't launched can't be due yesterday.
-    if (form.deadline && form.deadline < new Date().toISOString().slice(0, 10)) {
+    if (form.deadline && form.deadline < todayStr()) {
       setErr('Deadline cannot be in the past — pick today or a future date.');
+      return;
+    }
+    // Without a platform there is nothing to brief an influencer with: the number of posts
+    // owed defaults to one per platform, so an empty list means nobody can be told where to
+    // post and nothing can be counted as delivered. The backend refuses it too.
+    if (!form.target_platforms.length) {
+      setErr('Select at least one platform — we need to know where this should be posted.');
       return;
     }
     setSaving(true); setErr('');
@@ -385,11 +532,13 @@ const RequestModal = ({ onClose, onDone }) => {
           <Field label="Target reach"><input type="number" min={0} className={inp} value={form.target_reach} onChange={(e) => setForm({ ...form, target_reach: e.target.value })} /></Field>
           <Field label="Budget (₹)"><input type="number" min={0} className={inp} value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} /></Field>
           <Field label="Location (optional)"><input className={inp} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
-          <Field label="Deadline"><input type="date" min={new Date().toISOString().slice(0, 10)} className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
+          <Field label="Deadline"><input type="date" min={todayStr()} className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></Field>
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">Platforms</label>
+          <label className="text-xs font-bold text-gray-500 uppercase tracking-widest">
+            Platforms <span className="text-orange-600">*</span>
+          </label>
           <div className="flex flex-wrap gap-2">
             {PLATFORMS.map((p) => (
               <button key={p} type="button" onClick={() => togglePlatform(p)}
@@ -417,7 +566,7 @@ const RequestModal = ({ onClose, onDone }) => {
                   </div>
                   {on && (
                     <div className="mt-3">
-                      <CreativeEditor platform={p} compact value={overrides[p]} onChange={(v) => setOverrides((o) => ({ ...o, [p]: v }))} />
+                      <CreativeEditor platform={p} compact withTitle value={overrides[p]} onChange={(v) => setOverrides((o) => ({ ...o, [p]: v }))} />
                     </div>
                   )}
                 </div>
