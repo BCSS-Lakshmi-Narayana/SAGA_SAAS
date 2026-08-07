@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const Influencer = require('../models/Influencer');
 const { sendInfluencerOtpEmail, sendInfluencerVerifiedEmail, sendInfluencerPasswordResetEmail } = require('../utils/mailer');
+const logger = require('../utils/logger');
 
 const JWT_SECRET = () => process.env.JWT_SECRET || 'your-secret-key';
 
@@ -55,7 +56,6 @@ const influencerAuthController = {
         isVerified: false,
       });
 
-      console.log('[REGISTER INFLUENCER] Sending OTP to:', influencer.email);
       const emailSent = await sendInfluencerOtpEmail(influencer.email, otpCode, influencer.name);
 
       if (!emailSent) {
@@ -71,7 +71,7 @@ const influencerAuthController = {
         message: emailSent ? 'Verification code sent to email.' : 'Verification code logged to console.'
       });
     } catch (error) {
-      console.error('[influencer:register]', error.message);
+      logger.error('influencer:register', error);
       res.status(500).json({ message: error.message });
     }
   },
