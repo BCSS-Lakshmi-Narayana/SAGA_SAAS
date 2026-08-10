@@ -25,6 +25,12 @@ const scopeLocationConfig = async (req, locationConfig) => {
     districts: (locationConfig.districts || []).filter((d) => districtNames.has(String(d).toUpperCase())),
     constituencies: (locationConfig.constituencies || []).filter(inScope),
     assembly_segments: (locationConfig.assembly_segments || []).filter((s) => s && inScope(s.name)),
+    // Says so explicitly, because the client cannot tell a narrowed list from a
+    // tenant's own full one. The maps need the difference: they clip their
+    // polygons to this list, and doing that unconditionally would silently drop
+    // any seat whose map-data spelling differs from the config's — shrinking an
+    // unrestricted admin's map instead of scoping a sub-user's.
+    scoped_to_user: true,
   };
 };
 

@@ -309,7 +309,7 @@ const getAlerts = async (req, res) => {
       cursor: cursor || '',
       // Two users of the same tenant can be scoped differently, so the scope is
       // part of the cache identity — otherwise one would read the other's rows.
-      scope: scopeCacheKey(req.user)
+      scope: scopeCacheKey(req)
     }, req.tenantId);
     const cachedResponse = await readCache(cacheKey);
     if (cachedResponse) return res.status(200).json(cachedResponse);
@@ -1422,7 +1422,7 @@ const getDashboardStats = async (req, res) => {
     // The scope is part of the cache identity for the same reason as the alert
     // list: two users of one tenant can hold different profiles, and a shared
     // key would serve one of them the other's counts.
-    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}:scope=${scopeCacheKey(req.user)}`;
+    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}:scope=${scopeCacheKey(req)}`;
     console.log('[getDashboardStats] Cache key:', dashCacheKey, 'TenantId:', req.tenantId);
     const cached = await readCache(dashCacheKey);
     if (cached) {

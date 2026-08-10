@@ -88,6 +88,9 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
   // A state party keeps the whole state.
   const scope = useMemo(() => getTenantScope(tenant), [tenant]);
   const isSingleSeat = tenant?.type === 'political' && scope.level !== 'state' && scope.hasSegments;
+  // Set by the backend when it trimmed location_config to this user's assigned
+  // constituencies — see tenantController.scopeLocationConfig.
+  const userScoped = tenant?.location_config?.scoped_to_user === true;
 
   const stateSlug = tenant ? (scope.stateSlug || 'telangana') : null;
 
@@ -150,12 +153,21 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
 
   const rawGeojson = viewLevel === 'district' ? districtGeo : acGeo;
 
-  // Cut the polygons down to the tenant's own geography. In Assembly view that's
-  // its assembly segments; in District view every polygon sitting in one of its
-  // districts — so the same map re-cuts by district or by constituency.
+  // Cut the polygons down to the geography this VIEWER covers. In Assembly view
+  // that's their assembly segments; in District view every polygon sitting in
+  // one of their districts — so the same map re-cuts by district or by
+  // constituency.
+  //
+  // Two reasons to clip: the tenant owns only part of the state, or the backend
+  // narrowed this user's location_config to their assigned seats (it flags that
+  // with scoped_to_user). A state party was exempt before because a state tenant
+  // always covered its whole state — but a sub-user of one may cover five seats,
+  // and gating on `isSingleSeat` alone left them looking at all 68.
   const geojson = useMemo(() => {
     if (!rawGeojson) return null;
-    if (!isSingleSeat) return rawGeojson;
+    if (!isSingleSeat && !userScoped) return rawGeojson;
+    const keys = viewLevel === 'district' ? scope.districtKeys : scope.acKeys;
+    if (!keys?.size) return rawGeojson;
     const features = rawGeojson.features.filter((f) => (
       viewLevel === 'district'
         ? scope.districtKeys.has(normDistrict(getDistrictName(f.properties)))
@@ -164,7 +176,7 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
     // A name mismatch between config and map data would blank the map — keep the
     // full state in that case rather than showing nothing.
     return features.length ? { ...rawGeojson, features } : rawGeojson;
-  }, [rawGeojson, isSingleSeat, viewLevel, scope]);
+  }, [rawGeojson, isSingleSeat, userScoped, viewLevel, scope]);
 
   // D3 Projection
   const projection = useMemo(() => {

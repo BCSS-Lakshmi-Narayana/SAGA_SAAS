@@ -8,8 +8,9 @@ const mapRef = require('../services/mapReferenceService');
 // Location-first candidate↔data relevance (shared with the grievance module so the
 // candidate dashboard and the grievance list/analytics scope data identically).
 const { buildCandidateMatch } = require('../utils/candidateRelevance');
-const { constituencyScopeFor, grievanceScopeFilter } = require('../services/userScopeService');
-const { normalizeConstituencyKey } = require('../services/mlaReferenceService');
+// Per-user candidate visibility lives in userScopeService so the Candidates page
+// and the dashboard's leaderboard cannot drift apart on who is visible.
+const { filterCandidates, grievanceScopeFilter } = require('../services/userScopeService');
 
 const summarizeSentimentRows = (rows) => {
   const s = { positive: 0, negative: 0, neutral: 0 };
@@ -69,30 +70,6 @@ const tenantStateSlug = async (tenantId, provided) => {
   return t?.state_config?.state_slug || '';
 };
 
-/**
- * Keep only the candidates whose seat falls inside the user's assigned
- * constituencies.
- *
- * A candidate carries its OWN constituency sub-doc, so this is matched on the
- * candidate rather than through a shared field. A statewide candidate (a CM
- * pick, `constituency_level: 'state'`) belongs to no single seat and stays
- * visible to everyone — as does a candidate with no constituency resolved yet,
- * matching how untagged records are treated everywhere else here.
- */
-const scopeCandidates = async (req, candidates) => {
-  const scope = await constituencyScopeFor(req);
-  if (scope.unrestricted) return candidates;
-
-  return candidates.filter((c) => {
-    const cfg = c.constituency || {};
-    if (!cfg.selected_constituency || cfg.constituency_level === 'state') return true;
-    // A PC candidate covers several ACs — holding any one of them is enough.
-    const segments = (cfg.assembly_segments || []).map((s) => s?.name).filter(Boolean);
-    const seats = segments.length > 0 ? segments : [cfg.selected_constituency];
-    return seats.some((name) => scope.keys.has(normalizeConstituencyKey(name)));
-  });
-};
-
 const candidateController = {
   // GET /api/candidates?position=&is_active=&featured=
   list: async (req, res) => {
@@ -102,7 +79,7 @@ const candidateController = {
       if (req.query.is_active !== undefined) q.is_active = req.query.is_active === 'true';
       if (req.query.featured !== undefined) q.is_featured = req.query.featured === 'true';
       const candidates = await Candidate.find(q).sort({ created_at: -1 }).lean();
-      res.status(200).json(await scopeCandidates(req, candidates));
+      res.status(200).json(await filterCandidates(req, candidates));
     } catch (error) {
       res.status(500).json({ message: error.message });
     }
@@ -114,7 +91,7 @@ const candidateController = {
       const candidate = await Candidate.findOne(withTenant(req, { id: req.params.id }));
       if (!candidate) return res.status(404).json({ message: 'Candidate not found' });
       // Same rule as the list — otherwise a known id would walk straight past it.
-      const [visible] = await scopeCandidates(req, [candidate.toObject ? candidate.toObject() : candidate]);
+      const [visible] = await filterCandidates(req, [candidate.toObject ? candidate.toObject() : candidate]);
       if (!visible) return res.status(404).json({ message: 'Candidate not found' });
       res.status(200).json(candidate);
     } catch (error) {
@@ -301,7 +278,7 @@ const candidateController = {
   dashboard: async (req, res) => {
     try {
       const all = await Candidate.find(withTenant(req)).sort({ created_at: -1 }).lean();
-      const candidates = await scopeCandidates(req, all);
+      const candidates = await filterCandidates(req, all);
       // The sentiment rollups feed the candidate cards, so they are narrowed the
       // same way — otherwise a scoped user's card totals would count mentions
       // from seats they cannot open.

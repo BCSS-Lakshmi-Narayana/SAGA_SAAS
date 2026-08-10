@@ -736,7 +736,7 @@ const getGrievances = async (req, res) => {
         // be assigned different profiles, and a shared key would serve one of
         // them the other's rows.
         const cacheKey = isFirstPage
-            ? `grievances:list:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${JSON.stringify(req.query || {})}`
+            ? `grievances:list:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${JSON.stringify(req.query || {})}`
             : null;
         if (cacheKey) {
             const cached = await cacheService.get(cacheKey);
@@ -1397,7 +1397,7 @@ const recordShare = async (req, res) => {
  */
 const getStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `grievances:stats:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1495,7 +1495,7 @@ const getDashboardStats = async (req, res) => {
         // Cache key reflects the BSK filter so toggling it returns the right
         // bucket. Default cache key = bsk_only=true.
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1702,7 +1702,7 @@ const analyzeAllGrievances = async (req, res) => {
 const getSentimentAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1759,7 +1759,7 @@ const getSentimentAnalytics = async (req, res) => {
 const getSentimentLeaders = async (req, res) => {
     try {
         const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 100));
-        const cacheKey = `grievances:sentiment-leaders:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${limit}`;
+        const cacheKey = `grievances:sentiment-leaders:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${limit}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -1883,7 +1883,7 @@ const getDistinctCategories = async (req, res) => {
 const getCategoryAnalytics = async (req, res) => {
     try {
         const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:bsk=${bskOnly}`;
+        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
@@ -2048,7 +2048,7 @@ const getMapGrievances = async (req, res) => {
  */
 const getLocationStats = async (req, res) => {
     try {
-        const cacheKey = `grievances:location-stats:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}`;
+        const cacheKey = `grievances:location-stats:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=30');

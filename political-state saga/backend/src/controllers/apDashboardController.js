@@ -11,6 +11,7 @@ const Content = require('../models/Content');
 const Source = require('../models/Source');
 const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
+const { grievanceScopeFilter, alertScopeFilter, scopeCacheKey } = require('../services/userScopeService');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -75,8 +76,14 @@ const previousPeriod = (from, to) => {
   return { prevFrom: startOfDay(prevFrom), prevTo: endOfDay(prevTo) };
 };
 
-/** Build optional extra filters from query params */
-const buildExtraFilters = (req) => {
+/**
+ * Build optional extra filters from query params.
+ *
+ * Also carries the requesting user's data scope, so every panel on this
+ * dashboard counts the same rows their Mentions page would list. Async for that
+ * reason — the scope needs the tenant's geography to resolve.
+ */
+const buildExtraFilters = async (req) => {
   const query = req.query || {};
   const extra = { is_active: true };
   if (query.district) {
@@ -92,8 +99,12 @@ const buildExtraFilters = (req) => {
   if (query.platform && query.platform !== 'all') {
     extra.platform = query.platform;
   }
+  Object.assign(extra, await grievanceScopeFilter(req));
   return withTenant(req, extra);
 };
+
+/** Tenant filter plus the user's alert scope, for this file's Alert queries. */
+const alertMatch = async (req, extra = {}) => withTenant(req, { ...extra, ...(await alertScopeFilter(req)) });
 
 // Every key MUST carry req.tenantId. The queries below are tenant-scoped, but the
 // cache is process-wide — without the tenant in the key one tenant's dashboard
@@ -113,11 +124,11 @@ const getAPKpis = async (req, res) => {
     const effectiveFrom = from || new Date(to.getTime() - 7 * 24 * 60 * 60 * 1000);
 
     const { prevFrom, prevTo } = previousPeriod(effectiveFrom, to);
-    const ck = cacheKey('ap:kpis:v2', req.tenantId, effectiveFrom.toISOString(), to.toISOString(), JSON.stringify(req.query.district || ''));
+    const ck = cacheKey('ap:kpis:v3', req.tenantId, scopeCacheKey(req), effectiveFrom.toISOString(), to.toISOString(), JSON.stringify(req.query.district || ''));
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const curMatch  = { ...extra, ...dateMatch(effectiveFrom, to) };
     const prevMatch = { ...extra, ...dateMatch(prevFrom, prevTo) };
 
@@ -167,17 +178,19 @@ const getAPKpis = async (req, res) => {
       ]),
 
       // Alerts current / prev
-      Alert.countDocuments(withTenant(req, alertDateMatch(effectiveFrom, to))),
-      Alert.countDocuments(withTenant(req, alertDateMatch(prevFrom, prevTo))),
+      Alert.countDocuments(await alertMatch(req, alertDateMatch(effectiveFrom, to))),
+      Alert.countDocuments(await alertMatch(req, alertDateMatch(prevFrom, prevTo))),
 
       // Active sources
       Source.countDocuments(withTenant(req, { is_active: true })),
 
       // Total alerts (all time)
-      Alert.countDocuments(withTenant(req, {})),
+      Alert.countDocuments(await alertMatch(req)),
 
       // Active constituencies (with data in range)
-      Grievance.distinct('detected_location.constituency', { ...curMatch, 'detected_location.constituency': { $ne: null, $ne: '' } })
+      // Under $and: curMatch may already carry a constituency clause from the
+      // user's scope, and a second key of the same name would replace it.
+      Grievance.distinct('detected_location.constituency', { ...curMatch, $and: [{ 'detected_location.constituency': { $ne: null, $ne: '' } }] })
         .then(arr => arr.filter(Boolean).length),
 
       // Active leaders (distinct posted_by.handle)
@@ -239,11 +252,11 @@ const getAPSentimentTrend = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:sentiment-trend:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:sentiment-trend:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const rows = await Grievance.aggregate([
       { $match: { ...extra, ...dateMatch(from, to) } },
       { $group: {
@@ -287,11 +300,11 @@ const getAPMentionTrend = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:mention-trend:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:mention-trend:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const rows = await Grievance.aggregate([
       { $match: { ...extra, ...dateMatch(from, to) } },
       { $group: {
@@ -321,11 +334,11 @@ const getAPSourceDistribution = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:source-dist:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:source-dist:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const rows = await Grievance.aggregate([
       { $match: { ...extra, ...dateMatch(from, to) } },
       { $group: { _id: '$platform', count: { $sum: 1 } } },
@@ -363,11 +376,11 @@ const getAPDistrictPerformance = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:district-perf:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:district-perf:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const rows = await Grievance.aggregate([
       { $match: {
         ...extra,
@@ -424,11 +437,11 @@ const getAPTopTopics = async (req, res) => {
     const from  = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to    = parseTo(req.query.to)   || endOfDay(new Date());
     const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const ck = cacheKey('ap:top-topics:v2', req.tenantId, from.toISOString(), to.toISOString(), limit);
+    const ck = cacheKey('ap:top-topics:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString(), limit);
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     // Also compute previous period for growth
     const { prevFrom, prevTo } = previousPeriod(from, to);
 
@@ -502,17 +515,17 @@ const getAPAlertsSummary = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:alerts:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:alerts:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
     const [byLevel, recent] = await Promise.all([
       Alert.aggregate([
-        { $match: withTenant(req, alertDateMatch(from, to)) },
+        { $match: await alertMatch(req, alertDateMatch(from, to)) },
         { $group: { _id: '$risk_level', count: { $sum: 1 } } }
       ]),
       Alert.aggregate([
-        { $match: withTenant(req, alertDateMatch(from, to)) },
+        { $match: await alertMatch(req, alertDateMatch(from, to)) },
         { $sort: { created_at: -1 } },
         { $limit: 5 },
         {
@@ -567,7 +580,7 @@ const getAPAlertsSummary = async (req, res) => {
 const getAPRecentActivity = async (req, res) => {
   try {
     const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const ck = cacheKey('ap:recent:v2', req.tenantId, limit);
+    const ck = cacheKey('ap:recent:v3', req.tenantId, scopeCacheKey(req), limit);
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
@@ -612,9 +625,14 @@ const getAPMapData = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 30 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:map-data:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:map-data:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
+
+    // Narrowed to the requesting user: this feeds the map polygons and their
+    // shading, so an unscoped query here would colour in seats the user cannot
+    // otherwise open.
+    const [gScope, aScope] = await Promise.all([grievanceScopeFilter(req), alertScopeFilter(req)]);
 
     // Constituency-level
     const [constituencyRows, districtRows, alertRows] = await Promise.all([
@@ -623,7 +641,10 @@ const getAPMapData = async (req, res) => {
           tenant_id: req.tenantId,
           is_active: true,
           ...dateMatch(from, to),
-          'detected_location.constituency': { $exists: true, $ne: null, $ne: '' }
+          ...gScope,
+          // Under $and: gScope may already carry a constituency clause, which a
+          // second key of the same name would silently replace.
+          $and: [{ 'detected_location.constituency': { $exists: true, $ne: null, $ne: '' } }]
         }},
         { $group: {
           _id: { $toLower: { $trim: { input: '$detected_location.constituency' } } },
@@ -645,6 +666,7 @@ const getAPMapData = async (req, res) => {
           tenant_id: req.tenantId,
           is_active: true,
           ...dateMatch(from, to),
+          ...gScope,
           'detected_location.district': { $exists: true, $ne: null, $ne: '' }
         }},
         { $group: {
@@ -664,7 +686,8 @@ const getAPMapData = async (req, res) => {
       Alert.aggregate([
         { $match: {
           tenant_id: req.tenantId,
-          ...alertDateMatch(from, to)
+          ...alertDateMatch(from, to),
+          ...aScope
         }},
         { $group: {
           _id: '$risk_level',
@@ -716,12 +739,12 @@ const getAPAiInsights = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:ai-insights:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:ai-insights:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
     // Gather analytics data for LLM context
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const [
       sentimentRows,
       topTopics,
@@ -754,7 +777,7 @@ const getAPAiInsights = async (req, res) => {
         { $sort: { total: -1 } },
         { $limit: 10 }
       ]),
-      Alert.countDocuments(withTenant(req, alertDateMatch(from, to))),
+      Alert.countDocuments(await alertMatch(req, alertDateMatch(from, to))),
       (() => {
         const { prevFrom, prevTo } = previousPeriod(from, to);
         return Grievance.aggregate([
@@ -892,11 +915,11 @@ const getAPGeoHighlights = async (req, res) => {
   try {
     const from = parseFrom(req.query.from) || new Date(Date.now() - 7 * 86400000);
     const to   = parseTo(req.query.to)   || endOfDay(new Date());
-    const ck = cacheKey('ap:geo-highlights:v2', req.tenantId, from.toISOString(), to.toISOString());
+    const ck = cacheKey('ap:geo-highlights:v3', req.tenantId, scopeCacheKey(req), from.toISOString(), to.toISOString());
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const extra = buildExtraFilters(req);
+    const extra = await buildExtraFilters(req);
     const rows = await Grievance.aggregate([
       { $match: {
         ...extra,

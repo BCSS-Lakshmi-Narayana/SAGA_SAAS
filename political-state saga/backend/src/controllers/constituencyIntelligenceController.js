@@ -33,6 +33,7 @@ const {
 const {
   constituencyScopeFor,
   constituencyMatch,
+  filterCandidates,
   scopeCacheKey,
 } = require('../services/userScopeService');
 
@@ -46,9 +47,17 @@ const seatNameMatch = (name) => {
   return new RegExp(`^${escapeRegex(base)}(\\s*\\([^)]*\\))?$`, 'i');
 };
 
-/* Tenant's own candidates, indexed by normalized constituency key. */
+/**
+ * Tenant's own candidates, indexed by normalized constituency key.
+ *
+ * Narrowed to whoever the requesting user was assigned, which is what makes the
+ * dashboard's Statewide Leader Sentiment board show one sub-user their two
+ * candidates and another the whole roster — the board is one row per candidate,
+ * so filtering here filters the widget.
+ */
 const loadCandidates = async (req) => {
-  const candidates = await Candidate.find(withTenant(req, {})).lean();
+  const all = await Candidate.find(withTenant(req, {})).lean();
+  const candidates = await filterCandidates(req, all);
   const byKey = new Map();
   for (const c of candidates) {
     const key = normalizeConstituencyKey(c.constituency?.selected_constituency || '');
@@ -244,7 +253,7 @@ const getLeaderboard = async (req, res) => {
     // click on the tab shares a single computation.
     // v3: rows gained position/constituency_level/seats_covered and now sum a
     // candidate's stats across every segment their seat covers.
-    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
+    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
         { $match: await buildBaseMatch(req, days) },
         {
@@ -267,11 +276,27 @@ const getLeaderboard = async (req, res) => {
         statsByKey.set(normalizeConstituencyKey(row._id), row);
       }
 
-      const [geo, { candidates, byKey: candidatesByKey }] = await Promise.all([
+      const [geo, { candidates, byKey: candidatesByKey }, userSeats] = await Promise.all([
         resolveTenantGeo(req.tenantId),
         loadCandidates(req),
+        constituencyScopeFor(req),
       ]);
       const rulingParty = rulingPartyOf(geo);
+
+      // The seats this REQUEST may list: the tenant's geography narrowed to the
+      // user's assignment. Taken from the scope rather than from geo directly —
+      // the roster is a visible list, not just an aggregation input, so a user
+      // assigned five seats must be offered five, not all 68 with the other 63
+      // reading "NO DATA".
+      const visibleSeats = userSeats.unrestricted
+        ? geo.constituencies
+        : geo.constituencies.filter((s) => userSeats.keys.has(s.key));
+
+      // The same narrowing has to reach seatKeysForCandidate: a statewide
+      // candidate (a CM) expands to "every AC in the tenant's geography", which
+      // for a scoped user must mean every AC THEY hold — otherwise their row
+      // sums mentions from seats they cannot open.
+      const scopedGeo = userSeats.unrestricted ? geo : { ...geo, constituencies: visibleSeats };
 
       // 'seats': every constituency the tenant monitors, so a seat with no
       // mentions (and no candidate) still appears. Tenants with no configured
@@ -279,9 +304,14 @@ const getLeaderboard = async (req, res) => {
       // 'candidates': one row per tracked candidate, resolving each to its
       // configured seat so the row carries the canonical name and district.
       const roster = rosterMode === 'seats'
-        ? (geo.constituencies.length
-          ? geo.constituencies
-          : agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' })))
+        ? (visibleSeats.length
+          ? visibleSeats
+          // Data-derived fallback only for an UNRESTRICTED caller. A restricted
+          // user whose assignment matches no configured seat gets nothing, not
+          // whatever seats happen to appear in the data.
+          : (userSeats.unrestricted
+            ? agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' }))
+            : []))
         : candidates.map((c) => {
           const rawName = c.constituency?.selected_constituency || '';
           const key = normalizeConstituencyKey(rawName);
@@ -293,7 +323,7 @@ const getLeaderboard = async (req, res) => {
             candidate: c,
             // An MP's or CM's mentions live under their assembly segments, not
             // under their own seat name — aggregate over all of them.
-            statKeys: seatKeysForCandidate(c, geo),
+            statKeys: seatKeysForCandidate(c, scopedGeo),
           };
         });
 
@@ -373,7 +403,7 @@ const getLeaderboard = async (req, res) => {
 const getSummary = async (req, res) => {
   try {
     const { days } = req.query;
-    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}`;
+    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}`;
     const hit = await cacheService.get(cacheKey);
     if (hit) return res.json(hit);
     const baseMatch = await buildBaseMatch(req, days);

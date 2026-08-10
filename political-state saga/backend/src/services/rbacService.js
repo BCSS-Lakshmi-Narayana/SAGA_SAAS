@@ -119,10 +119,11 @@ const resolveUserPermissions = async (user) => {
     return {
       allowed_pages: enabledPagesFromPermissions(permissions),
       permissions,
-      // An admin's PAGE access is absolute, but the widget list is a layout
-      // preference an admin can legitimately set on themselves, so it is
-      // honoured here rather than forced open.
-      dashboard_widgets,
+      // Administrators are unrestricted, and the user form hides the widget
+      // picker for them accordingly — so a list left on the document by an
+      // earlier role is ignored rather than leaving a promoted user with a
+      // truncated dashboard and no control to restore it.
+      dashboard_widgets: DASHBOARD_WIDGETS.map((w) => w.id),
       is_admin: true
     };
   }
