@@ -10,6 +10,7 @@ import InsightsSummaryPanel from '../InsightsSummaryPanel';
 import { MOOD_LEGEND, bucketColorForIndex, DISTRICT_GEOJSON_SOURCES, mapApiPathForTenant } from '../sentimentScale';
 import { usePlayback } from '../../../hooks/useGeoIntel';
 import { useTenant } from '../../../context/TenantContext';
+import { useRegisterRefresh } from '../../PageRefresh';
 
 const PLATFORM_COLORS = { x: '#1d9bf0', facebook: '#1877f2', instagram: '#e1306c', youtube: '#ff0000', whatsapp: '#25d366', unknown: '#94a3b8' };
 
@@ -74,8 +75,18 @@ const HistoricalPlaybackTab = () => {
     return { from: toDateInput(from), to: toDateInput(to) };
   }, [filters, rangeDays]);
 
-  const { data, loading } = usePlayback(filters);
-  const { data: prevData, loading: prevLoading } = usePlayback(prevFilters, { enabled: compareMode });
+  const { data, loading, refetch } = usePlayback(filters);
+  const { data: prevData, loading: prevLoading, refetch: refetchPrev } = usePlayback(prevFilters, { enabled: compareMode });
+
+  // The page only registers its /summary loader, which feeds State Overview —
+  // without this the header's Refresh would leave the playback frames the
+  // operator is scrubbing untouched. Only the active tab is mounted, so this
+  // registration is self-gating. Both windows are registered because the
+  // compare toggle puts prevData on screen in the KPI deltas; refetchPrev is a
+  // no-op while compare is off. Each refetch reads its filters through a ref,
+  // so the stable identities still fetch the current range.
+  useRegisterRefresh(() => Promise.all([refetch(), refetchPrev()]), [refetch, refetchPrev]);
+
   const frames = useMemo(() => data?.frames || [], [data]);
 
   useEffect(() => { setFrameIdx(0); setPlaying(false); }, [rangeDays, data]);

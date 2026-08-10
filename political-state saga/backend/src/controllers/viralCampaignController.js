@@ -53,6 +53,11 @@ const createRequest = async (req, res) => {
   try {
     const { title, description, target_platforms, target_reach, budget, location, deadline } = req.body;
     if (!title) return res.status(400).json({ message: 'title is required' });
+    // A campaign with no platform cannot be delivered or measured: deliverables fall back
+  // to one post per platform, the creator is never told where to post, and nothing can be
+  // matched or counted against it. Refuse it rather than publish an unworkable auction.
+    const platforms = (Array.isArray(target_platforms) ? target_platforms : []).filter(Boolean);
+    if (!platforms.length) return res.status(400).json({ message: 'Select at least one platform' });
 
     const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
     const { buildCreative } = require('../utils/viralCreative');
@@ -66,7 +71,7 @@ const createRequest = async (req, res) => {
       title,
       description: description || '',
       ...buildCreative(req.body),   // content_type, content_url, caption, hashtags, media, platform_content
-      target_platforms: Array.isArray(target_platforms) ? target_platforms.filter(Boolean) : [],
+      target_platforms: platforms,
       target_reach: Number(target_reach) || undefined,
       budget: Number(budget) || undefined,
       location: location || undefined,

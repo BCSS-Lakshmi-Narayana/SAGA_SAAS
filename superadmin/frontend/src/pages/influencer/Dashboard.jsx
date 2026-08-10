@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { 
-  CheckCircle, Clock, XCircle, AlertCircle, Edit3, Gavel, Briefcase, 
-  Bell, ArrowRight, UserCheck, Activity, Calendar, ShieldAlert, 
-  Sparkles, ArrowUpRight, Shield, User, FileText, MessageSquare, 
-  ShieldCheck, Zap, BookOpen, Megaphone, X 
+import {
+  CheckCircle, Clock, XCircle, AlertCircle, Gavel, Briefcase,
+  ArrowRight, Activity, Sparkles, ArrowUpRight, Shield, User,
+  FileText, MessageSquare, ShieldCheck, Megaphone, X
 } from 'lucide-react';
 import inf from './api';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const STATUS_BADGE = {
   approved: { label: 'Approved & Active', cls: 'bg-green-50 text-green-700 border-green-200', textCls: 'text-green-800', Icon: CheckCircle },
@@ -15,18 +15,22 @@ const STATUS_BADGE = {
   incomplete: { label: 'Profile Incomplete', cls: 'bg-gray-50 text-gray-600 border-gray-200', textCls: 'text-gray-700', Icon: AlertCircle },
 };
 
+// Keyed to the Notification model's enum — auction | award | approval | rejection |
+// assignment | chat are the only types the feed can ever carry.
 const getUpdateIcon = (type) => {
   switch (type) {
-    case 'message':
-      return <MessageSquare className="h-5 w-5 text-blue-500" />;
+    case 'auction':
+      return <Megaphone className="h-5 w-5 text-blue-500" />;
+    case 'award':
+      return <Gavel className="h-5 w-5 text-amber-500" />;
+    case 'approval':
+      return <ShieldCheck className="h-5 w-5 text-green-500" />;
+    case 'rejection':
+      return <XCircle className="h-5 w-5 text-red-500" />;
     case 'assignment':
       return <Briefcase className="h-5 w-5 text-purple-500" />;
-    case 'bid':
-      return <Gavel className="h-5 w-5 text-amber-500" />;
-    case 'profile':
-      return <ShieldCheck className="h-5 w-5 text-green-500" />;
-    case 'payout':
-      return <Zap className="h-5 w-5 text-emerald-500" />;
+    case 'chat':
+      return <MessageSquare className="h-5 w-5 text-sky-500" />;
     default:
       return <FileText className="h-5 w-5 text-slate-500" />;
   }
@@ -49,6 +53,35 @@ const formatRelativeTime = (dateStr) => {
   if (diffDays < 7) return `${diffDays} days ago`;
   
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+};
+
+// Approval hinges on exactly one thing: updateProfile() promotes an incomplete/rejected
+// account to `pending` as soon as the profile carries at least one social account. These
+// fields are optional colour, so they are counted and labelled as such — never rolled
+// into a weighted "% complete" that would imply a submittable profile is unfinished.
+const OPTIONAL_FIELDS = [
+  { key: 'name', task: 'Add your display name' },
+  { key: 'phone', task: 'Add a contact number' },
+  { key: 'niche', task: 'Add your creator niche' },
+  { key: 'location', task: 'Add your location' },
+  { key: 'bio', task: 'Write a short biography' },
+];
+
+const hasSocialHandle = (p) => Array.isArray(p.socialHandles) && p.socialHandles.length > 0;
+
+const getMissingOptional = (p) => OPTIONAL_FIELDS.filter((f) => !p[f.key]);
+
+// What actually stands between this account and approval, stated in the backend's terms.
+const getApprovalBlocker = (p) => {
+  if (p.status === 'approved') return null;
+  if (!hasSocialHandle(p)) return 'Add a social account, then save your profile to submit it for review.';
+  if (p.status === 'pending') return 'Submitted — the platform team is reviewing your account.';
+  if (p.status === 'rejected') {
+    return p.rejectionReason
+      ? `Not approved: ${p.rejectionReason}`
+      : 'Not approved — update your profile and save it to resubmit.';
+  }
+  return 'Save your profile to submit it for review.';
 };
 
 const Dashboard = () => {
@@ -103,27 +136,9 @@ const Dashboard = () => {
     loadData();
   }, []);
 
-  const calculateCompletion = (p) => {
-    let pct = 0;
-    if (p.name) pct += 20;
-    if (p.phone) pct += 15;
-    if (p.niche) pct += 15;
-    if (p.location) pct += 15;
-    if (p.bio) pct += 15;
-    if (p.socialHandles && p.socialHandles.length > 0) pct += 20;
-    return Math.min(pct, 100);
-  };
-
-  const getRemainingTasks = (p) => {
-    const tasks = [];
-    if (!p.name) tasks.push('Add your display name');
-    if (!p.phone) tasks.push('Verify contact number');
-    if (!p.niche) tasks.push('Add your creator niche');
-    if (!p.location) tasks.push('Provide your location');
-    if (!p.bio) tasks.push('Write a short biography');
-    if (!p.socialHandles || p.socialHandles.length === 0) tasks.push('Add a social handle');
-    return tasks;
-  };
+  // loadData() re-fetches profile, notifications, bids and assignments in one pass
+  // and reads no state, so the header button never needs a re-registration.
+  useRegisterRefresh(() => loadData(), []);
 
   const getExtendedUpdates = () => {
     return notifications.map(n => ({
@@ -138,9 +153,16 @@ const Dashboard = () => {
   if (!profile) return <div className="text-gray-400 text-sm">No profile data found.</div>;
 
   const badge = STATUS_BADGE[profile.status] || STATUS_BADGE.incomplete;
-  const completionPct = calculateCompletion(profile);
-  const remainingTasks = getRemainingTasks(profile);
-  const activeBidsCount = bids.filter(b => b.status === 'Active' || b.status === 'Active' || b.status === 'Active').length;  return (
+  const missingOptional = getMissingOptional(profile);
+  const detailsAdded = OPTIONAL_FIELDS.length - missingOptional.length;
+  const approvalBlocker = getApprovalBlocker(profile);
+  // /bids and /assignments sit behind requireApproved, so an unapproved account gets a
+  // 403 and an empty list — showing "0" there would read as a fact instead of "locked".
+  const isApproved = profile.status === 'approved';
+  const activeBidsCount = bids.filter((b) => b.status === 'Active').length;
+  const openAssignments = assignments.filter((a) => a.status !== 'Completed').length;
+
+  return (
     <div className="space-y-8 animate-fade-in text-slate-800 pb-12">
       
       {/* 2. Large Welcome Hero Banner with Premium Organic Background */}
@@ -177,7 +199,7 @@ const Dashboard = () => {
             Welcome back, {profile.name || 'Creator'}.
           </h1>
           <p className="text-sm md:text-base text-gray-505 text-gray-500 max-w-2xl font-normal leading-relaxed">
-            This is your private workspace inside Blura Saga. Manage your creator profile, respond to active auctions, submit bids and track every campaign the brand team assigns to you — in one place.
+            This is your private workspace inside Blura Saga. Manage your creator profile, respond to active auctions, submit bids and track every campaign the platform team assigns to you — in one place.
           </p>
           <div className="flex items-center gap-3 pt-2">
             <Link 
@@ -191,7 +213,7 @@ const Dashboard = () => {
               to="/influencer/profile"
               className="h-11 px-6 rounded-xl font-bold text-sm bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 transition flex items-center gap-1.5 shadow-xs"
             >
-              <span>{completionPct < 100 ? 'Complete Profile' : 'View Profile'}</span>
+              <span>{!hasSocialHandle(profile) || missingOptional.length > 0 ? 'Complete Profile' : 'View Profile'}</span>
               <ArrowUpRight className="h-4 w-4 text-gray-450" />
             </Link>
           </div>
@@ -200,15 +222,17 @@ const Dashboard = () => {
         {/* Right Side - Three Compact Summary Cards (Stacked) */}
         <div className="relative z-10 flex flex-col gap-3 lg:w-[320px] w-full flex-shrink-0">
           
-          {/* Card 1: Profile Completion */}
+          {/* Card 1: Profile Details */}
           <div className="bg-white border border-gray-150 rounded-xl p-4 shadow-xs flex flex-col text-left">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-gray-450 tracking-wider">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-              <span>PROFILE COMPLETION</span>
+              <span>PROFILE DETAILS</span>
             </div>
-            <span className="text-3xl font-black text-gray-900 mt-1">{completionPct}%</span>
+            <span className="text-3xl font-black text-gray-900 mt-1">{detailsAdded}/{OPTIONAL_FIELDS.length}</span>
             <span className="text-xs text-gray-450 mt-1 font-semibold">
-              {remainingTasks.length > 0 ? `Add ${remainingTasks[0].toLowerCase().replace('add ', '').replace('provide ', '')} to reach 100%` : 'Profile 100% complete'}
+              {missingOptional.length > 0
+                ? `Optional details added — next: ${missingOptional[0].task.toLowerCase()}`
+                : 'All optional details added'}
             </span>
           </div>
 
@@ -218,9 +242,11 @@ const Dashboard = () => {
               <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
               <span>ACTIVE BIDS</span>
             </div>
-            <span className="text-3xl font-black text-gray-900 mt-1">{activeBidsCount}</span>
+            <span className="text-3xl font-black text-gray-900 mt-1">{isApproved ? activeBidsCount : '—'}</span>
             <span className="text-xs text-gray-450 mt-1 font-semibold">
-              {activeBidsCount === 1 ? '1 active bid placed' : `${activeBidsCount} active bids placed`}
+              {!isApproved
+                ? 'Bidding opens once your account is approved'
+                : activeBidsCount === 1 ? '1 bid awaiting a decision' : `${activeBidsCount} bids awaiting a decision`}
             </span>
           </div>
 
@@ -230,9 +256,11 @@ const Dashboard = () => {
               <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
               <span>ASSIGNMENTS</span>
             </div>
-            <span className="text-3xl font-black text-gray-900 mt-1">{assignments.length}</span>
+            <span className="text-3xl font-black text-gray-900 mt-1">{isApproved ? assignments.length : '—'}</span>
             <span className="text-xs text-gray-450 mt-1 font-semibold">
-              {assignments.length === 1 ? '1 due in the next 30 days' : `${assignments.length} due in the next 30 days`}
+              {!isApproved
+                ? 'Awarded campaigns appear here after approval'
+                : assignments.length === 0 ? 'No campaigns awarded yet' : `${openAssignments} still in progress`}
             </span>
           </div>
 
@@ -258,8 +286,10 @@ const Dashboard = () => {
             <p className="text-xs text-gray-450 leading-relaxed font-semibold">
               {profile.status === 'approved' && 'Compliance review finished successfully.'}
               {profile.status === 'pending' && 'Compliance team is reviewing your details.'}
-              {profile.status === 'rejected' && `Rejection cause: ${profile.rejectionReason || 'Correct social handles.'}`}
-              {profile.status === 'incomplete' && 'Please complete all profile checklists.'}
+              {profile.status === 'rejected' && (profile.rejectionReason
+                ? `Reason given: ${profile.rejectionReason}`
+                : 'No reason was recorded — update your profile and save it to resubmit.')}
+              {profile.status === 'incomplete' && 'Add a social account to submit your profile for review.'}
             </p>
           </div>
           <div className="pt-4">
@@ -269,23 +299,30 @@ const Dashboard = () => {
           </div>
         </div>
 
-        {/* Card 2: Profile Completion */}
+        {/* Card 2: Optional profile details + the one real blocker on approval */}
         <div className="bg-white rounded-2xl border border-gray-150 p-6 shadow-xs flex flex-col justify-between text-left">
           <div className="space-y-3 w-full">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Profile Completion</h3>
+              <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Profile Details</h3>
               <User className="h-4.5 w-4.5 text-gray-300" />
             </div>
-            <p className="text-2xl font-extrabold text-gray-800 tracking-tight mt-1">{completionPct}%</p>
+            <p className="text-2xl font-extrabold text-gray-800 tracking-tight mt-1">
+              {detailsAdded} <span className="text-base font-bold text-gray-400">of {OPTIONAL_FIELDS.length} added</span>
+            </p>
             <div className="h-2 w-full bg-gray-100 rounded-full overflow-hidden">
-              <div className="h-full bg-orange-500 rounded-full transition-all duration-300" style={{ width: `${completionPct}%` }} />
+              <div
+                className="h-full bg-orange-500 rounded-full transition-all duration-300"
+                style={{ width: `${(detailsAdded / OPTIONAL_FIELDS.length) * 100}%` }}
+              />
             </div>
           </div>
           <div className="pt-2 text-xs text-gray-450 leading-relaxed font-semibold">
-            {remainingTasks.length > 0 ? (
-              <span className="text-[#F97316]">Next: {remainingTasks[0]}</span>
+            {approvalBlocker ? (
+              <span className="text-[#F97316]">{approvalBlocker}</span>
+            ) : missingOptional.length > 0 ? (
+              <span>Approved — optional: {missingOptional[0].task.toLowerCase()}</span>
             ) : (
-              <span className="text-green-600">All checklists completed!</span>
+              <span className="text-green-600">Approved, with every profile detail filled in.</span>
             )}
           </div>
         </div>
@@ -299,33 +336,27 @@ const Dashboard = () => {
             </div>
             {notifications.length > 0 ? (
               <div className="space-y-3 mt-1">
-                <div className="flex gap-2.5 items-start">
-                  <div className="h-8 w-8 rounded-lg bg-gray-50 text-gray-400 flex items-center justify-center flex-shrink-0 mt-0.5 border border-gray-100">
-                    <FileText className="h-4.5 w-4.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-gray-800 leading-tight truncate">{notifications[0].title}</p>
-                    <p className="text-[11px] text-gray-400 mt-0.5">Latest Update</p>
-                  </div>
-                </div>
-                {notifications.length > 1 && (
-                  <div className="flex gap-2.5 items-start border-t border-gray-55 pt-2.5">
+                {notifications.slice(0, 2).map((n, idx) => (
+                  <div
+                    key={n._id || idx}
+                    className={`flex gap-2.5 items-start ${idx > 0 ? 'border-t border-gray-100 pt-2.5' : ''}`}
+                  >
                     <div className="h-8 w-8 rounded-lg bg-gray-50 text-gray-400 flex items-center justify-center flex-shrink-0 mt-0.5 border border-gray-100">
-                      <Briefcase className="h-4.5 w-4.5" />
+                      {getUpdateIcon(n.type)}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-gray-800 leading-tight truncate">{notifications[1].title}</p>
-                      <p className="text-[11px] text-gray-450 mt-0.5">Fulfill deliverable details</p>
+                      <p className="text-xs font-bold text-gray-800 leading-tight truncate">{n.title}</p>
+                      <p className="text-[11px] text-gray-400 mt-0.5">{formatRelativeTime(n.createdAt)}</p>
                     </div>
                   </div>
-                )}
+                ))}
               </div>
             ) : (
               <p className="text-sm text-gray-400">No recent activity logged.</p>
             )}
           </div>
           <div className="pt-2 text-xs text-gray-400">
-            Realtime updates logged
+            Refreshed each time you open this page
           </div>
         </div>
 

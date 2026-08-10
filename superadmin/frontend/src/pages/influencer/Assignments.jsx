@@ -5,25 +5,30 @@ import {
   AlertCircle, Eye, MessageSquare, Send, Calendar, CheckCircle2, 
   ArrowLeft, Paperclip, Clipboard, Folder, Link as LinkIcon, 
   DollarSign, UserCheck, ShieldAlert, Award, ListChecks, Info, Clock,
-  Sparkles, Check, Bookmark, FileText, Upload
+  Sparkles, Check, Bookmark, FileText, Upload, Copy, ChevronDown, ChevronUp
 } from 'lucide-react';
 import inf, { API_URL } from './api';
 import { useTheme } from './ThemeContext';
+// The one platform list the whole app shares, so a dropdown can never offer a
+// network the product does not support. canonicalPlatform() also settles the
+// X/Twitter split, so an override saved as "X" still matches a campaign platform
+// stored as "Twitter".
+import { SOCIAL_PLATFORMS, canonicalPlatform } from '../../components/socialPlatforms';
+import PlatformBriefBoard from '../../components/PlatformBriefBoard';
 // Shared with the super admin's campaign detail view so both show the same numbers.
 import {
   statusLabel, contractAmount, formatDate, expectedDeliverables, assignmentProgress,
 } from '../../components/assignmentProgress';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
 
+// Keyed by statusLabel() output — the API's only assignment states are
+// Assigned | InProgress | Completed, so there is nothing else to style.
 const STATUS_CLASSES = {
   'Assigned': 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-800/30',
   'In Progress': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-800/30',
-  'Submitted': 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/20 dark:text-indigo-400 dark:border-indigo-800/30',
-  'Under Review': 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/20 dark:text-purple-400 dark:border-purple-800/30',
-  'Revision Requested': 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/20 dark:text-red-400 dark:border-red-800/30',
-  'Approved': 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-800/30',
   'Completed': 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/20 dark:text-green-400 dark:border-green-800/30',
 };
 
@@ -52,8 +57,53 @@ const Assignments = () => {
   const [postReach, setPostReach] = useState('');
   const [postLikes, setPostLikes] = useState('');
   const [postComments, setPostComments] = useState('');
+  const [postViews, setPostViews] = useState('');
   const [loggingPost, setLoggingPost] = useState(false);
   const [logError, setLogError] = useState('');
+  // Screenshot OCR (PaddleOCR) auto-fill state.
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrNote, setOcrNote] = useState('');
+  const [screenshotUrl, setScreenshotUrl] = useState('');
+  const [ocrText, setOcrText] = useState('');
+  // 'manual' until a screenshot pre-fills, then 'ocr'; flips to 'ocr_edited' on any edit.
+  const [metricsSource, setMetricsSource] = useState('manual');
+
+  // Upload a post screenshot → backend runs PaddleOCR → pre-fill the metric fields.
+  const runScreenshotOcr = async (file) => {
+    if (!file || !logPostFor) return;
+    setOcrLoading(true); setOcrNote(''); setLogError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const { data } = await inf.post(`/assignments/${logPostFor._id}/posts/extract-metrics`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000,
+      });
+      setScreenshotUrl(data.screenshotUrl || '');
+      if (!data.ok) {
+        setOcrNote(data.message || 'Auto-read is offline — please enter the numbers manually.');
+        return;
+      }
+      const m = data.metrics || {};
+      if (data.platform) setPostPlatform(data.platform);
+      if (m.reach != null) setPostReach(String(m.reach));
+      if (m.views != null) setPostViews(String(m.views));
+      if (m.likes != null) setPostLikes(String(m.likes));
+      if (m.comments != null) setPostComments(String(m.comments));
+      setOcrText(data.text || '');
+      setMetricsSource('ocr');
+      const found = ['likes', 'comments', 'views', 'reach'].filter((k) => m[k] != null).length;
+      setOcrNote(found ? `Auto-filled ${found} value(s) from your screenshot — please verify before submitting.` : 'Screenshot saved, but no numbers were detected — enter them manually.');
+    } catch (e) {
+      setOcrNote(e.response?.data?.message || 'Could not read the screenshot — please enter the numbers manually.');
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+  // Any manual edit after an OCR pre-fill downgrades the audit label to 'ocr_edited'.
+  const onMetricEdit = (setter) => (val) => {
+    setter(val);
+    setMetricsSource((s) => (s === 'ocr' ? 'ocr_edited' : s));
+  };
 
   // Marking the work delivered (only offered once every deliverable is in).
   const [completingId, setCompletingId] = useState(null);
@@ -79,6 +129,10 @@ const Assignments = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // load() re-fetches both assignments and posts and reads no state, so deps are
+  // empty; an open detail view is re-synced by the effect on `assignments` below.
+  useRegisterRefresh(() => load(), []);
 
   const postsFor = (assignmentId) => posts.filter((p) => String(p.assignmentId) === String(assignmentId));
 
@@ -161,11 +215,12 @@ const Assignments = () => {
         reach: Number(postReach) || 0,
         likes: Number(postLikes) || 0,
         comments: Number(postComments) || 0,
+        views: Number(postViews) || 0,
+        screenshotUrl,
+        metricsSource,
+        ocrText,
       });
-      setPostUrl('');
-      setPostReach('');
-      setPostLikes('');
-      setPostComments('');
+      resetLogPostForm();
       setLogPostFor(null);
       load();
     } catch (e2) {
@@ -175,12 +230,25 @@ const Assignments = () => {
     }
   };
 
+  const resetLogPostForm = () => {
+    setPostUrl('');
+    setPostReach('');
+    setPostLikes('');
+    setPostComments('');
+    setPostViews('');
+    setScreenshotUrl('');
+    setOcrText('');
+    setOcrNote('');
+    setMetricsSource('manual');
+  };
+  const closeLogPost = () => { resetLogPostForm(); setLogPostFor(null); };
+
   // Built once and rendered by BOTH the list and the detail view — "Submit Link"
   // lives on the detail screen, so a modal rendered only in the list markup would
   // stay invisible until the user navigated back.
   const logPostModal = logPostFor && (
     <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto backdrop-blur-xs">
-      <div className="absolute inset-0 cursor-default" onClick={() => setLogPostFor(null)} />
+      <div className="absolute inset-0 cursor-default" onClick={closeLogPost} />
 
       <form
         onSubmit={submitLogPost}
@@ -191,12 +259,31 @@ const Assignments = () => {
             <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Log Live Deliverable Link</h3>
             <p className="text-[10px] text-gray-455 dark:text-slate-455 mt-0.5">{logPostFor.campaign?.title}</p>
           </div>
-          <button type="button" onClick={() => setLogPostFor(null)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
+          <button type="button" onClick={closeLogPost} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <div className="p-6 space-y-4">
+          {/* Screenshot → PaddleOCR auto-fill. Optional; manual entry still works. */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Post screenshot <span className="text-gray-400 normal-case font-medium">(optional — auto-fills the numbers)</span></label>
+            <label className={`flex items-center justify-center gap-2 h-11 rounded-xl border border-dashed cursor-pointer text-xs font-bold transition ${ocrLoading ? 'opacity-60 pointer-events-none' : ''} border-gray-300 dark:border-slate-700 text-gray-500 dark:text-slate-400 hover:bg-gray-50 dark:hover:bg-slate-800`}>
+              <Upload className="h-4 w-4" /> {ocrLoading ? 'Reading screenshot…' : 'Upload screenshot to auto-fill'}
+              <input type="file" accept="image/*" className="hidden" disabled={ocrLoading}
+                onChange={(e) => { const f = e.target.files?.[0]; runScreenshotOcr(f); e.target.value = ''; }} />
+            </label>
+            {ocrNote && (
+              <p className={`text-[11px] flex items-center gap-1.5 ${metricsSource === 'ocr' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                <Info className="h-3.5 w-3.5 shrink-0" /> <span>{ocrNote}</span>
+              </p>
+            )}
+            {screenshotUrl && (
+              <img src={screenshotUrl.startsWith('/uploads') ? `${API_URL}${screenshotUrl}` : screenshotUrl}
+                alt="post screenshot" className="mt-1 max-h-32 rounded-lg border border-gray-200 dark:border-slate-700 object-contain" />
+            )}
+          </div>
+
           <div className="space-y-2">
             <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Platform</label>
             <select
@@ -204,11 +291,9 @@ const Assignments = () => {
               onChange={(e) => setPostPlatform(e.target.value)}
               className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 focus:outline-none"
             >
-              <option value="Instagram">Instagram</option>
-              <option value="YouTube">YouTube</option>
-              <option value="Twitter">Twitter/X</option>
-              <option value="Facebook">Facebook</option>
-              <option value="LinkedIn">LinkedIn</option>
+              {SOCIAL_PLATFORMS.map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
+              ))}
             </select>
           </div>
 
@@ -224,20 +309,25 @@ const Assignments = () => {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <div className="space-y-2">
               <label className="text-[10px] font-bold text-gray-500 uppercase">Reach</label>
-              <input type="number" min={0} value={postReach} onChange={(e) => setPostReach(e.target.value)}
+              <input type="number" min={0} value={postReach} onChange={(e) => onMetricEdit(setPostReach)(e.target.value)}
+                className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-gray-500 uppercase">Views</label>
+              <input type="number" min={0} value={postViews} onChange={(e) => onMetricEdit(setPostViews)(e.target.value)}
                 className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
             </div>
             <div className="space-y-2">
               <label className="text-[10px] font-bold text-gray-500 uppercase">Likes</label>
-              <input type="number" min={0} value={postLikes} onChange={(e) => setPostLikes(e.target.value)}
+              <input type="number" min={0} value={postLikes} onChange={(e) => onMetricEdit(setPostLikes)(e.target.value)}
                 className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
             </div>
             <div className="space-y-2">
               <label className="text-[10px] font-bold text-gray-500 uppercase">Comments</label>
-              <input type="number" min={0} value={postComments} onChange={(e) => setPostComments(e.target.value)}
+              <input type="number" min={0} value={postComments} onChange={(e) => onMetricEdit(setPostComments)(e.target.value)}
                 className="w-full h-11 px-2.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
             </div>
           </div>
@@ -250,7 +340,7 @@ const Assignments = () => {
         </div>
 
         <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/10">
-          <button type="button" onClick={() => setLogPostFor(null)} className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer">
+          <button type="button" onClick={closeLogPost} className="h-10 px-4 rounded-xl border border-gray-200 dark:border-slate-800 text-xs font-bold text-gray-500 bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer">
             Cancel
           </button>
           <button type="submit" disabled={loggingPost} className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
@@ -285,9 +375,8 @@ const Assignments = () => {
 
   // Statistics calculation from live data
   const statActive = assignments.filter(a => ['Assigned', 'In Progress'].includes(statusLabel(a.status))).length;
-  // Work that is with the campaign team: deliverables have been logged but the
-  // assignment has not been closed out yet.
-  const statPending = assignments.filter(a => statusLabel(a.status) !== 'Completed' && postsFor(a._id).length > 0).length;
+  // Open assignments that already have at least one live link logged against them.
+  const statInDelivery = assignments.filter(a => statusLabel(a.status) !== 'Completed' && postsFor(a._id).length > 0).length;
   const statCompleted = assignments.filter(a => statusLabel(a.status) === 'Completed').length;
   const statDueThisWeek = assignments.filter(a => {
     if (!a.campaign?.deadline) return false;
@@ -308,10 +397,11 @@ const Assignments = () => {
     const totals = loggedPosts.reduce(
       (t, p) => ({
         reach: t.reach + (p.reach || 0),
+        views: t.views + (p.views || 0),
         likes: t.likes + (p.likes || 0),
         comments: t.comments + (p.comments || 0),
       }),
-      { reach: 0, likes: 0, comments: 0 }
+      { reach: 0, views: 0, likes: 0, comments: 0 }
     );
 
     return (
@@ -410,6 +500,10 @@ const Assignments = () => {
               </div>
             )}
 
+            {/* The exact copy per platform. Keyed on the assignment so switching to
+                another one re-opens the board instead of inheriting a collapsed state. */}
+            <PlatformBriefBoard key={a._id} campaign={c} />
+
             <div className="bg-white dark:bg-[#162033] rounded-xl border border-[#EAECEF] dark:border-slate-800 p-8 shadow-xs space-y-5">
               <div className="flex justify-between items-center pb-2 border-b border-slate-50 dark:border-slate-800">
                 <div>
@@ -426,8 +520,9 @@ const Assignments = () => {
                       className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition cursor-pointer">
                       <Plus className="h-3.5 w-3.5" /> Submit Link
                     </button>
-                    {/* Offered only once every deliverable is in — the API enforces the same rule. */}
-                    {progress.pct >= 90 && (
+                    {/* Offered only once every deliverable is in — completeAssignment()
+                        rejects the call on the same submitted < expected test. */}
+                    {progress.submitted >= progress.expected && (
                       <button onClick={() => markCompleted(a)} disabled={completingId === a._id}
                         className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60">
                         <CheckCircle2 className="h-3.5 w-3.5" />
@@ -458,9 +553,10 @@ const Assignments = () => {
                 <p className="text-xs text-gray-400 py-2">No live post URLs logged for this assignment yet.</p>
               ) : (
                 <div className="space-y-3.5">
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     {[
                       { label: 'Total reach', value: totals.reach },
+                      { label: 'Total views', value: totals.views },
                       { label: 'Total likes', value: totals.likes },
                       { label: 'Total comments', value: totals.comments },
                     ].map((t) => (
@@ -488,6 +584,10 @@ const Assignments = () => {
                           <span className="text-xs font-bold text-gray-905 dark:text-slate-200">{post.reach?.toLocaleString() || 0}</span>
                         </div>
                         <div>
+                          <span className="text-[9px] text-gray-400 uppercase tracking-wider block">Views</span>
+                          <span className="text-xs font-bold text-gray-905 dark:text-slate-200">{post.views?.toLocaleString() || 0}</span>
+                        </div>
+                        <div>
                           <span className="text-[9px] text-gray-400 uppercase tracking-wider block">Likes</span>
                           <span className="text-xs font-bold text-gray-905 dark:text-slate-200">{post.likes?.toLocaleString() || 0}</span>
                         </div>
@@ -495,6 +595,12 @@ const Assignments = () => {
                           <span className="text-[9px] text-gray-400 uppercase tracking-wider block">Comments</span>
                           <span className="text-xs font-bold text-gray-905 dark:text-slate-200">{post.comments?.toLocaleString() || 0}</span>
                         </div>
+                        {post.metricsSource && post.metricsSource !== 'manual' && (
+                          <div title={post.metricsSource === 'ocr' ? 'Auto-read from screenshot' : 'Screenshot-assisted, edited'}>
+                            <span className="text-[9px] text-emerald-500 uppercase tracking-wider block">OCR</span>
+                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">{post.metricsSource === 'ocr' ? 'auto' : 'edited'}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -513,8 +619,8 @@ const Assignments = () => {
               </div>
 
               <div className="border-t border-slate-50 dark:border-slate-800 pt-4 space-y-3.5 text-xs font-semibold">
-                <DetailRow label="Brand sponsor" value="Brand Sponsor" />
-                <DetailRow label="Contract amount" value={`₹${amountVal.toLocaleString('en-IN')}`} bordered />
+                {/* No sponsor row: campaignBrief() withholds client identity from the portal. */}
+                <DetailRow label="Contract amount" value={`₹${amountVal.toLocaleString('en-IN')}`} />
                 <DetailRow
                   label="Timeframe deadline"
                   value={c?.deadline ? formatDate(c.deadline) : 'No deadline set'}
@@ -598,19 +704,19 @@ const Assignments = () => {
           iconBgClass="bg-blue-500/10" 
           iconTextClass="text-blue-500" 
         />
-        <StatCard 
-          label="Pending Review" 
-          value={statPending} 
-          subtitle="Awaiting review" 
-          icon={Clock} 
-          iconBgClass="bg-amber-500/10" 
-          iconTextClass="text-amber-500" 
+        <StatCard
+          label="In Delivery"
+          value={statInDelivery}
+          subtitle="Links logged, not yet complete"
+          icon={Clock}
+          iconBgClass="bg-amber-500/10"
+          iconTextClass="text-amber-500"
         />
-        <StatCard 
-          label="Completed" 
-          value={statCompleted} 
-          subtitle="Approved deliverables" 
-          icon={CheckCircle2} 
+        <StatCard
+          label="Completed"
+          value={statCompleted}
+          subtitle="Marked complete by you"
+          icon={CheckCircle2}
           iconBgClass="bg-green-500/10" 
           iconTextClass="text-green-500" 
         />
@@ -734,7 +840,7 @@ const Assignments = () => {
               <div>
                 <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">No Active Assignments</h3>
                 <p className="text-xs text-gray-450 dark:text-slate-400 font-semibold leading-relaxed mt-2 max-w-xl">
-                  Once a proposal is accepted, your deliverables and deadlines will appear here.
+                  Once the platform awards you a campaign, its brief, deliverables and deadline appear here.
                 </p>
               </div>
               
@@ -761,17 +867,17 @@ const Assignments = () => {
           <div className="bg-white dark:bg-[#162033] rounded-xl border border-gray-150 dark:border-slate-800 p-8 shadow-xs space-y-6 text-left">
             <h4 className="font-semibold text-sm text-gray-800 dark:text-slate-200 uppercase tracking-wider">Assignment Lifecycle Timeline</h4>
             <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative">
-              <WorkflowStep num="1" title="Bid Submitted" desc="Valuation pitch proposed" />
+              <WorkflowStep num="1" title="Bid Placed" desc="You pitch on a published auction, or accept a fixed offer" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="2" title="Accepted" desc="Valuation proposal accepted" />
+              <WorkflowStep num="2" title="Bid Awarded" desc="The platform admin picks the winning creator" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="3" title="Assignment" desc="Contract assignment released" />
+              <WorkflowStep num="3" title="Assignment Created" desc="Brief, deadline and contract amount appear here" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="4" title="Deliverables" desc="Upload links & screenshot guides" />
+              <WorkflowStep num="4" title="Deliverables Logged" desc="You submit each live post link with its metrics" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="5" title="Brand Review" desc="Sponsor audits live content" />
+              <WorkflowStep num="5" title="Marked Complete" desc="You confirm delivery once every link is logged" />
               <div className="hidden md:block h-0.5 flex-1 bg-slate-100 dark:bg-slate-800" />
-              <WorkflowStep num="6" title="Completed" desc="Approved and payout released" />
+              <WorkflowStep num="6" title="Payout Released" desc="The platform signs off and marks the payment paid" />
             </div>
           </div>
 
@@ -783,20 +889,20 @@ const Assignments = () => {
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Upload Before Deadlines</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Submit drafts early to allow time for sponsor review cycle.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">1. Log Links As They Go Live</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Each assignment shows the campaign deadline — submit every post URL before it passes.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Keep File Names Organized</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Structure assets clearly to prevent delivery confusion.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">2. Upload A Screenshot</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">The log form reads reach, views, likes and comments straight off your post screenshot.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Respond Quickly</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Reply immediately to brand sponsor revision requests.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">3. Finish Every Deliverable</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Mark as Completed unlocks only once all expected posts are logged.</p>
               </div>
               <div className="p-4 bg-slate-50/40 dark:bg-slate-900/20 border border-slate-100 dark:border-slate-800 rounded-xl">
-                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Check Requirements</span>
-                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Audit briefs and brand guidelines carefully before filming.</p>
+                <span className="text-xs font-bold text-gray-800 dark:text-slate-250 block">4. Follow The Brief</span>
+                <p className="text-[10px] text-gray-450 dark:text-slate-400 mt-1 font-medium leading-normal">Publish on the listed platforms and use the campaign assets and reference links provided.</p>
               </div>
             </div>
           </div>
@@ -859,10 +965,8 @@ const Assignments = () => {
                     <h3 className="font-bold text-base text-gray-900 dark:text-slate-100 leading-snug truncate">
                       {a.campaign?.title || 'Campaign no longer available'}
                     </h3>
-                    {/* Brand + Deliverables */}
+                    {/* Deliverables asked for (the client's identity is not sent to the portal) */}
                     <p className="text-[11px] font-semibold text-gray-400 dark:text-slate-500">
-                      Brand Sponsor
-                      <span className="mx-1.5 text-gray-300 dark:text-slate-700">·</span>
                       {deliverablesSummary}
                     </p>
                   </div>
@@ -941,7 +1045,8 @@ const Assignments = () => {
 
                   {/* CTA */}
                   <div className="flex items-center gap-2">
-                    {progressPct >= 90 && label !== 'Completed' && (
+                    {/* Same gate the API applies — every deliverable must be logged first. */}
+                    {loggedPosts.length >= expected && label !== 'Completed' && (
                       <button
                         onClick={() => markCompleted(a)}
                         disabled={completingId === a._id}
@@ -991,18 +1096,6 @@ const StatCard = ({ label, value, subtitle, icon: Icon, iconBgClass, iconTextCla
       <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block truncate leading-tight">{label}</span>
       <span className="text-xl font-bold text-gray-905 dark:text-slate-100 block leading-none">{value}</span>
       <span className="text-[10px] text-gray-400 dark:text-slate-500 block truncate font-medium mt-1">{subtitle}</span>
-    </div>
-  </div>
-);
-
-const WorkflowStep = ({ num, title, desc }) => (
-  <div className="flex flex-col items-center text-center max-w-[140px] space-y-2 opacity-50 dark:opacity-40">
-    <div className="h-9 w-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xs font-bold text-gray-500 dark:text-slate-400">
-      {num}
-    </div>
-    <div className="space-y-0.5">
-      <p className="text-[11px] font-bold text-gray-800 dark:text-slate-200">{title}</p>
-      <p className="text-[9px] text-gray-400 dark:text-slate-500 leading-tight">{desc}</p>
     </div>
   </div>
 );

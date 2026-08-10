@@ -7,6 +7,7 @@ import DistrictExplorerTab from '../components/geographic/tabs/DistrictExplorerT
 import ConstituencyExplorerTab from '../components/geographic/tabs/ConstituencyExplorerTab';
 import HistoricalPlaybackTab from '../components/geographic/tabs/HistoricalPlaybackTab';
 import { useGeoScope, useStateSummary } from '../hooks/useGeoIntel';
+import { useRegisterRefresh } from '../components/PageRefresh';
 
 const TABS = [
   ['state', 'State Overview', LayoutGrid],
@@ -60,7 +61,19 @@ const GeographicIntelligence = () => {
 
   // Fetched once here (not inside each tab) so the Category filter's options
   // and the State Overview tab's data share a single request.
-  const { data: summary, loading: summaryLoading } = useStateSummary(filters);
+  const { data: summary, loading: summaryLoading, refetch: refetchSummary } = useStateSummary(filters);
+
+  // The summary is the only request this page owns — it feeds the State Overview
+  // tab and the Category filter's options. Registered unconditionally because the
+  // filter's options are needed on every tab. District Explorer and Historical
+  // Playback register their own loaders alongside this one, so the header's
+  // Refresh reloads whichever of those is on screen. Constituency Explorer does
+  // not: its hooks in useConstituencyIntel.js expose no refetch, so on that tab
+  // Refresh still only reloads this summary. refetchSummary reads the live
+  // filters through a ref, so its stable identity is the whole closure and the
+  // dates stay current.
+  useRegisterRefresh(refetchSummary, [refetchSummary]);
+
   const topicOptions = useMemo(
     () => (summary?.top_issues_by_volume || []).map((t) => t.topic).slice(0, 12),
     [summary],

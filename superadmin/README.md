@@ -110,3 +110,10 @@ Open **http://localhost:5173** in your browser.
 
 - For any downstream saga's tenant control panel to work, that saga's backend must already be running and reachable at the URL configured above (`POLITICAL_SAGA_API` / `POLICE_SAGA_API` / `STATE_SAGA_API`).
 - New tenant-scoped features in any saga should be wired through this super-admin config-control layer before shipping a per-tenant toggle.
+
+
+//
+cd "/Users/bluecloudsoftech/Desktop/AI_ML/SAGA_SAAS/SAGA_SAAS/superadmin/ocr-service"
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app:app --host 0.0.0.0 --port 8089

@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   Plus, Trash2, Save, Edit3, Globe, Users, MapPin, User, Phone, Tag, 
-  AlertCircle, X, FileText, CheckCircle, Clock, XCircle, Upload, 
-  ShieldCheck, Instagram, Youtube, Twitter, Facebook, Linkedin, 
+  AlertCircle, X, FileText, CheckCircle, Upload,
+  ShieldCheck, Instagram, Youtube, Twitter, Facebook, 
   Landmark, Shield, Sparkles, Check, Info, Briefcase, Mail, Activity, Lock
 } from 'lucide-react';
 import inf, { API_URL, setInfluencerSession, getInfluencerUser } from './api';
 import { useTheme } from './ThemeContext';
 import LocationAutocomplete from '../../components/LocationAutocomplete';
 import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
-import { canonicalPlatform, platformOptionsFor } from '../../components/socialPlatforms';
+import { canonicalPlatform, platformOptionsFor, SOCIAL_PLATFORMS } from '../../components/socialPlatforms';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const fetchPortalLocations = () => inf.get('/locations').then((r) => r.data?.locations || []);
 
@@ -22,7 +23,6 @@ const PLATFORM_ICONS = {
   twitter: Twitter,
   x: Twitter,
   facebook: Facebook,
-  linkedin: Linkedin
 };
 
 const DOC_ICONS = {
@@ -33,7 +33,46 @@ const DOC_ICONS = {
   'default': FileText
 };
 
-const emptyHandle = () => ({ platform: 'Instagram', url: '', followerCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0, lastSyncDate: new Date().toISOString() });
+// Only these keys survive a save: PUT /profile persists platform, url,
+// followerCount, screenshotUrl, engagementRate and avgImpressions and drops
+// everything else, so the form deliberately carries nothing more.
+const emptyHandle = () => ({ platform: 'Instagram', url: '', username: '', displayName: '', bio: '',
+  postsCount: 0, followerCount: 0, followingCount: 0, screenshotUrl: '', engagementRate: 0, avgImpressions: 0 });
+
+// "@BhaskarL91870", "bhaskarl91870" and " @BhaskarL91870 " are one account.
+const handleKey = (value) => String(value || '').trim().replace(/^@+/, '').toLowerCase();
+const atHandle = (value) => `@${String(value || '').trim().replace(/^@+/, '')}`;
+
+const platformLabel = (value) => {
+  const canonical = canonicalPlatform(value);
+  return SOCIAL_PLATFORMS.find((p) => p.value === canonical)?.label || canonical;
+};
+
+// Does a fresh OCR read say this channel now holds a DIFFERENT account?
+//
+// Only a value the reader actually returned can answer that. A blank platform or
+// a blank username means the reader could not tell, never that the account
+// changed — absence of evidence is not evidence of a different account.
+const accountIdentityChanged = (prev, platform, username) => ({
+  platform: !!platform && canonicalPlatform(platform) !== canonicalPlatform(prev.platform),
+  username: !!handleKey(username) && handleKey(username) !== handleKey(prev.username),
+});
+
+// Names what moved, so the creator can see why their figures were cleared.
+const accountSwitchNote = (prev, platform, username, changed) => {
+  const platformPart = changed.platform
+    ? `${platformLabel(prev.platform) || 'its previous platform'} to ${platformLabel(platform)}`
+    : '';
+  // Only phrase the handle as a switch when there was one to switch from.
+  const usernamePart = changed.username && handleKey(prev.username)
+    ? `${atHandle(prev.username)} to ${atHandle(username)}`
+    : '';
+  const from = platformPart && usernamePart
+    ? `from ${platformPart}, and from ${usernamePart}`
+    : (platformPart && `from ${platformPart}`) || (usernamePart && `from ${usernamePart}`)
+      || `to ${atHandle(username)}`;
+  return `⚠️ Channel switched ${from} — re-enter your engagement rate and average impressions for this account.`;
+};
 
 // Once onboarding is approved the submitted credentials are the record the
 // approval rests on, so the creator can no longer remove them (enforced on the
@@ -41,13 +80,65 @@ const emptyHandle = () => ({ platform: 'Instagram', url: '', followerCount: 0, s
 const DOCUMENTS_LOCKED_HINT =
   'Your account is verified — documents can no longer be deleted. Contact the platform team if one needs to change.';
 
+// The only place the edit form is built from a server payload, so a seeded form
+// and a re-seeded one are byte-identical and can be compared as JSON.
+const formFromProfile = (p) => ({
+  name: p.name || '', phone: p.phone || '', niche: p.niche || '',
+  location: p.location || '', bio: p.bio || '',
+  socialHandles: (p.socialHandles || []).length ? p.socialHandles : [emptyHandle()],
+});
+
+// A form is "dirty" when its live values no longer match the snapshot it was
+// last seeded with. JSON comparison is enough because every seed comes out of
+// formFromProfile above, so key order is stable.
+const snapshot = (value) => JSON.stringify(value);
+
+// Applies a freshly fetched server copy to a form.
+//   pristine             -> re-seed; the form is level with the server again
+//   dirty during refresh -> keep every field the creator typed, and if the
+//                           server copy has moved past what those edits were
+//                           based on, raise a flag so a quiet inline note can
+//                           say so. Re-seeding here is exactly the silent
+//                           keystroke loss this guards against.
+// `sync` is a mutable { live, seeded, server } record: `live` mirrors the
+// current form state, `seeded` is the snapshot the form was last filled from,
+// `server` the newest copy the creator has actually been shown.
+const applyServerCopy = (sync, next, setValue, setBehindServer, { preserveDirty }) => {
+  const nextSnap = snapshot(next);
+  const dirty = sync.seeded !== null && snapshot(sync.live) !== sync.seeded;
+
+  if (preserveDirty && dirty) {
+    if (nextSnap !== sync.server) {
+      sync.server = nextSnap;
+      setBehindServer(true);
+    }
+    return;
+  }
+
+  sync.seeded = nextSnap;
+  sync.server = nextSnap;
+  sync.live = next;
+  setValue(next);
+  setBehindServer(false);
+};
+
 const MyProfile = () => {
   const { theme } = useTheme();
   const [profile, setProfile] = useState(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [form, setForm] = useState({ name: '', phone: '', niche: '', location: '', bio: '', socialHandles: [] });
   const [saving, setSaving] = useState(false);
-  
+
+  // Dirty tracking for the header refresh button. The loader runs with no
+  // arguments from the shell, so it cannot read `form` out of a render closure —
+  // this record carries the live values and the seeded/served snapshots instead.
+  const formSyncRef = useRef({ live: null, seeded: null, server: null });
+  const [formBehindServer, setFormBehindServer] = useState(false);
+
+  useEffect(() => {
+    formSyncRef.current.live = form;
+  });
+
   // Alert Notifications
   const [msg, setMsg] = useState('');
   const [showToast, setShowToast] = useState(false);
@@ -77,24 +168,55 @@ const MyProfile = () => {
       });
       
       if (res.data.ok) {
-        const { screenshotUrl, platform, followerCount, engagementRate, avgImpressions, lastSyncDate } = res.data;
-        
+        // Everything the reader returns is taken, and PUT /profile now persists all of
+        // it (see influencerAuthController.updateProfile). A value the OCR could not
+        // read comes back falsy and leaves whatever the creator already had.
+        // engagementRate and avgImpressions are deliberately NOT read off the
+        // response: a profile screenshot cannot evidence either, so ocrService
+        // returns 0 for both. Taking them would wipe a real number the creator
+        // typed. They only ever change here by being cleared — see below.
+        const {
+          screenshotUrl, platform, username, displayName, bio,
+          postsCount, followerCount, followingCount,
+        } = res.data;
+
+        // Set inside the updater, where the channel's pre-scan values live.
+        let switchNote = '';
+
         setForm((f) => {
           const h = [...f.socialHandles];
+          const prev = h[index] || emptyHandle();
+          const changed = accountIdentityChanged(prev, platform, username);
+
+          // A different account makes the self-declared figures stale: they were
+          // typed about the old one. Clear them so the creator re-enters them
+          // rather than a payout resting on another account's numbers. Nothing
+          // declared yet means nothing to clear, and nothing to announce.
+          const declared = Number(prev.engagementRate) > 0 || Number(prev.avgImpressions) > 0;
+          const clearDeclared = (changed.platform || changed.username) && declared;
+          if (clearDeclared) switchNote = accountSwitchNote(prev, platform, username, changed);
+
           h[index] = {
-            ...h[index],
+            ...prev,
             screenshotUrl,
-            platform: platform || h[index].platform,
-            followerCount: followerCount || h[index].followerCount,
-            engagementRate: engagementRate || h[index].engagementRate,
-            avgImpressions: avgImpressions || h[index].avgImpressions,
-            lastSyncDate: lastSyncDate || h[index].lastSyncDate,
+            platform: platform || prev.platform,
+            username: username || prev.username,
+            displayName: displayName || prev.displayName,
+            bio: bio || prev.bio,
+            postsCount: postsCount || prev.postsCount,
+            followerCount: followerCount || prev.followerCount,
+            followingCount: followingCount || prev.followingCount,
+            ...(clearDeclared ? { engagementRate: 0, avgImpressions: 0 } : {}),
           };
           return { ...f, socialHandles: h };
         });
-        
-        setOcrResultMsg(`✨ OCR Auto-filled: Detected ${platform} with ${Number(followerCount).toLocaleString()} followers!`);
-        setTimeout(() => setOcrResultMsg(''), 6000);
+
+        const readMsg = Number(followerCount) > 0
+          ? `✨ Auto-filled: ${platform || 'account'} — ${Number(followerCount).toLocaleString()} followers. Please verify.`
+          : '📷 Screenshot saved, but the follower count couldn’t be read — please enter it manually.';
+        setOcrResultMsg(switchNote ? `${readMsg} ${switchNote}` : readMsg);
+        // The switch notice is longer and matters more, so it stays up longer.
+        setTimeout(() => setOcrResultMsg(''), switchNote ? 12000 : 6000);
       }
     } catch (err) {
       console.error(err);
@@ -117,15 +239,16 @@ const MyProfile = () => {
   // An approved account's documents are the evidence behind that approval.
   const documentsLocked = profile?.status === 'approved';
 
-  const load = async () => {
+  // preserveDirtyForm is set by the header refresh only: the read-only profile and
+  // documents always take the new payload, but a form the creator has typed into
+  // keeps its values.
+  const load = async ({ preserveDirtyForm = false } = {}) => {
     try {
       const res = await inf.get('/me');
       const p = res.data.influencer;
       setProfile(p);
-      setForm({
-        name: p.name || '', phone: p.phone || '', niche: p.niche || '',
-        location: p.location || '', bio: p.bio || '',
-        socialHandles: (p.socialHandles || []).length ? p.socialHandles : [emptyHandle()],
+      applyServerCopy(formSyncRef.current, formFromProfile(p), setForm, setFormBehindServer, {
+        preserveDirty: preserveDirtyForm,
       });
       setDocuments(p.verificationDocuments || []);
       if (p.status === 'incomplete' || !p.name) {
@@ -136,14 +259,28 @@ const MyProfile = () => {
     }
   };
 
+  // Discards the creator's unsaved edits in favour of the copy the last refresh
+  // brought down, without leaving edit mode.
+  const discardUnsavedEdits = () => {
+    if (!profile) return;
+    applyServerCopy(formSyncRef.current, formFromProfile(profile), setForm, setFormBehindServer, {
+      preserveDirty: false,
+    });
+  };
+
   useEffect(() => {
     load();
   }, []);
 
+  // GET /me carries the verification documents too, so one loader covers both the
+  // profile and the documents list. It reads the form only through formSyncRef,
+  // never through a render closure, hence the empty deps.
+  useRegisterRefresh(() => load({ preserveDirtyForm: true }), []);
+
   const updateHandle = (i, key, val) => {
     setForm((f) => {
       const h = [...f.socialHandles];
-      const isNum = key === 'followerCount' || key === 'engagementRate' || key === 'avgImpressions';
+      const isNum = ['followerCount', 'followingCount', 'postsCount', 'engagementRate', 'avgImpressions'].includes(key);
       h[i] = { ...h[i], [key]: isNum ? Number(val) || 0 : val };
       return { ...f, socialHandles: h };
     });
@@ -151,11 +288,7 @@ const MyProfile = () => {
 
   const cancelEdit = () => {
     if (profile) {
-      setForm({
-        name: profile.name || '', phone: profile.phone || '', niche: profile.niche || '',
-        location: profile.location || '', bio: profile.bio || '',
-        socialHandles: (profile.socialHandles || []).length ? profile.socialHandles : [emptyHandle()],
-      });
+      discardUnsavedEdits();
     }
     setIsEditMode(false);
     setMsg('');
@@ -177,7 +310,15 @@ const MyProfile = () => {
       
       const u = getInfluencerUser();
       setInfluencerSession(localStorage.getItem('influencer_token'), { ...u, status: p.status, name: p.name });
-      
+
+      // The form is now persisted, so it counts as pristine again and the copy it
+      // is based on is the one PUT /profile just returned. Without this the next
+      // header refresh would still read the form as unsaved and refuse to re-seed
+      // it. The form values themselves are deliberately left untouched.
+      formSyncRef.current.seeded = snapshot(form);
+      formSyncRef.current.server = snapshot(formFromProfile(p));
+      setFormBehindServer(false);
+
       // Trigger temporary success notification
       showMessage('Profile updated successfully.');
 
@@ -254,7 +395,9 @@ const MyProfile = () => {
         ? 'That document no longer exists — refreshing your list.'
         : (err.response?.data?.message || 'Failed to delete document.');
       setDocError(message);
-      if (err.response?.status === 404) load();
+      // Re-reads the documents list the creator was told is stale. It is not a
+      // request to reset the edit form, so a dirty form keeps its values here too.
+      if (err.response?.status === 404) load({ preserveDirtyForm: true });
     } finally {
       setDeletingDocId(null);
     }
@@ -296,7 +439,6 @@ const MyProfile = () => {
 
 
   const initials = profile.name ? profile.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'IP';
-  const username = `@${profile.name ? profile.name.toLowerCase().replace(/\s+/g, '') : profile.email.split('@')[0]}`;
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto text-slate-800 dark:text-slate-100 pb-16 text-left">
@@ -333,11 +475,7 @@ const MyProfile = () => {
           <div className="relative">
             {/* Reduced avatar size to 80px (h-20 w-20) and removed heavy shadows */}
             <div className="h-20 w-20 rounded-full bg-orange-100 dark:bg-orange-950/20 text-[#F97316] flex items-center justify-center text-2xl font-bold border border-[#F97316]/10 select-none">
-              {profile.profilePicture ? (
-                <img src={profile.profilePicture} alt={profile.name} className="h-full w-full object-cover rounded-full" />
-              ) : (
-                initials
-              )}
+              {initials}
             </div>
             {profile.status === 'approved' && (
               <span className="absolute -bottom-0.5 -right-0.5 h-5 w-5 rounded-full bg-blue-500/10 text-blue-600 border border-blue-500/20 flex items-center justify-center" title="Verified Creator">
@@ -348,16 +486,14 @@ const MyProfile = () => {
           
           <div className="space-y-1.5 mt-0.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-              <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 tracking-tight leading-none">{profile.name || 'Creator Name'}</h2>
+              <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 tracking-tight leading-none">{profile.name || 'Name not set'}</h2>
               <span className="inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-orange-500/10 text-[#F97316] border border-[#F97316]/10 align-middle">
-                {profile.role || (profile.status === 'approved' ? 'Verified Creator' : 'Creator')}
+                {profile.status === 'approved' ? 'Verified Creator' : 'Creator'}
               </span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">{username} · {profile.email}</p>
+            <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">{profile.email}</p>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3.5 text-xs text-gray-400 dark:text-slate-450 mt-1 font-medium">
               <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" /> {profile.location || 'Location not added'}</span>
-              <span>•</span>
-              <span className="flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> GMT+5:30</span>
             </div>
           </div>
         </div>
@@ -424,6 +560,25 @@ const MyProfile = () => {
                 <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Manage your personal identification coordinates</p>
               </div>
             </div>
+
+            {/* A refresh landed while these fields were being edited. Nothing was
+                overwritten — this only tells the creator their copy is behind. */}
+            {isEditMode && formBehindServer && (
+              <div className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 dark:border-amber-800/30 bg-amber-50 dark:bg-amber-950/20 text-left">
+                <Info className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 leading-snug">
+                  Your profile changed on the server since you started editing. Your unsaved changes were kept —
+                  saving will overwrite the newer copy.{' '}
+                  <button
+                    type="button"
+                    onClick={discardUnsavedEdits}
+                    className="underline font-bold hover:text-amber-900 dark:hover:text-amber-200 cursor-pointer"
+                  >
+                    Discard my edits and load the latest
+                  </button>
+                </p>
+              </div>
+            )}
 
             {isEditMode ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
@@ -551,42 +706,98 @@ const MyProfile = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Username / Handle</label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. srinu_as_singh"
+                          value={h.username || ''}
+                          onChange={(e) => updateHandle(i, 'username', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Posts</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 120"
+                          value={h.postsCount || ''}
+                          onChange={(e) => updateHandle(i, 'postsCount', e.target.value)}
+                        />
+                      </div>
+
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Followers</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 50000"
-                          value={h.followerCount || ''} 
-                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)} 
+                          value={h.followerCount || ''}
+                          onChange={(e) => updateHandle(i, 'followerCount', e.target.value)}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Following</label>
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="e.g. 300"
+                          value={h.followingCount || ''}
+                          onChange={(e) => updateHandle(i, 'followingCount', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Engagement Rate (%)</label>
-                        <input 
-                          type="number" 
+                        <input
+                          type="number"
                           step="0.01"
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 3.45"
-                          value={h.engagementRate || ''} 
-                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)} 
+                          value={h.engagementRate || ''}
+                          onChange={(e) => updateHandle(i, 'engagementRate', e.target.value)}
                         />
                       </div>
 
                       <div>
                         <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Avg Impressions/Views</label>
-                        <input 
-                          type="number" 
-                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205" 
+                        <input
+                          type="number"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
                           placeholder="e.g. 15000"
-                          value={h.avgImpressions || ''} 
-                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)} 
+                          value={h.avgImpressions || ''}
+                          onChange={(e) => updateHandle(i, 'avgImpressions', e.target.value)}
                         />
                       </div>
                     </div>
                     
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Profile Name <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.displayName || ''}
+                          onChange={(e) => updateHandle(i, 'displayName', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-450 uppercase tracking-wider block mb-1">Bio <span className="font-medium text-gray-400 normal-case">(as read — emojis excluded)</span></label>
+                        <input
+                          type="text"
+                          className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316] text-slate-700 dark:text-slate-205"
+                          placeholder="Auto-filled from screenshot"
+                          value={h.bio || ''}
+                          onChange={(e) => updateHandle(i, 'bio', e.target.value)}
+                        />
+                      </div>
+                    </div>
+
                     {h.lastSyncDate && (
                       <div className="text-[10px] text-gray-400 font-semibold text-left pt-1">
                         Last sync: {new Date(h.lastSyncDate).toLocaleString()}
@@ -602,8 +813,7 @@ const MyProfile = () => {
                 ) : (
                   profile.socialHandles.map((h, i) => {
                     const IconComp = PLATFORM_ICONS[h.platform?.toLowerCase()] || Globe;
-                    const isVerifiedChannel = h.followerCount >= 5000;
-                    
+
                     return (
                       <div key={i} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-slate-50/10 dark:bg-slate-900/10 rounded-xl border border-slate-100 dark:border-slate-800 gap-4">
                         <div className="flex items-center gap-3 min-w-0">
@@ -612,12 +822,6 @@ const MyProfile = () => {
                           <div className="min-w-0 text-left">
                             <div className="flex items-center gap-2">
                               <span className="font-extrabold text-xs text-gray-800 dark:text-slate-200 uppercase tracking-wider">{h.platform}</span>
-                              {isVerifiedChannel && (
-                                <span className="inline-flex items-center gap-0.5 text-[8px] font-bold uppercase bg-blue-500/10 text-blue-600 border border-blue-500/20 px-1.5 py-0.5 rounded">
-                                  <ShieldCheck className="h-2.5 w-2.5" />
-                                  <span>Verified</span>
-                                </span>
-                              )}
                             </div>
                             <a 
                               href={h.url} 
@@ -632,32 +836,32 @@ const MyProfile = () => {
                         
                         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-800">
                           <div className="text-left sm:text-right">
-                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Reach</p>
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Followers</p>
                             <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
                               <Users className="h-3.5 w-3.5 text-gray-450" />
-                              <span>{h.followerCount?.toLocaleString() || 0}</span>
+                              <span>{h.followerCount ? h.followerCount.toLocaleString() : 'Not stated'}</span>
                             </p>
                           </div>
 
-                          <div className="text-left sm:text-right">
-                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Engagement Rate</p>
-                            <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
-                              <Sparkles className="h-3.5 w-3.5 text-gray-450" />
-                              <span>{h.engagementRate ? `${h.engagementRate}%` : '0%'}</span>
-                            </p>
-                          </div>
+                          {/* Engagement and impressions are typed in by the creator — nothing
+                              measures them — so an unset value stays blank rather than reading 0. */}
+                          {h.engagementRate > 0 && (
+                            <div className="text-left sm:text-right">
+                              <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Engagement Rate <span className="normal-case font-semibold">(self-declared)</span></p>
+                              <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                                <Sparkles className="h-3.5 w-3.5 text-gray-450" />
+                                <span>{h.engagementRate}%</span>
+                              </p>
+                            </div>
+                          )}
 
-                          <div className="text-left sm:text-right">
-                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Avg Impressions/Views</p>
-                            <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
-                              <Activity className="h-3.5 w-3.5 text-gray-450" />
-                              <span>{h.avgImpressions?.toLocaleString() || 0}</span>
-                            </p>
-                          </div>
-                          
-                          {h.lastSyncDate && (
-                            <div className="text-left sm:text-right w-full mt-1">
-                              <p className="text-[8px] text-gray-400 font-semibold">Synced: {new Date(h.lastSyncDate).toLocaleDateString()}</p>
+                          {h.avgImpressions > 0 && (
+                            <div className="text-left sm:text-right">
+                              <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Avg Impressions/Views <span className="normal-case font-semibold">(self-declared)</span></p>
+                              <p className="text-sm font-extrabold text-gray-800 dark:text-slate-150 mt-0.5 flex items-center gap-1.5 sm:justify-end">
+                                <Activity className="h-3.5 w-3.5 text-gray-450" />
+                                <span>{h.avgImpressions.toLocaleString()}</span>
+                              </p>
                             </div>
                           )}
                         </div>
@@ -751,7 +955,7 @@ const MyProfile = () => {
                 <span className="text-[#64748B] dark:text-[#94A3B8]"><Shield className="h-4.5 w-4.5" /></span>
                 <div>
                   <h3 className="font-extrabold text-sm text-gray-900 dark:text-slate-100 uppercase tracking-wider">Verification</h3>
-                  <p className="text-[10px] text-gray-400 font-semibold mt-0.5">Government audit credential documents</p>
+                  <p className="text-[10px] text-gray-400 font-semibold mt-0.5">ID and payout documents reviewed by the platform team</p>
                 </div>
               </div>
               <button 
@@ -803,7 +1007,9 @@ const MyProfile = () => {
                           <p className="text-[9px] text-gray-400 mt-1 font-semibold">Uploaded {uploadedOn}</p>
                           {doc.status === 'Rejected' && (
                             <p className="text-[9px] text-red-500 dark:text-red-400 mt-1 font-semibold whitespace-normal">
-                              {doc.reviewNote ? `Rejected: ${doc.reviewNote}` : 'Rejected — please upload a clearer copy.'}
+                              {doc.reviewNote
+                                ? `Rejected: ${doc.reviewNote}`
+                                : 'Rejected — no reason was recorded. Contact the platform team before re-uploading.'}
                             </p>
                           )}
                         </div>

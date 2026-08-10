@@ -9,6 +9,7 @@ import { resolveMediaUrl } from '../lib/api';
 import { roleLabel } from '../lib/roles';
 import AccessDenied from './AccessDenied';
 import FullPageLoader from './FullPageLoader';
+import { PageRefreshProvider, usePageRefresh } from './PageRefresh';
 import {
   LayoutDashboard,
   AlertTriangle,
@@ -29,7 +30,8 @@ import {
   ChevronUp,
   Map,
   Sparkles,
-  History
+  History,
+  RefreshCw
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -47,7 +49,57 @@ const ContentLoader = () => (
   </div>
 );
 
-const Layout = () => {
+const timeAgo = (ts) => {
+  if (!ts) return '';
+  const mins = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+};
+
+// Re-runs the mounted page's loader. Pages opt in via useRegisterRefresh(); on a
+// route that registers nothing (the AccessDenied branch, for instance) canRefresh
+// stays false and the button disables itself rather than lying about being live.
+const HeaderRefreshButton = () => {
+  const { refresh, refreshing, lastRefreshedAt, canRefresh } = usePageRefresh();
+  // timeAgo() is a pure formatter of a timestamp that never changes, so nothing
+  // would repaint the caption as the minutes pass — this counter forces it.
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const interval = setInterval(() => setTick((t) => t + 1), 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return (
+    <div className="flex items-center gap-2">
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={refresh}
+        disabled={refreshing || !canRefresh}
+        data-testid="page-refresh-btn"
+        title="Refresh this page"
+        // Same white-on-brand treatment as the sibling header buttons — the bar is
+        // painted from the tenant's primaryColor, so nothing here names a colour.
+        className="text-white hover:bg-white/10 h-9 w-9 lg:h-10 lg:w-10 disabled:opacity-40"
+        aria-label="Refresh this page"
+      >
+        <RefreshCw className={`h-4 w-4 lg:h-5 lg:w-5 ${refreshing ? 'animate-spin' : ''}`} />
+      </Button>
+      {lastRefreshedAt && (
+        <span className="hidden lg:block text-[10px] text-amber-100 font-medium leading-tight whitespace-nowrap">
+          Updated {timeAgo(lastRefreshedAt).toLowerCase()}
+        </span>
+      )}
+    </div>
+  );
+};
+
+const LayoutInner = () => {
   const { user, logout } = useAuth();
   const { hasAccess, normalizeRoutePath, loading: rbacLoading } = useRbac();
   const { unreadCount, markAllRead } = useNotification();
@@ -284,7 +336,10 @@ const Layout = () => {
               </Button>
             )}
 
-            {/*             
+            {/* Re-runs the current page's loader without a browser reload. */}
+            <HeaderRefreshButton />
+
+            {/*
             <Button
               variant="ghost"
               size="icon"
@@ -400,5 +455,13 @@ const Layout = () => {
     </div>
   );
 };
+
+// The header lives inside the provider too — the refresh button reads the same
+// context the routed page (rendered further down in <Outlet />) writes to.
+const Layout = () => (
+  <PageRefreshProvider>
+    <LayoutInner />
+  </PageRefreshProvider>
+);
 
 export default Layout;

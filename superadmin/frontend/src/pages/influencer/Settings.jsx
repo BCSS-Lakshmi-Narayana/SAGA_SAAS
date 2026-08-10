@@ -1,26 +1,90 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Lock, Eye, EyeOff, Save, Shield, Bell, Globe, Sparkles, AlertCircle, X, ShieldAlert } from 'lucide-react';
+import { Lock, Eye, EyeOff, Shield, Bell, Globe, AlertCircle, Info, X } from 'lucide-react';
 import inf from './api';
 import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
+
+// Mirrors the defaults on the backend preferences schema, so an account saved
+// before that field existed still reads back a complete set of switches.
+const seedPreferences = (p) => {
+  const prefs = (p && p.preferences) || {};
+  return {
+    emailNotifications: prefs.emailNotifications ?? true,
+    smsNotifications: prefs.smsNotifications ?? false,
+    marketingEmails: prefs.marketingEmails ?? true,
+  };
+};
+
+// The only place the General form is built from a server payload, so a seeded
+// form and a re-seeded one are byte-identical and can be compared as JSON.
+const generalFromProfile = (p) => ({
+  name: (p && p.name) || '',
+  phone: (p && p.phone) || '',
+});
+
+// A form is "dirty" when its live values no longer match the snapshot it was
+// last seeded with. JSON comparison is enough because every seed comes out of
+// generalFromProfile / seedPreferences above, so key order is stable.
+const snapshot = (value) => JSON.stringify(value);
+
+// Applies a freshly fetched server copy to one form.
+//   pristine             -> re-seed; the form is level with the server again
+//   dirty during refresh -> keep every field the creator typed, and if the
+//                           server copy has moved past what those edits were
+//                           based on, raise a flag so a quiet inline note can
+//                           say so. Re-seeding here is exactly the silent
+//                           keystroke loss this guards against.
+// `sync` is a mutable { live, seeded, server } record: `live` mirrors the
+// current form state, `seeded` is the snapshot the form was last filled from,
+// `server` the newest copy the creator has actually been shown.
+const applyServerCopy = (sync, next, setValue, setBehindServer, { preserveDirty }) => {
+  const nextSnap = snapshot(next);
+  const dirty = sync.seeded !== null && snapshot(sync.live) !== sync.seeded;
+
+  if (preserveDirty && dirty) {
+    if (nextSnap !== sync.server) {
+      sync.server = nextSnap;
+      setBehindServer(true);
+    }
+    return;
+  }
+
+  sync.seeded = nextSnap;
+  sync.server = nextSnap;
+  sync.live = next;
+  setValue(next);
+  setBehindServer(false);
+};
 
 const Settings = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [savingGeneral, setSavingGeneral] = useState(false);
-  const [msgGeneral, setMsgGeneral] = useState('');
+  const [msgGeneral, setMsgGeneral] = useState({ text: '', isError: false });
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [msgPrefs, setMsgPrefs] = useState({ text: '', isError: false });
 
   // Form states
   const [generalForm, setGeneralForm] = useState({ name: '', phone: '' });
-  const [preferences, setPreferences] = useState({
-    language: 'English',
-    emailNotifications: true,
-    smsNotifications: false,
-    marketingEmails: true,
+  const [preferences, setPreferences] = useState(seedPreferences(null));
+
+  // Dirty tracking for the header refresh button. Both forms are always on
+  // screen and are saved independently, so each keeps its own record. The loader
+  // runs with no arguments from the shell and therefore cannot read the form
+  // state out of a render closure — these carry the live values instead.
+  const generalSyncRef = useRef({ live: null, seeded: null, server: null });
+  const prefsSyncRef = useRef({ live: null, seeded: null, server: null });
+  const [generalBehindServer, setGeneralBehindServer] = useState(false);
+  const [prefsBehindServer, setPrefsBehindServer] = useState(false);
+
+  useEffect(() => {
+    generalSyncRef.current.live = generalForm;
+    prefsSyncRef.current.live = preferences;
   });
 
   // Change Password Modal state
@@ -36,15 +100,20 @@ const Settings = () => {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState({ text: '', isError: false });
 
-  // Load profile details
-  const loadProfile = async () => {
+  // Load profile details.
+  // preserveDirtyForms is set by the header refresh only: the read-only profile
+  // always takes the new payload, but a form the creator has typed into keeps its
+  // values — nothing on this page hints that a refresh could discard them.
+  const loadProfile = async ({ preserveDirtyForms = false } = {}) => {
     try {
       const res = await inf.get('/me');
       const p = res.data.influencer;
       setProfile(p);
-      setGeneralForm({
-        name: p.name || '',
-        phone: p.phone || '',
+      applyServerCopy(generalSyncRef.current, generalFromProfile(p), setGeneralForm, setGeneralBehindServer, {
+        preserveDirty: preserveDirtyForms,
+      });
+      applyServerCopy(prefsSyncRef.current, seedPreferences(p), setPreferences, setPrefsBehindServer, {
+        preserveDirty: preserveDirtyForms,
       });
     } catch (err) {
       console.error('Failed to load settings profile', err);
@@ -53,9 +122,31 @@ const Settings = () => {
     }
   };
 
+  // Discard handlers for the inline "your copy is behind" notes — each drops only
+  // its own form's unsaved edits, back to the copy the last refresh brought down.
+  const discardGeneralEdits = () => {
+    if (!profile) return;
+    applyServerCopy(generalSyncRef.current, generalFromProfile(profile), setGeneralForm, setGeneralBehindServer, {
+      preserveDirty: false,
+    });
+  };
+
+  const discardPreferenceEdits = () => {
+    if (!profile) return;
+    applyServerCopy(prefsSyncRef.current, seedPreferences(profile), setPreferences, setPrefsBehindServer, {
+      preserveDirty: false,
+    });
+  };
+
   useEffect(() => {
     loadProfile();
   }, []);
+
+  // The header refresh always updates the read-only profile, but re-seeds the
+  // General and Notification forms only while they are untouched. It reads those
+  // forms through their sync refs, never through a render closure, hence the
+  // empty deps.
+  useRegisterRefresh(() => loadProfile({ preserveDirtyForms: true }), []);
 
   // Listen to search params to open change password modal
   useEffect(() => {
@@ -69,24 +160,52 @@ const Settings = () => {
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
     if (!isValidPhone(generalForm.phone)) {
-      setMsgGeneral('Enter a valid phone number for the selected country, or leave it blank.');
+      setMsgGeneral({ text: 'Enter a valid phone number for the selected country, or leave it blank.', isError: true });
       return;
     }
     setSavingGeneral(true);
-    setMsgGeneral('');
+    setMsgGeneral({ text: '', isError: false });
     try {
       const res = await inf.put('/profile', {
         name: generalForm.name,
         phone: generalForm.phone,
       });
       if (res.data.ok) {
-        setProfile(res.data.influencer);
-        setMsgGeneral('General settings updated successfully.');
+        const p = res.data.influencer;
+        setProfile(p);
+        // Re-seed from the response so the fields show what was actually stored,
+        // which also makes this form pristine again for the refresh button.
+        applyServerCopy(generalSyncRef.current, generalFromProfile(p), setGeneralForm, setGeneralBehindServer, {
+          preserveDirty: false,
+        });
+        setMsgGeneral({ text: 'General settings updated successfully.', isError: false });
       }
     } catch (err) {
-      setMsgGeneral(err.response?.data?.message || 'Failed to update settings.');
+      setMsgGeneral({ text: err.response?.data?.message || 'Failed to update settings.', isError: true });
     } finally {
       setSavingGeneral(false);
+    }
+  };
+
+  // Saved separately from the General form so neither section discards the
+  // other's unsaved edits when it re-seeds from the response.
+  const handleSavePreferences = async (e) => {
+    e.preventDefault();
+    setSavingPrefs(true);
+    setMsgPrefs({ text: '', isError: false });
+    try {
+      const res = await inf.put('/profile', { preferences });
+      if (res.data.ok) {
+        setProfile(res.data.influencer);
+        applyServerCopy(prefsSyncRef.current, seedPreferences(res.data.influencer), setPreferences, setPrefsBehindServer, {
+          preserveDirty: false,
+        });
+        setMsgPrefs({ text: 'Notification preferences saved.', isError: false });
+      }
+    } catch (err) {
+      setMsgPrefs({ text: err.response?.data?.message || 'Failed to save preferences.', isError: true });
+    } finally {
+      setSavingPrefs(false);
     }
   };
 
@@ -143,6 +262,8 @@ const Settings = () => {
   };
 
   if (loading) return <div className="text-gray-400 text-sm">Loading settings…</div>;
+  // The load can fail; without this the read-only email field below dereferences null.
+  if (!profile) return <div className="text-gray-400 text-sm">We couldn’t load your settings. Please refresh the page to try again.</div>;
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto text-slate-800 animate-fade-in pb-12">
@@ -153,7 +274,22 @@ const Settings = () => {
             <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5 border-b border-gray-100 pb-3">
               <Globe className="h-4 w-4 text-[#F97316]" /> General Settings
             </h3>
-            
+
+            {/* A refresh landed while these fields were being edited. Nothing was
+                overwritten — this only says the copy on screen is behind. */}
+            {generalBehindServer && (
+              <div className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50">
+                <Info className="h-3.5 w-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
+                <p className="text-[10px] font-semibold text-amber-800 leading-snug">
+                  These details changed on the server since you started editing. Your unsaved changes were kept —
+                  saving will overwrite the newer copy.{' '}
+                  <button type="button" onClick={discardGeneralEdits} className="underline font-bold hover:text-amber-900">
+                    Discard my edits and load the latest
+                  </button>
+                </p>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Display Name</label>
@@ -198,24 +334,44 @@ const Settings = () => {
               >
                 {savingGeneral ? 'Saving General Settings…' : 'Save General Settings'}
               </button>
-              {msgGeneral && <span className="text-xs font-semibold text-[#F97316]">{msgGeneral}</span>}
+              {msgGeneral.text && (
+                <span className={`text-xs font-semibold ${msgGeneral.isError ? 'text-red-500' : 'text-[#F97316]'}`}>{msgGeneral.text}</span>
+              )}
             </div>
           </form>
 
           {/* Preferences Card */}
-          <div className="bg-white rounded-2xl border border-gray-150 p-6 md:p-8 shadow-xs space-y-5">
+          <form onSubmit={handleSavePreferences} className="bg-white rounded-2xl border border-gray-150 p-6 md:p-8 shadow-xs space-y-5">
             <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5 border-b border-gray-100 pb-3">
               <Bell className="h-4 w-4 text-[#F97316]" /> Notification Preferences
             </h3>
-            
+
+            <p className="text-[11px] text-gray-400 leading-normal">
+              Campaign, auction and award alerts are delivered to the notification bell in this portal today.
+              These switches record which extra channels you want to be contacted on as we roll them out.
+            </p>
+
+            {prefsBehindServer && (
+              <div className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50">
+                <Info className="h-3.5 w-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
+                <p className="text-[10px] font-semibold text-amber-800 leading-snug">
+                  Your saved preferences changed on the server since you started editing. The switches you set were
+                  kept — saving will overwrite the newer copy.{' '}
+                  <button type="button" onClick={discardPreferenceEdits} className="underline font-bold hover:text-amber-900">
+                    Discard my changes and load the latest
+                  </button>
+                </p>
+              </div>
+            )}
+
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-gray-700">Email Notifications</p>
-                  <p className="text-[10px] text-gray-400">Receive campaign updates and auction awards via email.</p>
+                  <p className="text-[10px] text-gray-400">Campaign updates and auction awards.</p>
                 </div>
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={preferences.emailNotifications}
                   onChange={(e) => setPreferences({ ...preferences, emailNotifications: e.target.checked })}
                   className="w-4 h-4 rounded text-[#F97316] border-gray-300 focus:ring-[#F97316]"
@@ -225,10 +381,10 @@ const Settings = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-gray-700">SMS Notifications</p>
-                  <p className="text-[10px] text-gray-400">Receive instant mobile text updates on bid activity.</p>
+                  <p className="text-[10px] text-gray-400">Bid activity on your phone.</p>
                 </div>
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={preferences.smsNotifications}
                   onChange={(e) => setPreferences({ ...preferences, smsNotifications: e.target.checked })}
                   className="w-4 h-4 rounded text-[#F97316] border-gray-300 focus:ring-[#F97316]"
@@ -238,17 +394,33 @@ const Settings = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-gray-700">Marketing & Partner Alerts</p>
-                  <p className="text-[10px] text-gray-400">Receive emails about new features, surveys, and brand recommendations.</p>
+                  <p className="text-[10px] text-gray-400">New features, surveys, and brand recommendations.</p>
                 </div>
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={preferences.marketingEmails}
                   onChange={(e) => setPreferences({ ...preferences, marketingEmails: e.target.checked })}
                   className="w-4 h-4 rounded text-[#F97316] border-gray-300 focus:ring-[#F97316]"
                 />
               </div>
             </div>
-          </div>
+
+            <div className="flex items-center gap-4 pt-3 border-t border-gray-100">
+              <button
+                type="submit"
+                disabled={savingPrefs}
+                className="h-11 px-6 rounded-xl font-bold text-xs text-white disabled:opacity-60 transition active:scale-[0.98]"
+                style={{ backgroundColor: ORANGE }}
+                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = ORANGE_HOVER}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = ORANGE}
+              >
+                {savingPrefs ? 'Saving Preferences…' : 'Save Preferences'}
+              </button>
+              {msgPrefs.text && (
+                <span className={`text-xs font-semibold ${msgPrefs.isError ? 'text-red-500' : 'text-[#F97316]'}`}>{msgPrefs.text}</span>
+              )}
+            </div>
+          </form>
         </div>
 
         {/* Sidebar settings columns */}
@@ -267,56 +439,6 @@ const Settings = () => {
             >
               <Lock className="h-3.5 w-3.5 text-gray-500" /> Change Password
             </button>
-          </div>
-
-          {/* Preferences Settings */}
-          <div className="bg-white rounded-2xl border border-gray-150 p-6 shadow-xs space-y-4">
-            <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5">
-              <Sparkles className="h-4 w-4 text-[#F97316]" /> System Preferences
-            </h3>
-            
-            <div className="space-y-3.5">
-              <div className="space-y-1.5 text-left">
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Portal Language</label>
-                <select 
-                  value={preferences.language}
-                  onChange={(e) => setPreferences({ ...preferences, language: e.target.value })}
-                  className="w-full h-10 px-3 text-xs border border-gray-200 rounded-lg bg-gray-50/50 focus:outline-none"
-                >
-                  <option value="English">English (United States)</option>
-                  <option value="Spanish">Español</option>
-                  <option value="French">Français</option>
-                  <option value="Hindi">हिन्दी</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5 text-left">
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Preferred Theme</label>
-                <select 
-                  disabled
-                  className="w-full h-10 px-3 text-xs border border-gray-250 rounded-lg bg-gray-100 text-gray-450 cursor-not-allowed focus:outline-none"
-                >
-                  <option value="light">Light Mode (System Default)</option>
-                  <option value="dark">Dark Mode (Coming Soon)</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Session Management Placeholder */}
-          <div className="bg-white rounded-2xl border border-gray-150 p-6 shadow-xs space-y-4">
-            <h3 className="text-xs font-bold text-gray-450 uppercase tracking-widest flex items-center gap-1.5">
-              <ShieldAlert className="h-4 w-4 text-[#F97316]" /> Active Sessions
-            </h3>
-            <div className="space-y-2 text-left">
-              <div className="p-3 bg-gray-50/60 border border-gray-100 rounded-xl space-y-1">
-                <p className="text-[11px] font-bold text-gray-700">Windows · Chrome browser</p>
-                <p className="text-[9px] text-[#F97316] font-semibold flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-green-500 inline-block animate-ping" /> Current active session
-                </p>
-                <p className="text-[9px] text-gray-400">Logged in from: Delhi, IN</p>
-              </div>
-            </div>
           </div>
         </div>
       </div>

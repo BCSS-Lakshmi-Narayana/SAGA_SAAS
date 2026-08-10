@@ -13,6 +13,7 @@ import LoginHistory from './LoginHistory';
 import RoleMaster from './RoleMaster';
 import UserForm from './UserForm';
 import TablePagination from '../components/TablePagination';
+import { useRegisterRefresh } from '../components/PageRefresh';
 import { exportRowsToExcel } from '../lib/excelExport';
 import { roleLabel, registerRoles } from '../lib/roles';
 
@@ -137,6 +138,24 @@ const AccessManagement = () => {
         };
         load();
     }, [fetchUsers, fetchRoles, fetchScopeOptions]);
+
+    // Registered here rather than by the Settings page that hosts this as a tab:
+    // Radix unmounts inactive TabsContent, so this entry exists only while
+    // Access Management is genuinely on screen — and the same registration
+    // serves the standalone /access-management route. Called above every early
+    // return so the hook order never changes.
+    // loadingUsers is deliberately left alone: a header refresh swaps the rows
+    // in place instead of replacing the table with the mount spinner.
+    useRegisterRefresh(async () => {
+        try {
+            await fetchUsers();
+        } catch (error) {
+            // fetchUsers rejects on failure and the provider only logs, so the
+            // operator-facing toast has to be raised here.
+            toast.error('Failed to load users');
+            console.error(error);
+        }
+    }, [fetchUsers]);
 
     const stats = useMemo(() => {
         const active = users.filter(isUserActive).length;

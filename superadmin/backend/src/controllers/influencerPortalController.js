@@ -57,6 +57,14 @@ const campaignBrief = (c) => ({
   mediaType: c.mediaType,
   platforms: c.platforms,
   assets: c.assets,
+  // The copy the awarded creator is contracted to publish — part of the brief, not
+  // the client's identity, and myAssignments() serves the same shape.
+  caption: c.caption || '',
+  hashtags: c.hashtags || [],
+  // Per-platform overrides of the above: the client may brief each platform differently,
+  // and the creator has to know which brief applies where. Brief material, not client
+  // identity — safe to send.
+  platformContent: c.platformContent || [],
   referenceUrls: c.referenceUrls,
   budgetMax: c.budgetMax,
   // Explicit scope when the admin set one; the UI falls back to platform count.
@@ -295,6 +303,45 @@ const influencerPortalController = {
   },
 
   // POST /api/influencer-portal/assignments/:id/posts — log a post + manual metrics.
+  // POST /assignments/:id/posts/extract-metrics  (multipart 'file' = screenshot)
+  // Runs PaddleOCR on the uploaded screenshot and returns the numbers it read so the
+  // client can pre-fill the log-post form. Never hard-fails on OCR being offline.
+  extractPostMetrics: async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ message: 'No screenshot uploaded' });
+      // Confirm the assignment belongs to this influencer before doing any work.
+      const assignment = await InfluencerAssignment.findOne({
+        _id: req.params.id,
+        influencerId: req.influencer._id,
+      });
+      if (!assignment) return res.status(404).json({ message: 'Assignment not found' });
+
+      const { extractPostMetrics } = require('../services/postMetricsOcr');
+      const result = await extractPostMetrics(req.file.path);
+      const screenshotUrl = `/uploads/influencer-proofs/${req.file.filename}`;
+
+      if (!result.ok) {
+        return res.status(200).json({
+          ok: false,
+          screenshotUrl,
+          platform: '',
+          metrics: {},
+          message: 'Screenshot saved, but auto-read is offline — please enter the numbers manually.',
+        });
+      }
+      res.json({
+        ok: true,
+        screenshotUrl,
+        platform: result.platform || '',
+        metrics: result.metrics || {},
+        text: result.text || '',
+      });
+    } catch (error) {
+      console.error('[portal:extractPostMetrics]', error.message);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
   submitPost: async (req, res) => {
     try {
       const assignment = await InfluencerAssignment.findOne({
@@ -303,7 +350,12 @@ const influencerPortalController = {
       }).populate('campaignId');
       if (!assignment) return res.status(404).json({ message: 'Assignment not found' });
 
-      const { platform, postUrl, caption, likes, comments, reach, postedAt } = req.body;
+      const {
+        platform, postUrl, caption, likes, comments, reach, views, shares,
+        postedAt, screenshotUrl, metricsSource, ocrText,
+      } = req.body;
+      // Only accept the audit-trail values our schema knows about.
+      const source = ['manual', 'ocr', 'ocr_edited'].includes(metricsSource) ? metricsSource : 'manual';
       const post = await InfluencerPost.create({
         assignmentId: assignment._id,
         campaignId: assignment.campaignId._id,
@@ -316,6 +368,11 @@ const influencerPortalController = {
         likes: Number(likes) || 0,
         comments: Number(comments) || 0,
         reach: Number(reach) || 0,
+        views: Number(views) || 0,
+        shares: Number(shares) || 0,
+        screenshotUrl: screenshotUrl || '',
+        metricsSource: source,
+        ocrText: ocrText || '',
         postedAt: postedAt ? new Date(postedAt) : new Date(),
       });
 
@@ -457,16 +514,24 @@ const influencerPortalController = {
       const fileName = req.file.originalname;
       
       // Perform OCR and extraction
-      const { platform, followerCount, engagementRate, avgImpressions, lastSyncDate, detectedText } = await ocrService.extractProfileDetails(filePath, fileName);
-      
+      const {
+        platform, username, displayName, bio, postsCount, followerCount, followingCount,
+        engagementRate, avgImpressions, lastSyncDate, detectedText,
+      } = await ocrService.extractProfileDetails(filePath, fileName);
+
       // Return public URL path for frontend serving
       const screenshotUrl = `/uploads/influencer-proofs/${req.file.filename}`;
-      
+
       res.json({
         ok: true,
         screenshotUrl,
         platform,
+        username,
+        displayName,
+        bio,
+        postsCount,
         followerCount,
+        followingCount,
         engagementRate,
         avgImpressions,
         lastSyncDate,

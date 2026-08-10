@@ -6,6 +6,7 @@ import { saveAs } from 'file-saver';
 import { QRCodeCanvas } from 'qrcode.react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
+import { useRegisterRefresh } from '../components/PageRefresh';
 import {
   Table, TableHeader, TableBody, TableRow, TableHead, TableCell
 } from '../components/ui/table';
@@ -102,6 +103,18 @@ const EventsReport = () => {
   }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // fetchData is the only loader on this screen, and it owns both lists the
+  // table is built from, so the header's Refresh re-runs it and resolves only
+  // once both requests have landed. Registered here rather than in a parent
+  // because this component is mounted two ways — the /events-report route and
+  // the Reports "Events" tab — and only one instance exists at a time, so this
+  // is one registration in either context.
+  //
+  // fetchData sends nothing but a constant query param: the month and search
+  // filters narrow rows already in memory and never reach the server, so
+  // fetchData's own (stable) identity is the complete dependency.
+  useRegisterRefresh(fetchData, [fetchData]);
 
   /* ── Generate S3 report for a single event ── */
   const generateReportForEvent = useCallback(async (eventId) => {

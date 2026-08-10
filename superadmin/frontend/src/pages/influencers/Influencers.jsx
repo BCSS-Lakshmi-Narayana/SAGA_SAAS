@@ -6,6 +6,8 @@ import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
 import DocumentsModal from './DocumentsModal';
 import CampaignHistoryModal from './CampaignHistoryModal';
 import Pagination, { paginate } from '../../components/Pagination';
+import ConfirmDialog from '../../components/ConfirmDialog';
+import { useRegisterRefresh } from '../../components/PageRefresh';
 import { canonicalPlatform, platformOptionsFor } from '../../components/socialPlatforms';
 
 // Rows per page in the roster.
@@ -131,6 +133,8 @@ const Influencers = () => {
   const [viewDropdownOpen, setViewDropdownOpen] = useState(false);
   const [sortField, setSortField] = useState(null); // 'name', 'followers', 'joinedDate', 'status'
   const [sortDirection, setSortDirection] = useState('asc'); // 'asc' or 'desc'
+  const [rejecting, setRejecting] = useState(null); // influencer awaiting the reject confirmation
+  const [rejectBusy, setRejectBusy] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -151,11 +155,24 @@ const Influencers = () => {
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter]);
 
+  // load() re-reads the roster for the CURRENT filter, so it has to re-register
+  // whenever that changes or the header would keep calling the first filter's closure.
+  useRegisterRefresh(load, [filter]);
+
   const approve = async (id) => { await axios.put(`${ADMIN_BASE}/influencers/${id}/approve`, {}, auth()); load(); };
-  const reject = async (id) => {
-    const reason = window.prompt('Rejection reason (optional):') || '';
-    await axios.put(`${ADMIN_BASE}/influencers/${id}/reject`, { reason }, auth());
-    load();
+
+  const confirmReject = async (reason) => {
+    setRejectBusy(true);
+    try {
+      await axios.put(`${ADMIN_BASE}/influencers/${rejecting._id}/reject`, { reason }, auth());
+      setRejecting(null);
+      await load();
+    } catch (err) {
+      // Keep the dialog open on failure — closing it would look like the reject landed.
+      console.error('Failed to reject influencer', err);
+    } finally {
+      setRejectBusy(false);
+    }
   };
   const remove = async (id) => {
     if (!window.confirm('Delete this influencer and all their bids, assignments and posts? This cannot be undone.')) return;
@@ -410,7 +427,7 @@ const Influencers = () => {
                       </button>
                     )}
                     {inf.status === 'pending' && (
-                      <button onClick={() => reject(inf._id)}
+                      <button onClick={() => setRejecting(inf)}
                         className="flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-bold text-red-655 border border-red-200 hover:bg-red-50 transition">
                         <XCircle className="h-4 w-4" /> Reject
                       </button>
@@ -551,7 +568,7 @@ const Influencers = () => {
                       </button>
                     )}
                     {inf.status === 'pending' && (
-                      <button onClick={() => reject(inf._id)}
+                      <button onClick={() => setRejecting(inf)}
                         className="flex items-center gap-1.5 h-8 px-3 rounded-lg text-[11px] font-bold text-red-655 border border-red-200 hover:bg-red-50 transition">
                         <XCircle className="h-3.5 w-3.5" /> Reject
                       </button>
@@ -744,7 +761,7 @@ const Influencers = () => {
                             </button>
                           )}
                           {inf.status === 'pending' && (
-                            <button onClick={() => reject(inf._id)}
+                            <button onClick={() => setRejecting(inf)}
                               className="flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-red-655 border border-red-200 hover:bg-red-50 transition">
                               <XCircle className="h-3 w-3" /> Reject
                             </button>
@@ -809,6 +826,28 @@ const Influencers = () => {
           influencer={viewingDocs}
           onClose={() => setViewingDocs(null)}
           onReviewed={load}
+        />
+      )}
+      {/* Mounted only while a rejection is pending so each one starts on an empty
+          reason box, the way the old window.prompt did. */}
+      {rejecting !== null && (
+        <ConfirmDialog
+          open
+          tone="danger"
+          icon={XCircle}
+          title="Reject this influencer?"
+          description={<>
+            <span className="font-bold text-gray-700">{rejecting.name || rejecting.email}</span> will be marked
+            rejected. The reason is stored on their record and shown in the roster — you can approve them later.
+          </>}
+          reasonLabel="Reason for rejection"
+          reasonPlaceholder="What the creator needs to fix before re-applying…"
+          reasonRequired={false}
+          reasonPresets={['Follower proof unclear', 'Documents not verifiable', 'Profile incomplete', 'Duplicate account']}
+          confirmLabel="Reject influencer"
+          busy={rejectBusy}
+          onCancel={() => setRejecting(null)}
+          onConfirm={confirmReject}
         />
       )}
     </div>

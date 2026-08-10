@@ -3,6 +3,7 @@ import { Search, ShieldAlert } from 'lucide-react';
 import RiskBadge from '../RiskBadge';
 import DistrictDetailPanel from '../DistrictDetailPanel';
 import { useDistrictLeaderboard } from '../../../hooks/useGeoIntel';
+import { useRegisterRefresh } from '../../PageRefresh';
 
 /**
  * District Explorer — searchable district list on the left, full detail
@@ -11,7 +12,15 @@ import { useDistrictLeaderboard } from '../../../hooks/useGeoIntel';
  * so district drill-down logic exists in exactly one place.
  */
 const DistrictExplorerTab = ({ filters, initialDistrictKey }) => {
-  const { data, loading } = useDistrictLeaderboard(filters);
+  const { data, loading, refetch } = useDistrictLeaderboard(filters);
+
+  // The page only registers its /summary loader, which feeds State Overview —
+  // without this the header's Refresh would leave the leaderboard the operator
+  // is actually looking at untouched. Only the active tab is mounted, so this
+  // registration is self-gating. refetch reads filters through a ref, so its
+  // stable identity still fetches the current window.
+  useRegisterRefresh(refetch, [refetch]);
+
   const [search, setSearch] = useState('');
   const [selectedKey, setSelectedKey] = useState(initialDistrictKey || null);
 
