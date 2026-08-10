@@ -14,6 +14,9 @@ const superAdminSchema = new mongoose.Schema(
       manage_state_tenants: { type: Boolean, default: true },
       manage_influencers: { type: Boolean, default: true },
       manage_super_admins: { type: Boolean, default: false },
+      // Defaults true so admins created before backups existed keep working — the
+      // permission is read off a hydrated doc at login, so the default fills in.
+      manage_backups: { type: Boolean, default: true },
       view_analytics: { type: Boolean, default: true }
     },
     last_login: Date,

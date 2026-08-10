@@ -43,6 +43,19 @@ app.use('/uploads', express.static(require('path').join(__dirname, '../public/up
 app.use('/api/influencer-portal', require('./routes/influencerPortalRoutes'));
 app.use('/api/influencer-admin', require('./routes/influencerAdminRoutes'));
 
+// Database backups — same reason for mounting ahead of the '/api' catch-all, plus
+// its own stricter permission gate. Archives are served only through the
+// authenticated download route, never as static files.
+app.use('/api/backups', require('./routes/backupRoutes'));
+
+// A dump killed mid-write leaves its row claiming to be running forever; settle
+// those now that the DB connection is up.
+require('./controllers/backupController').reconcileInterruptedBackups();
+
+// Recurring backups. Started after the reconcile above so a schedule that was
+// mid-dump when the process died isn't blocked by its own stale 'running' row.
+require('./services/backupScheduleService').start();
+
 // Routes
 app.use('/api', superAdminRoutes);
 
