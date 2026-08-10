@@ -23,6 +23,11 @@ router.get('/map-reference/states/:slug/resolve', superAdminController.resolveMa
 // States + districts reference list (own DB) — onboarding State/District pickers
 router.get('/states-districts', superAdminController.getStatesDistricts);
 
+// Global SMTP Configuration
+router.get('/settings/smtp', superAdminController.getSmtpConfig);
+router.post('/settings/smtp', superAdminController.saveSmtpConfig);
+router.post('/settings/smtp/test', superAdminController.testSmtpConnection);
+
 router.get('/tenants', superAdminController.getAllTenants);
 router.post('/tenants', canManage, superAdminController.createTenant);
 router.get('/tenants/:tenantId/:type', superAdminController.getTenantDetail);

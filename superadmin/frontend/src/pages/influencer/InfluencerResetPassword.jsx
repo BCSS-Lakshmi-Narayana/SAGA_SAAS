@@ -50,8 +50,7 @@ const InfluencerResetPassword = () => {
     setLoading(true);
     try {
       await axios.post(`${API_URL}/api/influencer-portal/auth/reset-password/${token}`, { password });
-      alert('Password updated successfully. Please log in.');
-      navigate('/influencer/login');
+      navigate('/influencer/login', { state: { message: 'Password updated successfully. Please log in.' } });
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to reset password');
     } finally {
