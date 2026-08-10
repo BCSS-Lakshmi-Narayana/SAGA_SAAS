@@ -4,14 +4,17 @@ import { MultiSelect, Toggle } from './ScopePicker';
 /**
  * The "which records can this user see" section of the create/edit user forms.
  *
- * Three independent scopes, each an allow-all toggle plus a multi-select that
+ * Four independent scopes, each an allow-all toggle plus a multi-select that
  * only appears once the toggle is off:
  *   - Profiles       → filters Alerts and Mentions
  *   - Keywords       → filters Alerts (a mention records no monitoring keyword)
  *   - Constituencies → filters every geography-keyed screen: Mentions, News,
  *                      Candidates, the maps and Geographic Intelligence
+ *   - Candidates     → filters the Candidates page and the dashboard's
+ *                      Statewide Leader Sentiment board. Only a state party
+ *                      keeps a roster, so the section is absent elsewhere.
  *
- * All three default to allow-all, so a user is unrestricted until someone
+ * All four default to allow-all, so a user is unrestricted until someone
  * chooses otherwise. Superadmins ignore this entirely and are told so rather
  * than shown a control that would do nothing.
  */
@@ -19,9 +22,11 @@ const DataScopeFields = ({ value, onChange, options, role }) => {
     const isSuperadmin = role === 'superadmin' || role === 'super_admin';
     const seatCount = options.constituencies?.length || 0;
     const seatLabel = options.geography?.selected_constituency || options.constituencies?.[0]?.label || '';
+    const candidateCount = options.candidates?.length || 0;
     const restricted = !value.allow_all_profiles
         || !value.allow_all_keywords
-        || !value.allow_all_constituencies;
+        || !value.allow_all_constituencies
+        || !value.allow_all_candidates;
 
     if (isSuperadmin) {
         return (
@@ -102,6 +107,39 @@ const DataScopeFields = ({ value, onChange, options, role }) => {
                 </>
             ) : null}
 
+            {/* Only a state party keeps a candidate roster; a single-politician
+                tenant has one leader and nothing to divide, so the backend sends
+                an empty list and the section simply is not there. */}
+            {candidateCount > 0 && (
+                <>
+                    <div className="border-t border-gray-100" />
+                    <Toggle
+                        label="Allow all candidates"
+                        hint="Off: pick which candidates this user follows on the Candidates page and the dashboard's leader board."
+                        checked={value.allow_all_candidates}
+                        onChange={(next) => onChange({
+                            ...value,
+                            allow_all_candidates: next,
+                            allowed_candidates: next ? [] : value.allowed_candidates
+                        })}
+                    />
+                    {!value.allow_all_candidates && (
+                        <>
+                            <MultiSelect
+                                options={options.candidates}
+                                selected={value.allowed_candidates}
+                                onChange={(next) => onChange({ ...value, allowed_candidates: next })}
+                                emptyHint="No candidates exist yet."
+                            />
+                            <p className="text-[11px] text-gray-400">
+                                Unlike the scopes above this one is exact — a candidate not picked here is
+                                hidden even when their constituency is in scope.
+                            </p>
+                        </>
+                    )}
+                </>
+            )}
+
             {restricted && (
                 <p className="text-[11px] text-gray-400">
                     Records with no profile, keyword or location recorded on them stay visible to everyone.
@@ -118,6 +156,8 @@ export const EMPTY_SCOPE = {
     allowed_keywords: [],
     allow_all_constituencies: true,
     allowed_constituencies: [],
+    allow_all_candidates: true,
+    allowed_candidates: [],
 };
 
 export const scopeFromUser = (user) => ({
@@ -127,6 +167,8 @@ export const scopeFromUser = (user) => ({
     allowed_keywords: Array.isArray(user?.allowed_keywords) ? user.allowed_keywords : [],
     allow_all_constituencies: user?.allow_all_constituencies !== false,
     allowed_constituencies: Array.isArray(user?.allowed_constituencies) ? user.allowed_constituencies : [],
+    allow_all_candidates: user?.allow_all_candidates !== false,
+    allowed_candidates: Array.isArray(user?.allowed_candidates) ? user.allowed_candidates : [],
 });
 
 export default DataScopeFields;

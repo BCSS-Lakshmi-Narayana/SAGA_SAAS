@@ -104,7 +104,7 @@ const lastLoginByUser = async (req) => {
 const getAllUsers = async (req, res) => {
   try {
     const users = await User.find(withTenant(req))
-      .select('id email full_name role is_active allow_all_profiles allowed_profiles allow_all_keywords allowed_keywords allow_all_constituencies allowed_constituencies allow_all_widgets enabled_widgets')
+      .select('id email full_name role is_active allow_all_profiles allowed_profiles allow_all_keywords allowed_keywords allow_all_constituencies allowed_constituencies allow_all_candidates allowed_candidates allow_all_widgets enabled_widgets')
       .sort({ full_name: 1 })
       .lean();
 
@@ -132,13 +132,16 @@ const getScopeOptions = async (req, res) => {
     const Source = require('../models/Source');
     const Keyword = require('../models/Keyword');
     const GrievanceSource = require('../models/GrievanceSource');
+    const Candidate = require('../models/Candidate');
     const { resolveTenantGeo } = require('../services/tenantGeoService');
 
-    const [sources, grievanceSources, keywords, geo] = await Promise.all([
+    const [sources, grievanceSources, keywords, geo, candidateRows] = await Promise.all([
       Source.find(withTenant(req), { id: 1, display_name: 1, identifier: 1, platform: 1 }).sort({ display_name: 1 }).lean(),
       GrievanceSource.find(withTenant(req), { id: 1, display_name: 1, handle: 1, platform: 1 }).sort({ display_name: 1 }).lean(),
       Keyword.find(withTenant(req), { id: 1, keyword: 1, category: 1 }).sort({ keyword: 1 }).lean(),
-      resolveTenantGeo(req.tenantId)
+      resolveTenantGeo(req.tenantId),
+      Candidate.find(withTenant(req), { id: 1, name: 1, party_name: 1, position: 1, 'constituency.selected_constituency': 1 })
+        .sort({ name: 1 }).lean()
     ]);
 
     // The seats come from the tenant's own configured geography, so an MLA
@@ -158,8 +161,21 @@ const getScopeOptions = async (req, res) => {
       .filter((w) => !tenantType || w.tenant_types.includes(tenantType))
       .map((w) => ({ id: w.id, label: w.label, sublabel: w.description }));
 
+    // Gated on the roster actually existing rather than on the tenant type: a
+    // single-politician tenant tracks one leader and keeps no Candidate records,
+    // so this comes back empty there and the form drops the section — without
+    // hardcoding a rule that would break if such a tenant ever adds candidates.
+    const candidates = candidateRows.map((c) => ({
+      id: c.id,
+      label: c.name,
+      sublabel: [c.position ? String(c.position).toUpperCase() : '', c.constituency?.selected_constituency]
+        .filter(Boolean).join(' · '),
+      group: c.party_name || 'Unaffiliated'
+    }));
+
     res.json({
       constituencies,
+      candidates,
       widgets,
       // Shown by the form as a caption; a single-seat tenant has nothing to
       // divide, and saying so beats an assignment box with one entry in it.
@@ -424,6 +440,7 @@ const readScopeFromBody = (body = {}) => {
   const allowAllProfiles = body.allow_all_profiles !== false;
   const allowAllKeywords = body.allow_all_keywords !== false;
   const allowAllConstituencies = body.allow_all_constituencies !== false;
+  const allowAllCandidates = body.allow_all_candidates !== false;
   const allowAllWidgets = body.allow_all_widgets !== false;
   return {
     allow_all_profiles: allowAllProfiles,
@@ -434,6 +451,8 @@ const readScopeFromBody = (body = {}) => {
     allowed_keywords: allowAllKeywords ? [] : uniqueStrings(body.allowed_keywords),
     allow_all_constituencies: allowAllConstituencies,
     allowed_constituencies: allowAllConstituencies ? [] : uniqueStrings(body.allowed_constituencies),
+    allow_all_candidates: allowAllCandidates,
+    allowed_candidates: allowAllCandidates ? [] : uniqueStrings(body.allowed_candidates),
     allow_all_widgets: allowAllWidgets,
     enabled_widgets: allowAllWidgets ? [] : knownWidgets(body.enabled_widgets)
   };
@@ -448,6 +467,35 @@ const readScopeFromBody = (body = {}) => {
  * silently wipes the others — which is precisely the kind of quiet permission
  * widening this feature exists to prevent.
  */
+/**
+ * An administrator runs the tenant, so no assignment applies to them.
+ *
+ * Written back rather than only ignored at read time: a narrowed officer who is
+ * promoted to admin would otherwise keep restrictions that the form no longer
+ * shows and nobody can clear, and demoting them later would silently reinstate
+ * a scope the admin never set.
+ */
+const clearScopeIfAdmin = async (tenantId, user) => {
+  if (!(await roleService.isAdminRole(tenantId, user.role))) return false;
+  const wasNarrowed = user.allow_all_profiles === false
+    || user.allow_all_keywords === false
+    || user.allow_all_constituencies === false
+    || user.allow_all_candidates === false
+    || user.allow_all_widgets === false;
+
+  user.allow_all_profiles = true;
+  user.allowed_profiles = [];
+  user.allow_all_keywords = true;
+  user.allowed_keywords = [];
+  user.allow_all_constituencies = true;
+  user.allowed_constituencies = [];
+  user.allow_all_candidates = true;
+  user.allowed_candidates = [];
+  user.allow_all_widgets = true;
+  user.enabled_widgets = [];
+  return wasNarrowed;
+};
+
 const applyScopeFromBody = (user, body = {}) => {
   const applyHalf = (allowKey, listKey, clean = uniqueStrings) => {
     if (!(allowKey in body) && !(listKey in body)) return;
@@ -459,6 +507,7 @@ const applyScopeFromBody = (user, body = {}) => {
   applyHalf('allow_all_profiles', 'allowed_profiles');
   applyHalf('allow_all_keywords', 'allowed_keywords');
   applyHalf('allow_all_constituencies', 'allowed_constituencies');
+  applyHalf('allow_all_candidates', 'allowed_candidates');
   applyHalf('allow_all_widgets', 'enabled_widgets', knownWidgets);
 };
 
@@ -487,16 +536,19 @@ const createUser = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
+    const scope = readScopeFromBody(req.body);
     // Bind the new user to the CALLER'S tenant — never trust a body tenant_id.
-    const user = await User.create({
+    const user = new User({
       email: normalizedEmail,
       password: hashedPassword,
       full_name: String(full_name).trim(),
       role: finalRole,
       tenant_id: req.tenantId,
       is_active: true,
-      ...readScopeFromBody(req.body)
+      ...scope
     });
+    await clearScopeIfAdmin(req.tenantId, user);
+    await user.save();
 
     // The new user starts with their role's default modules, visible and
     // editable on the Module Permissions screen straight away.
@@ -622,6 +674,9 @@ const updateUser = async (req, res) => {
     // Each half is rewritten only when the caller actually sent it, so editing a
     // name — or changing just the profile scope — leaves the rest untouched.
     applyScopeFromBody(user, req.body);
+    // Runs after the body is applied so a promotion to admin clears whatever the
+    // request carried, not just whatever was already stored.
+    const clearedScope = await clearScopeIfAdmin(req.tenantId, user);
 
     // Only update password if provided
     if (password && password.trim() !== '') {
@@ -638,7 +693,21 @@ const updateUser = async (req, res) => {
     // hand-tuned permissions alone.
     if (roleChanged) await applyRoleDefaultPermissions(req, user);
 
-    logHistory(req, { module: 'users', action: 'update', recordId: user.id, recordLabel: user.full_name || user.email, changes: { full_name: user.full_name, email: user.email, role: user.role, is_active: user.is_active } });
+    logHistory(req, {
+      module: 'users',
+      action: 'update',
+      recordId: user.id,
+      recordLabel: user.full_name || user.email,
+      changes: {
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role,
+        is_active: user.is_active,
+        // Worth a trail: a promotion silently widening someone's data access is
+        // exactly the sort of change an audit should be able to explain.
+        ...(clearedScope ? { data_scope: 'cleared — admins are unrestricted' } : {})
+      }
+    });
 
     res.json({
       message: 'User updated successfully',

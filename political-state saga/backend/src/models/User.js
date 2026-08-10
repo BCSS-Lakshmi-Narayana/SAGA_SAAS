@@ -89,6 +89,19 @@ const userSchema = new mongoose.Schema({
     type: [String],
     default: []
   },
+  // Which of the party's candidates this user follows. Only a state-party tenant
+  // keeps a candidate roster — a single-politician tenant has one leader and
+  // nothing to divide — so the assignment is offered only where candidates
+  // exist. Holds Candidate ids; drives the Candidates page and the dashboard's
+  // Statewide Leader Sentiment board.
+  allow_all_candidates: {
+    type: Boolean,
+    default: true
+  },
+  allowed_candidates: {
+    type: [String],
+    default: []
+  },
   // Which cards this user sees on /dashboard. Ids come from
   // config/rbacConfig.DASHBOARD_WIDGETS. Same default-open shape as the scopes
   // above, so an existing user keeps the full dashboard until an admin narrows

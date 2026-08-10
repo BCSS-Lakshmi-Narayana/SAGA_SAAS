@@ -33,6 +33,7 @@ const {
 const {
   constituencyScopeFor,
   constituencyMatch,
+  filterCandidates,
   scopeCacheKey,
 } = require('../services/userScopeService');
 
@@ -46,9 +47,17 @@ const seatNameMatch = (name) => {
   return new RegExp(`^${escapeRegex(base)}(\\s*\\([^)]*\\))?$`, 'i');
 };
 
-/* Tenant's own candidates, indexed by normalized constituency key. */
+/**
+ * Tenant's own candidates, indexed by normalized constituency key.
+ *
+ * Narrowed to whoever the requesting user was assigned, which is what makes the
+ * dashboard's Statewide Leader Sentiment board show one sub-user their two
+ * candidates and another the whole roster — the board is one row per candidate,
+ * so filtering here filters the widget.
+ */
 const loadCandidates = async (req) => {
-  const candidates = await Candidate.find(withTenant(req, {})).lean();
+  const all = await Candidate.find(withTenant(req, {})).lean();
+  const candidates = await filterCandidates(req, all);
   const byKey = new Map();
   for (const c of candidates) {
     const key = normalizeConstituencyKey(c.constituency?.selected_constituency || '');
@@ -244,7 +253,7 @@ const getLeaderboard = async (req, res) => {
     // click on the tab shares a single computation.
     // v3: rows gained position/constituency_level/seats_covered and now sum a
     // candidate's stats across every segment their seat covers.
-    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
+    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
         { $match: await buildBaseMatch(req, days) },
         {
@@ -373,7 +382,7 @@ const getLeaderboard = async (req, res) => {
 const getSummary = async (req, res) => {
   try {
     const { days } = req.query;
-    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}`;
+    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}`;
     const hit = await cacheService.get(cacheKey);
     if (hit) return res.json(hit);
     const baseMatch = await buildBaseMatch(req, days);

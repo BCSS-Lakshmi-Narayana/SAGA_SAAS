@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ArrowLeft, UserPlus, Edit2, Save } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { ArrowLeft, UserPlus, Edit2, Save, User, SlidersHorizontal, LayoutDashboard, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
 import { roleLabel } from '../lib/roles';
@@ -30,12 +30,25 @@ const Field = ({ label, hint, children }) => (
 
 const inputClass = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500';
 
+const ALL_TABS = [
+    { id: 'details', label: 'User details', icon: User },
+    { id: 'data', label: 'Data access', icon: SlidersHorizontal },
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }
+];
+
 /**
  * Create / edit a user, on its own screen rather than in a dialog.
  *
- * The account details and the data scope together are far more than a modal can
- * hold — a state party has 68 assembly seats to choose from — so this is a full
- * page with the identity fields on the left and the scope on the right.
+ * Split across three tabs, one per question being answered: who this account is
+ * (four fields), which records it may reach (three assignment pickers, one of
+ * them 68 constituencies long), and which dashboard cards it is laid out. On one
+ * page the short sections left most of the width empty while the long ones
+ * wrapped into a cramped column.
+ *
+ * One <form> spans all three, so a save from any tab submits everything. The
+ * inactive tabs are unmounted rather than hidden — their state lives in `form`,
+ * not the DOM — which is why the required fields are checked in JS below: the
+ * browser cannot validate an input it has not rendered.
  *
  * It follows the same two-mode convention as ModulePermissions: rendered inline
  * from the Access Management list (including inside the Settings tab, where
@@ -59,6 +72,27 @@ const UserForm = ({ mode = 'create', user: target = null, roles = [], scopeOptio
             : blankForm(defaultRole)
     ));
     const [saving, setSaving] = useState(false);
+    const [tab, setTab] = useState('details');
+
+    // An administrator runs the tenant and is never scoped, so the two
+    // assignment tabs would be controls that change nothing. The backend clears
+    // any stored assignment on an admin for the same reason.
+    const isAdminRole = useMemo(() => {
+        const picked = roles.find((r) => r.slug === form.role);
+        // base_role covers a tenant's own admin-based role; the slug is the
+        // fallback for a legacy role no longer in the master.
+        return picked ? picked.base_role === 'admin' : form.role === 'admin';
+    }, [roles, form.role]);
+
+    const tabs = useMemo(
+        () => (isAdminRole ? ALL_TABS.filter((t) => t.id === 'details') : ALL_TABS),
+        [isAdminRole]
+    );
+
+    // Switching an open form to an admin role removes the tab it is sitting on.
+    useEffect(() => {
+        if (isAdminRole && tab !== 'details') setTab('details');
+    }, [isAdminRole, tab]);
 
     // A create form opened right after the roles finish loading starts on a role
     // that did not exist yet; adopt the real default once it arrives.
@@ -67,8 +101,34 @@ const UserForm = ({ mode = 'create', user: target = null, roles = [], scopeOptio
         setForm((prev) => (prev.role ? prev : { ...prev, role: defaultRole }));
     }, [isEdit, defaultRole]);
 
+    // How many assignments narrow this user, per tab. Shown as a badge so an
+    // admin on one tab can still tell the account is restricted on another —
+    // otherwise a restriction is invisible until you go looking for it.
+    const restrictions = useMemo(() => ({
+        data: [
+            form.allow_all_profiles === false,
+            form.allow_all_keywords === false,
+            form.allow_all_constituencies === false,
+            form.allow_all_candidates === false
+        ].filter(Boolean).length,
+        dashboard: form.allow_all_widgets === false ? 1 : 0
+    }), [form]);
+
     const handleSubmit = async (e) => {
         e.preventDefault();
+
+        // The details tab may be unmounted, so `required` cannot have run.
+        const missing = !form.full_name.trim()
+            || !form.email.trim()
+            || (!isEdit && form.password.length < 6);
+        if (missing) {
+            setTab('details');
+            toast.error(isEdit
+                ? 'Name and email are required.'
+                : 'Name, email and a password of at least 6 characters are required.');
+            return;
+        }
+
         try {
             setSaving(true);
             if (isEdit) {
@@ -137,10 +197,51 @@ const UserForm = ({ mode = 'create', user: target = null, roles = [], scopeOptio
             )}
 
             <form onSubmit={handleSubmit}>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-4">
-                        <h2 className="text-sm font-semibold text-gray-700">Account details</h2>
+                {/* A single-tab strip is just a heading pretending to be a
+                    control, so an admin gets no tabs and a note instead. */}
+                {tabs.length > 1 ? (
+                <div className="flex items-center gap-1 border-b border-gray-200 mb-4">
+                    {tabs.map(({ id, label, icon: TabIcon }) => {
+                        const active = tab === id;
+                        const count = restrictions[id] || 0;
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                onClick={() => setTab(id)}
+                                className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors ${active
+                                    ? 'border-indigo-600 text-indigo-700'
+                                    : 'border-transparent text-gray-500 hover:text-gray-800'}`}
+                            >
+                                <TabIcon size={15} />
+                                {label}
+                                {count > 0 && (
+                                    <span
+                                        title={`${count} restriction${count > 1 ? 's' : ''} set`}
+                                        className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold"
+                                    >
+                                        {count}
+                                    </span>
+                                )}
+                            </button>
+                        );
+                    })}
+                </div>
+                ) : (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 mb-4 text-[12px] text-amber-800">
+                        <Crown size={14} className="mt-px shrink-0" />
+                        <span>
+                            Administrators have full access — every profile, keyword, constituency,
+                            candidate and dashboard widget — so there is nothing to assign.
+                        </span>
+                    </div>
+                )}
 
+                {/* Every panel is the same full width so the action bar below
+                    lines up with its right edge on all three tabs. The four
+                    identity fields pair off instead of stretching. */}
+                {tab === 'details' && (
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                         <Field label="Full Name">
                             <input
                                 type="text"
@@ -196,34 +297,42 @@ const UserForm = ({ mode = 'create', user: target = null, roles = [], scopeOptio
                             </select>
                         </Field>
                     </div>
+                )}
 
-                    <div className="space-y-4">
-                        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-                            <h2 className="text-sm font-semibold text-gray-700 mb-3">Data access</h2>
-                            <DataScopeFields
-                                value={form}
-                                onChange={setForm}
-                                options={scopeOptions}
-                                role={form.role}
-                            />
-                        </div>
-
-                        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-                            <h2 className="text-sm font-semibold text-gray-700 mb-1">Dashboard</h2>
-                            <p className="text-[11px] text-gray-400 mb-3">
-                                Which cards this user sees. The figures inside them still follow the data
-                                access above.
-                            </p>
-                            <DashboardWidgetFields
-                                value={form}
-                                onChange={setForm}
-                                options={scopeOptions}
-                            />
-                        </div>
+                {tab === 'data' && (
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                        <h2 className="text-sm font-semibold text-gray-700 mb-1">Data access</h2>
+                        <p className="text-[11px] text-gray-400 mb-3">
+                            Which records reach this user, across Alerts, Mentions, News, Candidates
+                            and the maps.
+                        </p>
+                        <DataScopeFields
+                            value={form}
+                            onChange={setForm}
+                            options={scopeOptions}
+                            role={form.role}
+                        />
                     </div>
-                </div>
+                )}
 
-                <div className="flex justify-end gap-3 mt-5">
+                {tab === 'dashboard' && (
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+                        <h2 className="text-sm font-semibold text-gray-700 mb-1">Dashboard</h2>
+                        <p className="text-[11px] text-gray-400 mb-3">
+                            Which cards this user sees. The figures inside them still follow whatever
+                            is set under Data access.
+                        </p>
+                        <DashboardWidgetFields
+                            value={form}
+                            onChange={setForm}
+                            options={scopeOptions}
+                        />
+                    </div>
+                )}
+
+                {/* Anchored to the panel above by a full-width rule — right-aligned
+                    buttons floating in open space read as belonging to nothing. */}
+                <div className="flex items-center justify-end gap-3 mt-5 pt-4 border-t border-gray-200">
                     <button
                         type="button"
                         onClick={onBack}

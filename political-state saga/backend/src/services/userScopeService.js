@@ -29,6 +29,25 @@ const UNSCOPED_ROLES = new Set(['superadmin', 'super_admin']);
 
 const isUnscoped = (user) => UNSCOPED_ROLES.has(normalizeRole(user?.role));
 
+/**
+ * Does this request run without any data scope at all?
+ *
+ * True for superadmins and for any ADMIN-based role — an administrator runs the
+ * tenant, so every assignment below is ignored for them. Enforced here as well
+ * as cleared at write time (see rbacController) so an account that was narrowed
+ * and later promoted to admin is not left quietly filtered by a restriction
+ * nobody can see or remove.
+ *
+ * `req.baseRole` is resolved by `protect`; the fallback covers callers that
+ * build a request by hand.
+ */
+const isUnscopedRequest = async (req) => {
+  if (isUnscoped(req?.user)) return true;
+  const roleService = require('./roleService');
+  const base = req?.baseRole || (await roleService.resolveBaseRole(req?.tenantId, req?.user?.role));
+  return base === roleService.ADMIN;
+};
+
 const asArray = (value) => (Array.isArray(value) ? value.filter(Boolean) : []);
 
 /**
@@ -42,9 +61,11 @@ const scopeFor = (user) => {
       allowAllProfiles: true,
       allowAllKeywords: true,
       allowAllConstituencies: true,
+      allowAllCandidates: true,
       profiles: [],
       keywords: [],
-      constituencies: []
+      constituencies: [],
+      candidates: []
     };
   }
   return {
@@ -53,9 +74,11 @@ const scopeFor = (user) => {
     allowAllProfiles: user.allow_all_profiles !== false,
     allowAllKeywords: user.allow_all_keywords !== false,
     allowAllConstituencies: user.allow_all_constituencies !== false,
+    allowAllCandidates: user.allow_all_candidates !== false,
     profiles: asArray(user.allowed_profiles),
     keywords: asArray(user.allowed_keywords),
-    constituencies: asArray(user.allowed_constituencies)
+    constituencies: asArray(user.allowed_constituencies),
+    candidates: asArray(user.allowed_candidates)
   };
 };
 
@@ -88,8 +111,8 @@ const alertScopeFilter = async (req) => {
   // builder, and neither should repeat the source/keyword lookups.
   if (req.__alertScopeFilter) return req.__alertScopeFilter;
 
+  if (await isUnscopedRequest(req)) return (req.__alertScopeFilter = {});
   const scope = scopeFor(req.user);
-  if (scope.unscoped) return (req.__alertScopeFilter = {});
 
   const clauses = [];
 
@@ -158,7 +181,7 @@ const constituencyScopeFor = async (req) => {
 
   // Unrestricted also covers a tenant with no geography configured at all —
   // there is nothing to divide, so nothing to enforce.
-  if (scope.unscoped || scope.allowAllConstituencies || tenantSeats.length === 0) {
+  if (await isUnscopedRequest(req) || scope.allowAllConstituencies || tenantSeats.length === 0) {
     return (req.__constituencyScope = {
       unrestricted: true,
       names: tenantSeats.map((c) => c.name),
@@ -213,8 +236,8 @@ const constituencyMatch = async (req, path = 'detected_location.constituency') =
 const grievanceScopeFilter = async (req) => {
   if (req.__grievanceScopeFilter) return req.__grievanceScopeFilter;
 
+  if (await isUnscopedRequest(req)) return (req.__grievanceScopeFilter = {});
   const scope = scopeFor(req.user);
-  if (scope.unscoped) return (req.__grievanceScopeFilter = {});
 
   const filter = {};
 
@@ -241,15 +264,69 @@ const grievanceScopeFilter = async (req) => {
  * scoped user then reads — handing them records they were never granted. This
  * is the difference between a filter and a leak, so it is not optional.
  */
-const scopeCacheKey = (user) => {
+const scopeCacheKey = (req) => {
+  // Accepts a request (preferred — it carries the resolved base role) or a bare
+  // user, so a caller without a request still gets a correct, if coarser, key.
+  const user = req?.user || req;
   const scope = scopeFor(user);
-  if (scope.unscoped || (scope.allowAllProfiles && scope.allowAllKeywords && scope.allowAllConstituencies)) {
-    return 'all';
-  }
+  const unrestricted = scope.allowAllProfiles && scope.allowAllKeywords
+    && scope.allowAllConstituencies && scope.allowAllCandidates;
+  // An admin reads unfiltered whatever is stored on them, so their rows must
+  // land in the unrestricted bucket — sharing a key with an identically
+  // restricted officer would hand that officer the admin's rows.
+  const isAdmin = req?.baseRole === 'admin';
+  if (scope.unscoped || isAdmin || unrestricted) return 'all';
   const profiles = scope.allowAllProfiles ? 'all' : [...scope.profiles].sort().join(',');
   const keywords = scope.allowAllKeywords ? 'all' : [...scope.keywords].sort().join(',');
   const seats = scope.allowAllConstituencies ? 'all' : [...scope.constituencies].sort().join(',');
-  return `p:${profiles}|k:${keywords}|c:${seats}`;
+  const cands = scope.allowAllCandidates ? 'all' : [...scope.candidates].sort().join(',');
+  return `p:${profiles}|k:${keywords}|c:${seats}|n:${cands}`;
+};
+
+/* ── Candidate scope ────────────────────────────────────────────────────────
+ *
+ * A state party tracks a roster of candidates; a sub-user can be given a subset
+ * of it. Unlike the location scopes above this one is EXACT, not lenient: an
+ * admin picking two names off a list means those two, so a candidate the user
+ * was not given is hidden even if their seat is in scope.
+ */
+
+/**
+ * Narrow a list of candidate documents to what this user may see.
+ *
+ * Two independent rules, applied together so each can only narrow further:
+ *   • the explicit candidate assignment, exact;
+ *   • the constituency assignment, which a candidate passes by holding any seat
+ *     the user covers.
+ *
+ * A statewide candidate (a CM pick, `constituency_level: 'state'`) belongs to no
+ * single seat and survives the constituency rule, as does one whose seat is not
+ * resolved yet — but neither survives an explicit assignment that omits them.
+ */
+const filterCandidates = async (req, candidates) => {
+  if (await isUnscopedRequest(req)) return candidates;
+  const scope = scopeFor(req.user);
+
+  let rows = candidates;
+
+  if (!scope.allowAllCandidates) {
+    const allowed = new Set(scope.candidates);
+    rows = rows.filter((c) => allowed.has(c.id));
+  }
+
+  const cons = await constituencyScopeFor(req);
+  if (!cons.unrestricted) {
+    rows = rows.filter((c) => {
+      const cfg = c.constituency || {};
+      if (!cfg.selected_constituency || cfg.constituency_level === 'state') return true;
+      // A PC candidate covers several ACs — holding any one of them is enough.
+      const segments = (cfg.assembly_segments || []).map((s) => s?.name).filter(Boolean);
+      const seats = segments.length > 0 ? segments : [cfg.selected_constituency];
+      return seats.some((name) => cons.keys.has(normalizeConstituencyKey(name)));
+    });
+  }
+
+  return rows;
 };
 
 /* ── Authorship scope ───────────────────────────────────────────────────────
@@ -298,6 +375,7 @@ module.exports = {
   grievanceScopeFilter,
   constituencyScopeFor,
   constituencyMatch,
+  filterCandidates,
   canSeeAllRecords,
   ownRecordsFilter,
   scopeCacheKey

@@ -89,7 +89,7 @@ const AccessManagement = () => {
 
     // Profiles, keywords and constituencies an admin can assign, loaded once and
     // handed to whichever user form is open.
-    const [scopeOptions, setScopeOptions] = useState({ profiles: [], keywords: [], constituencies: [], widgets: [], geography: {} });
+    const [scopeOptions, setScopeOptions] = useState({ profiles: [], keywords: [], constituencies: [], candidates: [], widgets: [], geography: {} });
     const [deletingId, setDeletingId] = useState(null);
 
     const fetchUsers = useCallback(async () => {
@@ -115,6 +115,7 @@ const AccessManagement = () => {
                 profiles: res.data?.profiles || [],
                 keywords: res.data?.keywords || [],
                 constituencies: res.data?.constituencies || [],
+                candidates: res.data?.candidates || [],
                 widgets: res.data?.widgets || [],
                 geography: res.data?.geography || {}
             });
