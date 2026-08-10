@@ -20,6 +20,7 @@ import {
   statusLabel, contractAmount, formatDate, expectedDeliverables, assignmentProgress,
 } from '../../components/assignmentProgress';
 import { useRegisterRefresh } from '../../components/PageRefresh';
+import ConfirmDialog from '../../components/ConfirmDialog';
 
 const ORANGE = '#F97316';
 const ORANGE_HOVER = '#EA580C';
@@ -108,6 +109,8 @@ const Assignments = () => {
   // Marking the work delivered (only offered once every deliverable is in).
   const [completingId, setCompletingId] = useState(null);
   const [completeError, setCompleteError] = useState('');
+  // Mark-as-completed confirmation (see confirmCompleted).
+  const [completeTarget, setCompleteTarget] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -351,19 +354,22 @@ const Assignments = () => {
     </div>
   );
 
-  const markCompleted = async (assignment) => {
-    const { expected, submitted } = assignmentProgress(assignment, postsFor(assignment._id).length);
-    if (!window.confirm(
-      `Mark “${assignment.campaign?.title || 'this assignment'}” as completed?\n\n` +
-      `${submitted} of ${expected} deliverables submitted. The campaign team will be notified to review and release your payout.`
-    )) return;
-
+  // Handing work in for review is one-way from the creator's side, so it confirms in
+  // the centered dialog — which can also show the "3 of 4 submitted" shortfall as a
+  // readable warning rather than the second paragraph of an OS alert.
+  const confirmCompleted = async () => {
+    const assignment = completeTarget;
+    if (!assignment) return;
     setCompletingId(assignment._id);
     setCompleteError('');
     try {
       await inf.put(`/assignments/${assignment._id}/complete`);
+      setCompleteTarget(null);
       await load();
     } catch (e) {
+      // Kept open on failure so the reason is shown right where the click happened.
+      // The inline banner below only exists on the detail view, so closing here would
+      // make a failure from the list view look like nothing happened at all.
       setCompleteError(e.response?.data?.message || 'Could not mark this assignment as completed.');
     } finally {
       setCompletingId(null);
@@ -384,6 +390,42 @@ const Assignments = () => {
     const days = diff / (1000 * 3600 * 24);
     return days >= 0 && days <= 7;
   }).length;
+
+  // The button exists in both the list and the detail view, and each returns its own
+  // tree, so the dialog is built once here and attached to both.
+  const completeDialog = (() => {
+    const t = completeTarget;
+    const { expected, submitted } = t
+      ? assignmentProgress(t, postsFor(t._id).length)
+      : { expected: 0, submitted: 0 };
+    const short = t && submitted < expected;
+    return (
+      <ConfirmDialog
+        open={!!t}
+        icon={CheckCircle2}
+        title="Mark this assignment as completed?"
+        description={t && (
+          <span className="block space-y-2">
+            <span className="block">
+              <b className="text-gray-700 dark:text-slate-200">“{t.campaign?.title || 'This assignment'}”</b> will be sent
+              to the campaign team to review and release your payout.
+            </span>
+            <span className={`block font-semibold ${short ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-slate-400'}`}>
+              {submitted} of {expected} deliverable{expected === 1 ? '' : 's'} submitted
+              {short ? ' — you can still add the rest first.' : '.'}
+            </span>
+            {completeError && (
+              <span className="block font-semibold text-red-600 dark:text-red-400">{completeError}</span>
+            )}
+          </span>
+        )}
+        confirmLabel="Mark completed"
+        busy={!!completingId}
+        onCancel={() => { setCompleteTarget(null); setCompleteError(''); }}
+        onConfirm={confirmCompleted}
+      />
+    );
+  })();
 
   if (activeView === 'detail' && selectedAssignment) {
     const a = selectedAssignment;
@@ -523,7 +565,7 @@ const Assignments = () => {
                     {/* Offered only once every deliverable is in — completeAssignment()
                         rejects the call on the same submitted < expected test. */}
                     {progress.submitted >= progress.expected && (
-                      <button onClick={() => markCompleted(a)} disabled={completingId === a._id}
+                      <button onClick={() => setCompleteTarget(a)} disabled={completingId === a._id}
                         className="flex items-center gap-1.5 h-8.5 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {completingId === a._id ? 'Submitting…' : 'Mark as Completed'}
@@ -664,6 +706,7 @@ const Assignments = () => {
         </div>
 
         {logPostModal}
+        {completeDialog}
       </div>
     );
   }
@@ -1048,7 +1091,7 @@ const Assignments = () => {
                     {/* Same gate the API applies — every deliverable must be logged first. */}
                     {loggedPosts.length >= expected && label !== 'Completed' && (
                       <button
-                        onClick={() => markCompleted(a)}
+                        onClick={() => setCompleteTarget(a)}
                         disabled={completingId === a._id}
                         className="h-8.5 px-3 rounded-xl font-bold text-xs text-white bg-green-600 hover:bg-green-700 transition shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95 disabled:opacity-60"
                       >
@@ -1072,6 +1115,7 @@ const Assignments = () => {
       )}
 
       {logPostModal}
+      {completeDialog}
 
     </div>
   );

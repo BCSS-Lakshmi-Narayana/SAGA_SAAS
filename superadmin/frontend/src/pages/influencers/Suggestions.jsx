@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Sparkles, Rocket, X, TrendingUp, ShieldAlert, Megaphone, Users, Newspaper } from 'lucide-react';
 import { axios, auth, ADMIN_BASE, API_URL } from './adminApi';
 import { useRegisterRefresh } from '../../components/PageRefresh';
+import ConfirmDialog from '../../components/ConfirmDialog';
 
 const ORANGE = '#E05F27';
 const PRIORITY_CLS = {
@@ -122,20 +123,32 @@ const SuggestionCard = ({ s, onDismiss, onApproved }) => {
   const [offerType, setOfferType] = useState('auction');
   const [fixedAmount, setFixedAmount] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [approveErr, setApproveErr] = useState('');
   const IntentIcon = s.intent === 'counter' ? ShieldAlert : Megaphone;
 
+  // Approving publishes a live auction to every approved creator, so it confirms in the
+  // centered dialog with the payout and platforms restated — and, unlike before, a
+  // failed publish is reported rather than silently leaving the card in place.
   const approve = async () => {
-    if (!window.confirm('Approve and publish this as an influencer auction?')) return;
     setBusy(true);
+    setApproveErr('');
     try {
       await axios.post(`${ADMIN_BASE}/suggestions/${s.type}/${s.id}/approve`, {
         tenant_id: s.tenant_id, tenant_name: s.tenant_name, title: s.title, summary: s.summary,
         suggested_message: s.suggested_message, target_platforms: s.target_platforms,
         target_reach: s.evidence?.target_reach, budgetMax: budget, offerType, fixedAmount,
       }, auth());
+      setConfirmOpen(false);
       onApproved();
+    } catch (e) {
+      setApproveErr(e.response?.data?.message || 'Could not publish this auction.');
     } finally { setBusy(false); }
   };
+
+  const payoutLabel = offerType === 'fixed'
+    ? (Number(fixedAmount) > 0 ? `a fixed ₹${Number(fixedAmount).toLocaleString()}` : 'a fixed payout of ₹0')
+    : (Number(budget) > 0 ? `bids up to ₹${Number(budget).toLocaleString()}` : 'an undisclosed budget');
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 p-5 flex flex-col">
@@ -209,7 +222,7 @@ const SuggestionCard = ({ s, onDismiss, onApproved }) => {
           </label>
         </div>
         <div className="flex gap-2">
-          <button onClick={approve} disabled={busy}
+          <button onClick={() => { setApproveErr(''); setConfirmOpen(true); }} disabled={busy}
             className="flex items-center gap-1 h-9 px-4 rounded-lg text-xs font-bold text-white disabled:opacity-60" style={{ background: ORANGE }}>
             <Rocket className="h-4 w-4" /> {busy ? 'Publishing…' : 'Approve → auction'}
           </button>
@@ -219,6 +232,27 @@ const SuggestionCard = ({ s, onDismiss, onApproved }) => {
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        icon={Rocket}
+        title="Publish this as an influencer auction?"
+        description={(
+          <span className="block space-y-2">
+            <span className="block">
+              <b className="text-gray-700">“{s.title}”</b> goes live to every approved creator with {payoutLabel}.
+            </span>
+            {(s.target_platforms || []).length > 0 && (
+              <span className="block">Platforms: <b className="text-gray-700">{(s.target_platforms || []).join(', ')}</b></span>
+            )}
+            {approveErr && <span className="block font-semibold text-red-600">{approveErr}</span>}
+          </span>
+        )}
+        confirmLabel="Publish auction"
+        busy={busy}
+        onCancel={() => { setConfirmOpen(false); setApproveErr(''); }}
+        onConfirm={approve}
+      />
     </div>
   );
 };

@@ -7,6 +7,8 @@ import {
 import inf from './api';
 import { useTheme } from './ThemeContext';
 import { useRegisterRefresh } from '../../components/PageRefresh';
+import ConfirmDialog from '../../components/ConfirmDialog';
+import { readProposal, proposalDetails } from '../../components/bidProposal';
 
 const STATUS_CLS = {
   Active: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-800/30',
@@ -64,11 +66,19 @@ const MyBids = () => {
   // Edit bid modal form states
   const [editAmount, setEditAmount] = useState('');
   const [editNote, setEditNote] = useState('');
+  const [editTimeline, setEditTimeline] = useState('');
+  const [editPortfolio, setEditPortfolio] = useState('');
+  const [editSimilar, setEditSimilar] = useState('');
   const [editFollowers, setEditFollowers] = useState('');
   const [editLikes, setEditLikes] = useState('');
   const [editComments, setEditComments] = useState('');
   const [savingBid, setSavingBid] = useState(false);
   const [editError, setEditError] = useState('');
+
+  // Withdraw confirmation (see confirmWithdraw).
+  const [withdrawTarget, setWithdrawTarget] = useState(null);
+  const [withdrawBusy, setWithdrawBusy] = useState(false);
+  const [withdrawErr, setWithdrawErr] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -90,13 +100,21 @@ const MyBids = () => {
   // applied client-side in getFilteredBids(), so the closure has nothing to stale on.
   useRegisterRefresh(() => load(), []);
 
-  const withdraw = async (id) => {
-    if (!window.confirm('Withdraw this bid?')) return;
+  // Withdrawing takes the creator out of the running for good, so it confirms in the
+  // centered dialog and — unlike before — surfaces a failed delete instead of logging
+  // it to a console the creator will never open.
+  const confirmWithdraw = async () => {
+    if (!withdrawTarget) return;
+    setWithdrawBusy(true);
+    setWithdrawErr('');
     try {
-      await inf.delete(`/bids/${id}`);
+      await inf.delete(`/bids/${withdrawTarget._id}`);
+      setWithdrawTarget(null);
       load();
     } catch (err) {
-      console.error('Failed to withdraw bid', err);
+      setWithdrawErr(err.response?.data?.message || 'Could not withdraw this bid.');
+    } finally {
+      setWithdrawBusy(false);
     }
   };
 
@@ -107,8 +125,15 @@ const MyBids = () => {
 
   const handleEditBid = (bid) => {
     setSelectedBid(bid);
+    // Each part of the proposal gets its own box. Bids saved in the old packed format
+    // are unpacked by readProposal, so editing one no longer means editing the raw
+    // "Proposal Pitch: …\nExpected Timeline: …" string by hand.
+    const saved = readProposal(bid);
     setEditAmount(bid.amount || '');
-    setEditNote(bid.note || '');
+    setEditNote(saved.pitch);
+    setEditTimeline(saved.timeline);
+    setEditPortfolio(saved.portfolio);
+    setEditSimilar(saved.similarCampaigns);
     setEditFollowers(bid.declaredFollowers || '');
     setEditLikes(bid.declaredLikes || '');
     setEditComments(bid.declaredComments || '');
@@ -131,6 +156,9 @@ const MyBids = () => {
       await inf.put(`/bids/${selectedBid._id}`, {
         ...(isFixedOffer ? {} : { amount: Number(editAmount) }),
         note: editNote,
+        timeline: editTimeline,
+        portfolio: editPortfolio,
+        similarCampaigns: editSimilar,
         declaredFollowers: Number(editFollowers) || 0,
         declaredLikes: Number(editLikes) || 0,
         declaredComments: Number(editComments) || 0,
@@ -472,7 +500,7 @@ const MyBids = () => {
                                 <Edit3 className="h-3.5 w-3.5 text-gray-400" /> Edit
                               </button>
                               <button
-                                onClick={() => withdraw(b._id)}
+                                onClick={() => { setWithdrawErr(''); setWithdrawTarget(b); }}
                                 className="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800/40 text-[11px] font-semibold text-red-600 dark:text-red-400 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/20 transition cursor-pointer flex items-center gap-1"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -547,7 +575,7 @@ const MyBids = () => {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="p-3.5 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800">
-                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Submitted Valuation</span>
+                  <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">Your bid</span>
                   <span className="text-base font-bold text-gray-900 dark:text-slate-100 mt-1 block">₹{Number(selectedBid.amount || 0).toLocaleString()}</span>
                 </div>
                 <div className="p-3.5 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800">
@@ -557,11 +585,24 @@ const MyBids = () => {
               </div>
 
               <div className="space-y-2">
-                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Valuation Pitch Note</span>
+                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">Why you&rsquo;re a fit</span>
                 <p className="text-xs text-gray-600 dark:text-slate-350 bg-slate-50/50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-100 dark:border-slate-800 whitespace-pre-line leading-relaxed font-normal">
-                  {selectedBid.note || 'No custom proposal pitch note written.'}
+                  {readProposal(selectedBid).pitch || 'No pitch written.'}
                 </p>
               </div>
+
+              {/* Only the parts that were actually filled in — an empty row here used to
+                  read back as the literal "N/A" the old packed format stored. */}
+              {proposalDetails(selectedBid).length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {proposalDetails(selectedBid).map(([label, value]) => (
+                    <div key={label} className="p-3 bg-slate-50/50 dark:bg-slate-900/40 rounded-xl border border-slate-100 dark:border-slate-800 min-w-0">
+                      <span className="text-[9px] font-bold text-gray-400 uppercase tracking-wider block">{label}</span>
+                      <span className="text-xs text-gray-700 dark:text-slate-300 mt-1 block break-words">{value}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-2 border-t border-slate-100 dark:border-slate-800 pt-4">
                 <div>
@@ -600,7 +641,7 @@ const MyBids = () => {
           >
             <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Update Proposal Valuation</h3>
+                <h3 className="text-base font-extrabold text-gray-900 dark:text-slate-100">Update your proposal</h3>
                 <p className="text-[10px] text-gray-450 mt-0.5">{campaignName(selectedBid.campaign)}</p>
               </div>
               <button type="button" onClick={() => setShowEditModal(false)} className="text-gray-400 hover:text-gray-600 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
@@ -610,7 +651,7 @@ const MyBids = () => {
 
             <div className="p-6 space-y-4">
               <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Bid Amount (₹)</label>
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Your bid (₹)</label>
                 <input
                   type="number"
                   min={1}
@@ -646,14 +687,38 @@ const MyBids = () => {
               </div>
 
               <div className="space-y-2">
-                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Proposal Note</label>
-                <textarea 
-                  rows={4} 
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Why you&rsquo;re a fit</label>
+                <textarea
+                  rows={4}
                   value={editNote}
                   onChange={(e) => setEditNote(e.target.value)}
+                  maxLength={2000}
                   placeholder="Explain why your profile is a good match for this campaign..."
-                  className="w-full text-xs border border-gray-202 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" 
+                  className="w-full text-xs border border-gray-202 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]"
                 />
+              </div>
+
+              {/* The same three boxes the proposal form has, so editing a bid can reach
+                  every field of it rather than only the amount, stats and pitch. */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Expected timeline / delivery</label>
+                <input type="text" value={editTimeline} onChange={(e) => setEditTimeline(e.target.value)} maxLength={300}
+                  placeholder="e.g. 4 days after assets release"
+                  className="w-full h-11 px-3.5 text-xs border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Portfolio link references</label>
+                <input type="url" value={editPortfolio} onChange={(e) => setEditPortfolio(e.target.value)} maxLength={500}
+                  placeholder="https://..."
+                  className="w-full h-11 px-3.5 text-xs border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Similar collaborations</label>
+                <input type="text" value={editSimilar} onChange={(e) => setEditSimilar(e.target.value)} maxLength={500}
+                  placeholder="e.g. Brand Welfare 2025"
+                  className="w-full h-11 px-3.5 text-xs border border-gray-202 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none focus:border-[#F97316]" />
               </div>
 
               {editError && (
@@ -668,13 +733,35 @@ const MyBids = () => {
                 Cancel
               </button>
               <button type="submit" disabled={savingBid} className="h-10 px-5 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
-                <Send className="h-4 w-4" /> <span>{savingBid ? 'Updating...' : 'Update Bid'}</span>
+                <Send className="h-4 w-4" /> <span>{savingBid ? 'Updating…' : 'Update proposal'}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
+      <ConfirmDialog
+        open={!!withdrawTarget}
+        tone="danger"
+        icon={Trash2}
+        title="Withdraw this bid?"
+        description={withdrawTarget && (
+          <span className="block space-y-2">
+            <span className="block">
+              Your ₹{Number(withdrawTarget.amount || 0).toLocaleString()} bid on{' '}
+              <b className="text-gray-700 dark:text-slate-200">“{campaignName(withdrawTarget.campaign)}”</b> will be
+              taken out of the running. You can bid again while the campaign is still open.
+            </span>
+            {withdrawErr && (
+              <span className="block font-semibold text-red-600 dark:text-red-400">{withdrawErr}</span>
+            )}
+          </span>
+        )}
+        confirmLabel="Withdraw bid"
+        busy={withdrawBusy}
+        onCancel={() => { setWithdrawTarget(null); setWithdrawErr(''); }}
+        onConfirm={confirmWithdraw}
+      />
     </div>
   );
 };

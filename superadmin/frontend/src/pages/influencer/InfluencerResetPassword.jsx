@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { Lock, Eye, EyeOff, AlertCircle, Megaphone, XCircle } from 'lucide-react';
+import { Lock, Eye, EyeOff, AlertCircle, Megaphone, XCircle, CheckCircle2 } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const ORANGE_START = '#FF7A18';
@@ -19,6 +19,8 @@ const InfluencerResetPassword = () => {
   const [tokenValid, setTokenValid] = useState(false);
   const [error, setError] = useState('');
   const [statusMsg, setStatusMsg] = useState('Verifying reset link...');
+  // Password saved — shows the confirmation panel while the redirect runs.
+  const [done, setDone] = useState(false);
 
   useEffect(() => {
     const verifyToken = async () => {
@@ -50,7 +52,10 @@ const InfluencerResetPassword = () => {
     setLoading(true);
     try {
       await axios.post(`${API_URL}/api/influencer-portal/auth/reset-password/${token}`, { password });
-      navigate('/influencer/login', { state: { message: 'Password updated successfully. Please log in.' } });
+      // Confirmed on the page itself, then redirected. The OS alert this replaces was
+      // dismissed before most people read it, and it blocked the redirect until they did.
+      setDone(true);
+      setTimeout(() => navigate('/influencer/login'), 2500);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to reset password');
     } finally {
@@ -86,7 +91,20 @@ const InfluencerResetPassword = () => {
           </div>
 
           <div className="p-8 text-left">
-            {verifying ? (
+            {done ? (
+              <div className="text-center py-6 space-y-4">
+                <CheckCircle2 className="h-12 w-12 text-emerald-500 mx-auto" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-gray-700 dark:text-slate-300">Password updated</p>
+                  <p className="text-xs text-gray-400 dark:text-slate-500">Taking you to sign in…</p>
+                </div>
+                <div className="pt-1">
+                  <Link to="/influencer/login" className="text-xs font-bold hover:underline" style={{ color: ORANGE_START }}>
+                    Sign in now
+                  </Link>
+                </div>
+              </div>
+            ) : verifying ? (
               <div className="text-center py-8 space-y-3">
                 <div className="w-8 h-8 border-4 border-orange-500/30 border-t-orange-500 rounded-full animate-spin mx-auto"></div>
                 <p className="text-sm text-gray-500 dark:text-slate-400 font-semibold">{statusMsg}</p>
