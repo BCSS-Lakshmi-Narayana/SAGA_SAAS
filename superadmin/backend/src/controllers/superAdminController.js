@@ -346,6 +346,36 @@ const superAdminController = {
     }
   },
 
+  // GET /api/tenants/:tenantId/:type/branding-asset?path=/uploads/branding/x.png
+  //
+  // Branding images live on the tenant's saga backend and are stored as RELATIVE
+  // urls, which is what the tenant app needs (it is same-origin with them). This
+  // dashboard is a different origin, so a relative url would resolve against the
+  // dashboard itself and 404. Stream the file through here instead.
+  getTenantBrandingAsset: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+
+      // Only ever proxy files out of the saga's public uploads directory — this
+      // takes a caller-supplied path, so anything else would be an open relay.
+      const rel = String(req.query.path || '');
+      if (!/^\/uploads\/[A-Za-z0-9._/-]+$/.test(rel) || rel.includes('..')) {
+        return res.status(400).json({ message: 'Invalid asset path' });
+      }
+
+      const target = `${await apiForTenant(tenantId, type)}${rel}`;
+      const response = await axios.get(target, { responseType: 'arraybuffer', timeout: 15000 });
+
+      res.set('Content-Type', response.headers['content-type'] || 'application/octet-stream');
+      res.set('Cache-Control', 'private, max-age=300');
+      res.send(Buffer.from(response.data));
+    } catch (error) {
+      console.error('[getTenantBrandingAsset]', error.response?.status || error.message);
+      res.status(error.response?.status || 502).json({ message: 'Could not load branding asset' });
+    }
+  },
+
   // PUT /api/tenants/:tenantId/:type/branding  (targeted branding update)
   updateTenantBranding: async (req, res) => {
     try {
