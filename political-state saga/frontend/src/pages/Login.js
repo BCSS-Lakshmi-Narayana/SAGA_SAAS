@@ -5,6 +5,7 @@ import { Shield, Lock, Mail } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { landingPathFor } from '../lib/landing';
 
 const Login = () => {
   const [email, setEmail] = useState('');
@@ -18,11 +19,10 @@ const Login = () => {
     setLoading(true);
     try {
       const userData = await login(email, password);
-      if (userData?.role === 'dial100') {
-        navigate('/dial-100-incident-reporting');
-      } else {
-        navigate('/dashboard');
-      }
+      // The login response carries allowed_pages, so send the user to a page
+      // their role actually grants instead of always /dashboard — a role
+      // without it would otherwise land on Access Denied.
+      navigate(landingPathFor(userData?.allowed_pages, userData?.role));
     } catch (err) {
       // Error is handled by AuthContext
     } finally {

@@ -30,6 +30,11 @@ const {
   classifyIssues,
   ISSUE_CATEGORIES,
 } = require('../services/mlaReferenceService');
+const {
+  constituencyScopeFor,
+  constituencyMatch,
+  scopeCacheKey,
+} = require('../services/userScopeService');
 
 /* Seat names routinely carry a reservation suffix — "Karsog (SC)" — that the
  * location tagger usually omits when writing detected_location.constituency.
@@ -174,7 +179,7 @@ const buildSeatFilter = (req, seatName) => {
   return seatNameMatch(seatName);
 };
 
-const buildBaseMatch = (req, days) => {
+const buildBaseMatch = async (req, days) => {
   const match = {
     is_active: true,
     'detected_location.constituency': { $exists: true, $nin: [null, ''] },
@@ -184,7 +189,22 @@ const buildBaseMatch = (req, days) => {
     const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
     match.post_date = { $gte: since };
   }
+  // The requesting user's assigned seats. Under $and because it targets the same
+  // field as the "is tagged" test above, which would otherwise replace it.
+  const userMatch = await constituencyMatch(req);
+  if (Object.keys(userMatch).length > 0) match.$and = [userMatch];
   return withTenant(req, match);
+};
+
+/**
+ * Reject a seat the requesting user was not assigned.
+ *
+ * The seat endpoints are addressed by name, so without this a scoped user could
+ * simply type another constituency into the URL and read its intelligence.
+ */
+const seatOutOfScope = async (req, seat) => {
+  const scope = await constituencyScopeFor(req);
+  return !scope.unrestricted && !scope.keys.has(seat.key);
 };
 
 // Sentiment index in [-100, 100]: net positivity share.
@@ -224,9 +244,9 @@ const getLeaderboard = async (req, res) => {
     // click on the tab shares a single computation.
     // v3: rows gained position/constituency_level/seats_covered and now sum a
     // candidate's stats across every segment their seat covers.
-    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
+    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
-        { $match: buildBaseMatch(req, days) },
+        { $match: await buildBaseMatch(req, days) },
         {
           $group: {
             _id: '$detected_location.constituency',
@@ -353,10 +373,10 @@ const getLeaderboard = async (req, res) => {
 const getSummary = async (req, res) => {
   try {
     const { days } = req.query;
-    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:${winKey(days)}`;
+    const cacheKey = `consint:summary:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req.user)}:${winKey(days)}`;
     const hit = await cacheService.get(cacheKey);
     if (hit) return res.json(hit);
-    const baseMatch = buildBaseMatch(req, days);
+    const baseMatch = await buildBaseMatch(req, days);
 
     const [byParty, totals, recentNeg] = await Promise.all([
       // Party-wise sentiment via constituency join done in JS below.
@@ -451,13 +471,16 @@ const getConstituencyDetail = async (req, res) => {
     const { constituency } = req.params;
     const { days } = req.query;
     const seat = await resolveSeat(req, constituency);
+    if (await seatOutOfScope(req, seat)) {
+      return res.status(404).json({ success: false, message: 'Constituency not found' });
+    }
     const cacheKey = `consint:detail:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
     const hit = await cacheService.get(cacheKey);
     if (hit) return res.json(hit);
     const candidate = (await loadCandidatesByKey(req)).get(seat.key) || null;
 
     const baseMatch = {
-      ...buildBaseMatch(req, days),
+      ...(await buildBaseMatch(req, days)),
       // seat.name is the canonical spelling resolved against the tenant's own
       // geography; buildSeatFilter then expands a whole seat (PC / statewide)
       // into the assembly segments grievances are actually tagged with.
@@ -543,6 +566,9 @@ const getConstituencyNarrative = async (req, res) => {
     const { constituency } = req.params;
     const { days } = req.query;
     const seat = await resolveSeat(req, constituency);
+    if (await seatOutOfScope(req, seat)) {
+      return res.status(404).json({ success: false, message: 'Constituency not found' });
+    }
     const cacheKey = `consint:narrative:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
     const hit = await cacheService.get(cacheKey);
     if (hit) return res.json(hit);
@@ -703,6 +729,8 @@ const analyzeSeat = async (req, rawConstituency, days) => {
   // The canonical seat name comes from the tenant's own configured geography,
   // used ONLY to match grievances (detected_location.constituency).
   const seat = await resolveSeat(req, rawConstituency);
+  // Same gate as the detail endpoints — the compare view takes seat names too.
+  if (await seatOutOfScope(req, seat)) return null;
   const cacheKey = `consint:seat:v1:tenant=${req.tenantId}:${seat.key}:${winKey(days)}`;
   const hit = await cacheService.get(cacheKey);
   if (hit) return hit;
@@ -874,6 +902,10 @@ const getComparison = async (req, res) => {
       analyzeSeat(req, decodedA, days),
       analyzeSeat(req, decodedB, days),
     ]);
+    // analyzeSeat returns null for a seat this user was not assigned.
+    if (!seatA || !seatB) {
+      return res.status(404).json({ success: false, message: 'Constituency not found' });
+    }
 
     // Per-metric head-to-head. dir = 'higher' means a bigger value wins.
     const metricDefs = [

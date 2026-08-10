@@ -59,6 +59,7 @@ const uploadTemplate = async (req, res) => {
             tenant_id: req.tenantId
         });
 
+
         res.status(201).json(template);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -116,6 +117,7 @@ const updateTemplateContent = async (req, res) => {
             return res.status(404).json({ error: 'Template not found' });
         }
 
+
         res.json(template);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -145,6 +147,7 @@ const setDefaultTemplate = async (req, res) => {
             { is_default: true, updated_at: new Date() },
             { new: true }
         );
+
 
         res.json(updated);
     } catch (error) {

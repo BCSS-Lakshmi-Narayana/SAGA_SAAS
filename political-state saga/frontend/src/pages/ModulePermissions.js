@@ -5,9 +5,7 @@ import { ShieldCheck, Check, Crown, Save, ArrowLeft, Search, LayoutGrid } from '
 import { toast } from 'sonner';
 import api from '../lib/api';
 import { useRbac } from '../contexts/RbacContext';
-
-const ROLE_LABELS = { admin: 'Admin', 'level-1': 'Officer', 'level-2': 'Officer' };
-const roleLabel = (role) => ROLE_LABELS[role] || role;
+import { roleLabel } from '../lib/roles';
 
 const getInitials = (name) => {
     if (!name) return '?';

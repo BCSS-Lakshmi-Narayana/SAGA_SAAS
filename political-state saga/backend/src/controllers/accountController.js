@@ -2,6 +2,7 @@ const TwitterAccount = require('../models/TwitterAccount');
 const { getHealthyAccount, closeBrowser } = require('../services/scraperService');
 const bcrypt = require('bcryptjs');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 
 // @desc    Add a new Twitter bot account
 // @route   POST /api/settings/accounts
@@ -26,6 +27,9 @@ const addAccount = async (req, res) => {
                 proxy
             })
         );
+
+        // Never record the password (hashed or otherwise) in the history trail.
+        logHistory(req, { module: 'settings', action: 'create', recordId: String(account._id), recordLabel: `Scraper account — ${username}`, changes: { username, email, proxy } });
 
         res.status(201).json(account);
     } catch (error) {
@@ -64,6 +68,7 @@ const deleteAccount = async (req, res) => {
         await TwitterAccount.findOneAndDelete(
             withTenant(req, { _id: req.params.id })
         );
+        logHistory(req, { module: 'settings', action: 'delete', recordId: req.params.id, recordLabel: `Scraper account — ${account.username}`, changes: { username: account.username } });
         res.status(200).json({ message: 'Account removed' });
     } catch (error) {
         res.status(500).json({ message: error.message });

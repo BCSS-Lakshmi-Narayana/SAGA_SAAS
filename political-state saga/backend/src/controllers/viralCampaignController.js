@@ -1,6 +1,8 @@
 const ViralCampaign = require('../models/ViralCampaign');
 const { withTenant } = require('../utils/tenantFilter');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
+const { ownRecordsFilter } = require('../services/userScopeService');
 
 // This app's vertical (matches the hardcoded 'political' used elsewhere in index.js).
 const SAGA_TYPE = 'political';
@@ -9,11 +11,24 @@ const SAGA_TYPE = 'political';
 // it lands as `pending` for the Super Admin to validate. Every query is tenant-scoped
 // via withTenant(req, ...) so a tenant only ever sees its own requests.
 
+/**
+ * Tenant filter plus, for a sub-user, "only the requests I raised".
+ *
+ * Matched on `requested_by` rather than `created_by`: the latter holds a display
+ * name, which two users can share, and matching on it would show each of them
+ * the other's requests. `requested_by` has always held the email or user id.
+ */
+const requestScope = async (req, extra = {}) => ({
+  ...withTenant(req),
+  ...(await ownRecordsFilter(req, ['requested_by'])),
+  ...extra
+});
+
 // GET /api/viral-campaigns
 const listMyRequests = async (req, res) => {
   try {
     const { status } = req.query;
-    const query = { ...withTenant(req) };
+    const query = await requestScope(req);
     if (status && status !== 'all') query.status = status;
     const requests = await ViralCampaign.find(query).sort({ created_at: -1 });
     res.status(200).json(requests);
@@ -25,7 +40,7 @@ const listMyRequests = async (req, res) => {
 // GET /api/viral-campaigns/:id
 const getRequest = async (req, res) => {
   try {
-    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id }));
+    const request = await ViralCampaign.findOne(await requestScope(req, { id: req.params.id }));
     if (!request) return res.status(404).json({ message: 'Request not found' });
     res.status(200).json(request);
   } catch (error) {
@@ -65,6 +80,7 @@ const createRequest = async (req, res) => {
     });
 
     await createAuditLog(req.user, 'create', 'viral_campaign', request.id, { title: request.title }, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'create', recordId: request.id, recordLabel: request.title, changes: { title, content_type: request.content_type, target_reach, budget } });
     res.status(201).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -74,7 +90,7 @@ const createRequest = async (req, res) => {
 // PUT /api/viral-campaigns/:id/cancel — tenant withdraws a request that is still pending.
 const cancelRequest = async (req, res) => {
   try {
-    const request = await ViralCampaign.findOne(withTenant(req, { id: req.params.id }));
+    const request = await ViralCampaign.findOne(await requestScope(req, { id: req.params.id }));
     if (!request) return res.status(404).json({ message: 'Request not found' });
     if (request.status !== 'pending') {
       return res.status(400).json({ message: 'Only a pending request can be cancelled' });
@@ -82,6 +98,7 @@ const cancelRequest = async (req, res) => {
     request.status = 'cancelled';
     await request.save();
     await createAuditLog(req.user, 'cancel', 'viral_campaign', request.id, null, req.tenantId);
+    logHistory(req, { module: 'viral_campaigns', action: 'update', recordId: request.id, recordLabel: request.title, changes: { status: 'cancelled' } });
     res.status(200).json(request);
   } catch (error) {
     res.status(500).json({ message: error.message });

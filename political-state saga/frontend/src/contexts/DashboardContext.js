@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect } fr
 import api from '../lib/api';
 import { toast } from 'sonner';
 import { useTenant } from '../context/TenantContext';
+import { useAuth } from './AuthContext';
 
 const DashboardContext = createContext(null);
 
@@ -10,11 +11,17 @@ const CACHE_KEY = 'dashboardCache_v3';
 
 export const DashboardProvider = ({ children }) => {
   const { tenant } = useTenant();
+  const { user } = useAuth();
   const [dashboardData, setDashboardData] = useState(null);
   const [lastFetchTime, setLastFetchTime] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const tenantCacheKey = tenant?.id ? `${CACHE_KEY}_${tenant.id}` : CACHE_KEY;
+  // Keyed by user as well as tenant: these figures are now cut to the profiles,
+  // keywords and constituencies the signed-in user was assigned, so a key shared
+  // across accounts on one browser would show one user another's numbers.
+  const tenantCacheKey = tenant?.id
+    ? `${CACHE_KEY}_${tenant.id}_${user?.id || 'anon'}`
+    : CACHE_KEY;
 
   // Restore from localStorage on mount and when tenant changes
   useEffect(() => {

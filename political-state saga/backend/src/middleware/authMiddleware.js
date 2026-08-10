@@ -44,6 +44,17 @@ const protect = async (req, res, next) => {
         console.log('[protect] ⚠ WARNING: req.tenantId is not set!');
       }
 
+      // Roles are tenant-defined, but the authorize() guards below name the
+      // built-in roles literally. Resolving the user's role to the built-in it
+      // is based on lets a tenant's own role satisfy those guards. Unknown roles
+      // resolve to the least privileged base, so this can never widen access.
+      try {
+        req.baseRole = await require('../services/roleService').resolveBaseRole(req.tenantId, req.user.role);
+      } catch (error) {
+        console.error('[protect] base role resolution failed:', error.message);
+        req.baseRole = 'level-1';
+      }
+
       next();
     } catch (error) {
       console.error('[protect] Error:', error.message);
@@ -80,8 +91,10 @@ const protect = async (req, res, next) => {
 
 const authorize = (...roles) => {
   return (req, res, next) => {
-    if (!hasAnyRole(req.user.role, roles)) {
-      return res.status(403).json({ 
+    // A tenant-defined role is authorized wherever the built-in role it is based
+    // on would be (req.baseRole, set in protect above).
+    if (!hasAnyRole(req.user.role, roles) && !hasAnyRole(req.baseRole, roles)) {
+      return res.status(403).json({
         message: `User role ${req.user.role} is not authorized to access this route`
       });
     }

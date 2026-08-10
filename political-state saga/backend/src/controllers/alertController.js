@@ -3,6 +3,8 @@ const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
 const { createAuditLog } = require('../services/auditService');
+const { logHistory } = require('../services/historyLogService');
+const { alertScopeFilter, scopeCacheKey } = require('../services/userScopeService');
 const { withTenant } = require('../utils/tenantFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
@@ -223,6 +225,9 @@ const getAlerts = async (req, res) => {
     } = req.query;
 
     const query = withTenant(req);
+    // Narrow to the profiles/keywords this user was assigned in Access
+    // Management. Resolves to {} for an unrestricted user or a superadmin.
+    Object.assign(query, await alertScopeFilter(req));
     console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
     const allowedStatuses = getAllowedAlertStatuses(req);
@@ -301,7 +306,10 @@ const getAlerts = async (req, res) => {
     const cacheKey = getCacheKey('alerts:list:v2', {
       ...req.query,
       includeStats,
-      cursor: cursor || ''
+      cursor: cursor || '',
+      // Two users of the same tenant can be scoped differently, so the scope is
+      // part of the cache identity — otherwise one would read the other's rows.
+      scope: scopeCacheKey(req.user)
     }, req.tenantId);
     const cachedResponse = await readCache(cacheKey);
     if (cachedResponse) return res.status(200).json(cachedResponse);
@@ -684,6 +692,7 @@ const updateAlert = async (req, res) => {
     }
 
     await createAuditLog(req.user, 'update', 'alert', req.params.id, { status, source_id, risk_level: updateDoc.risk_level });
+    logHistory(req, { module: 'alerts', action: 'update', recordId: req.params.id, recordLabel: alert.title || req.params.id, changes: updateDoc });
 
     res.status(200).json(updatedAlert);
   } catch (error) {
@@ -703,6 +712,7 @@ const deleteAlert = async (req, res) => {
     await Alert.deleteOne(withTenant(req, { id: req.params.id }));
     await clearAlertCache();
     await createAuditLog(req.user, 'delete', 'alert', req.params.id, {});
+    logHistory(req, { module: 'alerts', action: 'delete', recordId: req.params.id, recordLabel: alert.title || req.params.id, changes: { platform: alert.platform, risk_level: alert.risk_level } });
     res.status(200).json({ message: 'Alert deleted successfully' });
   } catch (error) {
     console.error('[deleteAlert]', error);
@@ -717,6 +727,8 @@ const buildAlertStats = async (params = {}, options = {}) => {
   const { req, skipPendingCount = true } = { skipPendingCount: true, ...options };
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category, topic_classification } = params;
   const query = req ? withTenant(req) : {};
+  // Stats must count exactly what the list shows, or the tiles contradict the page.
+  if (req) Object.assign(query, await alertScopeFilter(req));
   console.log('[buildAlertStats] Query with tenant:', { tenant_id: query.tenant_id, req_tenantId: req?.tenantId });
 
   if (risk_level && risk_level !== 'all') query.risk_level = risk_level;
@@ -1407,7 +1419,10 @@ const translateAlertContent = async (req, res) => {
 // @access  Private
 const getDashboardStats = async (req, res) => {
   try {
-    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}`;
+    // The scope is part of the cache identity for the same reason as the alert
+    // list: two users of one tenant can hold different profiles, and a shared
+    // key would serve one of them the other's counts.
+    const dashCacheKey = `dashboard:v2:alerts:${req.tenantId}:scope=${scopeCacheKey(req.user)}`;
     console.log('[getDashboardStats] Cache key:', dashCacheKey, 'TenantId:', req.tenantId);
     const cached = await readCache(dashCacheKey);
     if (cached) {
@@ -1418,8 +1433,10 @@ const getDashboardStats = async (req, res) => {
     const platforms = ['twitter', 'x', 'youtube', 'facebook', 'instagram', 'whatsapp'];
     const statuses = ['active', 'acknowledged', 'escalated', 'false_positive'];
 
-    // Single aggregation: group by platform + status
-    const gateFilter = withTenant(req);
+    // Single aggregation: group by platform + status. Narrowed to the profiles
+    // and keywords this user was assigned, so the dashboard's Alerts card counts
+    // exactly the rows its /alerts link would open.
+    const gateFilter = { ...withTenant(req), ...(await alertScopeFilter(req)) };
     console.log('[getDashboardStats] Query filter:', JSON.stringify(gateFilter));
     const [statusByPlatform, pendingReports, velocityByPlatform] = await Promise.all([
       Alert.aggregate([
@@ -1647,6 +1664,13 @@ const updateAlertAnalysisOverride = async (req, res) => {
     await createAuditLog(req.user, 'update_analysis', 'alert', id, {
       risk_level: rawLevel || undefined,
       sentiment: rawSentiment || undefined
+    });
+    logHistory(req, {
+      module: 'alerts',
+      action: 'update',
+      recordId: id,
+      recordLabel: alert.title || id,
+      changes: { analysis_override: true, risk_level: rawLevel || undefined, sentiment: rawSentiment || undefined }
     });
 
     res.status(200).json({

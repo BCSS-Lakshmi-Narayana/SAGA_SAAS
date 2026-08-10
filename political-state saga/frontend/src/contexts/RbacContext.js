@@ -32,6 +32,10 @@ export const RbacProvider = ({ children }) => {
     const { user } = useAuth();
     const [allowedPages, setAllowedPages] = useState([]);
     const [permissions, setPermissions] = useState({});
+    // null = not resolved yet. Distinct from [] (a user allowed no widgets at
+    // all), so the dashboard can show its cards while permissions load rather
+    // than flashing an empty page.
+    const [dashboardWidgets, setDashboardWidgets] = useState(null);
     const [loading, setLoading] = useState(true);
 
     const fetchPermissions = useCallback(async () => {
@@ -40,10 +44,12 @@ export const RbacProvider = ({ children }) => {
             const response = await api.get('/rbac/my-permissions');
             setAllowedPages(Array.isArray(response.data.allowed_pages) ? response.data.allowed_pages : []);
             setPermissions(response.data.permissions || {});
+            setDashboardWidgets(Array.isArray(response.data.dashboard_widgets) ? response.data.dashboard_widgets : null);
         } catch (error) {
             console.error('Failed to fetch permissions:', error);
             setAllowedPages([]);
             setPermissions({});
+            setDashboardWidgets(null);
         } finally {
             setLoading(false);
         }
@@ -53,6 +59,7 @@ export const RbacProvider = ({ children }) => {
         if (!user) {
             setAllowedPages([]);
             setPermissions({});
+            setDashboardWidgets(null);
             setLoading(false);
             return;
         }
@@ -60,6 +67,7 @@ export const RbacProvider = ({ children }) => {
         if (user.allowed_pages && Array.isArray(user.allowed_pages)) {
             setAllowedPages(user.allowed_pages);
             setPermissions(user.permissions || {});
+            setDashboardWidgets(Array.isArray(user.dashboard_widgets) ? user.dashboard_widgets : null);
             setLoading(false);
             return;
         }
@@ -107,11 +115,25 @@ export const RbacProvider = ({ children }) => {
         return pagePerm.features.includes(featureId);
     }, [loading, permissions, user]);
 
+    /**
+     * Is this dashboard card switched on for the signed-in user?
+     *
+     * Unresolved (still loading, or a login payload from before the feature
+     * existed) means show it — the same default-open rule the backend applies,
+     * so a card is only ever hidden by a deliberate assignment.
+     */
+    const canSeeWidget = useCallback((widgetId) => {
+        if (!Array.isArray(dashboardWidgets)) return true;
+        return dashboardWidgets.includes(widgetId);
+    }, [dashboardWidgets]);
+
     return (
         <RbacContext.Provider
             value={{
                 allowedPages: normalizedAllowedPages,
                 permissions,
+                dashboardWidgets,
+                canSeeWidget,
                 hasAccess,
                 hasFeatureAccess,
                 normalizeRoutePath,

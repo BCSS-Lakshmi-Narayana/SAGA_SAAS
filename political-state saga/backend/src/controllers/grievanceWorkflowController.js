@@ -4,6 +4,7 @@ const Grievance = require('../models/Grievance');
 const { generateGrievanceWorkflowCode } = require('../services/grievanceWorkflowCodeService');
 const { archiveContentMedia } = require('../services/contentS3Service');
 const { withTenant } = require('../utils/tenantFilter');
+const { logHistory } = require('../services/historyLogService');
 const ExcelJS = require('exceljs');
 
 /* ─── Helpers ─── */
@@ -194,6 +195,8 @@ const createReport = async (req, res) => {
     grievanceDoc.markModified('grievance_workflow');
     await grievanceDoc.save();
 
+    logHistory(req, { module: 'grievances', action: created ? 'create' : 'update', recordId: report.id, recordLabel: report.unique_code, changes: { grievance_id, category: report.category, status: report.status } });
+
     res.status(created ? 201 : 200).json(report);
   } catch (error) {
     console.error('Error creating grievance workflow report:', error);
@@ -254,6 +257,8 @@ const shareReport = async (req, res) => {
         }
       }
     );
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, changes: { status: report.status, informed_to: report.informed_to } });
 
     res.json(report);
   } catch (error) {
@@ -354,6 +359,8 @@ const closeReport = async (req, res) => {
       { $set: grievanceUpdate }
     );
 
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, changes: { status: 'CLOSED', fir_status: report.fir_status } });
+
     res.json(report);
   } catch (error) {
     console.error('Error closing grievance workflow report:', error);
@@ -399,6 +406,8 @@ const updateReportStatus = async (req, res) => {
       withTenant(req, { id: report.grievance_id }),
       { $set: { 'grievance_workflow.status': status } }
     );
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, changes: { status } });
 
     res.json(report);
   } catch (error) {
@@ -663,6 +672,8 @@ const updateReport = async (req, res) => {
     if (officer_logs) report.officer_logs = officer_logs;
 
     await report.save();
+
+    logHistory(req, { module: 'grievances', action: 'update', recordId: report.id, recordLabel: report.unique_code, changes: { complainant_logs: !!complainant_logs, officer_logs: !!officer_logs } });
 
     res.json(report);
   } catch (error) {

@@ -93,6 +93,7 @@ app.use('/api/intelligence', require('./routes/intelligenceDashboardRoutes'));
 app.use('/api/keywords', require('./routes/keywordRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
+app.use('/api/history-logs', require('./routes/historyLogRoutes'));
 app.use('/api/youtube', require('./routes/youtube.routes'));
 app.use('/api/x', require('./routes/x.routes'));
 app.use('/api/media', require('./routes/media.routes'));
@@ -147,6 +148,7 @@ app.post('/api/location-extraction/:path*', async (req, res) => {
 app.get('/api/verify-v2', (req, res) => res.json({ status: 'ok', version: 'v2-diagnostic', timestamp: new Date() }));
 app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 app.use('/api/rbac', require('./routes/rbacRoutes'));
+app.use('/api/roles', require('./routes/roleRoutes'));
 //app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 
 // Catch-all 404 handler for debugging untracked routes

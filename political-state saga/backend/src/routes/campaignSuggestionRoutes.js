@@ -19,6 +19,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 const ViralCampaign = require('../models/ViralCampaign');
 const { generateForTenant } = require('../services/campaignSuggestionService');
+const { logHistory } = require('../services/historyLogService');
 
 router.use(protect, requireAnyPageAccess(['/ai-suggestions']));
 
@@ -47,6 +48,13 @@ router.post('/generate', async (req, res) => {
     const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
     // Strictly this tenant — generateForTenant filters every read/write by tenant_id.
     const suggestions = await generateForTenant(req.tenantId, { days, sources, generatedBy: actor, generatedByRole: 'tenant' });
+    // One entry for the run, not one per suggestion — the batch is the user's action.
+    logHistory(req, {
+      module: 'ai_suggestions',
+      action: 'create',
+      recordLabel: `${suggestions?.length || 0} suggestion${suggestions?.length === 1 ? '' : 's'} generated`,
+      changes: { days, sources: sources || 'all' }
+    });
     res.json({ ok: true, suggestions });
   } catch (err) {
     if (err.code === 'AI_NOT_CONFIGURED') return res.status(503).json({ message: err.message });
@@ -65,6 +73,7 @@ router.put('/:id', async (req, res) => {
       withTenant(req, { id: req.params.id }), update, { new: true },
     );
     if (!suggestion) return res.status(404).json({ message: 'Suggestion not found' });
+    logHistory(req, { module: 'ai_suggestions', action: 'update', recordId: suggestion.id, recordLabel: suggestion.title, changes: update });
     res.json({ ok: true, suggestion });
   } catch (err) {
     console.error('[campaignSuggestions:update]', err.message);
@@ -105,6 +114,14 @@ router.post('/:id/send-to-viral', async (req, res) => {
     if (!Array.isArray(suggestion.history)) suggestion.history = [];
     suggestion.history.push({ action: 'sent_to_viral', by: actor, role: 'tenant', note: campaign.id, at: now });
     await suggestion.save();
+
+    logHistory(req, {
+      module: 'ai_suggestions',
+      action: 'update',
+      recordId: suggestion.id,
+      recordLabel: suggestion.title,
+      changes: { status: 'converted', linked_campaign_id: campaign.id }
+    });
 
     res.status(201).json({ ok: true, campaign, suggestion });
   } catch (err) {

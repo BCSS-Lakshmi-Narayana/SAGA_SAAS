@@ -1,5 +1,5 @@
 const PagePermission = require('../models/PagePermission');
-const { ALL_PAGES, PAGE_FEATURES } = require('../config/rbacConfig');
+const { ALL_PAGES, PAGE_FEATURES, DASHBOARD_WIDGETS } = require('../config/rbacConfig');
 
 const PAGE_PATHS = new Set(ALL_PAGES.map((page) => page.path));
 const FEATURE_IDS_BY_PAGE = Object.fromEntries(
@@ -81,23 +81,67 @@ const enabledPagesFromPermissions = (permissions = {}) => (
  * carry allowed_pages/permissions directly instead of costing the frontend
  * a separate GET /api/rbac/my-permissions round trip.
  */
+/** The display name of a user's role, so the UI never has to render the slug. */
+const resolveRoleLabel = async (tenantId, slug) => {
+  const roleService = require('./roleService');
+  const role = await roleService.findRole(tenantId, slug);
+  if (role?.name) return role.name;
+  const seeded = roleService.SYSTEM_ROLES.find((r) => r.slug === slug);
+  return seeded?.name || slug || '';
+};
+
+/**
+ * The dashboard cards this user may see, resolved to a plain allow-list.
+ *
+ * Sent alongside the page permissions so the dashboard reads one array instead
+ * of re-deriving the allow-all rule. A user with no assignment (and every user
+ * who predates the feature) gets the whole catalogue, so turning the feature on
+ * never blanks a dashboard that already worked.
+ */
+const resolveDashboardWidgets = (user) => {
+  const all = DASHBOARD_WIDGETS.map((w) => w.id);
+  if (!user || user.allow_all_widgets !== false) return all;
+  const enabled = new Set(Array.isArray(user.enabled_widgets) ? user.enabled_widgets : []);
+  return all.filter((id) => enabled.has(id));
+};
+
 const resolveUserPermissions = async (user) => {
-  if (user.role === 'admin') {
+  // Required lazily: roleService reads buildAdminPermissions from this module,
+  // so a top-level import here would be circular.
+  const roleService = require('./roleService');
+  const tenantId = user.tenant_id;
+  const dashboard_widgets = resolveDashboardWidgets(user);
+
+  // Admin-based roles get every page, computed rather than stored, so a page
+  // added later is never missing from the grant.
+  if (await roleService.isAdminRole(tenantId, user.role)) {
     const permissions = buildAdminPermissions();
     return {
       allowed_pages: enabledPagesFromPermissions(permissions),
       permissions,
+      // An admin's PAGE access is absolute, but the widget list is a layout
+      // preference an admin can legitimately set on themselves, so it is
+      // honoured here rather than forced open.
+      dashboard_widgets,
       is_admin: true
     };
   }
 
   const permissionDoc = await PagePermission.findOne({ user_id: user.id });
   if (!permissionDoc) {
-    const defaultPermissions = buildDefaultPermissions();
+    // No per-user grant: fall back to the defaults defined on the user's role in
+    // the Role Master, and only then to the bare default.
+    const roleDefaults = await roleService.defaultPermissionsFor(tenantId, user.role);
+    const permissions = roleDefaults
+      ? normalizePermissionsForRead(roleDefaults, { fillMissingFeatures: true })
+      : buildDefaultPermissions();
+    const resolved = Object.keys(permissions).length > 0 ? permissions : buildDefaultPermissions();
     return {
-      allowed_pages: enabledPagesFromPermissions(defaultPermissions),
-      permissions: defaultPermissions,
-      has_custom_permissions: false
+      allowed_pages: enabledPagesFromPermissions(resolved),
+      permissions: resolved,
+      dashboard_widgets,
+      has_custom_permissions: false,
+      from_role_defaults: Boolean(roleDefaults)
     };
   }
 
@@ -112,6 +156,7 @@ const resolveUserPermissions = async (user) => {
   return {
     allowed_pages: enabledPagesFromPermissions(permissions),
     permissions,
+    dashboard_widgets,
     has_custom_permissions: true
   };
 };
@@ -126,5 +171,7 @@ module.exports = {
   buildAdminPermissions,
   normalizePermissionsForRead,
   enabledPagesFromPermissions,
-  resolveUserPermissions
+  resolveUserPermissions,
+  resolveDashboardWidgets,
+  resolveRoleLabel
 };
