@@ -23,6 +23,11 @@ router.get('/map-reference/states/:slug/resolve', superAdminController.resolveMa
 // States + districts reference list (own DB) — onboarding State/District pickers
 router.get('/states-districts', superAdminController.getStatesDistricts);
 
+// Global SMTP Configuration
+router.get('/settings/smtp', superAdminController.getSmtpConfig);
+router.post('/settings/smtp', superAdminController.saveSmtpConfig);
+router.post('/settings/smtp/test', superAdminController.testSmtpConnection);
+
 router.get('/tenants', superAdminController.getAllTenants);
 router.post('/tenants', canManage, superAdminController.createTenant);
 router.get('/tenants/:tenantId/:type', superAdminController.getTenantDetail);
@@ -33,6 +38,8 @@ router.put('/tenants/:tenantId/:type/account', canManage, superAdminController.u
 router.put('/tenants/:tenantId/:type/location', canManage, superAdminController.updateTenantLocation);
 router.get('/tenants/:tenantId/:type/default-prompts', superAdminController.getTenantDefaultPrompts);
 router.post('/tenants/:tenantId/:type/branding-upload', canManage, superAdminController.uploadTenantBranding);
+// Read-only image proxy — branding urls are relative to the tenant's saga backend.
+router.get('/tenants/:tenantId/:type/branding-asset', superAdminController.getTenantBrandingAsset);
 router.put('/tenants/:tenantId/:type/branding', canManage, superAdminController.updateTenantBranding);
 router.put('/tenants/:tenantId/:type/status', canManage, superAdminController.updateTenantStatus);
 router.delete('/tenants/:tenantId/:type', canManage, superAdminController.deleteTenant);

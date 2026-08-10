@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   Mail, Lock, User, Eye, EyeOff, AlertCircle, Megaphone, 
   Check, TrendingUp
@@ -13,6 +13,7 @@ const NAVY_BG = '#071D2D';
 
 const InfluencerAuth = ({ mode = 'login' }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [tab, setTab] = useState(mode === 'register' ? 'register' : 'login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -21,11 +22,16 @@ const InfluencerAuth = ({ mode = 'login' }) => {
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState(location.state?.message || '');
   const [showOtpScreen, setShowOtpScreen] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSubmitted, setForgotSubmitted] = useState(false);
+
+  useEffect(() => {
+    setError('');
+  }, [tab]);
 
   const submitForgotPassword = async (e) => {
     e.preventDefault();
@@ -454,6 +460,13 @@ const InfluencerAuth = ({ mode = 'login' }) => {
                     <div className="flex items-start gap-3 p-3 bg-red-50 dark:bg-red-955/20 border border-red-100 dark:border-red-900/30 rounded-xl text-xs text-red-655 dark:text-red-400 font-semibold leading-relaxed">
                       <AlertCircle className="h-4.5 w-4.5 flex-shrink-0 mt-0.5" />
                       <span>{error}</span>
+                    </div>
+                  )}
+
+                  {successMessage && (
+                    <div className="flex items-start gap-3 p-3 bg-emerald-50 dark:bg-emerald-955/20 border border-emerald-100 dark:border-emerald-900/30 rounded-xl text-xs text-emerald-600 dark:text-emerald-400 font-semibold leading-relaxed">
+                      <Check className="h-4.5 w-4.5 flex-shrink-0 mt-0.5" style={{ color: '#10B981' }} />
+                      <span>{successMessage}</span>
                     </div>
                   )}
 

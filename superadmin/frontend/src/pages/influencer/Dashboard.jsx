@@ -196,7 +196,7 @@ const Dashboard = () => {
             <span>CREATOR WORKSPACE</span>
           </div>
           <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight text-[#0F172A]">
-            Welcome back, {profile.name || 'Creator'}.
+            {profile.last_login ? 'Welcome back, ' : 'Welcome, '}{profile.name || 'Creator'}.
           </h1>
           <p className="text-sm md:text-base text-gray-505 text-gray-500 max-w-2xl font-normal leading-relaxed">
             This is your private workspace inside Blura Saga. Manage your creator profile, respond to active auctions, submit bids and track every campaign the platform team assigns to you — in one place.

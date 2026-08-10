@@ -628,3 +628,146 @@ code {
         print-color-adjust: exact !important;
     }
 }
+/* ══════════════════════════════════════════════════════════════════
+   AP Political Watch — login page (pages/Login.js)
+   ══════════════════════════════════════════════════════════════════ */
+@layer utilities {
+
+    /* Slow drift across the background wash */
+    .ap-bg-shift {
+        background-size: 200% 200%;
+        animation: apBgShift 24s ease-in-out infinite;
+    }
+
+    @keyframes apBgShift {
+        0%, 100% { background-position: 0% 50%; }
+        50%      { background-position: 100% 50%; }
+    }
+
+    /* Embers rising through the background */
+    .ap-ember {
+        animation: apEmberRise var(--ember-duration, 16s) linear infinite;
+        animation-delay: var(--ember-delay, 0s);
+        will-change: transform, opacity;
+    }
+
+    @keyframes apEmberRise {
+        0%   { transform: translate3d(0, 110vh, 0) scale(var(--ember-scale, 1)); opacity: 0; }
+        12%  { opacity: var(--ember-opacity, 0.55); }
+        88%  { opacity: var(--ember-opacity, 0.55); }
+        100% { transform: translate3d(var(--ember-drift, 30px), -12vh, 0) scale(var(--ember-scale, 1)); opacity: 0; }
+    }
+
+    /* Halo breathing behind the leader portrait */
+    .ap-portrait-glow { animation: apPortraitGlow 4.5s ease-in-out infinite; }
+
+    /* Colours come from the tenant's brand palette (lib/brandTheme.js), which
+       sets --ap-ring* on the page root. Fallbacks keep this usable standalone. */
+    @keyframes apPortraitGlow {
+        0%, 100% {
+            box-shadow:
+                0 0 0 4px var(--ap-ring, rgba(255, 209, 102, 0.95)),
+                0 0 34px 6px var(--ap-ring-glow, rgba(255, 176, 32, 0.40));
+        }
+        50% {
+            box-shadow:
+                0 0 0 4px var(--ap-ring-strong, rgba(255, 231, 163, 1)),
+                0 0 62px 16px var(--ap-ring-glow-strong, rgba(255, 190, 60, 0.68));
+        }
+    }
+
+    /* Party flag ripple */
+    .ap-flag-wave {
+        animation: apFlagWave 5s ease-in-out infinite;
+        transform-origin: left center;
+    }
+
+    @keyframes apFlagWave {
+        0%, 100% { transform: skewY(0deg)    scaleX(1); }
+        35%      { transform: skewY(-1.6deg) scaleX(1.02); }
+        70%      { transform: skewY(1.1deg)  scaleX(0.99); }
+    }
+
+    /* Light sweep across the submit button */
+    .ap-shimmer::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.42) 50%, transparent 68%);
+        transform: translateX(-120%);
+        animation: apShimmer 3.8s ease-in-out infinite;
+        pointer-events: none;
+    }
+
+    @keyframes apShimmer {
+        0%, 62% { transform: translateX(-120%); }
+        100%    { transform: translateX(120%); }
+    }
+
+    /* Staggered entrance — set --rise-delay per element */
+    .ap-rise {
+        opacity: 0;
+        animation: apRise 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation-delay: var(--rise-delay, 0s);
+    }
+
+    @keyframes apRise {
+        from { opacity: 0; transform: translateY(18px); }
+        to   { opacity: 1; transform: none; }
+    }
+
+    /* Sparkle accent */
+    .ap-twinkle { animation: apTwinkle 3.2s ease-in-out infinite; }
+
+    @keyframes apTwinkle {
+        0%, 100% { opacity: 0.45; transform: scale(0.9)  rotate(0deg); }
+        50%      { opacity: 1;    transform: scale(1.15) rotate(18deg); }
+    }
+
+    /* Status dots on the assurance pills */
+    .ap-dot-pulse {
+        animation: apDotPulse 2.2s ease-in-out infinite;
+        animation-delay: var(--dot-delay, 0s);
+    }
+
+    @keyframes apDotPulse {
+        0%, 100% { opacity: 1;    transform: scale(1); }
+        50%      { opacity: 0.40; transform: scale(0.78); }
+    }
+
+    /* Themed form field. Focus/placeholder states can't be set inline, so they
+       live here and read the same brand variables as everything else. */
+    .ap-field {
+        background-color: var(--ap-input-bg, #EAEDFA);
+        color: var(--ap-input-text, #2E1800);
+    }
+
+    .ap-field::placeholder { color: var(--ap-input-placeholder, #9AA0BC); }
+
+    .ap-field:focus {
+        border-color: var(--ap-input-focus, #F0A81C);
+        background-color: #fff;
+        box-shadow: 0 0 0 4px var(--ap-input-focus-ring, rgba(240, 168, 28, 0.18));
+    }
+
+    /* Submit button lift — overrides the inline base shadow on hover. */
+    .ap-cta:hover:not(:disabled) {
+        box-shadow: 0 20px 38px -10px var(--ap-btn-shadow-hover, rgba(211, 103, 10, 0.95)) !important;
+    }
+
+    /* Respect the OS "reduce motion" setting */
+    @media (prefers-reduced-motion: reduce) {
+        .ap-bg-shift,
+        .ap-ember,
+        .ap-portrait-glow,
+        .ap-flag-wave,
+        .ap-shimmer::after,
+        .ap-rise,
+        .ap-twinkle,
+        .ap-dot-pulse {
+            animation: none !important;
+        }
+
+        .ap-rise { opacity: 1; transform: none; }
+    }
+}
