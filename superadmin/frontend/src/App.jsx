@@ -47,6 +47,7 @@ const AiSuggestions = lazy(() => import('./pages/influencers/Suggestions'));
 
 // Influencer module — self-service portal (separate auth principal)
 const InfluencerAuth = lazy(() => import('./pages/influencer/InfluencerAuth'));
+const InfluencerResetPassword = lazy(() => import('./pages/influencer/InfluencerResetPassword'));
 const PortalLayout = lazy(() => import('./pages/influencer/PortalLayout'));
 const PortalDashboard = lazy(() => import('./pages/influencer/Dashboard'));
 const PortalMyProfile = lazy(() => import('./pages/influencer/MyProfile'));
@@ -75,6 +76,7 @@ function App() {
           {/* Influencer self-service portal (separate auth principal) */}
           <Route path="/influencer/login" element={<InfluencerAuth mode="login" />} />
           <Route path="/influencer/register" element={<InfluencerAuth mode="register" />} />
+          <Route path="/influencer/reset-password/:token" element={<InfluencerResetPassword />} />
           <Route path="/influencer" element={<RequireInfluencerAuth><ThemeProvider><PortalLayout /></ThemeProvider></RequireInfluencerAuth>}>
             <Route index element={<Navigate to="/influencer/dashboard" replace />} />
             <Route path="dashboard" element={<PortalDashboard />} />

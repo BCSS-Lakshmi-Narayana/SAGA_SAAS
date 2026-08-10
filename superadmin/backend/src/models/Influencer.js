@@ -7,12 +7,7 @@ const socialHandleSchema = new mongoose.Schema(
   {
     platform: { type: String, default: '' },
     url: { type: String, default: '' },
-    username: { type: String, default: '' },       // @handle read from the profile
-    displayName: { type: String, default: '' },     // profile display name (readable words)
-    bio: { type: String, default: '' },             // bio lines read by OCR (emojis dropped)
-    postsCount: { type: Number, default: 0 },       // total posts shown on the profile
     followerCount: { type: Number, default: 0 },
-    followingCount: { type: Number, default: 0 },
     screenshotUrl: { type: String, default: '' },
     engagementRate: { type: Number, default: 0 },
     avgImpressions: { type: Number, default: 0 },
@@ -88,6 +83,12 @@ const influencerSchema = new mongoose.Schema(
     },
     rejectionReason: { type: String, default: '' },
     last_login: Date,
+    otp_hash: String,
+    otp_expires: Date,
+    isVerified: { type: Boolean, default: false },
+    passwordResetToken: String,
+    passwordResetExpires: Date,
+    passwordChangedAt: Date,
   },
   { timestamps: true, collection: 'influencers' }
 );

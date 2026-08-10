@@ -1,8 +1,9 @@
-require('dotenv').config();
+require('dotenv').config({ override: true });
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./config/db');
 const superAdminRoutes = require('./routes/superAdminRoutes');
+const logger = require('./utils/logger');
 
 const app = express();
 
@@ -52,7 +53,7 @@ app.get('/health', (req, res) => {
 
 // Error handling
 app.use((err, req, res, next) => {
-  console.error(err);
+  logger.error('GlobalErrorHandler', err);
   res.status(err.status || 500).json({
     ok: false,
     message: err.message || 'Internal server error'
