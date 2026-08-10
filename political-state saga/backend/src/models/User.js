@@ -2,6 +2,19 @@ const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
+
+// The user's single active session (see utils/sessionSecurity.js). Populated for
+// every role. `_id: false` — a plain embedded record, not its own document.
+const activeSessionSchema = new mongoose.Schema({
+  session_id: { type: String, default: null },      // also embedded in the JWT as `sid`
+  device: { type: String, default: '' },            // "Chrome on Windows" (best-effort UA parse)
+  user_agent: { type: String, default: '' },        // raw UA (truncated), for support/audit
+  ip: { type: String, default: '' },
+  login_at: { type: Date, default: null },
+  last_active_at: { type: Date, default: null },
+  expires_at: { type: Date, default: null },         // mirrors the access-token 24h lifetime
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -101,6 +114,15 @@ const userSchema = new mongoose.Schema({
   enabled_widgets: {
     type: [String],
     default: []
+  },
+  // `select: false` keeps this OUT of every normal query by default, so it can
+  // never leak through getMe, the RBAC user lists, or any existing controller.
+  // The places that need it (login, logout, the two auth gates) opt in with
+  // `.select('+active_session')`.
+  active_session: {
+    type: activeSessionSchema,
+    default: null,
+    select: false
   },
   created_at: {
     type: Date,

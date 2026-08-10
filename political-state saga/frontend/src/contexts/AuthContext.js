@@ -38,18 +38,24 @@ export const AuthProvider = ({ children }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  const login = async (email, password) => {
+  // login() resolves to:
+  //   • the user object                            → success (unchanged contract)
+  //   • { sessionConflict: true, existingSession }  → already signed in elsewhere;
+  //       the caller prompts and re-calls with { force: true } to take over.
+  // and throws on any other failure (bad credentials, inactive, etc.).
+  const login = async (email, password, { force = false } = {}) => {
+    const body = force ? { email, password, force: true } : { email, password };
     try {
       let response;
       try {
-        response = await api.post('/auth/login', { email, password });
+        response = await api.post('/auth/login', body);
       } catch (err) {
         // A stale tenantSlug (pointing to a deleted tenant) makes the backend
         // reject login with 403 "Tenant not found". The response interceptor has
         // already cleared the bad slug, so retry once — this request falls back
         // to the backend's DEFAULT_TENANT_SLUG.
         if (err.response?.status === 403 && err.response?.data?.error === 'Tenant not found') {
-          response = await api.post('/auth/login', { email, password });
+          response = await api.post('/auth/login', body);
         } else {
           throw err;
         }
@@ -66,6 +72,11 @@ export const AuthProvider = ({ children }) => {
       toast.success('Logged in successfully');
       return userData;
     } catch (error) {
+      // Single active session: surface the conflict to the caller WITHOUT an
+      // error toast, so it can present the takeover dialog instead.
+      if (error.response?.status === 409 && error.response?.data?.code === 'SESSION_CONFLICT') {
+        return { sessionConflict: true, existingSession: error.response.data.existing_session || null };
+      }
       const message = error.response?.data?.message || 'Login failed';
       toast.error(message);
       throw error;
@@ -84,6 +95,11 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
+    // Local teardown runs FIRST and synchronously, so signing out is instant and
+    // never gated behind backend latency. Capture the token before clearing it —
+    // the server-side revoke needs it to identify the session.
+    const currentToken = localStorage.getItem('token');
+
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
@@ -92,6 +108,18 @@ export const AuthProvider = ({ children }) => {
     window.dispatchEvent(new Event('tokenChanged'));
 
     toast.info('Logged out');
+
+    // Best-effort server-side session teardown (clears active_session so the
+    // token is immediately dead). Fire-and-forget with an explicit Authorization
+    // header — the localStorage token is already gone, so the request
+    // interceptor won't add it — and a short timeout so a stalled backend can
+    // never delay the already-completed local sign-out.
+    if (currentToken) {
+      api.post('/auth/logout', null, {
+        headers: { Authorization: `Bearer ${currentToken}` },
+        timeout: 3000,
+      }).catch(() => { /* ignore — local logout already done */ });
+    }
   };
 
   return (
