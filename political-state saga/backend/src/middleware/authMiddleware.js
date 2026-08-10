@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { hasAnyRole } = require('../utils/authIdentity');
+const { ENFORCE_SINGLE_SESSION, validateSingleSession } = require('../utils/sessionSecurity');
 const { getTenantContext, runWithTenant } = require('../config/tenantContext');
 const { forTenant, isPerTenant } = require('../config/tenantConnections');
 const { findActiveTenantById } = require('../services/tenantLookupService');
@@ -30,12 +31,44 @@ const protect = async (req, res, next) => {
       const userId = decoded.sub || decoded.user_id;
       console.log('[protect] Looking for user with id:', userId);
 
-      req.user = await User.findOne({ id: userId }).select('-password');
+      // Single-active-session enforcement for the routes mounted AHEAD of the
+      // global jwtMiddleware gate — /api/auth/me and /api/auth/logout. Routes
+      // behind that gate are already checked, hence the flag. The session is
+      // read separately (not selected into req.user) so it can never leak
+      // downstream through a controller that echoes the user.
+      const needsSessionCheck = ENFORCE_SINGLE_SESSION && !req.sessionValidated;
+      let sessionRow;
+      try {
+        req.user = await User.findOne({ id: userId }).select('-password');
+        if (needsSessionCheck) {
+          sessionRow = await User.findOne({ id: userId }).select('active_session').lean();
+        }
+      } catch (error) {
+        // As in jwtMiddleware: a DB fault is not an auth failure. Returning 401
+        // here would force-log-out every user during a transient outage.
+        console.error('[protect] user lookup failed:', error.message);
+        return res.status(503).json({ message: 'Authentication temporarily unavailable' });
+      }
       console.log('[protect] User found:', req.user ? `${req.user.email}` : 'null');
 
       if (!req.user) {
         console.log('[protect] User not found, returning 401');
         return res.status(401).json({ message: 'Not authorized, user not found' });
+      }
+
+      // Deactivated mid-session: cut access now rather than at token expiry.
+      if (req.user.is_active === false) {
+        console.log('[protect] Account deactivated:', userId);
+        return res.status(401).json({ code: 'SESSION_REVOKED', message: 'Your account has been deactivated. Please contact your administrator.' });
+      }
+
+      if (needsSessionCheck) {
+        const sessionCheck = validateSingleSession(decoded.sid, sessionRow && sessionRow.active_session);
+        if (!sessionCheck.ok) {
+          console.log('[protect] Session rejected:', sessionCheck.reason);
+          return res.status(401).json({ code: sessionCheck.code, message: sessionCheck.message });
+        }
+        req.sessionValidated = true;
       }
 
       // Set tenantId from JWT payload

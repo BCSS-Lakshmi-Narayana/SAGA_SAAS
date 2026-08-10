@@ -1,19 +1,24 @@
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const User = require('../models/User');
 const Tenant = require('../models/Tenant');
 const { createAuditLog } = require('../services/auditService');
 const { buildEmailLookup, normalizeEmail } = require('../utils/authIdentity');
 const { resolveUserPermissions, resolveRoleLabel } = require('../services/rbacService');
 const { findActiveTenantById } = require('../services/tenantLookupService');
+const { isSessionLive, noLiveSessionFilter, buildSessionRecord } = require('../utils/sessionSecurity');
 
-const generateToken = (user) => {
+// `sessionId` is embedded as the `sid` claim so the auth gates can match this
+// token against the user's stored active_session.
+const generateToken = (user, sessionId) => {
   return jwt.sign(
     {
       sub: user.id,
       email: user.email,
       role: user.role,
-      tenantId: user.tenant_id
+      tenantId: user.tenant_id,
+      sid: sessionId
     },
     process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production',
     { expiresIn: '24h' }
@@ -105,16 +110,21 @@ const login = async (req, res) => {
   try {
     const { password } = req.body;
     const email = normalizeEmail(req.body?.email);
+    // A truthy `force` means the user saw the "already signed in elsewhere"
+    // prompt and chose to take over — revoke the old session and log in.
+    const force = req.body.force === true || req.body.force === 'true';
 
     console.log('[LOGIN] Attempting login for:', email);
 
-    // Check for user email - try direct match first, then regex
-    let user = await User.findOne({ email: email });
+    // Check for user email - try direct match first, then regex.
+    // `+active_session` opts the normally-hidden session field into the query so
+    // we can detect an existing live session.
+    let user = await User.findOne({ email: email }).select('+active_session');
 
     if (!user) {
       // Try case-insensitive regex match
       const emailLookup = buildEmailLookup(email);
-      user = await User.findOne({ email: emailLookup });
+      user = await User.findOne({ email: emailLookup }).select('+active_session');
     }
 
     console.log('[LOGIN] User found:', user ? user.email : 'NOT FOUND');
@@ -158,8 +168,68 @@ const login = async (req, res) => {
       return res.status(403).json({ message: 'Tenant inactive or not found' });
     }
 
+    // Single-session gate. If a live session already exists and this is NOT a
+    // deliberate takeover, report it WITHOUT issuing a token so the client can
+    // show the "sign out other session?" prompt.
+    const prevSession = user.active_session;
+    if (!force && isSessionLive(prevSession)) {
+      console.log('[LOGIN] Live session exists, returning 409');
+      return res.status(409).json({
+        code: 'SESSION_CONFLICT',
+        message: 'You are already signed in on another device.',
+        existing_session: {
+          device: prevSession.device || 'Unknown device',
+          login_at: prevSession.login_at,
+          last_active_at: prevSession.last_active_at || prevSession.login_at
+        }
+      });
+    }
+
     console.log('[LOGIN] All checks passed, generating token');
+
+    // Claim the session slot ATOMICALLY. The gate above is a read, so two
+    // simultaneous logins could both pass it; this conditional write lets only
+    // one win. A takeover (force) deliberately overwrites whatever is there.
+    const now = new Date();
+    const sessionId = crypto.randomUUID();
+    const claimFilter = force
+      ? { _id: user._id }
+      : { _id: user._id, ...noLiveSessionFilter(now) };
+
+    const claimed = await User.findOneAndUpdate(
+      claimFilter,
+      { $set: { active_session: buildSessionRecord(req, sessionId, now) } },
+      { new: false }
+    ).select('_id').lean();
+
+    // No match → another login claimed the slot in between. Report it as a
+    // conflict rather than handing out a token that is already superseded.
+    if (!claimed) {
+      console.log('[LOGIN] Lost session claim race, returning 409');
+      const fresh = await User.findOne({ _id: user._id }).select('active_session').lean();
+      const current = (fresh && fresh.active_session) || {};
+      return res.status(409).json({
+        code: 'SESSION_CONFLICT',
+        message: 'You are already signed in on another device.',
+        existing_session: {
+          device: current.device || 'Unknown device',
+          login_at: current.login_at || null,
+          last_active_at: current.last_active_at || current.login_at || null
+        }
+      });
+    }
+
+    // Logged only after the claim succeeds, so the audit trail never records a
+    // login that did not actually happen.
     await createAuditLog(user, 'login', 'user', user.id, requestOrigin(req));
+
+    // Record a takeover (a DIFFERENT live session was just revoked).
+    if (force && prevSession && prevSession.session_id) {
+      createAuditLog(user, 'session_forced_logout', 'user', user.id, {
+        ...requestOrigin(req),
+        revoked_device: prevSession.device || null
+      }).catch(() => {});
+    }
 
     // Include allowed_pages/permissions directly so the frontend's RbacContext
     // can use them immediately instead of costing a separate round trip to
@@ -171,7 +241,7 @@ const login = async (req, res) => {
     const role_label = await resolveRoleLabel(user.tenant_id, user.role);
 
     res.json({
-      access_token: generateToken(user),
+      access_token: generateToken(user, sessionId),
       token_type: 'bearer',
       user: {
         id: user.id,
@@ -187,6 +257,22 @@ const login = async (req, res) => {
     });
   } catch (error) {
     console.error('[LOGIN] Error:', error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Log out — end the current server-side session
+// @route   POST /api/auth/logout
+// @access  Private (protect)
+// Clears active_session so the token in hand (and any copy of it) is rejected on
+// its next request. Idempotent and best-effort by design.
+const logout = async (req, res) => {
+  try {
+    await User.updateOne({ id: req.user.id }, { $set: { active_session: null } });
+    createAuditLog(req.user, 'logout', 'user', req.user.id, requestOrigin(req)).catch(() => {});
+    res.status(200).json({ message: 'Logged out' });
+  } catch (error) {
+    console.error('[logout] Error:', error.message);
     res.status(500).json({ message: error.message });
   }
 };
@@ -220,5 +306,6 @@ const getMe = async (req, res) => {
 module.exports = {
   register,
   login,
+  logout,
   getMe,
 };
