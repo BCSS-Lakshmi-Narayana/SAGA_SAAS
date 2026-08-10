@@ -135,6 +135,10 @@ const Influencers = () => {
   const [sortDirection, setSortDirection] = useState('asc'); // 'asc' or 'desc'
   const [rejecting, setRejecting] = useState(null); // influencer awaiting the reject confirmation
   const [rejectBusy, setRejectBusy] = useState(false);
+  // Delete confirmation (see confirmRemove).
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -174,10 +178,22 @@ const Influencers = () => {
       setRejectBusy(false);
     }
   };
-  const remove = async (id) => {
-    if (!window.confirm('Delete this influencer and all their bids, assignments and posts? This cannot be undone.')) return;
-    await axios.delete(`${ADMIN_BASE}/influencers/${id}`, auth());
-    load();
+  // Deleting cascades to the creator's bids, assignments and posts, so it names the
+  // account being destroyed and reports a failed delete instead of throwing an
+  // unhandled rejection the admin never sees.
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteErr('');
+    try {
+      await axios.delete(`${ADMIN_BASE}/influencers/${deleteTarget._id}`, auth());
+      setDeleteTarget(null);
+      load();
+    } catch (err) {
+      setDeleteErr(err.response?.data?.message || 'Could not delete this influencer.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const filteredList = list.filter((inf) => {
@@ -459,7 +475,7 @@ const Influencers = () => {
                         </span>
                       )}
                     </button>
-                    <button onClick={() => remove(inf._id)}
+                    <button onClick={() => { setDeleteErr(''); setDeleteTarget(inf); }}
                       className="flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-bold text-red-500 hover:text-red-750 hover:bg-red-50/40 transition ml-auto">
                       <Trash2 className="h-4 w-4" /> Delete
                     </button>
@@ -600,7 +616,7 @@ const Influencers = () => {
                         </span>
                       )}
                     </button>
-                    <button onClick={() => remove(inf._id)}
+                    <button onClick={() => { setDeleteErr(''); setDeleteTarget(inf); }}
                       className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-bold text-red-500 hover:text-red-750 hover:bg-red-50/40 transition">
                       <Trash2 className="h-3.5 w-3.5" /> Delete
                     </button>
@@ -793,7 +809,7 @@ const Influencers = () => {
                               </span>
                             )}
                           </button>
-                          <button onClick={() => remove(inf._id)}
+                          <button onClick={() => { setDeleteErr(''); setDeleteTarget(inf); }}
                             className="flex items-center gap-1.5 h-7 px-2 rounded-lg text-[10px] font-bold text-red-500 hover:text-red-755 hover:bg-red-50/40 transition">
                             <Trash2 className="h-3 w-3" /> Delete
                           </button>
@@ -850,6 +866,26 @@ const Influencers = () => {
           onConfirm={confirmReject}
         />
       )}
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        tone="danger"
+        icon={Trash2}
+        title="Delete this influencer?"
+        description={deleteTarget && (
+          <span className="block space-y-2">
+            <span className="block">
+              <b className="text-gray-700">{deleteTarget.name || deleteTarget.email}</b> and all their bids,
+              assignments and posts will be permanently removed. This cannot be undone.
+            </span>
+            {deleteErr && <span className="block font-semibold text-red-600">{deleteErr}</span>}
+          </span>
+        )}
+        confirmLabel="Delete influencer"
+        busy={deleteBusy}
+        onCancel={() => { setDeleteTarget(null); setDeleteErr(''); }}
+        onConfirm={confirmRemove}
+      />
     </div>
   );
 };

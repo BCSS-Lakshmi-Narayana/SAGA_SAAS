@@ -13,6 +13,8 @@ import Pagination, { paginate } from '../../components/Pagination';
 import { useRegisterRefresh } from '../../components/PageRefresh';
 import { startOf, endOf, filterCampaigns } from './campaignFilters';
 import CampaignHistoryModal from './CampaignHistoryModal';
+import ConfirmDialog from '../../components/ConfirmDialog';
+import { readProposal, proposalDetails } from '../../components/bidProposal';
 
 const ORANGE = '#E05F27';
 const NAVY = '#033A66';
@@ -45,6 +47,10 @@ const Campaigns = () => {
   const [dateTo, setDateTo] = useState('');
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'table'
   const [page, setPage] = useState(1);
+  // Campaign-delete confirmation (see confirmRemove).
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState('');
 
   const loadCampaigns = async () => {
     const res = await axios.get(`${ADMIN_BASE}/campaigns`, auth());
@@ -68,9 +74,22 @@ const Campaigns = () => {
   useRegisterRefresh(() => Promise.all([loadCampaigns(), loadTenants()]), []);
 
   const publish = async (id) => { await axios.put(`${ADMIN_BASE}/campaigns/${id}/publish`, {}, auth()); loadCampaigns(); };
-  const remove = async (id) => {
-    if (!window.confirm('Delete this campaign and all its bids/assignments/posts?')) return;
-    await axios.delete(`${ADMIN_BASE}/campaigns/${id}`, auth()); loadCampaigns();
+  // Deleting a campaign cascades to its bids, assignments and posts. It names the
+  // campaign in the dialog and surfaces a failed delete rather than throwing an
+  // unhandled rejection into the console.
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteErr('');
+    try {
+      await axios.delete(`${ADMIN_BASE}/campaigns/${deleteTarget._id}`, auth());
+      setDeleteTarget(null);
+      loadCampaigns();
+    } catch (err) {
+      setDeleteErr(err.response?.data?.message || 'Could not delete this campaign.');
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   // Any change to what's being filtered invalidates the current page number.
@@ -147,12 +166,12 @@ const Campaigns = () => {
             </button>
           </div>
         ) : viewMode === 'table' ? (
-          <CampaignTable rows={pageList} onPublish={publish} onDelete={remove}
+          <CampaignTable rows={pageList} onPublish={publish} onDelete={(target) => { setDeleteErr(''); setDeleteTarget(target); }}
             onUploaded={loadCampaigns} onViewBids={setBidsFor} onViewDetail={setDetailFor} />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {pageList.map((c) => (
-              <CampaignCard key={c._id} c={c} onPublish={publish} onDelete={remove}
+              <CampaignCard key={c._id} c={c} onPublish={publish} onDelete={(target) => { setDeleteErr(''); setDeleteTarget(target); }}
                 onUploaded={loadCampaigns} onViewBids={() => setBidsFor(c)}
                 onViewDetail={() => setDetailFor(c)} />
             ))}
@@ -177,6 +196,26 @@ const Campaigns = () => {
           onClose={() => setDetailFor(null)}
           onViewBids={() => { setBidsFor(detailFor); setDetailFor(null); }} />
       )}
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        tone="danger"
+        icon={Trash2}
+        title="Delete this campaign?"
+        description={deleteTarget && (
+          <span className="block space-y-2">
+            <span className="block">
+              <b className="text-gray-700">“{deleteTarget.title}”</b> and all of its bids, assignments and posts will
+              be permanently removed. This cannot be undone.
+            </span>
+            {deleteErr && <span className="block font-semibold text-red-600">{deleteErr}</span>}
+          </span>
+        )}
+        confirmLabel="Delete campaign"
+        busy={deleteBusy}
+        onCancel={() => { setDeleteTarget(null); setDeleteErr(''); }}
+        onConfirm={confirmRemove}
+      />
     </div>
   );
 };
@@ -217,11 +256,24 @@ const ContentUpload = ({ campaignId, onUploaded, compact }) => {
 };
 
 const CampaignCard = ({ c, onPublish, onDelete, onUploaded, onViewBids, onViewDetail }) => {
-  const removeAsset = async (url) => {
-    if (!window.confirm('Remove this content from the campaign?')) return;
-    // axios DELETE with a body needs the `data` option.
-    await axios.delete(`${ADMIN_BASE}/campaigns/${c._id}/assets`, { ...auth(), data: { url } });
-    onUploaded();
+  const [assetTarget, setAssetTarget] = useState(null);
+  const [assetBusy, setAssetBusy] = useState(false);
+  const [assetErr, setAssetErr] = useState('');
+
+  const removeAsset = async () => {
+    if (!assetTarget) return;
+    setAssetBusy(true);
+    setAssetErr('');
+    try {
+      // axios DELETE with a body needs the `data` option.
+      await axios.delete(`${ADMIN_BASE}/campaigns/${c._id}/assets`, { ...auth(), data: { url: assetTarget } });
+      setAssetTarget(null);
+      onUploaded();
+    } catch (err) {
+      setAssetErr(err.response?.data?.message || 'Could not remove this content.');
+    } finally {
+      setAssetBusy(false);
+    }
   };
 
   return (
@@ -252,7 +304,7 @@ const CampaignCard = ({ c, onPublish, onDelete, onUploaded, onViewBids, onViewDe
               <a href={`${API_URL}${a.url}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:underline">
                 <FileText className="h-3 w-3" /> {a.originalName || a.type}
               </a>
-              <button onClick={() => removeAsset(a.url)} title="Remove content"
+              <button onClick={() => { setAssetErr(''); setAssetTarget(a.url); }} title="Remove content"
                 className="ml-0.5 text-blue-400 hover:text-red-500"><X className="h-3.5 w-3.5" /></button>
             </span>
           ))}
@@ -284,11 +336,31 @@ const CampaignCard = ({ c, onPublish, onDelete, onUploaded, onViewBids, onViewDe
           className="flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-blue-700 border border-blue-200 hover:bg-blue-50">
           <Gavel className="h-4 w-4" /> Bids ({c.bidCount})
         </button>
-        <button onClick={() => onDelete(c._id)}
+        <button onClick={() => onDelete(c)}
           className="flex items-center gap-1 h-9 px-3 rounded-lg text-xs font-bold text-red-600 border border-red-200 hover:bg-red-50">
           <Trash2 className="h-4 w-4" /> Delete
         </button>
       </div>
+
+      <ConfirmDialog
+        open={!!assetTarget}
+        tone="danger"
+        icon={Trash2}
+        title="Remove this content?"
+        description={(
+          <span className="block space-y-2">
+            <span className="block">
+              It will no longer be part of <b className="text-gray-700">“{c.title}”</b>. Creators who have already
+              opened the brief will stop seeing it.
+            </span>
+            {assetErr && <span className="block font-semibold text-red-600">{assetErr}</span>}
+          </span>
+        )}
+        confirmLabel="Remove content"
+        busy={assetBusy}
+        onCancel={() => { setAssetTarget(null); setAssetErr(''); }}
+        onConfirm={removeAsset}
+      />
     </div>
   );
 };
@@ -359,7 +431,7 @@ const CampaignTable = ({ rows, onPublish, onDelete, onUploaded, onViewBids, onVi
                   className="flex items-center gap-1 h-8 px-2 rounded-lg text-[11px] font-bold text-blue-700 border border-blue-200 hover:bg-blue-50">
                   <Gavel className="h-3.5 w-3.5" /> {c.bidCount}
                 </button>
-                <button onClick={() => onDelete(c._id)} title="Delete campaign"
+                <button onClick={() => onDelete(c)} title="Delete campaign"
                   className="flex items-center h-8 px-2 rounded-lg text-[11px] font-bold text-red-600 border border-red-200 hover:bg-red-50">
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -914,6 +986,10 @@ const BidsModal = ({ campaign, onClose, onAwarded }) => {
   const [bids, setBids] = useState([]);
   const [loading, setLoading] = useState(true);
   const [historyFor, setHistoryFor] = useState(null);
+  // Award confirmation (see award).
+  const [awardTarget, setAwardTarget] = useState(null);
+  const [awardBusy, setAwardBusy] = useState(false);
+  const [awardErr, setAwardErr] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -923,11 +999,23 @@ const BidsModal = ({ campaign, onClose, onAwarded }) => {
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
-  const award = async (bidId) => {
-    if (!window.confirm('Award this bid? This creates an assignment for the influencer.')) return;
-    await axios.post(`${ADMIN_BASE}/bids/${bidId}/award`, {}, auth());
-    await load();
-    onAwarded();
+  // Awarding closes the auction and creates the assignment — the single least
+  // reversible action on this page — so the dialog restates who is being awarded and
+  // for how much, and a rejected award is reported rather than swallowed.
+  const award = async () => {
+    if (!awardTarget) return;
+    setAwardBusy(true);
+    setAwardErr('');
+    try {
+      await axios.post(`${ADMIN_BASE}/bids/${awardTarget._id}/award`, {}, auth());
+      setAwardTarget(null);
+      await load();
+      onAwarded();
+    } catch (err) {
+      setAwardErr(err.response?.data?.message || 'Could not award this bid.');
+    } finally {
+      setAwardBusy(false);
+    }
   };
 
   return (
@@ -955,7 +1043,17 @@ const BidsModal = ({ campaign, onClose, onAwarded }) => {
                       <p className="text-[11px] text-gray-500 mt-1">
                         Declared: {Number(b.declaredFollowers).toLocaleString()} followers · {b.declaredLikes} likes · {b.declaredComments} comments
                       </p>
-                      {b.note && <p className="text-xs text-gray-500 mt-0.5 italic">“{b.note}”</p>}
+                      {/* The proposal read out as its parts. It used to render as one
+                          italic blob, which for a packed note meant every label and
+                          value collapsed onto a single unreadable line. */}
+                      {readProposal(b).pitch && (
+                        <p className="text-xs text-gray-500 mt-1 italic whitespace-pre-line">“{readProposal(b).pitch}”</p>
+                      )}
+                      {proposalDetails(b).map(([label, value]) => (
+                        <p key={label} className="text-[11px] text-gray-500 mt-0.5 break-words">
+                          <span className="font-semibold text-gray-400">{label}:</span> {value}
+                        </p>
+                      ))}
                     </div>
                     <div className="text-right flex-shrink-0">
                       <p className="font-bold text-gray-800">₹{Number(b.amount).toLocaleString()}</p>
@@ -975,7 +1073,7 @@ const BidsModal = ({ campaign, onClose, onAwarded }) => {
                           </div>
                         )
                         : b.status === 'Active'
-                          ? <button onClick={() => award(b._id)} className="mt-1 flex items-center gap-1 h-8 px-3 rounded-lg text-xs font-bold text-white" style={{ background: ORANGE }}>
+                          ? <button onClick={() => { setAwardErr(''); setAwardTarget(b); }} className="mt-1 flex items-center gap-1 h-8 px-3 rounded-lg text-xs font-bold text-white" style={{ background: ORANGE }}>
                               <Award className="h-3.5 w-3.5" /> Award
                             </button>
                           : <span className="text-[10px] font-bold uppercase text-gray-400">{b.status}</span>}
@@ -991,6 +1089,29 @@ const BidsModal = ({ campaign, onClose, onAwarded }) => {
         {historyFor && (
           <CampaignHistoryModal influencer={historyFor} onClose={() => setHistoryFor(null)} />
         )}
+
+        {/* Also inside the panel: the panel stops click propagation, so dismissing this
+            dialog by its backdrop cannot reach the bids modal's own onClose. */}
+        <ConfirmDialog
+          open={!!awardTarget}
+          icon={Award}
+          title="Award this bid?"
+          description={awardTarget && (
+            <span className="block space-y-2">
+              <span className="block">
+                <b className="text-gray-700">{awardTarget.influencerId?.name || awardTarget.influencerId?.email || 'This creator'}</b> wins{' '}
+                <b className="text-gray-700">“{campaign.title}”</b> at{' '}
+                <b className="text-gray-700">₹{Number(awardTarget.amount || 0).toLocaleString()}</b>. An assignment is
+                created for them and the other bids are marked not selected.
+              </span>
+              {awardErr && <span className="block font-semibold text-red-600">{awardErr}</span>}
+            </span>
+          )}
+          confirmLabel="Award bid"
+          busy={awardBusy}
+          onCancel={() => { setAwardTarget(null); setAwardErr(''); }}
+          onConfirm={award}
+        />
       </div>
     </div>
   );

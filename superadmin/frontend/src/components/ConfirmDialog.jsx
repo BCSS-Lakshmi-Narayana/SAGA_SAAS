@@ -6,13 +6,17 @@ const RED = '#DC2626';
 
 // Same field styling as the admin modals (bg-gray-50/50, navy focus ring); only the
 // fixed 36px height is dropped so the reason box can be a few rows tall.
-const areaCls = 'w-full px-2.5 py-2 text-sm border border-gray-100 rounded-lg bg-gray-50/50 resize-none focus:outline-none focus:ring-2 focus:ring-[#033A66]/10';
+const areaCls = 'w-full px-2.5 py-2 text-sm border border-gray-100 dark:border-slate-700 rounded-lg bg-gray-50/50 dark:bg-slate-800 dark:text-slate-100 resize-none focus:outline-none focus:ring-2 focus:ring-[#033A66]/10';
 
 /**
  * Centered confirmation dialog — the replacement for window.confirm / window.prompt.
  *
  * Plain conditional render, no portal: every other modal in this app mounts inline
  * inside its page and nothing in the layout clips a `fixed` child.
+ *
+ * Carries `dark:` variants throughout because the creator portal puts a `dark` class on
+ * the root element (see pages/influencer/ThemeContext.jsx) — the admin pages are
+ * light-only, where those variants simply never match.
  */
 const ConfirmDialog = ({
   open,
@@ -89,25 +93,25 @@ const ConfirmDialog = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
       onClick={cancel} role="dialog" aria-modal="true">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-3 max-h-[90vh] overflow-y-auto"
+      <div className="bg-white dark:bg-[#162033] rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-3 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}>
         {Icon && (
-          <div className={`mx-auto h-11 w-11 rounded-full flex items-center justify-center ${danger ? 'bg-red-50' : 'bg-orange-50'}`}>
+          <div className={`mx-auto h-11 w-11 rounded-full flex items-center justify-center ${danger ? 'bg-red-50 dark:bg-red-950/30' : 'bg-orange-50 dark:bg-orange-950/30'}`}>
             <Icon className="h-5 w-5" style={{ color: danger ? RED : ORANGE }} />
           </div>
         )}
 
         <div className="text-center space-y-1">
-          <h3 className="font-bold text-gray-800">{title}</h3>
+          <h3 className="font-bold text-gray-800 dark:text-slate-100">{title}</h3>
           {/* A div, not a p — description takes arbitrary JSX and a block child inside a
               <p> is invalid markup that React strips at hydration. */}
-          {description && <div className="text-xs text-gray-500 leading-relaxed">{description}</div>}
+          {description && <div className="text-xs text-gray-500 dark:text-slate-400 leading-relaxed">{description}</div>}
         </div>
 
         {wantsReason && (
           <label className="block space-y-1.5 text-left pt-1">
-            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-              {reasonLabel}{reasonRequired ? <span className="text-red-500"> *</span> : <span className="text-gray-300"> · optional</span>}
+            <span className="text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
+              {reasonLabel}{reasonRequired ? <span className="text-red-500"> *</span> : <span className="text-gray-300 dark:text-slate-600"> · optional</span>}
             </span>
             <textarea ref={areaRef} value={reason} onChange={(e) => setReason(e.target.value)} rows={3}
               disabled={busy} className={areaCls} placeholder={reasonPlaceholder} />
@@ -115,7 +119,7 @@ const ConfirmDialog = ({
               <div className="flex flex-wrap gap-1.5 pt-0.5">
                 {reasonPresets.map((p) => (
                   <button key={p} type="button" onClick={() => addPreset(p)} disabled={busy}
-                    className="text-xs px-2.5 py-1 rounded-full border bg-white text-gray-600 border-gray-200 hover:bg-gray-50 transition-colors disabled:opacity-60">
+                    className="text-xs px-2.5 py-1 rounded-full border bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-60">
                     {p}
                   </button>
                 ))}
@@ -126,7 +130,7 @@ const ConfirmDialog = ({
 
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" onClick={cancel} disabled={busy}
-            className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200 hover:bg-gray-50 disabled:opacity-60">
+            className="h-9 px-4 rounded-lg text-xs font-bold text-gray-500 dark:text-slate-400 border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800 disabled:opacity-60">
             {cancelLabel}
           </button>
           <button ref={confirmRef} type="button" onClick={confirm} disabled={blocked}

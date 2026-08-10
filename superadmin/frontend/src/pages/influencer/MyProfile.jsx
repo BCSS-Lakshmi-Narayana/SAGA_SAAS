@@ -11,6 +11,7 @@ import LocationAutocomplete from '../../components/LocationAutocomplete';
 import PhoneInput, { isValidPhone } from '../../components/PhoneInput';
 import { canonicalPlatform, platformOptionsFor, SOCIAL_PLATFORMS } from '../../components/socialPlatforms';
 import { useRegisterRefresh } from '../../components/PageRefresh';
+import ConfirmDialog from '../../components/ConfirmDialog';
 
 const fetchPortalLocations = () => inf.get('/locations').then((r) => r.data?.locations || []);
 
@@ -154,6 +155,8 @@ const MyProfile = () => {
   // OCR states
   const [uploadingIndex, setUploadingIndex] = useState(null);
   const [ocrResultMsg, setOcrResultMsg] = useState('');
+  // 'success' | 'error' — the banner is the only channel for both outcomes now.
+  const [ocrResultTone, setOcrResultTone] = useState('success');
 
   const uploadScreenshot = async (index, file) => {
     if (!file) return;
@@ -214,13 +217,18 @@ const MyProfile = () => {
         const readMsg = Number(followerCount) > 0
           ? `✨ Auto-filled: ${platform || 'account'} — ${Number(followerCount).toLocaleString()} followers. Please verify.`
           : '📷 Screenshot saved, but the follower count couldn’t be read — please enter it manually.';
+        setOcrResultTone('success');
         setOcrResultMsg(switchNote ? `${readMsg} ${switchNote}` : readMsg);
         // The switch notice is longer and matters more, so it stays up longer.
         setTimeout(() => setOcrResultMsg(''), switchNote ? 12000 : 6000);
       }
     } catch (err) {
       console.error(err);
-      alert('Failed to process image: ' + (err.response?.data?.message || err.message));
+      // Reported in the same banner the successful read uses, so a failure lands where
+      // the creator is already looking instead of in an OS alert they dismiss blind.
+      setOcrResultTone('error');
+      setOcrResultMsg(`Couldn’t read that screenshot: ${err.response?.data?.message || err.message}. Enter the numbers manually.`);
+      setTimeout(() => setOcrResultMsg(''), 10000);
     } finally {
       setUploadingIndex(null);
     }
@@ -235,6 +243,8 @@ const MyProfile = () => {
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [docError, setDocError] = useState('');
   const [deletingDocId, setDeletingDocId] = useState(null);
+  // Document-delete confirmation (see deleteDocument / confirmDeleteDocument).
+  const [deleteDocTarget, setDeleteDocTarget] = useState(null);
 
   // An approved account's documents are the evidence behind that approval.
   const documentsLocked = profile?.status === 'approved';
@@ -376,14 +386,22 @@ const MyProfile = () => {
     }
   };
 
-  const deleteDocument = async (doc) => {
+  // Opens the confirmation; the delete itself runs in confirmDeleteDocument. The lock
+  // check stays on this side so a locked account is told why nothing happened instead
+  // of being shown a dialog that would only fail on confirm.
+  const deleteDocument = (doc) => {
     if (!doc?.id) return;
     if (documentsLocked) {
       setDocError(DOCUMENTS_LOCKED_HINT);
       return;
     }
-    if (!window.confirm(`Delete “${doc.name}”? You will need to upload it again for verification.`)) return;
+    setDocError('');
+    setDeleteDocTarget(doc);
+  };
 
+  const confirmDeleteDocument = async () => {
+    const doc = deleteDocTarget;
+    if (!doc) return;
     setDeletingDocId(doc.id);
     setDocError('');
     try {
@@ -399,6 +417,9 @@ const MyProfile = () => {
       // request to reset the edit form, so a dirty form keeps its values here too.
       if (err.response?.status === 404) load({ preserveDirtyForm: true });
     } finally {
+      // Closed either way: the docError banner sits on the documents card the creator
+      // is already looking at, so a failure does not need the dialog to stay up.
+      setDeleteDocTarget(null);
       setDeletingDocId(null);
     }
   };
@@ -643,7 +664,11 @@ const MyProfile = () => {
             {isEditMode ? (
               <div className="space-y-4 pt-2">
                 {ocrResultMsg && (
-                  <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-850/30 p-3 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-semibold animate-pulse">
+                  <div className={`p-3 rounded-xl text-xs font-semibold animate-pulse border ${
+                    ocrResultTone === 'error'
+                      ? 'bg-red-50 dark:bg-red-950/20 border-red-200 dark:border-red-800/30 text-red-700 dark:text-red-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-850/30 text-emerald-800 dark:text-emerald-300'
+                  }`}>
                     {ocrResultMsg}
                   </div>
                 )}
@@ -1186,6 +1211,22 @@ const MyProfile = () => {
         </div>
       )}
 
+      <ConfirmDialog
+        open={!!deleteDocTarget}
+        tone="danger"
+        icon={Trash2}
+        title="Delete this document?"
+        description={deleteDocTarget && (
+          <span className="block">
+            <b className="text-gray-700 dark:text-slate-200">“{deleteDocTarget.name}”</b> will be removed from your
+            account. You will need to upload it again before your profile can be verified.
+          </span>
+        )}
+        confirmLabel="Delete document"
+        busy={!!deletingDocId}
+        onCancel={() => setDeleteDocTarget(null)}
+        onConfirm={confirmDeleteDocument}
+      />
     </div>
   );
 };

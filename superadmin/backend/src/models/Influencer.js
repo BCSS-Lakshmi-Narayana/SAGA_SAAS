@@ -3,11 +3,23 @@ const { v4: uuidv4 } = require('uuid');
 
 // Embedded social handle, with the follower count and a screenshot proof URL the
 // influencer enters during onboarding (verified manually by the super admin).
+//
+// username / displayName / bio / postsCount / followingCount are read off the profile
+// screenshot by the OCR service and shown on both the creator's own profile and the
+// admin roster. They must stay declared here: Mongoose runs subdocuments in strict
+// mode, so an undeclared path is dropped on save without an error — which is exactly
+// how these five went missing on every write while the form still displayed them
+// until the page was reloaded.
 const socialHandleSchema = new mongoose.Schema(
   {
     platform: { type: String, default: '' },
     url: { type: String, default: '' },
+    username: { type: String, default: '' },
+    displayName: { type: String, default: '' },
+    bio: { type: String, default: '' },
+    postsCount: { type: Number, default: 0 },
     followerCount: { type: Number, default: 0 },
+    followingCount: { type: Number, default: 0 },
     screenshotUrl: { type: String, default: '' },
     engagementRate: { type: Number, default: 0 },
     avgImpressions: { type: Number, default: 0 },
