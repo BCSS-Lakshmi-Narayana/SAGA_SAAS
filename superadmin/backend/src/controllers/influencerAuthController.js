@@ -61,9 +61,7 @@ const influencerAuthController = {
       const emailSent = await sendInfluencerOtpEmail(influencer.email, otpCode, influencer.name);
 
       if (!emailSent) {
-        console.log(`\n==================================================`);
-        console.log(`[DEV BYPASS] SMTP not configured. Influencer OTP for ${influencer.email} is: ${otpCode}`);
-        console.log(`==================================================\n`);
+        logger.warn(`[DEV BYPASS] SMTP not configured. Influencer OTP for ${influencer.email} is: ${otpCode}`);
       }
 
       res.status(201).json({
@@ -115,7 +113,7 @@ const influencerAuthController = {
         influencer: publicInfluencer(influencer)
       });
     } catch (error) {
-      console.error('[influencer:verifyOtp]', error.message);
+      logger.error('influencer:verifyOtp', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -139,7 +137,7 @@ const influencerAuthController = {
       await influencer.save();
       res.json({ ok: true, token: signToken(influencer), influencer: publicInfluencer(influencer) });
     } catch (error) {
-      console.error('[influencer:login]', error.message);
+      logger.error('influencer:login', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -225,7 +223,7 @@ const influencerAuthController = {
       await inf.save();
       res.json({ ok: true, influencer: publicInfluencer(inf) });
     } catch (error) {
-      console.error('[influencer:updateProfile]', error.message);
+      logger.error('influencer:updateProfile', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -251,7 +249,7 @@ const influencerAuthController = {
 
       res.json({ ok: true, message: 'Password updated successfully' });
     } catch (error) {
-      console.error('[influencer:changePassword]', error.message);
+      logger.error('influencer:changePassword', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -283,15 +281,13 @@ const influencerAuthController = {
 
       const sent = await sendInfluencerPasswordResetEmail(influencer.email, resetUrl, influencer.name);
       if (!sent) {
-        console.log(`\n==================================================`);
-        console.log(`[DEV BYPASS] SMTP not configured. Influencer Password Reset URL for ${influencer.email} is:\n${resetUrl}`);
-        console.log(`==================================================\n`);
+        logger.warn(`[DEV BYPASS] SMTP not configured. Influencer Password Reset URL for ${influencer.email} is: ${resetUrl}`);
         return res.json({ message: 'If that email exists, a password reset link has been sent.' });
       }
 
       res.json({ message: 'If that email exists, a password reset link has been sent.' });
     } catch (error) {
-      console.error('[influencer:forgotPassword]', error.message);
+      logger.error('influencer:forgotPassword', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -334,7 +330,7 @@ const influencerAuthController = {
 
       res.json({ message: 'Password has been reset successfully. You can now log in.' });
     } catch (error) {
-      console.error('[influencer:resetPassword]', error.message);
+      logger.error('influencer:resetPassword', error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -355,7 +351,7 @@ const influencerAuthController = {
 
       res.json({ valid: true, message: 'Token is valid' });
     } catch (error) {
-      console.error('[influencer:verifyResetToken]', error.message);
+      logger.error('influencer:verifyResetToken', error);
       res.status(500).json({ message: error.message });
     }
   },
