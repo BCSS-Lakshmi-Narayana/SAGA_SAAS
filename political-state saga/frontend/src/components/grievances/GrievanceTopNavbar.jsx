@@ -249,24 +249,29 @@ export const GrievanceTopNavbar = ({
                                 )}
 
                                 {/* Handle options */}
-                                {sources.map((source) => (
+                                {sources.map((source) => {
+                                    // Grievance sources store the account as `handle`, not `identifier`
+                                    // (that is the monitoring Source field). Reading the wrong one left
+                                    // the filter value undefined, so selecting an account did nothing.
+                                    const handle = source.handle || source.identifier || '';
+                                    return (
                                     <DropdownMenuItem
-                                        key={source.id || source.identifier}
+                                        key={source.id || handle}
                                         onClick={() => {
-                                            onHandleChange?.(source.identifier);
+                                            onHandleChange?.(handle);
                                             setIsHandleDropdownOpen(false);
                                         }}
                                         className={cn(
                                             'cursor-pointer transition-colors pr-1',
-                                            selectedHandle === source.identifier
+                                            selectedHandle === handle
                                                 ? 'bg-blue-50 text-blue-700 font-semibold'
                                                 : 'text-slate-700 hover:bg-slate-100'
                                         )}
                                     >
                                         <div className="flex items-center justify-between w-full gap-2">
                                             <div className="flex flex-col gap-0.5 min-w-0">
-                                                <span className="font-medium truncate">{source.display_name || source.identifier}</span>
-                                                <span className="text-xs text-slate-500">@{source.identifier}</span>
+                                                <span className="font-medium truncate">{source.display_name || handle}</span>
+                                                <span className="text-xs text-slate-500">@{handle.replace(/^@/, '')}</span>
                                             </div>
                                             <button
                                                 type="button"
@@ -282,7 +287,8 @@ export const GrievanceTopNavbar = ({
                                             </button>
                                         </div>
                                     </DropdownMenuItem>
-                                ))}
+                                    );
+                                })}
                             </DropdownMenuContent>
                         </DropdownMenu>
                     </div>

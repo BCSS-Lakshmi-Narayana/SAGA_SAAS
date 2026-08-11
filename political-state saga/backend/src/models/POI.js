@@ -99,6 +99,8 @@ const poiSchema = new mongoose.Schema({
             default: null   // optional â€” null for manually added entries
         },
         handle: String,
+        // Stable platform-side id for this handle — survives a rename.
+        platformUserId: { type: String, default: '' },
         profileImage: String,
         displayName: String,
         followerCount: { type: String, default: '' },   // editable followers/subscriber count

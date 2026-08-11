@@ -13,6 +13,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const booleanPointInPolygon = require('@turf/boolean-point-in-polygon').default;
 
 const MAPS_DIR = path.join(__dirname, '..', 'data', 'maps');
 const STATES_DIR = path.join(MAPS_DIR, 'states');
@@ -228,6 +229,52 @@ function resolveStatewide(slug) {
   };
 }
 
+/**
+ * Reverse-geocode a coordinate to the AC (constituency) whose polygon contains it.
+ * Used for platform-supplied post coordinates (e.g. Instagram location tags) where
+ * we have a precise lat/lng and want to know which constituency/district it falls in.
+ *
+ * @param {number} lat
+ * @param {number} lng
+ * @param {string} [stateSlug]  restrict the search to one state (fast path; a tenant
+ *   already knows its own state, so this should almost always be passed). If omitted,
+ *   every state in the catalog is searched (slow — only for cross-state/ambiguous cases).
+ * @returns {{state, state_slug, ac_name, ac_key, district, ac_no, pc_name} | null}
+ */
+function resolveByCoordinates(lat, lng, stateSlug) {
+  lat = Number(lat);
+  lng = Number(lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const point = { type: 'Point', coordinates: [lng, lat] };
+
+  const slugsToSearch = stateSlug ? [safeSlug(stateSlug)] : getStates().map((s) => s.slug);
+
+  for (const slug of slugsToSearch) {
+    const fc = getStateGeojson(slug);
+    if (!fc) continue;
+    for (const f of fc.features) {
+      try {
+        if (booleanPointInPolygon(point, f.geometry)) {
+          const p = f.properties || {};
+          const acName = (p.AC_NAME || '').trim();
+          return {
+            state: p.ST_NAME || slug,
+            state_slug: slug,
+            ac_name: acName || '(unnamed)',
+            ac_key: normAC(acName),
+            district: (p.DIST_NAME || '').trim(),
+            ac_no: p.AC_NO ?? null,
+            pc_name: (p.PC_NAME || '').trim(),
+          };
+        }
+      } catch {
+        // malformed geometry on a stray feature — skip it, keep scanning
+      }
+    }
+  }
+  return null;
+}
+
 module.exports = {
   getStates,
   stateExists,
@@ -236,5 +283,6 @@ module.exports = {
   getStateVillages,
   resolveConstituency,
   resolveStatewide,
+  resolveByCoordinates,
   normAC,
 };

@@ -24,6 +24,23 @@ const sourceSchema = new mongoose.Schema({
     type: String,
     required: true
   },
+  // Stable platform-side user/page id. Handles change; this does not — it is what
+  // lets monitoring survive a rename (see services/platformIdentityService.js).
+  platform_user_id: {
+    type: String,
+    default: null,
+    index: true
+  },
+  // Handles this source was previously known by, kept so a renamed account can
+  // still be matched against already-ingested content.
+  old_identifiers: {
+    type: [String],
+    default: []
+  },
+  last_identity_refresh_at: {
+    type: Date,
+    default: null
+  },
   display_name: {
     type: String,
     required: true
@@ -107,5 +124,8 @@ sourceSchema.index({ platform: 1, created_at: -1 }); // platform filter + defaul
 sourceSchema.index({ tenant_id: 1, created_at: -1 }); // tenant list sorted (paginated)
 sourceSchema.index({ tenant_id: 1, platform: 1, created_at: -1 }); // tenant + platform list (paginated)
 sourceSchema.index({ tenant_id: 1, category: 1 }); // tenant + category filter
+// Identity lookups stay tenant-scoped — the same account may be monitored by
+// more than one tenant, so this must not be globally unique.
+sourceSchema.index({ tenant_id: 1, platform: 1, platform_user_id: 1 });
 
 module.exports = tenantModel('Source', sourceSchema);

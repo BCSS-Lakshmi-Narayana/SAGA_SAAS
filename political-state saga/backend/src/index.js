@@ -540,7 +540,11 @@ const startEventScanner = () => {
     if (running) return;
     running = true;
     try {
-      const tenants = await getActiveTenants('political');
+      // No type filter: the Tenant model already scopes queries to this app's
+      // OWNED_TYPES ('political' + 'state') and excludes police. Passing an
+      // explicit type overrides that scoping, which previously narrowed this to
+      // 'political' only and silently skipped every state-party tenant.
+      const tenants = await getActiveTenants();
       // Each tenant's pass runs inside its own context so the events, settings
       // and alerts it touches resolve to that tenant's database. Archiving moved
       // inside the loop for the same reason — ended events live per tenant.
@@ -599,7 +603,9 @@ const startEngagerAutoQueue = () => {
       if (typeof svc.autoQueueNewHandles !== 'function') return;
       // Run per active tenant — background caller has no req, so build a minimal req-like object
       const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
-      const tenants = await getActiveTenants('political');
+      // Unfiltered for the same reason as the event scanner above — the model's
+      // OWNED_TYPES scoping already covers 'political' + 'state'.
+      const tenants = await getActiveTenants();
       await forEachTenant(tenants, async (tenant) => {
         await svc.autoQueueNewHandles({ tenantId: tenant.id });
       });

@@ -1,3 +1,6 @@
+// Needed for mongoose.Types.ObjectId only — see the note below on why models are
+// NOT resolved through the global mongoose registry in per-tenant mode.
+const mongoose = require('mongoose');
 const Content = require('../models/Content');
 // Must be the tenantModel proxy, not mongoose.model('Source'). The global mongoose
 // registry only ever holds the control-plane models (Tenant, SuperAdmin, Counter,
@@ -359,6 +362,9 @@ const getContentFeed = async (req, res) => {
       }
     });
   } catch (error) {
+    // Log the stack server-side — returning only the message left 500s with no
+    // trace of where they came from, which made this endpoint undiagnosable.
+    console.error('[getContentFeed] failed:', { query: req.query, tenant: req.tenantId }, error);
     res.status(500).json({ message: error.message });
   }
 };

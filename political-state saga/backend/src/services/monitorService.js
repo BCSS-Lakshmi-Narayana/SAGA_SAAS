@@ -1446,10 +1446,15 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
         await content.save();
       } else {
         // Create new content
+        // 'photo', not 'image' — Content.media.type is an enum of
+        // ['photo','video','animated_gif'] (X's vocabulary, which the other
+        // platforms already follow). Emitting 'image' failed schema validation, and
+        // because the Facebook catch swallowed it, every Facebook post was silently
+        // dropped and the source never recorded a scan.
         const mediaItems = Array.isArray(post.media)
           ? post.media.map(m => ({
             url: m,
-            type: (String(m).toLowerCase().includes('video') || String(m).toLowerCase().includes('.mp4')) ? 'video' : 'image'
+            type: (String(m).toLowerCase().includes('video') || String(m).toLowerCase().includes('.mp4')) ? 'video' : 'photo'
           }))
           : [];
 
@@ -1510,7 +1515,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
     if (options.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
       throw error;
     }
-    //console.error(`Error monitoring Facebook source ${source.display_name}: ${error.message}`);
+    // Was silenced, which made a failing Facebook source indistinguishable from one
+    // with no new posts: it returned [] and never set last_checked, so the UI showed
+    // "Never" forever with nothing logged anywhere.
+    console.error(`[Monitor] Facebook source ${source.identifier} failed: ${error.message}`, error.stack?.split('\n')[1]?.trim());
     return [];
   }
 };
@@ -2212,7 +2220,10 @@ const monitorTenant = async (tenant) => {
     const CONCURRENCY = Math.max(1, Number(process.env.MONITOR_SOURCE_CONCURRENCY) || 5);
     const allSources = ctx.sources || [];
 
-    for (const platform of MONITOR_PLATFORMS) {
+    // Platforms run CONCURRENTLY. They share no state, so serialising them meant a
+    // single slow platform (X, which is first) starved every platform behind it —
+    // Instagram and Facebook were never reached at all when X had a slow source.
+    await Promise.allSettled(MONITOR_PLATFORMS.map(async (platform) => {
       const frequencies = settings.api_config?.monitoring?.frequencies?.[platform] || {};
       if (!timers[platform]) timers[platform] = {};
 
@@ -2222,23 +2233,40 @@ const monitorTenant = async (tenant) => {
         const intervalMs = (frequencies[cat] || 60) * 60 * 1000;
         return now - (timers[platform][cat] || 0) >= intervalMs;
       });
-      if (dueCategories.length === 0) continue;
+      if (dueCategories.length === 0) return;
 
       const platSources = allSources.filter((s) => s.platform === platform);
 
       for (const cat of dueCategories) {
+        const intervalMs = (frequencies[cat] || 60) * 60 * 1000;
         const catSources = platSources.filter((s) => {
           const c = (s.category || 'unknown').toLowerCase().trim();
           const eff = MONITOR_CATEGORIES.includes(c) ? c : 'others';
           return eff === cat;
         });
-        timers[platform][cat] = Date.now(); // advance timer even if 0 sources
-        if (catSources.length === 0) continue;
+        if (catSources.length === 0) {
+          timers[platform][cat] = Date.now(); // nothing to do — hold off until next interval
+          continue;
+        }
 
-        catSources.sort((a, b) => (priorityOrder[b.priority] || 2) - (priorityOrder[a.priority] || 2));
+        // Skip sources scanned within this interval. The category timer is in-memory,
+        // so a restart makes every category due again; without this, a restart
+        // re-scanned sources that were already fresh — burning LLM capacity while
+        // sources that had never completed stayed at the back of the queue.
+        const dueSources = catSources.filter((s) => {
+          const lastChecked = s.last_checked ? new Date(s.last_checked).getTime() : 0;
+          return now - lastChecked >= intervalMs;
+        });
+        if (dueSources.length === 0) {
+          timers[platform][cat] = Date.now(); // all fresh — nothing due
+          continue;
+        }
 
-        for (let i = 0; i < catSources.length; i += CONCURRENCY) {
-          const batch = catSources.slice(i, i + CONCURRENCY);
+        dueSources.sort((a, b) => (priorityOrder[b.priority] || 2) - (priorityOrder[a.priority] || 2));
+
+        let failed = 0;
+        for (let i = 0; i < dueSources.length; i += CONCURRENCY) {
+          const batch = dueSources.slice(i, i + CONCURRENCY);
           await Promise.allSettled(batch.map(async (source) => {
             // Honor "Pause" instantly: re-check is_active (tenant-scoped) against DB.
             const currentSource = await Source.findOne({ tenant_id: tenant.id, id: source.id }).lean();
@@ -2248,13 +2276,21 @@ const monitorTenant = async (tenant) => {
               ingested += res?.ingested || 0;
             } catch (err) {
               errors += 1;
+              failed += 1;
               log.error(`source ${source.identifier || source.display_name} scan failed`, err);
             }
           }));
         }
+
+        // Advance the timer only AFTER the scan, and only if nothing failed.
+        // Setting it up-front recorded a category as scanned even when the job was
+        // killed part-way, locking the sources it never reached out for a full
+        // interval. Per-source last_checked (above) stops this re-scanning whatever
+        // did succeed.
+        if (failed === 0) timers[platform][cat] = Date.now();
         scannedCats.push(`${platform}:${cat}`);
       }
-    }
+    }));
   }
 
   // ── Per-tenant active events (respects events on/off + per-platform intervals) ──
