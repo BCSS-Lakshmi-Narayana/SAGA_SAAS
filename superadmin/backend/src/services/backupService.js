@@ -22,7 +22,25 @@ const { EJSON } = require('bson');
 
 // Deliberately outside public/ — index.js statically serves public/uploads, and a
 // database dump is the last thing that should be reachable without a token.
-const STORAGE_DIR = path.join(__dirname, '../../storage/backups');
+const BACKEND_ROOT = path.resolve(__dirname, '../..');
+const DEFAULT_STORAGE_DIR = path.join(BACKEND_ROOT, 'storage/backups');
+
+/**
+ * Where archives are written.
+ *
+ * Overridable because backups belong on a different volume from the application
+ * on any real server — the whole point of a backup is to survive the disk the
+ * app is on. A relative value is resolved against the backend directory rather
+ * than the working directory, so the location doesn't change depending on where
+ * the process happened to be started from.
+ *
+ * Read on each call rather than captured at import so tests can drive it.
+ */
+const storageDir = () => {
+  const configured = String(process.env.BACKUP_STORAGE_DIR || '').trim();
+  if (!configured) return DEFAULT_STORAGE_DIR;
+  return path.isAbsolute(configured) ? path.resolve(configured) : path.resolve(BACKEND_ROOT, configured);
+};
 
 // Mongo's own bookkeeping databases. Backing them up would capture cluster
 // metadata and credentials, not tenant data, so they never appear in the picker.
@@ -55,8 +73,35 @@ const formatBytes = (bytes) => {
 const getClient = () => mongoose.connection.getClient();
 
 const ensureStorageDir = async () => {
-  await fsp.mkdir(STORAGE_DIR, { recursive: true });
-  return STORAGE_DIR;
+  const dir = storageDir();
+  await fsp.mkdir(dir, { recursive: true });
+  return dir;
+};
+
+/**
+ * Confirms at boot that the configured directory exists and can actually be
+ * written to.
+ *
+ * A misspelled path or a volume that isn't mounted is otherwise not discovered
+ * until a schedule fires at 2am and fails — and a backup system that quietly
+ * stopped working is worse than one that was never set up. Reports rather than
+ * throws: the rest of the Super Admin should still start.
+ */
+const verifyStorage = async () => {
+  const dir = storageDir();
+  const custom = dir !== DEFAULT_STORAGE_DIR;
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+    const probe = path.join(dir, `.write-probe-${process.pid}`);
+    await fsp.writeFile(probe, 'ok');
+    await fsp.rm(probe, { force: true });
+    console.log(`[backups] Archive storage ready at ${dir}${custom ? ' (BACKUP_STORAGE_DIR)' : ''}`);
+    return { ok: true, dir, custom };
+  } catch (err) {
+    console.error(`[backups] CANNOT WRITE TO ARCHIVE STORAGE at ${dir}: ${err.message}`);
+    console.error('[backups] Backups will fail until this is fixed (check BACKUP_STORAGE_DIR).');
+    return { ok: false, dir, custom, error: err.message };
+  }
 };
 
 /**
@@ -143,13 +188,35 @@ const archiveNameFor = (dbNames, backupId) => {
   return `${label}_${stamp}_${String(backupId).slice(0, 8)}.zip`;
 };
 
-// Resolves a stored file_name to an absolute path, refusing anything that would
-// escape the storage directory. file_name is ours, but it round-trips through
-// the database and a request parameter, so it is re-checked rather than trusted.
-const resolveArchivePath = (fileName) => {
+// Resolves a stored file_name to an absolute path in the CURRENT storage
+// directory — where a new archive gets written. file_name is ours, but it
+// round-trips through the database and a request parameter, so the basename is
+// re-taken rather than trusted: nothing can escape the directory.
+const resolveArchivePath = (fileName, dir = storageDir()) => {
   if (!fileName) return null;
-  const resolved = path.resolve(STORAGE_DIR, path.basename(String(fileName)));
-  return resolved.startsWith(path.resolve(STORAGE_DIR)) ? resolved : null;
+  const base = path.resolve(dir);
+  const resolved = path.resolve(base, path.basename(String(fileName)));
+  return resolved.startsWith(base) ? resolved : null;
+};
+
+/**
+ * Finds an archive that already exists, checking the previous default location
+ * as well as the configured one.
+ *
+ * Pointing BACKUP_STORAGE_DIR at a new volume would otherwise strand every
+ * archive taken before the change: the rows would still list, but downloading
+ * one would report the file missing. Reads look in both places; writes only ever
+ * go to the configured directory, so the old location drains as those backups
+ * are deleted rather than being written to again.
+ */
+const locateArchive = (fileName) => {
+  if (!fileName) return null;
+  const candidates = [storageDir(), DEFAULT_STORAGE_DIR];
+  for (const dir of new Set(candidates)) {
+    const candidate = resolveArchivePath(fileName, dir);
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
 };
 
 /**
@@ -379,20 +446,35 @@ const createArchive = async (dbNames, filePath, { maxBytes = maxTotalBytes() } =
   };
 };
 
-// Best-effort: a missing file is the desired end state, so only real errors surface.
+// Best-effort: a missing file is the desired end state, so only real errors
+// surface. Both locations are swept — deleting a backup taken before the storage
+// directory moved must still remove its file, not just its row.
 const removeArchive = async (fileName) => {
-  const target = resolveArchivePath(fileName);
-  if (!target) return;
-  await fsp.rm(target, { force: true });
+  if (!fileName) return;
+  for (const dir of new Set([storageDir(), DEFAULT_STORAGE_DIR])) {
+    const target = resolveArchivePath(fileName, dir);
+    if (target) await fsp.rm(target, { force: true });
+  }
 };
 
 module.exports = {
-  STORAGE_DIR,
+  DEFAULT_STORAGE_DIR,
+  storageDir,
+  verifyStorage,
   maxTotalBytes,
   listDatabases,
   validateSelection,
   archiveNameFor,
   resolveArchivePath,
+  locateArchive,
   createArchive,
   removeArchive,
 };
+
+// Kept as a property so existing callers reading backupService.STORAGE_DIR still
+// work, but evaluated on access rather than frozen at import — otherwise it would
+// report the default even when BACKUP_STORAGE_DIR points somewhere else.
+Object.defineProperty(module.exports, 'STORAGE_DIR', {
+  enumerable: true,
+  get: storageDir,
+});

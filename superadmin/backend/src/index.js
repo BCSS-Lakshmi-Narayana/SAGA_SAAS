@@ -48,6 +48,11 @@ app.use('/api/influencer-admin', require('./routes/influencerAdminRoutes'));
 // authenticated download route, never as static files.
 app.use('/api/backups', require('./routes/backupRoutes'));
 
+// Checked at boot rather than when a backup runs: a misspelled BACKUP_STORAGE_DIR
+// or an unmounted volume should be visible in the startup log, not discovered by
+// a schedule failing at 2am.
+require('./services/backupService').verifyStorage();
+
 // A dump killed mid-write leaves its row claiming to be running forever; settle
 // those now that the DB connection is up.
 require('./controllers/backupController').reconcileInterruptedBackups();

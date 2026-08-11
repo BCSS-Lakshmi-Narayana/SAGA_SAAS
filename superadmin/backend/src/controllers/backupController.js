@@ -240,8 +240,11 @@ module.exports = {
         return res.status(409).json({ ok: false, message: `This backup is ${backup.status} — nothing to download yet` });
       }
 
-      const filePath = backupService.resolveArchivePath(backup.file_name);
-      if (!filePath || !fs.existsSync(filePath)) {
+      // locateArchive, not resolveArchivePath: a backup taken before the storage
+      // directory was moved still lives in the old one and must remain
+      // downloadable.
+      const filePath = backupService.locateArchive(backup.file_name);
+      if (!filePath) {
         return res.status(410).json({ ok: false, message: 'The archive file is no longer on the server' });
       }
 
