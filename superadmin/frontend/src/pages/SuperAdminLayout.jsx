@@ -3,7 +3,8 @@ import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import {
   LayoutDashboard, Building2, UserPlus, LogOut,
-  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell, RefreshCw, Mail
+  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell, RefreshCw, Mail, HardDrive
+
 } from 'lucide-react';
 import { PageRefreshProvider, usePageRefresh } from '../components/PageRefresh';
 
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { name: 'Viral Campaign', href: '/viral-requests', icon: Rocket },
   { name: 'Campaigns', href: '/influencer-campaigns', icon: Megaphone },
   { name: 'Performance', href: '/influencer-performance', icon: BarChart3 },
+  { name: 'Backup', href: '/backups', icon: HardDrive },
   { name: 'Health', href: '/health', icon: Activity },
   { name: 'SMTP', href: '/settings/smtp', icon: Mail },
 ];
@@ -412,6 +414,7 @@ const PAGE_TITLES = {
   '/viral-requests': { title: 'Viral Campaign', sub: 'Tenant requests → validate & auction' },
   '/influencer-campaigns': { title: 'Campaigns', sub: 'Run auctions & assign content' },
   '/influencer-performance': { title: 'Performance', sub: 'Reach, likes & comments per client' },
+  '/backups': { title: 'Backup', sub: 'Snapshot & download platform databases' },
   '/health': { title: 'System Health', sub: 'Backend status & connectivity' },
 };
 

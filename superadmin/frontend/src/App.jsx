@@ -37,6 +37,7 @@ const Tenants = lazy(() => import('./pages/Tenants'));
 const TenantOnboarding = lazy(() => import('./pages/TenantOnboarding'));
 const TenantDetail = lazy(() => import('./pages/TenantDetail'));
 const Health = lazy(() => import('./pages/Health'));
+const Backups = lazy(() => import('./pages/Backups'));
 const SmtpSettings = lazy(() => import('./pages/SmtpSettings'));
 
 // Influencer module — super-admin management pages
@@ -100,6 +101,7 @@ function App() {
             <Route path="viral-requests" element={<ViralRequests />} />
             <Route path="influencer-campaigns" element={<InfluencerCampaigns />} />
             <Route path="influencer-performance" element={<InfluencerPerformance />} />
+            <Route path="backups" element={<Backups />} />
             <Route path="health" element={<Health />} />
             <Route path="settings/smtp" element={<SmtpSettings />} />
           </Route>

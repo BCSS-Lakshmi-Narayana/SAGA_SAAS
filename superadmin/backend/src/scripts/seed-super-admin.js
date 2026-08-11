@@ -19,6 +19,7 @@ const PERMISSIONS = {
   manage_police_tenants: true,
   manage_influencers: true,
   manage_super_admins: true,
+  manage_backups: true,
   view_analytics: true,
 };
 
