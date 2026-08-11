@@ -52,6 +52,11 @@ export const resolveMediaUrl = (path) => {
   return `${BACKEND_URL}/${path}`;
 };
 
+// One-shot message stashed here when the server ends this session (single-active-
+// session enforcement). The hard redirect below unmounts React, so the message is
+// carried across it via localStorage and shown once on the login screen.
+export const SESSION_ENDED_KEY = 'sessionEndedReason';
+
 const api = axios.create({
   baseURL: API_URL,
   headers: {
@@ -101,10 +106,25 @@ api.interceptors.response.use(
       localStorage.removeItem('tenantSlug');
     }
 
+    // Single-active-session: this session was revoked because the account signed
+    // in on another device (or was logged out server-side). Stash a message for
+    // the login screen, then fall through to the standard 401 teardown below.
+    if (status === 401 && error.response?.data?.code === 'SESSION_REVOKED') {
+      try {
+        localStorage.setItem(
+          SESSION_ENDED_KEY,
+          error.response.data.message || 'You were signed out because your account was used to sign in on another device.'
+        );
+      } catch (_) { /* ignore storage errors */ }
+    }
+
     if (status === 401 && !isUploadRequest) {
       // Token expired or invalid
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      // Guard against a redirect loop when the failing call came from /login itself.
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }

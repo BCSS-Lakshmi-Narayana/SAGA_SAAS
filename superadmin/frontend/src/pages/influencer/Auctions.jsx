@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Gavel, Image, Video, Hash, Search, Calendar,
@@ -18,6 +18,9 @@ import { expectedDeliverables } from '../../components/assignmentProgress';
 import { canonicalPlatform, SOCIAL_PLATFORMS } from '../../components/socialPlatforms';
 import PlatformBriefBoard from '../../components/PlatformBriefBoard';
 import { useRegisterRefresh } from '../../components/PageRefresh';
+import ConfirmDialog from '../../components/ConfirmDialog';
+// Reads a proposal off a bid in either storage format (see bidProposal.js).
+import { readProposal } from '../../components/bidProposal';
 
 const ORANGE = '#F97316';
 
@@ -75,6 +78,20 @@ const Auctions = () => {
   const [savingProposal, setSavingProposal] = useState(false);
   const [proposalError, setProposalError] = useState('');
 
+  // Fixed-price accept confirmation (see confirmAccept).
+  const [acceptTarget, setAcceptTarget] = useState(null);
+  const [acceptBusy, setAcceptBusy] = useState(false);
+  const [acceptErr, setAcceptErr] = useState('');
+
+  // The proposal exactly as it was loaded, for the unsaved-changes check.
+  const initialProposal = useRef(null);
+  // Set when leaving the proposal screen with unsaved edits; holds the action to run
+  // if the creator confirms the discard.
+  const [discardAction, setDiscardAction] = useState(null);
+  // Set when the entered amount is over the campaign's published ceiling and the
+  // creator has not yet confirmed they meant it.
+  const [overBudgetOpen, setOverBudgetOpen] = useState(false);
+
   const load = async () => {
     setLoading(true);
     try {
@@ -104,19 +121,28 @@ const Auctions = () => {
   // applied client-side — so there is nothing for the closure to go stale on.
   useRegisterRefresh(() => load(), []);
 
-  const accept = async (c) => {
-    if (!window.confirm(`Accept this fixed-price offer of ₹${Number(c.fixedAmount || 0).toLocaleString()}?`)) return;
+  // Accepting a fixed-price offer commits the creator to deliver, so it gets the same
+  // centered dialog as every other irreversible action rather than an OS confirm box
+  // the creator cannot read the amount out of properly.
+  const confirmAccept = async () => {
+    const c = acceptTarget;
+    if (!c) return;
+    setAcceptBusy(true);
+    setAcceptErr('');
     try {
       await inf.post(`/campaigns/${c._id}/accept`, {});
+      setAcceptTarget(null);
       load();
       if (selectedCampaign && selectedCampaign._id === c._id) {
         const refreshed = { ...selectedCampaign, myBid: { status: 'Active', amount: c.fixedAmount } };
         setSelectedCampaign(refreshed);
       }
     } catch (e) {
-      // The API refuses an offer that closed between render and click; say so
-      // instead of leaving the button looking like it did nothing.
-      window.alert(e.response?.data?.message || 'Could not accept this offer.');
+      // The API refuses an offer that closed between render and click; say so inside
+      // the dialog instead of leaving the button looking like it did nothing.
+      setAcceptErr(e.response?.data?.message || 'Could not accept this offer.');
+    } finally {
+      setAcceptBusy(false);
     }
   };
 
@@ -171,35 +197,56 @@ const Auctions = () => {
     return `Up to ₹${max.toLocaleString()}`;
   };
 
+  /**
+   * Followers the creator can actually bring to THIS campaign: the sum over the saved
+   * handles the campaign asks for, or over every handle when it names no platform.
+   *
+   * Read straight off the profile, never estimated. Avg likes and avg comments have no
+   * equivalent stored anywhere, so those two stay blank rather than being guessed at —
+   * a seeded number the creator did not type reads to the admin as a declared figure.
+   */
+  const reachForCampaign = (c) => {
+    const handles = profile?.socialHandles || [];
+    if (!handles.length) return '';
+    const wanted = (c.platforms || []).map((p) => canonicalPlatform(p).toLowerCase()).filter(Boolean);
+    const relevant = wanted.length
+      ? handles.filter((h) => wanted.includes(canonicalPlatform(h.platform).toLowerCase()))
+      : handles;
+    const total = relevant.reduce((sum, h) => sum + (Number(h.followerCount) || 0), 0);
+    return total > 0 ? String(total) : '';
+  };
+
   const handleOpenProposal = (c) => {
     setSelectedCampaign(c);
     const existing = c.myBid || {};
-    setProposalAmount(existing.amount || '');
-    setProposalTimeline(() => {
-      if (!existing.note) return '';
-      const match = existing.note.match(/Expected Timeline:\s*(.*)/);
-      return match ? match[1] : '';
-    });
-    setProposalPitch(() => {
-      if (!existing.note) return '';
-      const match = existing.note.match(/Proposal Pitch:\s*(.*)/);
-      if (match) return match[1];
-      if (existing.note.includes('Expected Timeline:')) return '';
-      return existing.note;
-    });
-    setProposalPortfolio(() => {
-      if (!existing.note) return '';
-      const match = existing.note.match(/Portfolio Links:\s*(.*)/);
-      return match ? match[1] : '';
-    });
-    setProposalSimilarCampaigns(() => {
-      if (!existing.note) return '';
-      const match = existing.note.match(/Similar Campaigns:\s*(.*)/);
-      return match ? match[1] : '';
-    });
-    setProposalFollowers(existing.declaredFollowers || '');
-    setProposalLikes(existing.declaredLikes || '');
-    setProposalComments(existing.declaredComments || '');
+    // readProposal takes the structured fields when they exist and falls back to
+    // unpacking a bid stored in the old single-string format.
+    const saved = readProposal(existing);
+    // A bid already placed keeps whatever the creator declared then; only a first-time
+    // proposal is seeded from the profile, so re-opening a bid never silently rewrites
+    // the numbers the admin has already seen.
+    const form = {
+      amount: existing.amount || '',
+      pitch: saved.pitch,
+      timeline: saved.timeline,
+      portfolio: saved.portfolio,
+      similarCampaigns: saved.similarCampaigns,
+      followers: existing.declaredFollowers || reachForCampaign(c),
+      likes: existing.declaredLikes || '',
+      comments: existing.declaredComments || '',
+    };
+
+    setProposalAmount(form.amount);
+    setProposalPitch(form.pitch);
+    setProposalTimeline(form.timeline);
+    setProposalPortfolio(form.portfolio);
+    setProposalSimilarCampaigns(form.similarCampaigns);
+    setProposalFollowers(form.followers);
+    setProposalLikes(form.likes);
+    setProposalComments(form.comments);
+    // Snapshot of what was loaded, so leaving the screen can tell an untouched form
+    // from one carrying work the creator has not submitted yet.
+    initialProposal.current = form;
     setProposalError('');
     setActiveView('proposal');
   };
@@ -220,44 +267,105 @@ const Auctions = () => {
     if (fresh && fresh !== selectedCampaign) setSelectedCampaign(fresh);
   }, [campaigns]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const submitProposal = async (e) => {
+  /**
+   * The campaign's published ceiling, or null when there isn't one.
+   *
+   * Fixed-price campaigns never reach this form (they are accepted, not bid on), and a
+   * budgetMax of 0 means the client did not state a figure — neither is a ceiling to
+   * measure a bid against.
+   */
+  const budgetCeiling = (c) => {
+    if (!c || c.offerType === 'fixed') return null;
+    const max = Number(c.budgetMax) || 0;
+    return max > 0 ? max : null;
+  };
+
+  const isOverBudget = (c, amount) => {
+    const ceiling = budgetCeiling(c);
+    return ceiling !== null && Number(amount) > ceiling;
+  };
+
+  // Compares against the snapshot taken when the form was opened, so a creator who
+  // opens a proposal and changes nothing is never asked about discarding.
+  const proposalDirty = () => {
+    const init = initialProposal.current;
+    if (!init) return false;
+    const now = {
+      amount: proposalAmount, pitch: proposalPitch, timeline: proposalTimeline,
+      portfolio: proposalPortfolio, similarCampaigns: proposalSimilarCampaigns,
+      followers: proposalFollowers, likes: proposalLikes, comments: proposalComments,
+    };
+    return Object.keys(now).some((k) => String(now[k] ?? '') !== String(init[k] ?? ''));
+  };
+
+  // Runs `action` directly on a clean form, or parks it behind the discard dialog.
+  const leaveProposal = (action) => {
+    if (proposalDirty()) setDiscardAction(() => action);
+    else action();
+  };
+
+  // Covers closing the tab or hitting reload, which the in-page Cancel/back guard
+  // above cannot see. Only armed while the proposal screen is open and dirty —
+  // browsers ignore the handler otherwise and would only show a spurious prompt.
+  useEffect(() => {
+    if (activeView !== 'proposal') return undefined;
+    const onBeforeUnload = (e) => {
+      if (!proposalDirty()) return undefined;
+      e.preventDefault();
+      e.returnValue = ''; // required for Chrome to show its own prompt
+      return '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  });
+
+  const submitProposal = (e) => {
     e.preventDefault();
     if (!proposalAmount || Number(proposalAmount) <= 0) {
-      setProposalError('Please specify a valid proposal valuation.');
+      setProposalError('Enter the amount you want to bid.');
       return;
     }
+    // Over the client's stated ceiling is usually a typo, but it is not forbidden —
+    // the creator is asked once and can go ahead.
+    if (isOverBudget(selectedCampaign, proposalAmount)) {
+      setProposalError('');
+      setOverBudgetOpen(true);
+      return;
+    }
+    sendProposal();
+  };
+
+  const sendProposal = async () => {
     setSavingProposal(true);
     setProposalError('');
-    
-    const noteContent = `Proposal Pitch: ${proposalPitch || 'N/A'}\nExpected Timeline: ${proposalTimeline || 'N/A'}\nPortfolio Links: ${proposalPortfolio || 'N/A'}\nSimilar Campaigns: ${proposalSimilarCampaigns || 'N/A'}`;
-    
+
+    // Each part of the proposal is sent as its own field. They used to be concatenated
+    // into `note` and unpacked with a regex, which lost anything after the first line.
+    const payload = {
+      amount: Number(proposalAmount),
+      note: proposalPitch,
+      timeline: proposalTimeline,
+      portfolio: proposalPortfolio,
+      similarCampaigns: proposalSimilarCampaigns,
+      declaredFollowers: Number(proposalFollowers) || 0,
+      declaredLikes: Number(proposalLikes) || 0,
+      declaredComments: Number(proposalComments) || 0,
+    };
+
     try {
-      await inf.post(`/campaigns/${selectedCampaign._id}/bid`, {
-        amount: Number(proposalAmount),
-        note: noteContent,
-        declaredFollowers: Number(proposalFollowers) || 0,
-        declaredLikes: Number(proposalLikes) || 0,
-        declaredComments: Number(proposalComments) || 0,
-      });
-      setCampaigns(prev => prev.map(item => {
-        if (item._id === selectedCampaign._id) {
-          return {
-            ...item,
-            myBid: {
-              status: 'Active',
-              amount: Number(proposalAmount),
-              note: noteContent,
-              declaredFollowers: Number(proposalFollowers) || 0,
-              declaredLikes: Number(proposalLikes) || 0,
-              declaredComments: Number(proposalComments) || 0,
-            }
-          };
-        }
-        return item;
-      }));
+      await inf.post(`/campaigns/${selectedCampaign._id}/bid`, payload);
+      setOverBudgetOpen(false);
+      setCampaigns(prev => prev.map(item => (
+        item._id === selectedCampaign._id
+          ? { ...item, myBid: { status: 'Active', ...payload } }
+          : item
+      )));
+      // Submitted, so there is nothing left to warn about on the way out.
+      initialProposal.current = null;
       setActiveView('list');
       load();
     } catch (e2) {
+      setOverBudgetOpen(false);
       setProposalError(e2.response?.data?.message || 'Failed to submit proposal.');
     } finally {
       setSavingProposal(false);
@@ -324,6 +432,32 @@ const Auctions = () => {
   // Only an Active bid is still in the running — Lost/Withdrawn ones are decided.
   const statActiveBidCount = campaigns.filter(c => c.myBid && c.myBid.status === 'Active').length;
   const statClosingSoonCount = campaigns.filter(c => getCampaignStatus(c).label === 'Closing Soon').length;
+
+  // Both the list and the detail view carry an "Accept Fixed Offer" button and each
+  // returns its own tree, so the dialog is built once here and attached to both.
+  const acceptDialog = (
+    <ConfirmDialog
+      open={!!acceptTarget}
+      icon={CheckCircle}
+      title="Accept this fixed offer?"
+      description={acceptTarget && (
+        <span className="block space-y-2">
+          <span className="block">
+            You will be committed to deliver <b className="text-gray-700 dark:text-slate-200">“{acceptTarget.title}”</b> for{' '}
+            <b className="text-gray-700 dark:text-slate-200">₹{Number(acceptTarget.fixedAmount || 0).toLocaleString()}</b>.
+            This is the client&rsquo;s fixed payout — there is no bidding on it.
+          </span>
+          {acceptErr && (
+            <span className="block font-semibold text-red-600 dark:text-red-400">{acceptErr}</span>
+          )}
+        </span>
+      )}
+      confirmLabel="Accept offer"
+      busy={acceptBusy}
+      onCancel={() => { setAcceptTarget(null); setAcceptErr(''); }}
+      onConfirm={confirmAccept}
+    />
+  );
 
   if (activeView === 'detail' && selectedCampaign) {
     const c = selectedCampaign;
@@ -472,7 +606,7 @@ const Auctions = () => {
                       Offer accepted · {c.myBid.status}
                     </div>
                   ) : (
-                    <button onClick={() => accept(c)}
+                    <button onClick={() => { setAcceptErr(''); setAcceptTarget(c); }}
                       className="w-full h-10 rounded-lg font-bold text-xs text-white hover:opacity-90 transition cursor-pointer flex items-center justify-center gap-1.5" style={{ background: ORANGE }}>
                       <CheckCircle className="h-4 w-4" /> Accept Fixed Offer
                     </button>
@@ -480,37 +614,88 @@ const Auctions = () => {
                 ) : (
                   <button onClick={() => handleOpenProposal(c)}
                     className="w-full h-10 rounded-lg font-bold text-xs text-white hover:opacity-90 transition cursor-pointer flex items-center justify-center gap-1.5" style={{ background: ORANGE }}>
-                    <Gavel className="h-4 w-4" /> {c.myBid ? 'Update Proposal' : 'Submit Valuation Bid'}
+                    <Gavel className="h-4 w-4" /> {c.myBid ? 'Update proposal' : 'Submit proposal'}
                   </button>
                 )}
               </div>
             </div>
           </div>
         </div>
+        {acceptDialog}
       </div>
     );
   }
 
   if (activeView === 'proposal' && selectedCampaign) {
     const c = selectedCampaign;
+    const cutoff = biddingCutoff(c);
+    const proposalPlatforms = (c.platforms || []).map(canonicalPlatform).filter(Boolean);
+    const proposalPosts = expectedDeliverables({ campaign: c });
+    const dateLabel = (v) => new Date(v).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+    // Every term the creator is pricing against, rendered as a labelled cell. Anything
+    // the campaign never stated is left out entirely rather than shown as a dash — an
+    // empty cell reads as "no budget" when it means "the client didn't say".
+    const terms = [
+      { label: 'Client budget', value: getBudgetRangeStr(c) },
+      c.deadline && { label: 'Delivery by', value: dateLabel(c.deadline) },
+      cutoff !== null && { label: 'Bidding closes', value: dateLabel(cutoff) },
+      { label: 'You deliver', value: `${proposalPosts} post${proposalPosts === 1 ? '' : 's'}` },
+    ].filter(Boolean);
+    const overBudget = isOverBudget(c, proposalAmount);
+
     return (
       <div className="space-y-6 max-w-2xl mx-auto animate-fade-in text-slate-800 dark:text-slate-100 pb-16 text-left">
         <div className="flex items-center gap-3">
-          <button onClick={() => setActiveView('detail')}
+          <button onClick={() => leaveProposal(() => setActiveView('detail'))}
             className="p-2 border border-gray-250 hover:bg-gray-50 dark:hover:bg-slate-800 rounded-xl text-gray-500 transition cursor-pointer">
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div>
-            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Campaign Proposal</p>
+            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Your proposal</p>
             <h2 className="font-extrabold text-2xl text-gray-900 dark:text-slate-100 mt-1">Proposal for “{c.title}”</h2>
           </div>
         </div>
 
+        {/* The creator is naming a price on this screen, so the terms they are pricing
+            against belong on it — before this they had to carry the budget ceiling and
+            the deadline in their head from the detail view. */}
+        <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 dark:border-slate-800 px-6 py-5 shadow-xs space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            {terms.map((t) => (
+              <div key={t.label}>
+                <p className="text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider">{t.label}</p>
+                <p className="text-sm font-bold text-gray-800 dark:text-slate-100 mt-1">{t.value}</p>
+              </div>
+            ))}
+          </div>
+          {proposalPlatforms.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-100 dark:border-slate-800">
+              <span className="text-[10px] font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider mt-3 mr-1">Posting on</span>
+              {proposalPlatforms.map((p) => (
+                <span key={p} className="mt-3 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-slate-300 border border-gray-150 dark:border-slate-700">
+                  {p}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
         <form onSubmit={submitProposal} className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 p-8 shadow-xs space-y-6">
           <div className="space-y-2">
-            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Bid Amount (₹)</label>
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Your bid (₹)</label>
             <input type="number" min={1} required value={proposalAmount} onChange={(e) => setProposalAmount(e.target.value)}
-              placeholder="e.g. 15000" className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
+              placeholder="e.g. 15000"
+              className={`w-full h-11 px-3.5 text-sm border rounded-xl bg-white dark:bg-slate-800 focus:outline-none ${
+                overBudget ? 'border-amber-400 dark:border-amber-500/60' : 'border-gray-200 dark:border-slate-700'
+              }`} />
+            {/* Live, non-blocking: the creator sees the mismatch while typing rather
+                than only after pressing submit. */}
+            {overBudget && (
+              <p className="flex items-start gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                <AlertCircle className="h-3.5 w-3.5 flex-shrink-0 mt-px" />
+                <span>That is above the client&rsquo;s stated maximum of ₹{budgetCeiling(c).toLocaleString()}. You can still send it.</span>
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -531,27 +716,36 @@ const Auctions = () => {
             </div>
           </div>
 
+          {/* Shown only while the field still holds the number we seeded, so the note
+              disappears the moment the creator types their own figure over it. */}
+          {reachForCampaign(c) && String(proposalFollowers) === reachForCampaign(c) && (
+            <p className="text-[11px] text-gray-400 dark:text-slate-500 -mt-3">
+              Followers filled in from your connected profiles — change it if this campaign reaches fewer.
+            </p>
+          )}
+
           <div className="space-y-2">
-            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Valuation Pitch</label>
-            <textarea rows={3} value={proposalPitch} onChange={(e) => setProposalPitch(e.target.value)}
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Why you&rsquo;re a fit</label>
+            <textarea rows={3} value={proposalPitch} onChange={(e) => setProposalPitch(e.target.value)} maxLength={2000}
               placeholder="Why is your profile matching this brand sponsor campaign?" className="w-full text-sm border border-gray-200 dark:border-slate-700 rounded-xl p-3.5 bg-white dark:bg-slate-800 focus:outline-none" />
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Expected Timeline / Delivery</label>
-            <input type="text" value={proposalTimeline} onChange={(e) => setProposalTimeline(e.target.value)}
+            <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Expected timeline / delivery</label>
+            <input type="text" value={proposalTimeline} onChange={(e) => setProposalTimeline(e.target.value)} maxLength={300}
               placeholder="e.g. 4 days after assets release" className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
           </div>
 
           <div className="space-y-2">
             <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Portfolio link references</label>
-            <input type="text" value={proposalPortfolio} onChange={(e) => setProposalPortfolio(e.target.value)}
+            {/* type="url" so the browser flags a mistyped link before it is submitted. */}
+            <input type="url" value={proposalPortfolio} onChange={(e) => setProposalPortfolio(e.target.value)} maxLength={500}
               placeholder="https://..." className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
           </div>
 
           <div className="space-y-2">
             <label className="text-xs font-bold text-gray-600 dark:text-slate-400 uppercase tracking-wide">Similar collaborations</label>
-            <input type="text" value={proposalSimilarCampaigns} onChange={(e) => setProposalSimilarCampaigns(e.target.value)}
+            <input type="text" value={proposalSimilarCampaigns} onChange={(e) => setProposalSimilarCampaigns(e.target.value)} maxLength={500}
               placeholder="e.g. Brand Welfare 2025" className="w-full h-11 px-3.5 text-sm border border-gray-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 focus:outline-none" />
           </div>
 
@@ -562,16 +756,51 @@ const Auctions = () => {
           )}
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <button type="button" onClick={() => setActiveView('detail')}
+            <button type="button" onClick={() => leaveProposal(() => setActiveView('detail'))}
               className="h-10 px-4 rounded-xl border border-gray-200 text-xs font-bold text-gray-500 bg-white hover:bg-gray-50 dark:hover:bg-slate-800 transition cursor-pointer">
               Cancel
             </button>
             <button type="submit" disabled={savingProposal}
               className="h-10 px-6 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs cursor-pointer flex items-center gap-1.5">
-              <Send className="h-4 w-4" /> {savingProposal ? 'Submitting proposal...' : 'Submit Proposal'}
+              <Send className="h-4 w-4" /> {savingProposal ? 'Submitting…' : (c.myBid ? 'Update proposal' : 'Submit proposal')}
             </button>
           </div>
         </form>
+
+        <ConfirmDialog
+          open={overBudgetOpen}
+          icon={AlertCircle}
+          title="Bid above the client's maximum?"
+          description={budgetCeiling(c) !== null && (
+            <span className="block">
+              You are bidding <b className="text-gray-700 dark:text-slate-200">₹{Number(proposalAmount || 0).toLocaleString()}</b> on
+              a campaign whose stated maximum is <b className="text-gray-700 dark:text-slate-200">₹{budgetCeiling(c).toLocaleString()}</b>.
+              It will still be sent — the client decides whether to consider it.
+            </span>
+          )}
+          confirmLabel="Send it anyway"
+          cancelLabel="Change the amount"
+          busy={savingProposal}
+          onCancel={() => setOverBudgetOpen(false)}
+          onConfirm={sendProposal}
+        />
+
+        <ConfirmDialog
+          open={!!discardAction}
+          tone="danger"
+          icon={AlertCircle}
+          title="Discard this proposal?"
+          description="You have changes that have not been submitted. Leaving now loses them."
+          confirmLabel="Discard changes"
+          cancelLabel="Keep editing"
+          onCancel={() => setDiscardAction(null)}
+          onConfirm={() => {
+            const go = discardAction;
+            setDiscardAction(null);
+            initialProposal.current = null;
+            go?.();
+          }}
+        />
       </div>
     );
   }
@@ -985,7 +1214,7 @@ const Auctions = () => {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => accept(c)}
+                          onClick={() => { setAcceptErr(''); setAcceptTarget(c); }}
                           className="flex-1 h-9 rounded-xl font-bold text-xs text-white bg-[#F97316] hover:bg-[#EA580C] dark:bg-[#2563EB] dark:hover:bg-[#3b82f6] transition shadow-xs active:scale-95 cursor-pointer"
                         >
                           Apply Now
@@ -1009,6 +1238,7 @@ const Auctions = () => {
         </div>
       )}
 
+      {acceptDialog}
     </div>
   );
 };

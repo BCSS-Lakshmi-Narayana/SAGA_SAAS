@@ -24,6 +24,7 @@ const publicInfluencer = (inf) => ({
   rejectionReason: inf.rejectionReason,
   totalFollowers: inf.totalFollowers,
   isVerified: inf.isVerified,
+  last_login: inf.last_login,
 });
 
 const signToken = (inf) =>

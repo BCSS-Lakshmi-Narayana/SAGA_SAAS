@@ -17,6 +17,44 @@ const readAsDataURL = (file) => new Promise((resolve, reject) => {
   r.readAsDataURL(file);
 });
 
+/**
+ * Preview src for a stored branding image.
+ *
+ * Uploads return a RELATIVE url ("/uploads/branding/x.png") because that is what
+ * the tenant app needs — it is served from the same origin as its own backend.
+ * This dashboard is a different origin, so that url would resolve against the
+ * dashboard and 404. Fetch it through the Super Admin proxy instead and hand
+ * back an object url, since an <img> cannot send the auth header itself.
+ */
+const useBrandingAsset = (url, apiBase, authHeaders) => {
+  const [src, setSrc] = useState('');
+
+  useEffect(() => {
+    if (!url) { setSrc(''); return undefined; }
+    // Absolute or inline images are already displayable as-is.
+    if (/^(https?:|data:|blob:)/i.test(url)) { setSrc(url); return undefined; }
+
+    let cancelled = false;
+    let objectUrl = '';
+
+    axios
+      .get(`${apiBase}/branding-asset`, { params: { path: url }, headers: authHeaders, responseType: 'blob' })
+      .then((res) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(res.data);
+        setSrc(objectUrl);
+      })
+      .catch(() => { if (!cancelled) setSrc(''); });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, apiBase]);
+
+  return src;
+};
+
 const BrandingManager = ({ tenant, type, apiBase, onSaved, showToast }) => {
   const authHeaders = useMemo(
     () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` }),
@@ -32,6 +70,9 @@ const BrandingManager = ({ tenant, type, apiBase, onSaved, showToast }) => {
 
   const logoInput = useRef(null);
   const photoInput = useRef(null);
+
+  const logoPreview = useBrandingAsset(logoUrl, apiBase, authHeaders);
+  const photoPreview = useBrandingAsset(photoUrl, apiBase, authHeaders);
 
   useEffect(() => {
     setLogoUrl(b.logo_url || '');
@@ -104,7 +145,7 @@ const BrandingManager = ({ tenant, type, apiBase, onSaved, showToast }) => {
           </div>
           <div className="flex items-center gap-4">
             <div className="h-20 w-20 rounded-full ring-2 ring-gray-200 overflow-hidden bg-gray-50 flex items-center justify-center flex-shrink-0">
-              {logoUrl ? <img src={logoUrl} alt="Logo" referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <ImageIcon className="h-7 w-7 text-gray-300" />}
+              {logoPreview ? <img src={logoPreview} alt="Logo" referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <ImageIcon className="h-7 w-7 text-gray-300" />}
             </div>
             <div className="min-w-0">
               <input ref={logoInput} type="file" accept="image/*" className="hidden" onChange={(e) => handleUpload(e.target.files?.[0], 'logo')} />
@@ -125,7 +166,7 @@ const BrandingManager = ({ tenant, type, apiBase, onSaved, showToast }) => {
           </div>
           <div className="flex items-center gap-4">
             <div className="h-20 w-16 rounded-lg ring-2 ring-gray-200 overflow-hidden bg-gray-50 flex items-center justify-center flex-shrink-0">
-              {photoUrl ? <img src={photoUrl} alt="Photo" referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <UserSquare2 className="h-7 w-7 text-gray-300" />}
+              {photoPreview ? <img src={photoPreview} alt="Photo" referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <UserSquare2 className="h-7 w-7 text-gray-300" />}
             </div>
             <div className="min-w-0">
               <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => handleUpload(e.target.files?.[0], 'photo')} />

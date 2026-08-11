@@ -1,9 +1,50 @@
 const nodemailer = require('nodemailer');
+const SmtpConfig = require('../models/SmtpConfig');
+const crypto = require('crypto');
+
+const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
+
+function decrypt(text) {
+  if (!text) return '';
+  let textParts = text.split(':');
+  if (textParts.length !== 2) return text;
+  let iv = Buffer.from(textParts.shift(), 'hex');
+  let encryptedText = Buffer.from(textParts.join(':'), 'hex');
+  let decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+  let decrypted = decipher.update(encryptedText);
+  decrypted = Buffer.concat([decrypted, decipher.final()]);
+  return decrypted.toString();
+}
 
 /**
- * Create a transporter dynamically based on Super Admin system env.
+ * Create a transporter dynamically based on Super Admin database config or env fallback.
  */
-const createTransporter = () => {
+const createTransporter = async () => {
+  try {
+    const config = await SmtpConfig.findOne({ enabled: true });
+    if (config) {
+      const host = config.host;
+      const port = config.port;
+      const secure = config.encryption === 'SSL';
+      const user = config.username;
+      const pass = decrypt(config.password);
+
+      if (host && user && pass) {
+        return nodemailer.createTransport({
+          host,
+          port,
+          secure,
+          auth: { user, pass },
+          tls: {
+            rejectUnauthorized: false
+          }
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[SMTP] Failed to load dynamic SMTP config from DB, falling back to environment config:', err.message);
+  }
+
   const host = process.env.SMTP_HOST;
   const port = parseInt(process.env.SMTP_PORT || '587', 10);
   const secure = process.env.SMTP_SECURE === 'true';
@@ -32,7 +73,7 @@ const createTransporter = () => {
  * Send one-time OTP verification code.
  */
 const sendSuperAdminOtpEmail = async (toEmail, otpCode, userName) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send Super Admin OTP email');
     return false;
@@ -95,7 +136,7 @@ const sendSuperAdminOtpEmail = async (toEmail, otpCode, userName) => {
  * Send password-reset link.
  */
 const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send Super Admin password reset email');
     return false;
@@ -165,7 +206,7 @@ const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => 
  * Send one-time OTP verification code to influencer.
  */
 const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send Influencer OTP email');
     return false;
@@ -228,7 +269,7 @@ const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
  * Send campaign registration email to influencer.
  */
 const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, offerType, amount) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send campaign registration email');
     return false;
@@ -295,7 +336,7 @@ const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, o
  * Send email verification success notification to influencer.
  */
 const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send Influencer verified email');
     return false;
@@ -356,7 +397,7 @@ const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
  * Send password-reset link to influencer.
  */
 const sendInfluencerPasswordResetEmail = async (toEmail, resetUrl, userName) => {
-  const transporter = createTransporter();
+  const transporter = await createTransporter();
   if (!transporter) {
     console.error('[SMTP] Not configured — cannot send Influencer password reset email');
     return false;

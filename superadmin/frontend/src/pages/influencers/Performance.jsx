@@ -101,7 +101,10 @@ const Performance = () => {
       <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
         <p className="px-4 py-3 font-bold text-gray-700 text-sm border-b border-gray-50">Assignments & payouts ({assignments.length})</p>
         {!assignments.length ? <p className="p-4 text-sm text-gray-400">No awarded assignments yet.</p> : (
-          <table className="w-full text-sm">
+          /* Scrolls inside its own card rather than forcing the page sideways — the
+             same wrapper the campaign and roster tables use. */
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-sm">
             <thead className="bg-gray-50 text-gray-400 text-xs uppercase tracking-wider">
               <tr>
                 <th className="text-left px-4 py-2 font-bold">Campaign</th>
@@ -138,13 +141,15 @@ const Performance = () => {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
       <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
         <p className="px-4 py-3 font-bold text-gray-700 text-sm border-b border-gray-50">Recent posts ({posts.length})</p>
         {!posts.length ? <p className="p-4 text-sm text-gray-400">No posts logged yet.</p> : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-sm">
             <thead className="bg-gray-50 text-gray-400 text-xs uppercase tracking-wider">
               <tr>
                 <th className="text-left px-4 py-2 font-bold">Campaign</th>
@@ -188,6 +193,7 @@ const Performance = () => {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>
@@ -207,7 +213,8 @@ const Table = ({ title, rows }) => (
   <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
     <p className="px-4 py-3 font-bold text-gray-700 text-sm border-b border-gray-50">{title}</p>
     {!rows.length ? <p className="p-4 text-sm text-gray-400">No data yet.</p> : (
-      <table className="w-full text-sm">
+      <div className="overflow-x-auto">
+      <table className="w-full min-w-[620px] text-sm">
         <thead className="bg-gray-50 text-gray-400 text-xs uppercase tracking-wider">
           <tr>
             <th className="text-left px-4 py-2 font-bold">Name</th>
@@ -229,6 +236,7 @@ const Table = ({ title, rows }) => (
           ))}
         </tbody>
       </table>
+      </div>
     )}
   </div>
 );

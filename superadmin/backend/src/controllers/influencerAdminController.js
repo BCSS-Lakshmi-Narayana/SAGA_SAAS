@@ -402,7 +402,7 @@ const influencerAdminController = {
       const [assignments, bids, posts] = await Promise.all([
         InfluencerAssignment.find({ campaignId: campaign._id })
           .populate('influencerId', 'name email phone niche location bio socialHandles status')
-          .populate('bidId', 'amount declaredFollowers declaredLikes declaredComments note createdAt')
+          .populate('bidId', 'amount declaredFollowers declaredLikes declaredComments note timeline portfolio similarCampaigns createdAt')
           .sort({ createdAt: 1 })
           .lean(),
         InfluencerBid.find({ campaignId: campaign._id })

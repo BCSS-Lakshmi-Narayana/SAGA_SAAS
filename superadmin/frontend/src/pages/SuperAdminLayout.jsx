@@ -3,7 +3,8 @@ import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import {
   LayoutDashboard, Building2, UserPlus, LogOut,
-  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell, RefreshCw, HardDrive
+  Activity, Menu, Users, Megaphone, BarChart3, Rocket, Sparkles, Bell, RefreshCw, Mail, HardDrive
+
 } from 'lucide-react';
 import { PageRefreshProvider, usePageRefresh } from '../components/PageRefresh';
 
@@ -29,6 +30,7 @@ const NAV_ITEMS = [
   { name: 'Performance', href: '/influencer-performance', icon: BarChart3 },
   { name: 'Backup', href: '/backups', icon: HardDrive },
   { name: 'Health', href: '/health', icon: Activity },
+  { name: 'SMTP', href: '/settings/smtp', icon: Mail },
 ];
 
 const timeAgo = (ts) => {

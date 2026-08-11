@@ -38,6 +38,7 @@ const TenantOnboarding = lazy(() => import('./pages/TenantOnboarding'));
 const TenantDetail = lazy(() => import('./pages/TenantDetail'));
 const Health = lazy(() => import('./pages/Health'));
 const Backups = lazy(() => import('./pages/Backups'));
+const SmtpSettings = lazy(() => import('./pages/SmtpSettings'));
 
 // Influencer module — super-admin management pages
 const Influencers = lazy(() => import('./pages/influencers/Influencers'));
@@ -102,6 +103,7 @@ function App() {
             <Route path="influencer-performance" element={<InfluencerPerformance />} />
             <Route path="backups" element={<Backups />} />
             <Route path="health" element={<Health />} />
+            <Route path="settings/smtp" element={<SmtpSettings />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

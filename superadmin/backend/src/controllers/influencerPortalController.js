@@ -14,6 +14,21 @@ const { expectedDeliverables } = require('../services/deliverables');
 
 const docsDir = path.join(__dirname, '../../public/uploads/influencer-docs');
 
+// Free-text proposal fields, trimmed and capped. Bounded because these are stored
+// verbatim and rendered straight into the admin's bid list.
+const PROPOSAL_LIMITS = { note: 2000, timeline: 300, portfolio: 500, similarCampaigns: 500 };
+const proposalText = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+
+// The three fields beyond the pitch, applied only when the caller actually sent them
+// so a partial update never blanks what it did not touch.
+const proposalPatch = (body) => {
+  const patch = {};
+  ['timeline', 'portfolio', 'similarCampaigns'].forEach((k) => {
+    if (body[k] !== undefined) patch[k] = proposalText(body[k], PROPOSAL_LIMITS[k]);
+  });
+  return patch;
+};
+
 // Recompute a campaign's post rollup and push it back to the originating tenant's
 // Saga ViralCampaign (only if this campaign came from a viral request).
 const syncCampaignResults = async (campaign) => {
@@ -147,7 +162,12 @@ const influencerPortalController = {
         {
           $set: {
             amount: Number(amount),
-            note: note || '',
+            note: proposalText(note, PROPOSAL_LIMITS.note),
+            // Re-bidding replaces the whole proposal, so unsent fields are cleared
+            // rather than left over from the previous attempt.
+            timeline: proposalText(req.body.timeline, PROPOSAL_LIMITS.timeline),
+            portfolio: proposalText(req.body.portfolio, PROPOSAL_LIMITS.portfolio),
+            similarCampaigns: proposalText(req.body.similarCampaigns, PROPOSAL_LIMITS.similarCampaigns),
             declaredFollowers: Number(declaredFollowers) || 0,
             declaredLikes: Number(declaredLikes) || 0,
             declaredComments: Number(declaredComments) || 0,
@@ -222,7 +242,8 @@ const influencerPortalController = {
         }
         bid.amount = Number(amount);
       }
-      if (note !== undefined) bid.note = note || '';
+      if (note !== undefined) bid.note = proposalText(note, PROPOSAL_LIMITS.note);
+      Object.assign(bid, proposalPatch(req.body));
       if (declaredFollowers !== undefined) bid.declaredFollowers = Number(declaredFollowers) || 0;
       if (declaredLikes !== undefined) bid.declaredLikes = Number(declaredLikes) || 0;
       if (declaredComments !== undefined) bid.declaredComments = Number(declaredComments) || 0;
@@ -279,7 +300,7 @@ const influencerPortalController = {
     try {
       const assignments = await InfluencerAssignment.find({ influencerId: req.influencer._id })
         .populate('campaignId')
-        .populate('bidId', 'amount note declaredFollowers declaredLikes declaredComments status')
+        .populate('bidId', 'amount note timeline portfolio similarCampaigns declaredFollowers declaredLikes declaredComments status')
         .sort({ createdAt: -1 })
         .lean();
       const data = assignments.map((a) => ({

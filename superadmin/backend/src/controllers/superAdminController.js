@@ -1,9 +1,37 @@
 const SuperAdmin = require('../models/SuperAdmin');
 const TenantMirror = require('../models/Tenant');
 const StatesDistricts = require('../models/StatesDistricts');
+const SmtpConfig = require('../models/SmtpConfig');
+const nodemailer = require('nodemailer');
+const crypto = require('crypto');
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
+const logger = require('../utils/logger');
+
+const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
+const IV_LENGTH = 16;
+
+function encrypt(text) {
+  if (!text) return '';
+  let iv = crypto.randomBytes(IV_LENGTH);
+  let cipher = crypto.createCipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+  let encrypted = cipher.update(text);
+  encrypted = Buffer.concat([encrypted, cipher.final()]);
+  return iv.toString('hex') + ':' + encrypted.toString('hex');
+}
+
+function decrypt(text) {
+  if (!text) return '';
+  let textParts = text.split(':');
+  if (textParts.length !== 2) return text;
+  let iv = Buffer.from(textParts.shift(), 'hex');
+  let encryptedText = Buffer.from(textParts.join(':'), 'hex');
+  let decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+  let decrypted = decipher.update(encryptedText);
+  decrypted = Buffer.concat([decrypted, decipher.final()]);
+  return decrypted.toString();
+}
 const jwt = require('jsonwebtoken');
 
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000'; // legacy single-politician app — pre-merge tenants only
@@ -343,6 +371,36 @@ const superAdminController = {
     } catch (error) {
       console.error('[uploadTenantBranding]', error.response?.data || error.message);
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // GET /api/tenants/:tenantId/:type/branding-asset?path=/uploads/branding/x.png
+  //
+  // Branding images live on the tenant's saga backend and are stored as RELATIVE
+  // urls, which is what the tenant app needs (it is same-origin with them). This
+  // dashboard is a different origin, so a relative url would resolve against the
+  // dashboard itself and 404. Stream the file through here instead.
+  getTenantBrandingAsset: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) return res.status(400).json({ message: 'Invalid tenant type' });
+
+      // Only ever proxy files out of the saga's public uploads directory — this
+      // takes a caller-supplied path, so anything else would be an open relay.
+      const rel = String(req.query.path || '');
+      if (!/^\/uploads\/[A-Za-z0-9._/-]+$/.test(rel) || rel.includes('..')) {
+        return res.status(400).json({ message: 'Invalid asset path' });
+      }
+
+      const target = `${await apiForTenant(tenantId, type)}${rel}`;
+      const response = await axios.get(target, { responseType: 'arraybuffer', timeout: 15000 });
+
+      res.set('Content-Type', response.headers['content-type'] || 'application/octet-stream');
+      res.set('Cache-Control', 'private, max-age=300');
+      res.send(Buffer.from(response.data));
+    } catch (error) {
+      console.error('[getTenantBrandingAsset]', error.response?.status || error.message);
+      res.status(error.response?.status || 502).json({ message: 'Could not load branding asset' });
     }
   },
 
@@ -1700,6 +1758,143 @@ const superAdminController = {
         ok: false,
         message: error.message
       });
+    }
+  },
+
+  getSmtpConfig: async (req, res) => {
+    try {
+      let config = await SmtpConfig.findOne({});
+      if (!config) {
+        config = {
+          mailDriver: 'SMTP',
+          host: '',
+          port: 587,
+          encryption: 'TLS',
+          username: '',
+          password: '',
+          senderName: '',
+          senderEmail: '',
+          replyToEmail: '',
+          timeout: 30,
+          enabled: false
+        };
+      } else {
+        config = config.toObject();
+        if (config.password) {
+          config.password = '********';
+        }
+      }
+      res.json({ ok: true, config });
+    } catch (error) {
+      logger.error('superAdmin:getSmtpConfig', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  saveSmtpConfig: async (req, res) => {
+    try {
+      const {
+        mailDriver,
+        host,
+        port,
+        encryption,
+        username,
+        password,
+        senderName,
+        senderEmail,
+        replyToEmail,
+        timeout,
+        enabled
+      } = req.body;
+
+      let config = await SmtpConfig.findOne({});
+      if (!config) {
+        config = new SmtpConfig();
+      }
+
+      config.mailDriver = mailDriver || 'SMTP';
+      config.host = host || '';
+      config.port = Number(port) || 587;
+      config.encryption = encryption || 'TLS';
+      config.username = username || '';
+      config.senderName = senderName || '';
+      config.senderEmail = senderEmail || '';
+      config.replyToEmail = replyToEmail || '';
+      config.timeout = Number(timeout) || 30;
+      config.enabled = enabled !== undefined ? Boolean(enabled) : false;
+
+      if (password && password !== '********') {
+        config.password = encrypt(password);
+      }
+
+      await config.save();
+      
+      const configObj = config.toObject();
+      if (configObj.password) {
+        configObj.password = '********';
+      }
+      res.json({ ok: true, message: 'SMTP settings saved successfully', config: configObj });
+    } catch (error) {
+      logger.error('superAdmin:saveSmtpConfig', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  testSmtpConnection: async (req, res) => {
+    try {
+      const {
+        host,
+        port,
+        encryption,
+        username,
+        password,
+        senderEmail,
+        senderName
+      } = req.body;
+
+      let realPassword = password;
+      if (password === '********') {
+        const saved = await SmtpConfig.findOne({});
+        if (saved) {
+          realPassword = decrypt(saved.password);
+        }
+      }
+
+      if (!host || !username || !realPassword) {
+        return res.status(400).json({ message: 'Host, username, and password are required to test connection.' });
+      }
+
+      const secure = encryption === 'SSL';
+      const transporter = nodemailer.createTransport({
+        host,
+        port: Number(port) || 587,
+        secure,
+        auth: {
+          user: username,
+          pass: realPassword
+        },
+        tls: {
+          rejectUnauthorized: false
+        }
+      });
+
+      // Verify connection config
+      await transporter.verify();
+
+      // Send a test email to the sender email
+      const mailOptions = {
+        from: `"${senderName || 'SAGA SMTP Test'}" <${senderEmail || username}>`,
+        to: senderEmail || username,
+        subject: 'SAGA SMTP Test Connection',
+        text: 'This is a test email from SAGA Super Admin panel confirming your SMTP configurations are correct!',
+        html: `<p>This is a test email from SAGA Super Admin panel confirming your SMTP configurations are correct!</p>`
+      };
+
+      await transporter.sendMail(mailOptions);
+      res.json({ ok: true, message: 'SMTP connection verified and test email sent successfully!' });
+    } catch (error) {
+      logger.error('superAdmin:testSmtpConnection', error);
+      res.status(500).json({ message: `SMTP connection failed: ${error.message}` });
     }
   }
 };
