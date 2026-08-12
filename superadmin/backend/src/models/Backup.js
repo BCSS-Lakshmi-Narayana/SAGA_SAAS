@@ -35,6 +35,24 @@ const backupSchema = new mongoose.Schema(
     file_name: { type: String, default: '' },
     file_size: { type: Number, default: 0 },
 
+    // Where the archive actually is now. Written after the upload settles, so a
+    // row says 'local' until the object is genuinely in the bucket — never
+    // before, or a failed upload would leave a row pointing at nothing.
+    storage: { type: String, enum: ['local', 's3'], default: 'local' },
+    // Bucket, key, region and endpoint together are a complete address. Recorded
+    // per row rather than read from settings at delete time, because settings
+    // describe where the NEXT backup goes — point the platform at a new bucket
+    // and every existing row would otherwise be looked up in the wrong place.
+    // Blank on rows written before these were recorded; the current settings are
+    // used as the fallback for those.
+    s3_bucket: { type: String, default: '' },
+    s3_key: { type: String, default: '' },
+    s3_region: { type: String, default: '' },
+    s3_endpoint: { type: String, default: '' },
+    // Why an upload didn't happen, when one was expected. Surfaced on the row so
+    // a misconfigured bucket is visible in the listing rather than only in a log.
+    upload_error: { type: String, default: '' },
+
     collection_count: { type: Number, default: 0 },
     document_count: { type: Number, default: 0 },
 

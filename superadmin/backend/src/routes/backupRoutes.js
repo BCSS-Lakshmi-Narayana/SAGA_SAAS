@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const backupController = require('../controllers/backupController');
 const scheduleController = require('../controllers/backupScheduleController');
+const storageController = require('../controllers/storageController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 
 // Mounted at /api/backups BEFORE the '/api' catch-all in index.js, so this
@@ -16,6 +17,15 @@ const canBackup = authorize('manage_backups', 'manage_super_admins');
 router.use(canBackup);
 
 router.get('/databases', backupController.getDatabases);
+
+// Storage settings moved to /api/storage when they became platform-wide rather
+// than backup-only. These aliases stay so a client mid-deploy — or a browser
+// holding the old page — keeps working; they serve the same global settings.
+// Declared before '/:backupId' because Express matches in order and would
+// otherwise read 'storage' as a backup id.
+router.get('/storage', storageController.getStorageSettings);
+router.put('/storage', storageController.updateStorageSettings);
+router.post('/storage/test', storageController.testStorageSettings);
 
 // Declared before the '/:backupId' routes below — Express matches in order, so
 // '/schedules' would otherwise be read as a backup id.

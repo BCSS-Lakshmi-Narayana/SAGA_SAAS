@@ -74,7 +74,18 @@ const getClient = () => mongoose.connection.getClient();
 
 const ensureStorageDir = async () => {
   const dir = storageDir();
-  await fsp.mkdir(dir, { recursive: true });
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+  } catch (err) {
+    // Windows reports a missing drive letter as ENOENT on "\\?", which tells the
+    // operator nothing at all. Name the directory, and name the setting that
+    // chose it, so the fix is obvious from the message alone.
+    const source = process.env.BACKUP_STORAGE_DIR ? 'BACKUP_STORAGE_DIR' : 'the default location';
+    throw new Error(
+      `Cannot create the backup directory "${dir}" (set by ${source}): ${err.code || err.message}. ` +
+      'Check that the drive exists and the path is writable.'
+    );
+  }
   return dir;
 };
 

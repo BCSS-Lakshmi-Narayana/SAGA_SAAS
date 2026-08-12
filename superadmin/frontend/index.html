@@ -5,12 +5,10 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SAGA - Super Admin Dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-      tailwind.config = {
-        darkMode: 'class'
-      };
-    </script>
+    <!-- Tailwind is compiled into the bundle (see tailwind.config.js) and loaded
+         with the app's own stylesheet. It used to be fetched from a CDN script
+         here, which meant every screen rendered unstyled whenever that host was
+         unreachable. Do not reintroduce that. -->
   </head>
   <body>
     <div id="root"></div>
