@@ -1,5 +1,6 @@
 const Source = require('../models/Source');
 const POI = require('../models/POI');
+const { resolvePlatformIdentity } = require('../services/platformIdentityService');
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
@@ -224,7 +225,14 @@ const createSource = async (req, res) => {
       }
     }
 
-    identifier = normalizeIdentifier(platform, identifier);
+    // Resolve the stable platform id server-side rather than trusting whatever the
+    // form sent — the handle typed in may also be a URL or an outdated name.
+    const identity = await resolvePlatformIdentity(platform, identifier);
+    identifier = normalizeIdentifier(platform, identity?.normalizedIdentifier || identifier);
+
+    if (!display_name || !String(display_name).trim()) {
+      display_name = identity?.resolvedDisplayName || identifier;
+    }
 
     const existing = await Source.findOne({ ...withTenant(req), platform, identifier });
     if (existing) {
@@ -235,6 +243,10 @@ const createSource = async (req, res) => {
       ...withTenant(req),
       platform,
       identifier,
+      platform_user_id: identity?.platformUserId || null,
+      last_identity_refresh_at: identity?.platformUserId ? new Date() : null,
+      profile_image_url: identity?.profileImageUrl || undefined,
+      is_verified: identity?.isVerified === true,
       display_name,
       category: category ? category.toLowerCase() : 'unknown',
       priority: priority || 'medium',
@@ -295,6 +307,10 @@ const createSource = async (req, res) => {
           );
           if (socialMediaIndex !== -1 && !poi.socialMedia[socialMediaIndex].sourceId) {
             poi.socialMedia[socialMediaIndex].sourceId = src.id;
+            // Backfill the stable id on an entry that predates identity resolution.
+            if (!poi.socialMedia[socialMediaIndex].platformUserId && src.platform_user_id) {
+              poi.socialMedia[socialMediaIndex].platformUserId = src.platform_user_id;
+            }
             // Optionally update avatar if missing
             if (!poi.profileImage && src.profile_image_url) {
               poi.profileImage = src.profile_image_url;
@@ -311,11 +327,13 @@ const createSource = async (req, res) => {
               let smSourceId = undefined;
               let smProfileImage = '';
               let smDisplayName = '';
+              let smPlatformUserId = '';
 
               if (isPrimary) {
                 smSourceId = src.id;
                 smProfileImage = src.profile_image_url || '';
                 smDisplayName = src.display_name;
+                smPlatformUserId = src.platform_user_id || '';
               } else if (sm.handle && sm.platform) {
                 // Determine normalized identifier
                 let normId = sm.handle;
@@ -332,10 +350,15 @@ const createSource = async (req, res) => {
                 if (normId) {
                   let exSource = await Source.findOne({ ...withTenant(req), platform: sm.platform, identifier: normId });
                   if (!exSource) {
+                    // Linked handles get their identity resolved too, so a rename on
+                    // any of a POI's accounts stays traceable — not just the primary.
+                    const linkedIdentity = await resolvePlatformIdentity(sm.platform, normId);
                     exSource = await Source.create({
                       ...withTenant(req),
                       platform: sm.platform,
                       identifier: normId,
+                      platform_user_id: linkedIdentity?.platformUserId || null,
+                      last_identity_refresh_at: linkedIdentity?.platformUserId ? new Date() : null,
                       display_name: sm.displayName || sm.handle,
                       category: (sm.category || src.category || 'others').toLowerCase(),
                       priority: sm.priority || src.priority || 'medium',
@@ -370,6 +393,7 @@ const createSource = async (req, res) => {
                     smSourceId = exSource.id;
                     smDisplayName = exSource.display_name;
                     smProfileImage = exSource.profile_image_url || '';
+                    smPlatformUserId = exSource.platform_user_id || '';
                   }
                 }
               }
@@ -378,6 +402,7 @@ const createSource = async (req, res) => {
                 platform: sm.platform,
                 sourceId: smSourceId,
                 handle: sm.handle,
+                platformUserId: smPlatformUserId,
                 displayName: smDisplayName || undefined,
                 profileImage: smProfileImage,
                 followerCount: sm.followerCount || undefined,
@@ -389,6 +414,7 @@ const createSource = async (req, res) => {
               platform: src.platform,
               sourceId: src.id,
               handle: src.identifier,
+              platformUserId: src.platform_user_id || '',
               displayName: src.display_name,
               profileImage: src.profile_image_url || '',
               followerCount: src.follower_count || '',
@@ -992,6 +1018,52 @@ const getInstagramProfile = async (req, res) => {
   }
 };
 
+// @desc    Resolve a stable platform user id from a typed handle/username/url
+// @route   POST /api/sources/resolve-identity
+// @access  Private
+// Read-only lookup — it resolves an identity for the Add Source form and stores
+// nothing. The id it returns is persisted later, by createSource.
+const resolveSourceIdentity = async (req, res) => {
+  try {
+    let { platform, identifier } = req.body || {};
+    platform = String(platform || '').toLowerCase().trim();
+    identifier = String(identifier || '').trim();
+
+    if (!platform || !identifier) {
+      return res.status(400).json({ message: 'platform and identifier are required' });
+    }
+
+    if (platform === 'facebook') {
+      const normalized = normalizeFacebookIdentifier(identifier);
+      if (!normalized || !normalized.identifier) {
+        if (normalized?.kind === 'group') {
+          return res.status(400).json({
+            message:
+              'Facebook group monitoring is not supported with the current RapidAPI Facebook Scraper integration. Please add Facebook Pages (public) instead.'
+          });
+        }
+        return res.status(400).json({ message: 'Invalid Facebook page identifier/URL' });
+      }
+      identifier = normalized.identifier;
+    }
+
+    const identity = await resolvePlatformIdentity(platform, identifier);
+    const normalizedIdentifier = normalizeIdentifier(platform, identity?.normalizedIdentifier || identifier);
+
+    return res.status(200).json({
+      platform,
+      identifier: normalizedIdentifier,
+      platformUserId: identity?.platformUserId || '',
+      displayName: identity?.resolvedDisplayName || '',
+      profileImageUrl: identity?.profileImageUrl || '',
+      isVerified: identity?.isVerified === true,
+      method: identity?.method || 'unresolved'
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
   getSources,
   createSource,
@@ -1002,5 +1074,6 @@ module.exports = {
   scanNow,
   scanAllSources,
   createSourcesBulk,
-  getInstagramProfile
+  getInstagramProfile,
+  resolveSourceIdentity
 };

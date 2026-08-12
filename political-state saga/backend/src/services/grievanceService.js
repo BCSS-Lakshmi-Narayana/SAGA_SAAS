@@ -2017,8 +2017,14 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
         let keywordsSearched = 0;
         const seenTweetIds = new Set();
 
-        for (const kw of keywords) {
-            await (async (kw) => {
+        // Keywords run CONCURRENTLY, in bounded batches. Processing them one at a
+        // time meant each keyword's grievances were fetched, analysed and location
+        // tagged before the next keyword started — so a tenant's later keywords were
+        // never reached before the job's timeout, and produced nothing at all.
+        // The batch size keeps the platform APIs from being hit too hard at once.
+        const KEYWORD_CONCURRENCY = Math.max(1, Number(process.env.GRIEVANCE_KEYWORD_CONCURRENCY) || 3);
+
+        const runKeyword = async (kw) => {
                 const rawKeyword = (kw.keyword || '').trim();
                 if (!rawKeyword) return;
                 keywordsSearched++;
@@ -2231,7 +2237,17 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
                 for (const result of platformResults) {
                     if (result.status === 'fulfilled') totalNew += result.value;
                 }
-            })(kw);
+        };
+
+        for (let i = 0; i < keywords.length; i += KEYWORD_CONCURRENCY) {
+            const batch = keywords.slice(i, i + KEYWORD_CONCURRENCY);
+            // allSettled: one keyword failing must not abandon the keywords after it.
+            const results = await Promise.allSettled(batch.map((kw) => runKeyword(kw)));
+            results.forEach((r, idx) => {
+                if (r.status === 'rejected') {
+                    console.error(`[KeywordFetch] Keyword "${(batch[idx].keyword || '').trim()}" failed: ${r.reason?.message || r.reason}`);
+                }
+            });
         }
 
         console.log(`[KeywordFetch] Complete: ${totalNew} new posts from ${keywordsSearched} keywords`);
