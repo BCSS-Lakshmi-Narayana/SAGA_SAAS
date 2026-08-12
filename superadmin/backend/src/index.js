@@ -48,6 +48,23 @@ app.use('/api/influencer-admin', require('./routes/influencerAdminRoutes'));
 // authenticated download route, never as static files.
 app.use('/api/backups', require('./routes/backupRoutes'));
 
+// Platform file storage — one S3 connection shared by every module that wants
+// it. Backups are simply its first consumer.
+app.use('/api/storage', require('./routes/storageRoutes'));
+
+// Where files are going, in the startup log. A bucket configured months ago and
+// no bucket at all look identical from the outside until something fails.
+require('./services/storageService').getSettings()
+  .then((s) => {
+    const on = (s.provider === 's3' && s.bucket)
+      ? [...s.modules.entries()].filter(([, m]) => m.enabled).map(([k]) => k)
+      : [];
+    console.log(on.length
+      ? `[storage] Bucket "${s.bucket}" in ${s.region} — used by: ${on.join(', ')}.`
+      : '[storage] Files are kept on this server (no bucket in use).');
+  })
+  .catch((err) => console.error('[storage] Could not read storage settings:', err.message));
+
 // Checked at boot rather than when a backup runs: a misspelled BACKUP_STORAGE_DIR
 // or an unmounted volume should be visible in the startup log, not discovered by
 // a schedule failing at 2am.

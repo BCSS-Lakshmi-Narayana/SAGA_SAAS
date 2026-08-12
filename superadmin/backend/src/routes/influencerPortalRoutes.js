@@ -36,6 +36,40 @@ const upload = multer({
   },
 });
 
+// Verification documents (KYC) are kept apart from the proof screenshots above:
+// a different folder, and PDFs are accepted as well as images because a bank
+// letter or a utility bill almost always arrives as one.
+const docsDir = path.join(__dirname, '../../public/uploads/influencer-docs');
+fs.mkdirSync(docsDir, { recursive: true });
+
+const docUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, docsDir),
+    filename: (req, file, cb) => {
+      const safe = (file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safe}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 }, // matches the 10 MB the portal advertises
+  fileFilter: (req, file, cb) => {
+    const ok = /^image\//.test(file.mimetype) || file.mimetype === 'application/pdf';
+    cb(ok ? null : new Error('Only PDF, PNG or JPG files are accepted.'), ok);
+  },
+});
+
+// Multer rejects (too large, wrong type) reach Express as plain errors, which the
+// default handler renders as an HTML 500. The upload modal reads `message` off the
+// JSON body, so without this the creator is told only "Failed to upload document"
+// and never learns which rule they broke.
+const uploadDocFile = (req, res, next) =>
+  docUpload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    const message = err.code === 'LIMIT_FILE_SIZE'
+      ? 'File must be 10 MB or smaller.'
+      : err.message || 'Could not read the uploaded file.';
+    return res.status(400).json({ message });
+  });
+
 // Everything below requires a valid influencer token.
 router.use(protectInfluencer);
 
@@ -43,6 +77,12 @@ router.get('/me', influencerAuthController.getMe);
 router.put('/profile', influencerAuthController.updateProfile);
 router.post('/profile/upload-screenshot', upload.single('file'), influencerPortalController.uploadAndOcrScreenshot);
 router.put('/profile/password', influencerAuthController.changePassword);
+
+// Verification documents. The controller has always implemented these three; the
+// routes were never registered, so every upload from the portal 404'd.
+router.get('/profile/documents', influencerPortalController.listDocuments);
+router.post('/profile/documents', uploadDocFile, influencerPortalController.uploadDocument);
+router.delete('/profile/documents/:docId', influencerPortalController.deleteDocument);
 
 // Notifications feed (available to any logged-in influencer, incl. pending/rejected).
 router.get('/notifications', influencerPortalController.listNotifications);

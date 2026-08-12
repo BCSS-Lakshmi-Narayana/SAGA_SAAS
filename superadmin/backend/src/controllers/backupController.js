@@ -1,6 +1,7 @@
 const fs = require('fs');
 const Backup = require('../models/Backup');
 const backupService = require('../services/backupService');
+const backupStorage = require('../services/backupStorageService');
 const logger = require('../utils/logger');
 
 /**
@@ -36,6 +37,10 @@ const shape = (doc) => ({
   databases: doc.databases || [],
   file_name: doc.file_name,
   file_size: doc.file_size,
+  storage: doc.storage || 'local',
+  s3_bucket: doc.s3_bucket || '',
+  s3_key: doc.s3_key || '',
+  upload_error: doc.upload_error || '',
   collection_count: doc.collection_count,
   document_count: doc.document_count,
   status: doc.status,
@@ -57,6 +62,66 @@ const downloadNameFor = (backup) => {
 };
 
 /**
+ * Where a given row's object lives, as recorded when it was uploaded.
+ *
+ * Rows written before region and endpoint were recorded return null, which means
+ * "fall back to the current settings" — the behaviour those rows have always had,
+ * and correct for them as long as the platform is still pointed at the same
+ * region.
+ */
+const locationOf = (backup) =>
+  (backup?.s3_region || backup?.s3_endpoint)
+    ? { region: backup.s3_region || '', endpoint: backup.s3_endpoint || '' }
+    : null;
+
+/**
+ * Moves a finished archive into the configured bucket, if there is one.
+ *
+ * The local file is removed only after the upload reports success and only when
+ * the operator asked for a move rather than a copy — losing the one copy of a
+ * backup to a half-finished upload would defeat the entire feature. When the
+ * upload fails the archive stays exactly where it is and the reason is recorded
+ * on the row, so the listing shows a working backup with a visible warning
+ * rather than a silent gap.
+ */
+const offloadToBucket = async (backupId, filePath, fileName) => {
+  try {
+    const result = await backupStorage.uploadArchive(filePath, fileName);
+
+    if (result.uploaded) {
+      await Backup.updateOne({ id: backupId }, {
+        $set: {
+          storage: 's3',
+          s3_bucket: result.bucket,
+          s3_key: result.key,
+          // The region and endpoint in force at upload time, so this archive stays
+          // addressable after the platform is pointed at a different bucket.
+          s3_region: result.region || '',
+          s3_endpoint: result.endpoint || '',
+          upload_error: '',
+        },
+      });
+      if (result.deleteLocal) await backupService.removeArchive(fileName).catch(() => {});
+      return;
+    }
+
+    // 'storage-disabled' just means the operator has not switched backups over
+    // to the bucket; that is a configuration, not a problem, and should not
+    // raise a warning on the row.
+    if (result.reason !== 'storage-disabled') {
+      await Backup.updateOne({ id: backupId }, {
+        $set: { upload_error: `Kept on the server — upload failed: ${result.reason}` },
+      });
+    }
+  } catch (err) {
+    logger.error('offloadToBucket', err);
+    await Backup.updateOne({ id: backupId }, {
+      $set: { upload_error: `Kept on the server — upload failed: ${err.message}` },
+    }).catch(() => {});
+  }
+};
+
+/**
  * Runs the dump and settles the row. Never rejects: it is deliberately not
  * awaited by the request handler, and an unhandled rejection would take the
  * process down with it.
@@ -69,6 +134,11 @@ const runBackup = async (backupId, dbNames, fileName) => {
       { id: backupId },
       { $set: { ...stats, status: 'completed', completed_at: new Date(), error: '' } }
     );
+
+    // Offload to the bucket once the archive is complete and the row says so.
+    // Deliberately after the row is marked completed: if the upload fails, the
+    // backup is still a good backup that happens to be local, not a failure.
+    await offloadToBucket(backupId, filePath, fileName);
   } catch (err) {
     logger.error('runBackup', err);
     // The partial archive is worthless and would otherwise sit in storage forever.
@@ -244,18 +314,49 @@ module.exports = {
       // directory was moved still lives in the old one and must remain
       // downloadable.
       const filePath = backupService.locateArchive(backup.file_name);
-      if (!filePath) {
-        return res.status(410).json({ ok: false, message: 'The archive file is no longer on the server' });
+
+      // A local copy is preferred when there is one — no signing, no egress
+      // charge, no dependency on the bucket being reachable right now. This also
+      // covers the "copy, don't move" setting, where both exist.
+      if (filePath) {
+        return res.download(filePath, downloadNameFor(backup), (err) => {
+          // Fires for client disconnects mid-transfer too; headers are already
+          // sent by then, so this can only be logged, never become a response.
+          if (err && !res.headersSent) {
+            logger.error('downloadBackup', err);
+            res.status(500).end();
+          }
+        });
       }
 
-      res.download(filePath, downloadNameFor(backup), (err) => {
-        // Fires for client disconnects mid-transfer too; headers are already sent
-        // by then, so this can only be logged, never turned into a response.
-        if (err && !res.headersSent) {
-          logger.error('downloadBackup', err);
-          res.status(500).end();
+      // Otherwise the archive is in the bucket. The client is redirected to a
+      // short-lived signed link rather than the file being piped through this
+      // server, which would put gigabytes of backup through the app for every
+      // download.
+      if (backup.storage === 's3' && backup.s3_key) {
+        const where = locationOf(backup);
+        const status = await backupStorage.objectStatus(backup.s3_bucket, backup.s3_key, null, where);
+
+        // "Deleted" and "cannot be reached from here" are not the same answer and
+        // must not read the same. Calling a rotated credential a missing archive
+        // invites someone to delete a row whose file is still sitting in a bucket.
+        if (!status.exists) {
+          return status.reachable
+            ? res.status(410).json({ ok: false, message: 'The archive is no longer in the bucket' })
+            : res.status(502).json({
+              ok: false,
+              storage_unreachable: true,
+              message: `The archive could not be reached — it has not been deleted. ${status.message}`,
+            });
         }
-      });
+
+        const url = await backupStorage.presignDownload(
+          backup.s3_bucket, backup.s3_key, downloadNameFor(backup), null, where
+        );
+        return res.json({ ok: true, url, expires_in: backupStorage.DOWNLOAD_URL_TTL_SECONDS });
+      }
+
+      return res.status(410).json({ ok: false, message: 'The archive file is no longer on the server' });
     } catch (error) {
       logger.error('downloadBackup', error);
       res.status(500).json({ ok: false, message: error.message });
@@ -272,10 +373,23 @@ module.exports = {
 
       // File first: a row without its archive is recoverable (delete it again), an
       // archive without its row is orphaned storage nobody can see or clean up.
+      // Both locations are swept — with "copy, don't move" there is a local file
+      // AND an object, and deleting one of them is not deleting the backup.
       await backupService.removeArchive(backup.file_name);
+
+      let objectWarning = '';
+      if (backup.s3_key) {
+        const removed = await backupStorage.deleteObject(
+          backup.s3_bucket, backup.s3_key, null, locationOf(backup)
+        );
+        // The row still goes: leaving it would mean the admin cannot retry, and
+        // the object is named in the warning so it can be removed by hand.
+        if (!removed.ok) objectWarning = ` The copy in the bucket could not be deleted (${removed.message}) — remove ${backup.s3_key} manually.`;
+      }
+
       await Backup.deleteOne({ id: backup.id });
 
-      res.json({ ok: true, message: 'Backup deleted' });
+      res.json({ ok: true, message: `Backup deleted.${objectWarning}`, warning: objectWarning || undefined });
     } catch (error) {
       logger.error('deleteBackup', error);
       res.status(500).json({ ok: false, message: error.message });

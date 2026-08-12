@@ -3,7 +3,7 @@ import axios from 'axios';
 import {
   Plus, X, Download, Trash2, Database, Loader2, AlertTriangle,
   RefreshCw, HardDrive, CheckCircle2, ShieldAlert, CalendarClock, Play,
-  Pause, Pencil, Clock,
+  Pause, Pencil, Clock, UploadCloud,
 } from 'lucide-react';
 import { useRegisterRefresh } from '../components/PageRefresh';
 import Pagination, { paginate } from '../components/Pagination';
@@ -374,6 +374,90 @@ const SchedulesPanel = ({ onError }) => {
   );
 };
 
+/**
+ * Where backup archives go — a summary, not a second form.
+ *
+ * Storage is configured once for the whole platform, so editing it lives on the
+ * Storage page. Duplicating the form here would mean two screens writing one
+ * record, and whichever was saved last would silently win.
+ */
+const BackupDestination = ({ onError }) => {
+  const [settings, setSettings] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    axios.get(`${API_URL}/api/storage`, auth())
+      .then((res) => setSettings(res.data.settings))
+      .catch((err) => onError?.(err.response?.data?.message || 'Could not load storage settings'))
+      .finally(() => setLoading(false));
+  }, [onError]);
+
+  if (loading) {
+    return (
+      <div className="bg-white rounded-xl border border-gray-100 p-10 flex items-center justify-center gap-2 text-gray-400 text-xs font-semibold">
+        <RefreshCw className="h-4 w-4 animate-spin" /> Loading…
+      </div>
+    );
+  }
+
+  const backups = settings?.modules?.find((m) => m.key === 'backups');
+  const bucket = settings?.bucket;
+  // Three states, not two. A bucket being configured and archives actually going
+  // to it are different things, and telling someone to "set up a bucket" when
+  // they already have one sends them to a screen where everything looks correct.
+  const hasBucket = settings?.provider === 's3' && !!bucket;
+  const toBucket = hasBucket && backups?.enabled;
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-100 p-5 max-w-2xl space-y-4">
+      <div className="flex items-start gap-3">
+        <div className="h-10 w-10 rounded-xl bg-gray-50 grid place-items-center flex-shrink-0">
+          {toBucket ? <UploadCloud className="h-5 w-5 text-gray-500" /> : <HardDrive className="h-5 w-5 text-gray-500" />}
+        </div>
+        <div>
+          <p className="text-sm font-bold text-gray-800">
+            {toBucket && 'Archives are uploaded to Amazon S3'}
+            {!toBucket && hasBucket && 'Archives are still kept on this server'}
+            {!hasBucket && 'Archives are kept on this server'}
+          </p>
+          <p className="text-xs text-gray-500 mt-0.5">
+            {toBucket && (
+              <>Bucket <span className="font-semibold text-gray-700">{bucket}</span>, under{' '}
+                <span className="font-mono text-[11px]">{backups.prefix}/</span>
+                {backups.delete_local_after_upload ? ' — the local copy is removed once uploaded.' : ' — a local copy is kept as well.'}</>
+            )}
+            {!toBucket && hasBucket && (
+              <><span className="font-semibold text-gray-700">{bucket}</span> is configured, but
+                &ldquo;Database backups&rdquo; is switched off, so nothing is being sent to it.</>
+            )}
+            {!hasBucket && 'Set up a bucket to keep backups off the machine they protect.'}
+          </p>
+        </div>
+      </div>
+
+      {!toBucket && (
+        <p className="flex items-start gap-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 mt-0.5" />
+          A backup on the same disk as the application dies with it. This protects against deleting a record,
+          not against losing the instance.
+        </p>
+      )}
+
+      <a href="/storage"
+        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white transition hover:opacity-90"
+        style={{ background: ORANGE }}>
+        <UploadCloud className="h-4 w-4" />
+        {toBucket && 'Change storage settings'}
+        {!toBucket && hasBucket && 'Switch backups over'}
+        {!hasBucket && 'Set up S3 storage'}
+      </a>
+      <p className="text-[11px] text-gray-400">
+        Storage is shared by every module that stores files, so it is configured once on the Storage page.
+      </p>
+    </div>
+  );
+};
+
 const Backups = () => {
   const [tab, setTab] = useState('backups');
   const [backups, setBackups] = useState([]);
@@ -420,6 +504,23 @@ const Backups = () => {
       // Fetched as a blob rather than pointed at with a link: the route is behind
       // the bearer token, which a plain navigation would not send.
       const res = await axios.get(`${API_URL}/api/backups/${backup.id}/download`, { ...auth(), responseType: 'blob' });
+
+      // An archive held in S3 comes back as a short-lived signed link instead of
+      // the file, so it downloads straight from the bucket rather than being
+      // piped through the backend. Detected by content type, because the same
+      // endpoint answers both ways depending on where the archive ended up.
+      if (res.data.type?.includes('application/json')) {
+        const { url: signed, message } = JSON.parse(await res.data.text());
+        if (!signed) throw new Error(message || 'No download link was returned');
+        const link = document.createElement('a');
+        link.href = signed;
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return;
+      }
+
       const url = window.URL.createObjectURL(res.data);
       const a = document.createElement('a');
       a.href = url;
@@ -488,6 +589,7 @@ const Backups = () => {
         {[
           { id: 'backups', label: 'Manual Backup', icon: HardDrive },
           { id: 'schedules', label: 'Schedules', icon: CalendarClock },
+          { id: 'storage', label: 'Storage', icon: UploadCloud },
         ].map(({ id, label, icon: Icon }) => (
           <button key={id} onClick={() => setTab(id)}
             className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition border-b-2 -mb-px ${
@@ -508,6 +610,7 @@ const Backups = () => {
       )}
 
       {tab === 'schedules' && <SchedulesPanel onError={setError} />}
+      {tab === 'storage' && <BackupDestination onError={setError} />}
 
       <div className={`bg-white rounded-xl border border-gray-100 overflow-hidden ${tab === 'backups' ? '' : 'hidden'}`}>
         {loading ? (
@@ -558,7 +661,22 @@ const Backups = () => {
                         </p>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-semibold text-gray-600 whitespace-nowrap">{formatBytes(b.file_size)}</td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <span className="font-semibold text-gray-600">{formatBytes(b.file_size)}</span>
+                      {b.status === 'completed' && (
+                        <span className="flex items-center justify-end gap-1 text-[10px] text-gray-400 mt-0.5">
+                          {b.storage === 's3'
+                            ? <><UploadCloud className="h-3 w-3" /> {b.s3_bucket || 'S3'}</>
+                            : <><HardDrive className="h-3 w-3" /> On server</>}
+                        </span>
+                      )}
+                      {b.upload_error && (
+                        <span className="flex items-center justify-end gap-1 text-[10px] text-amber-600 font-semibold mt-0.5"
+                          title={b.upload_error}>
+                          <AlertTriangle className="h-3 w-3" /> Not uploaded
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-center"><StatusPill status={b.status} /></td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <p className="text-xs text-gray-600">{formatWhen(b.created_at)}</p>

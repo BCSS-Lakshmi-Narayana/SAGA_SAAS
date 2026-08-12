@@ -164,11 +164,22 @@ const pruneOldRuns = async (schedule) => {
   const finished = await Backup.find({ schedule_id: schedule.id, status: { $ne: 'running' } })
     .sort({ created_at: -1 })
     .skip(keep)
-    .select('id file_name')
+    .select('id file_name s3_bucket s3_key s3_region s3_endpoint')
     .lean();
 
   for (const old of finished) {
     await backupService.removeArchive(old.file_name).catch(() => {});
+    // Retention has to reach the bucket too, or a nightly schedule keeps 7 rows
+    // locally while quietly accumulating every archive it ever made in S3. Each
+    // row is deleted at the address it recorded, not at wherever the platform
+    // points today.
+    if (old.s3_key) {
+      const where = (old.s3_region || old.s3_endpoint)
+        ? { region: old.s3_region || '', endpoint: old.s3_endpoint || '' }
+        : null;
+      await require('./backupStorageService').deleteObject(old.s3_bucket, old.s3_key, null, where)
+        .catch((err) => logger.error('pruneOldRuns:s3', err));
+    }
     await Backup.deleteOne({ id: old.id });
   }
   return finished.length;
