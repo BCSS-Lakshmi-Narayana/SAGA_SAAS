@@ -404,30 +404,162 @@ a {
 /* ==========================================
    PREMIUM ENTERPRISE TEAL THEME OVERRIDES
    ========================================== */
-body {
+.teal body {
   color: #24324A;
 }
 
-.text-gray-800,
-.text-gray-900,
-.text-black,
-.text-slate-900,
-.text-slate-800 {
+.teal .text-gray-800,
+.teal .text-gray-900,
+.teal .text-black,
+.teal .text-slate-900,
+.teal .text-slate-800 {
   color: #24324A !important;
 }
 
-.text-gray-400,
-.text-gray-500,
-.text-slate-400,
-.text-slate-500 {
+.teal .text-gray-400,
+.teal .text-gray-500,
+.teal .text-slate-400,
+.teal .text-slate-500 {
   color: #6B7788 !important;
 }
 
-.border-gray-100,
-.border-gray-200,
-.border-gray-300,
-.border-slate-100,
-.border-slate-200,
-.border-slate-300 {
+.teal .border-gray-100,
+.teal .border-gray-200,
+.teal .border-gray-300,
+.teal .border-slate-100,
+.teal .border-slate-200,
+.teal .border-slate-300 {
   border-color: #D6E2E5 !important;
 }
+
+/* ==========================================
+   OPTION 4: VIBRANT/CREATIVE (WARM GRADIENT)
+   SAGA TENANT DESIGN OVERRIDES
+   ========================================== */
+.saga body {
+  background: linear-gradient(135deg, #FF6B00 0%, #FF8E53 50%, #FF4B2B 100%) !important;
+  color: #FFF5F0;
+}
+
+.saga .min-h-screen {
+  background: linear-gradient(135deg, #FF6B00 0%, #FF8E53 50%, #FF4B2B 100%) !important;
+}
+
+/* Glassmorphic White/Warm Panels */
+.saga .bg-white {
+  background-color: rgba(255, 255, 255, 0.15) !important;
+  backdrop-filter: blur(20px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18), inset 0 1px 0 0 rgba(255, 255, 255, 0.2) !important;
+  border-radius: 24px !important;
+}
+
+/* Elevating hover with golden aura */
+.saga .bg-white:hover {
+  transform: translateY(-4px) scale(1.002);
+  border-color: rgba(255, 255, 255, 0.45) !important;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.25), 0 0 24px rgba(255, 215, 0, 0.2), inset 0 1px 0 0 rgba(255, 255, 255, 0.3) !important;
+}
+
+/* Input Fields in Saga Theme */
+.saga input,
+.saga select,
+.saga textarea {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  color: #FFFFFF !important;
+}
+
+.saga input::placeholder {
+  color: rgba(255, 255, 255, 0.6) !important;
+}
+
+.saga input:focus,
+.saga select:focus,
+.saga textarea:focus {
+  border-color: #FFD700 !important;
+  box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.25) !important;
+}
+
+/* Header & Sidebar for Saga (Creative design) */
+.saga header {
+  background: rgba(0, 0, 0, 0.25) !important;
+  backdrop-filter: blur(16px) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+}
+
+.saga aside {
+  background: rgba(0, 0, 0, 0.3) !important;
+  backdrop-filter: blur(16px) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
+}
+
+/* Sidebar Navigation elements */
+.saga aside nav a {
+  color: rgba(255, 255, 255, 0.7) !important;
+  transition: all 200ms ease;
+}
+
+.saga aside nav a:hover {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  color: #FFFFFF !important;
+}
+
+.saga aside nav a.active {
+  background: linear-gradient(90deg, #FF6B00 0%, #FF8E53 100%) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 4px 15px rgba(255, 107, 0, 0.25) !important;
+}
+
+/* Primary Button: Shimmering Gold/Orange */
+.saga button.bg-\[\#F97316\]:not(.logo-btn),
+.saga button.bg-orange-500 {
+  background: linear-gradient(90deg, #FF8E53 0%, #FF6B00 100%) !important;
+  box-shadow: 0 4px 15px rgba(255, 107, 0, 0.3), inset 0 1px 0 0 rgba(255, 255, 255, 0.2) !important;
+  color: #FFFFFF !important;
+}
+
+.saga button.bg-\[\#F97316\]:not(.logo-btn):hover,
+.saga button.bg-orange-500:hover {
+  background: linear-gradient(90deg, #FF6B00 0%, #E04E00 100%) !important;
+  box-shadow: 0 6px 20px rgba(255, 107, 0, 0.4), inset 0 1px 0 0 rgba(255, 255, 255, 0.25) !important;
+}
+
+/* Typography and borders */
+.saga .text-gray-800,
+.saga .text-gray-900,
+.saga .text-black,
+.saga .text-slate-900,
+.saga .text-slate-800 {
+  color: #FFFFFF !important;
+}
+
+.saga .text-gray-400,
+.saga .text-gray-500,
+.saga .text-slate-400,
+.saga .text-slate-500 {
+  color: rgba(255, 255, 255, 0.7) !important;
+}
+
+.saga .text-gray-600,
+.saga .text-slate-600 {
+  color: rgba(255, 255, 255, 0.8) !important;
+}
+
+.saga .border-gray-100,
+.saga .border-gray-200,
+.saga .border-gray-300,
+.saga .border-slate-100,
+.saga .border-slate-200,
+.saga .border-slate-300 {
+  border-color: rgba(255, 255, 255, 0.15) !important;
+}
+
+.saga .portal-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-position: right 10px center;
+  background-color: rgba(255, 255, 255, 0.15) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  color: #FFFFFF !important;
+}

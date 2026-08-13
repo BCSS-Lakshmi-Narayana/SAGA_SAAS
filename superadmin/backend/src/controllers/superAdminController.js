@@ -8,6 +8,8 @@ const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const logger = require('../utils/logger');
+const mailer = require('../utils/mailer');
+
 
 const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
 const IV_LENGTH = 16;
@@ -275,8 +277,22 @@ const superAdminController = {
         political_config: created.political_config || tenantData.political_config,
         police_config: tenantData.police_config,
         state_config: created.state_config || tenantData.state_config,
-        location_config: created.location_config || tenantData.location_config
       });
+
+      // Send Welcome Email to Client Admin if requested (defaults to true)
+      const targetEmail = tenantData.client_email || tenantData.admin_email || response.data.admin_credentials?.email;
+      const targetPassword = tenantData.password || tenantData.admin_password || response.data.admin_credentials?.password;
+      const shouldSendEmail = tenantData.send_email !== false;
+      
+      if (shouldSendEmail && targetEmail && targetPassword) {
+        mailer.sendTenantWelcomeEmail(
+          targetEmail,
+          targetPassword,
+          response.data.subdomain_url,
+          tenantData.client_name || tenantData.name || 'Admin',
+          tenantData.app_name || created.name || 'Saga Platform'
+        ).catch(err => logger.error('WelcomeEmailTrigger', err));
+      }
 
       res.json({
         ok: true,

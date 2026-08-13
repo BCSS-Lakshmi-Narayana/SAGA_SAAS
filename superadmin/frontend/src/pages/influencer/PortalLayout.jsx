@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, NavLink, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon, X, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, User, Gavel, ListChecks, Briefcase, LogOut, Megaphone, Bell, CheckCheck, ChevronLeft, ChevronRight, Search, ChevronDown, MessageSquare, Send, Settings, Lock, HelpCircle, Paperclip, Smile, Sun, Moon, Palette, Sparkles, X, RefreshCw } from 'lucide-react';
 import inf, { INF_TOKEN_KEY, getInfluencerUser, clearInfluencerSession, API_URL } from './api';
 import { useTheme } from './ThemeContext';
 import { PageRefreshProvider, usePageRefresh } from '../../components/PageRefresh';
@@ -63,14 +63,43 @@ export const RequireInfluencerAuth = ({ children }) => {
 };
 
 const ThemeToggle = ({ theme, setTheme }) => {
+  const getThemeIcon = () => {
+    switch (theme) {
+      case 'light': return <Moon className="h-[19px] w-[19px]" />;
+      case 'dark': return <Palette className="h-[19px] w-[19px] text-teal-600 dark:text-teal-400" />;
+      case 'teal': return <Sparkles className="h-[19px] w-[19px] text-orange-500" />;
+      case 'saga': return <Sun className="h-[19px] w-[19px]" />;
+      default: return <Moon className="h-[19px] w-[19px]" />;
+    }
+  };
+
+  const getThemeTitle = () => {
+    switch (theme) {
+      case 'light': return 'Switch to Dark Mode';
+      case 'dark': return 'Switch to Enterprise Teal Mode';
+      case 'teal': return 'Switch to Saga Tenant Mode';
+      case 'saga': return 'Switch to Light Mode';
+      default: return 'Switch Theme';
+    }
+  };
+
+  const cycleTheme = () => {
+    setTheme(prev => {
+      if (prev === 'light') return 'dark';
+      if (prev === 'dark') return 'teal';
+      if (prev === 'teal') return 'saga';
+      return 'light';
+    });
+  };
+
   return (
     <button
       type="button"
-      onClick={() => setTheme(prev => prev === 'light' ? 'dark' : 'light')}
+      onClick={cycleTheme}
       className="text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200 p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-lg border border-transparent dark:border-slate-700/40 transition-colors duration-200 focus:outline-none cursor-pointer flex items-center justify-center"
-      title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+      title={getThemeTitle()}
     >
-      {theme === 'light' ? <Moon className="h-[19px] w-[19px]" /> : <Sun className="h-[19px] w-[19px]" />}
+      {getThemeIcon()}
     </button>
   );
 };

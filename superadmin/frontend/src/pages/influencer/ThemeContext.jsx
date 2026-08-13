@@ -10,16 +10,24 @@ export const ThemeProvider = ({ children }) => {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.remove('dark', 'teal', 'saga');
     if (theme === 'dark') {
       root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    } else if (theme === 'teal') {
+      root.classList.add('teal');
+    } else if (theme === 'saga') {
+      root.classList.add('saga');
     }
     localStorage.setItem('inf_theme', theme);
   }, [theme]);
 
   const toggleTheme = () => {
-    setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
+    setTheme(prev => {
+      if (prev === 'light') return 'dark';
+      if (prev === 'dark') return 'teal';
+      if (prev === 'teal') return 'saga';
+      return 'light';
+    });
   };
 
   return (
@@ -36,3 +44,4 @@ export const useTheme = () => {
   }
   return context;
 };
+
