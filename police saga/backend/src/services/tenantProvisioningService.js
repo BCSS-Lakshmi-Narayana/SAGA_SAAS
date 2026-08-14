@@ -48,6 +48,18 @@ const provisionTenantDatabase = async (tenant, { force = false } = {}) => {
   // would explain it is gone. Cluster-wide limits make this a real case, not a
   // theoretical one (Atlas shared tiers cap total collections), so fail here and
   // let the caller roll the tenant back.
+  // Running out of collections is not a fault in this tenant — it is the cluster
+  // being full, and it will fail identically for every tenant onboarded from now
+  // on. Saying so directly saves the operator from reading it as a bad name or a
+  // transient glitch and retrying into the same wall.
+  if (results.capacityError) {
+    throw new Error(
+      `the database cluster has no room for another tenant — ${results.capacityError}. ` +
+      'Each tenant needs its own set of collections, and the cluster is at its limit. ' +
+      'Raise the cluster tier, remove tenants that are no longer needed, or set TENANT_DB_MODE=shared.'
+    );
+  }
+
   if (failed.length) {
     const detail = failed.slice(0, 3).map((f) => `${f.model}: ${f.error}`).join('; ');
     throw new Error(
