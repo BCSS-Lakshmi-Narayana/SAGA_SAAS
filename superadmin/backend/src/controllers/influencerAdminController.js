@@ -14,6 +14,7 @@ const { notifyInfluencer, notifyAllApproved } = require('../services/notificatio
 const { listLocationSuggestions } = require('../services/locationReference');
 const { closeExpiredCampaigns } = require('../services/campaignClosureService');
 const { expectedDeliverables } = require('../services/deliverables');
+const uploadedFiles = require('../services/uploadedFiles');
 
 const uploadDir = path.join(__dirname, '../../public/uploads/influencers');
 
@@ -35,11 +36,10 @@ const influencerAdminController = {
   uploadProofScreenshot: async (req, res) => {
     try {
       if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
-      res.json({
-        ok: true,
-        url: `/uploads/influencer-proofs/${req.file.filename}`,
-        originalName: req.file.originalname || '',
-      });
+      const url = await uploadedFiles.offload(
+        'influencer_proofs', req.file, `/uploads/influencer-proofs/${req.file.filename}`
+      );
+      res.json({ ok: true, url, originalName: req.file.originalname || '' });
     } catch (error) {
       console.error('[admin:uploadProofScreenshot]', error.message);
       res.status(500).json({ message: error.message });
@@ -522,6 +522,7 @@ const influencerAdminController = {
       const files = req.files || (req.file ? [req.file] : []);
       if (!files.length) return res.status(400).json({ message: 'No files uploaded' });
 
+      await uploadedFiles.offloadMany('influencer_media', files, (f) => `/uploads/influencers/${f.filename}`);
       const assets = files.map((f) => ({
         url: `/uploads/influencers/${f.filename}`,
         type: f.mimetype?.startsWith('video') ? 'video' : f.mimetype?.startsWith('image') ? 'image' : 'file',
@@ -552,13 +553,15 @@ const influencerAdminController = {
       }
       await campaign.save();
 
-      // Best-effort disk cleanup (only for files we stored under our uploads dir).
+      // Best-effort cleanup of both copies — the file on this server, and the
+      // object in the bucket if this module has been moved to S3.
       try {
         const filename = path.basename(url);
         if (url.startsWith('/uploads/influencers/')) {
           const filePath = path.join(uploadDir, filename);
           if (filePath.startsWith(uploadDir) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
         }
+        await uploadedFiles.remove(url);
       } catch (e) { console.error('[admin:removeCampaignAsset:unlink]', e.message); }
 
       res.json({ ok: true, assets: campaign.assets });

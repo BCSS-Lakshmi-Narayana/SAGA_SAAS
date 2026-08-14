@@ -1131,6 +1131,18 @@ const DetailRow = ({ label, value, hint, hintClass = 'text-gray-400', valueClass
   </div>
 );
 
+const WorkflowStep = ({ num, title, desc }) => (
+  <div className="flex flex-col items-center text-center max-w-[140px] space-y-2 opacity-50 dark:opacity-40">
+    <div className="h-9 w-9 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xs font-bold text-gray-500 dark:text-slate-400">
+      {num}
+    </div>
+    <div className="space-y-0.5">
+      <p className="text-[11px] font-bold text-gray-800 dark:text-slate-200">{title}</p>
+      <p className="text-[9px] text-gray-400 dark:text-slate-500 leading-tight">{desc}</p>
+    </div>
+  </div>
+);
+
 const StatCard = ({ label, value, subtitle, icon: Icon, iconBgClass, iconTextClass }) => (
   <div className="bg-white dark:bg-[#162033] pl-7 pr-4.5 py-4.5 rounded-xl border border-[#EAECEF] dark:border-slate-800 shadow-xs flex items-center gap-[18px] text-left transition-all duration-300 hover:-translate-y-0.5 min-h-[96px]">
     <div className={`h-10 w-10 rounded-full ${iconBgClass} ${iconTextClass} flex items-center justify-center flex-shrink-0`}>

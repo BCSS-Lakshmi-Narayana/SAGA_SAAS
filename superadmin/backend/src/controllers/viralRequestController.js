@@ -240,6 +240,11 @@ const viralRequestController = {
       const files = req.files || (req.file ? [req.file] : []);
       if (!files.length) return res.status(400).json({ message: 'No files uploaded' });
       const base = publicBaseUrl(req);
+      // Offloaded under the same path the URL below is built from — these come
+      // back absolute for the tenant sagas, but the stored path is the relative
+      // one, which is what /uploads resolves and what the record must match.
+      await require('../services/uploadedFiles')
+        .offloadMany('influencer_media', files, (f) => `/uploads/influencers/${f.filename}`);
       const uploads = files.map((f) => ({
         url: `${base}/uploads/influencers/${f.filename}`,
         kind: kindOfMime(f.mimetype),
