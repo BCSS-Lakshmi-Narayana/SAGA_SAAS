@@ -10,7 +10,7 @@ const ORANGE = '#E05F27';
 
 const SuperAdminLogin = () => {
   const navigate = useNavigate();
-  const [email, setEmail] = useState('admin@saga-platform.in');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -122,7 +122,7 @@ const SuperAdminLogin = () => {
                     type="email" value={email}
                     onChange={(e) => setEmail(e.target.value)} required
                     className="w-full h-11 pl-10 pr-4 text-sm text-[#1F2937] border border-[#D8E3E5] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#5B677A]/15 focus:border-[#5B677A] bg-[#F8F9FB] transition"
-                    placeholder="admin@email.com"
+                    placeholder="Enter Email Address"
                   />
                 </div>
               </div>

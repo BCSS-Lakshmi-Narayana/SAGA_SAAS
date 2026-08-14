@@ -531,7 +531,7 @@ const TenantOnboarding = () => {
                   onChange={(e) => set('send_email', e.target.checked)}
                   className="h-4.5 w-4.5 rounded border-gray-300 text-[#033A66] focus:ring-[#033A66]/20 transition cursor-pointer"
                 />
-                <label htmlFor="send_email" className="text-xs font-bold text-gray-600 cursor-pointer select-none uppercase tracking-wider">
+                <label htmlFor="send_email" className="text-xs font-bold text-gray-600 cursor-pointer select-none tracking-wider">
                   Send onboarding welcome email with login credentials
                 </label>
               </div>

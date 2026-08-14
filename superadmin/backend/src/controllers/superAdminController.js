@@ -285,13 +285,22 @@ const superAdminController = {
       const shouldSendEmail = tenantData.send_email !== false;
       
       if (shouldSendEmail && targetEmail && targetPassword) {
-        mailer.sendTenantWelcomeEmail(
-          targetEmail,
-          targetPassword,
-          response.data.subdomain_url,
-          tenantData.client_name || tenantData.name || 'Admin',
-          tenantData.app_name || created.name || 'Saga Platform'
-        ).catch(err => logger.error('WelcomeEmailTrigger', err));
+        // The configs the saga actually built win over what was submitted —
+        // location_config and state_config are resolved server-side, so the mail
+        // describes the workspace as provisioned rather than as requested.
+        mailer.sendTenantWelcomeEmail({
+          toEmail: targetEmail,
+          password: targetPassword,
+          loginUrl: response.data.subdomain_url,
+          clientName: tenantData.client_name || tenantData.name || 'Admin',
+          appName: tenantData.app_name || created.name || 'Saga Platform',
+          type,
+          slug: created.slug || tenantData.subdomain,
+          plan: tenantData.plan,
+          politicalConfig: created.political_config || tenantData.political_config,
+          stateConfig: created.state_config || tenantData.state_config,
+          policeConfig: created.police_config || tenantData.police_config,
+        }).catch(err => logger.error('WelcomeEmailTrigger', err));
       }
 
       res.json({
