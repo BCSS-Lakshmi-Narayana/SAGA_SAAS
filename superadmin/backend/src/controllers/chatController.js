@@ -131,7 +131,8 @@ const chatController = {
         return res.status(400).json({ message: 'No file provided' });
       }
 
-      const fileUrl = `/uploads/chat/${req.file.filename}`;
+      const fileUrl = await require('../services/uploadedFiles')
+        .offload('chat_attachments', req.file, `/uploads/chat/${req.file.filename}`);
       res.json({
         ok: true,
         attachment: {

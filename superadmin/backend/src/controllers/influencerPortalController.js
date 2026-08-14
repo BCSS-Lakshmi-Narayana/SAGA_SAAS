@@ -11,6 +11,7 @@ const { notifyAdmins } = require('../services/notificationService');
 const { isBiddingClosed } = require('../services/campaignClosureService');
 const { listLocationSuggestions } = require('../services/locationReference');
 const { expectedDeliverables } = require('../services/deliverables');
+const uploadedFiles = require('../services/uploadedFiles');
 
 const docsDir = path.join(__dirname, '../../public/uploads/influencer-docs');
 
@@ -52,12 +53,16 @@ const documentIconType = (name = '') => {
   return 'file-text';
 };
 
-// Best-effort disk cleanup — only ever touches files inside our own docs folder.
-const removeDocumentFile = (url) => {
+// Best-effort cleanup — only ever touches files inside our own docs folder, and
+// the bucket copy too when this module has been moved to S3. Removing one and
+// not the other would leave an identity document sitting in storage that nothing
+// in the app can see or delete.
+const removeDocumentFile = async (url) => {
   try {
     if (!url || !url.startsWith('/uploads/influencer-docs/')) return;
     const filePath = path.join(docsDir, path.basename(url));
     if (filePath.startsWith(docsDir) && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    await uploadedFiles.remove(url);
   } catch (e) {
     console.error('[portal:removeDocumentFile]', e.message);
   }
@@ -540,8 +545,11 @@ const influencerPortalController = {
         engagementRate, avgImpressions, lastSyncDate, detectedText,
       } = await ocrService.extractProfileDetails(filePath, fileName);
 
-      // Return public URL path for frontend serving
-      const screenshotUrl = `/uploads/influencer-proofs/${req.file.filename}`;
+      // Offloaded AFTER the OCR, deliberately: the OCR reads the file from disk,
+      // and this module may be set to delete the local copy once uploaded.
+      const screenshotUrl = await uploadedFiles.offload(
+        'influencer_proofs', req.file, `/uploads/influencer-proofs/${req.file.filename}`
+      );
 
       res.json({
         ok: true,
@@ -586,12 +594,14 @@ const influencerPortalController = {
       // Re-uploading the same document type replaces the previous copy.
       const previous = (inf.verificationDocuments || []).filter((d) => d.name === name);
       inf.verificationDocuments = (inf.verificationDocuments || []).filter((d) => d.name !== name);
-      previous.forEach((d) => removeDocumentFile(d.url));
+      await Promise.all(previous.map((d) => removeDocumentFile(d.url)));
+
+      const url = await uploadedFiles.offload('influencer_docs', req.file, `/uploads/influencer-docs/${req.file.filename}`);
 
       inf.verificationDocuments.unshift({
         name,
         type: documentIconType(name),
-        url: `/uploads/influencer-docs/${req.file.filename}`,
+        url,
         originalName: req.file.originalname || '',
         mimeType: req.file.mimetype || '',
         size: req.file.size || 0,
@@ -624,7 +634,7 @@ const influencerPortalController = {
 
       inf.verificationDocuments = docs.filter((d) => String(d.id) !== String(req.params.docId));
       await inf.save();
-      removeDocumentFile(doc.url);
+      await removeDocumentFile(doc.url);
 
       res.json({ ok: true, documents: inf.verificationDocuments, influencer: publicInfluencer(inf) });
     } catch (error) {

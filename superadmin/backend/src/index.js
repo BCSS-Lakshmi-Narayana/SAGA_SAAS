@@ -32,7 +32,11 @@ connectDB();
 // services/campaignClosureService). Runs on boot, then on an interval.
 require('./services/campaignClosureService').startCampaignClosureScheduler();
 
-// Static serving for influencer campaign content (images/videos) uploaded by the admin.
+// Uploaded files. The redirect handler runs first and only acts when the file is
+// NOT on disk — i.e. when its module has been moved to S3 and the local copy
+// removed. Everything else falls straight through to static serving, so paths
+// stored before the move keep working unchanged.
+app.use('/uploads', require('./middleware/serveUploads'));
 app.use('/uploads', express.static(require('path').join(__dirname, '../public/uploads')));
 
 // Influencer module — additive, lives entirely in the Super Admin DB. Mounted BEFORE
