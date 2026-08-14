@@ -1,6 +1,8 @@
 const nodemailer = require('nodemailer');
 const SmtpConfig = require('../models/SmtpConfig');
 const crypto = require('crypto');
+const path = require('path');
+const logger = require('./logger');
 
 const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
 
@@ -42,7 +44,7 @@ const createTransporter = async () => {
       }
     }
   } catch (err) {
-    console.error('[SMTP] Failed to load dynamic SMTP config from DB, falling back to environment config:', err.message);
+    logger.error('SMTP', err);
   }
 
   const host = process.env.SMTP_HOST;
@@ -75,7 +77,7 @@ const createTransporter = async () => {
 const sendSuperAdminOtpEmail = async (toEmail, otpCode, userName) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send Super Admin OTP email');
+    logger.error('SMTP', new Error('Not configured — cannot send Super Admin OTP email'));
     return false;
   }
 
@@ -127,7 +129,7 @@ const sendSuperAdminOtpEmail = async (toEmail, otpCode, userName) => {
     console.log(`[SMTP] Super Admin OTP email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send Super Admin OTP email: ${err.message}`);
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -138,7 +140,7 @@ const sendSuperAdminOtpEmail = async (toEmail, otpCode, userName) => {
 const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send Super Admin password reset email');
+    logger.error('SMTP', new Error('Not configured — cannot send Super Admin password reset email'));
     return false;
   }
 
@@ -197,7 +199,7 @@ const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => 
     console.log(`[SMTP] Super Admin password reset email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send Super Admin reset email: ${err.message}`);
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -208,7 +210,7 @@ const sendSuperAdminPasswordResetEmail = async (toEmail, resetUrl, userName) => 
 const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send Influencer OTP email');
+    logger.error('SMTP', new Error('Not configured — cannot send Influencer OTP email'));
     return false;
   }
 
@@ -260,7 +262,7 @@ const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
     console.log(`[SMTP] Influencer OTP email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send Influencer OTP email: ${err.message}`);
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -271,7 +273,7 @@ const sendInfluencerOtpEmail = async (toEmail, otpCode, name) => {
 const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, offerType, amount) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send campaign registration email');
+    logger.error('SMTP', new Error('Not configured — cannot send campaign registration email'));
     return false;
   }
   const fromName = process.env.SMTP_FROM_NAME || 'SAGA-INFLUENCER-PORTAL';
@@ -326,7 +328,7 @@ const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, o
     console.log(`[SMTP] Campaign registration email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send campaign registration email: ${err.message}`);
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -338,7 +340,7 @@ const sendCampaignRegistrationEmail = async (toEmail, userName, campaignTitle, o
 const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send Influencer verified email');
+    logger.error('SMTP', new Error('Not configured — cannot send Influencer verified email'));
     return false;
   }
 
@@ -388,7 +390,7 @@ const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
     console.log(`[SMTP] Influencer verified email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send Influencer verified email: ${err.message}`);
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -399,7 +401,7 @@ const sendInfluencerVerifiedEmail = async (toEmail, userName) => {
 const sendInfluencerPasswordResetEmail = async (toEmail, resetUrl, userName) => {
   const transporter = await createTransporter();
   if (!transporter) {
-    console.error('[SMTP] Not configured — cannot send Influencer password reset email');
+    logger.error('SMTP', new Error('Not configured — cannot send Influencer password reset email'));
     return false;
   }
 
@@ -458,7 +460,75 @@ const sendInfluencerPasswordResetEmail = async (toEmail, resetUrl, userName) => 
     console.log(`[SMTP] Influencer password reset email sent to ${toEmail}: ${info.messageId}`);
     return true;
   } catch (err) {
-    console.error(`[SMTP] Failed to send Influencer reset email: ${err.message}`);
+    logger.error('SMTP', err);
+    return false;
+  }
+};
+
+/**
+ * Send welcome email to a new tenant admin with login credentials.
+ */
+const sendTenantWelcomeEmail = async (toEmail, password, subdomainUrl, clientName, appName) => {
+  const transporter = await createTransporter();
+  if (!transporter) {
+    logger.error('SMTP', new Error('Not configured — cannot send welcome email'));
+    return false;
+  }
+  const fromName = process.env.SMTP_FROM_NAME || 'SAGA-ADMIN';
+  const fromEmail = transporter.options.auth.user;
+  const loginUrl = subdomainUrl || `https://${appName}.saga.in`;
+  
+  const html = `
+    <div style="background-color: #F3F4F6; padding: 40px 10px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; text-align: left;">
+      <table cellpadding="0" cellspacing="0" border="0" width="100%" style="width: 100%; max-width: 580px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; box-shadow: 0 16px 40px rgba(30, 46, 90, 0.08); border: 1px solid #E5E7EB;">
+        <!-- Premium Header containing Logo -->
+        <tr>
+          <td style="background-color: #ffffff; padding: 20px 30px 12px 30px; text-align: center; border-bottom: 1px solid #F3F4F6;">
+            <div style="display: inline-block;">
+              <img src="cid:sagasuperlogo" alt="SAGA Logo" width="220" height="60" style="display: block; margin: 0 auto; border: 0; max-width: 100%; height: auto;" />
+            </div>
+          </td>
+        </tr>
+        <!-- Main Content -->
+        <tr>
+          <td style="padding: 16px 30px 40px 30px;">
+            <h1 style="color: #1E2D5A; font-size: 24px; font-weight: 800; margin: 0 0 16px 0; line-height: 1.3; letter-spacing: -0.02em;">
+              Welcome to Your Blura Saga Workspace
+            </h1>
+            <p style="color: #4B5563; font-size: 15px; line-height: 1.6; margin: 0 0 28px 0;">
+              Hi <strong>${clientName}</strong>,
+            </p>
+            <p style="color: #4B5563; font-size: 15px; line-height: 1.6; margin: 0 0 28px 0;">
+              We are pleased to inform you that your workspace has been successfully created and configured.
+            </p>
+          </td>
+        </tr>
+        <!-- Footer -->
+        <tr>
+          <td style="background-color: #F8FAFC; border-top: 1px solid #E2E8F0; padding: 24px 30px; text-align: center; color: #64748B; font-size: 11px; font-weight: 500; letter-spacing: 0.2px;">
+            © ${new Date().getFullYear()} BLURA SAGA · Secure Multitenant SaaS Orchestration
+          </td>
+        </tr>
+      </table>
+    </div>
+  `;
+
+  try {
+    const logoPath = path.join(__dirname, 'Logo.png');
+    await transporter.sendMail({
+      from: `"${fromName}" <${fromEmail}>`,
+      to: toEmail,
+      subject: `BLURA SAGA — ${appName} Registration Successful`,
+      html,
+      attachments: [{
+        filename: 'logo.png',
+        path: logoPath,
+        cid: 'sagasuperlogo'
+      }]
+    });
+    return true;
+  } catch (err) {
+    logger.error('SMTP', err);
     return false;
   }
 };
@@ -470,4 +540,5 @@ module.exports = {
   sendCampaignRegistrationEmail,
   sendInfluencerVerifiedEmail,
   sendInfluencerPasswordResetEmail,
+  sendTenantWelcomeEmail,
 };

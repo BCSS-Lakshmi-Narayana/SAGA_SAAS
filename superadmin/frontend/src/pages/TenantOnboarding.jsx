@@ -43,6 +43,7 @@ const TenantOnboarding = () => {
     subdomain: '',          // optional override; defaults to a slug derived from name
     client_email: '',
     password: '',
+    send_email: true,       // send welcome email check
     // political
     politician_name: '',
     party_name: '',
@@ -132,6 +133,7 @@ const TenantOnboarding = () => {
         client_name: form.name.trim(),
         client_email: form.client_email.trim(),
         password: form.password,
+        send_email: form.send_email,
       };
       // Send the chosen subdomain only when explicitly set; otherwise the backend
       // derives a unique slug from the name.
@@ -359,13 +361,13 @@ const TenantOnboarding = () => {
               </Field>
               <Field label="Admin Email" icon={Mail} required>
                 <input type="email" value={form.client_email} onChange={(e) => set('client_email', e.target.value)}
-                  placeholder="admin@client.com" className={inputCls} />
+                  placeholder="admin@client.com" className={inputCls} autoComplete="new-email" />
               </Field>
               <Field label="Password" icon={Lock} required>
                 <div className="relative">
                   <input type={showPw ? 'text' : 'password'} value={form.password}
                     onChange={(e) => set('password', e.target.value)}
-                    placeholder="At least 6 characters" className={`${inputCls} pr-11`} />
+                    placeholder="At least 6 characters" className={`${inputCls} pr-11`} autoComplete="new-password" />
                   <button type="button" onClick={() => setShowPw((s) => !s)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700">
                     {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -521,6 +523,18 @@ const TenantOnboarding = () => {
                   ? 'State and Districts are required. Other config fields are optional and can be updated later from the tenant detail page.'
                   : 'All config fields are optional and can be updated later from the tenant detail page.'}
               </p>
+              <div className="flex items-center gap-3 pt-3 border-t border-gray-100 mt-4">
+                <input
+                  type="checkbox"
+                  id="send_email"
+                  checked={form.send_email}
+                  onChange={(e) => set('send_email', e.target.checked)}
+                  className="h-4.5 w-4.5 rounded border-gray-300 text-[#033A66] focus:ring-[#033A66]/20 transition cursor-pointer"
+                />
+                <label htmlFor="send_email" className="text-xs font-bold text-gray-600 cursor-pointer select-none uppercase tracking-wider">
+                  Send onboarding welcome email with login credentials
+                </label>
+              </div>
             </div>
           )}
 
@@ -535,6 +549,7 @@ const TenantOnboarding = () => {
                 <ReviewRow label="Subdomain" value={`${slugPreview}.${baseDomain}`} mono />
                 <ReviewRow label="Admin Email" value={form.client_email} />
                 <ReviewRow label="Password" value="••••••••" />
+                <ReviewRow label="Send Welcome Email" value={form.send_email ? 'Yes' : 'No'} />
               </ReviewSection>
               {form.type === 'political' && (form.politician_name || form.party_name || form.state) && (
                 <ReviewSection title="Political Config">
