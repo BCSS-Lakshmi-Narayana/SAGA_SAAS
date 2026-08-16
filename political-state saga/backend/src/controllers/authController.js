@@ -332,10 +332,63 @@ const forgotPassword = async (req, res) => {
     const resetUrl = `${origin}/reset-password/${rawToken}`;
 
     const Settings = require('../models/Settings');
-    const settings = await Settings.findOne();
-    const { sendPasswordResetEmail } = require('../services/emailService');
+    const settings = await Settings.findOne({ tenant_id: req.tenantId });
+    let smtpConfig = settings?.smtp_config;
 
-    await sendPasswordResetEmail(settings?.smtp_config, user.email, resetUrl, user.full_name);
+    // Fallback to Global SMTP Config from saga-super-admin database if tenant hasn't set one up
+    if (!smtpConfig || !smtpConfig.host || !smtpConfig.username || !smtpConfig.password) {
+      try {
+        const mongoose = require('mongoose');
+        const adminDb = mongoose.connection.useDb('saga-super-admin', { useCache: true });
+        let SmtpConfig;
+        try {
+          SmtpConfig = adminDb.model('SmtpConfig');
+        } catch {
+          const SmtpSchema = new mongoose.Schema({
+            mailDriver: String,
+            host: String,
+            port: Number,
+            encryption: String,
+            username: String,
+            password: String,
+            enabled: Boolean
+          }, { collection: 'smtp_config' });
+          SmtpConfig = adminDb.model('SmtpConfig', SmtpSchema);
+        }
+        
+        const globalConfig = await SmtpConfig.findOne({ enabled: true });
+        if (globalConfig) {
+          const decryptGlobalPassword = (encryptedText) => {
+            try {
+              const crypto = require('crypto');
+              const key = ('f022c0e59ba42539e5b3fb1f63cf8f24e6035b7b2152d91607e75c47dcb613b2').padEnd(32, '0').slice(0, 32);
+              let parts = encryptedText.split(':');
+              if (parts.length !== 2) return encryptedText;
+              let iv = Buffer.from(parts.shift(), 'hex');
+              let encrypted = Buffer.from(parts.join(':'), 'hex');
+              let decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(key), iv);
+              let decrypted = decipher.update(encrypted);
+              decrypted = Buffer.concat([decrypted, decipher.final()]);
+              return decrypted.toString();
+            } catch (err) {
+              return encryptedText;
+            }
+          };
+          
+          smtpConfig = {
+            host: globalConfig.host,
+            port: globalConfig.port,
+            username: globalConfig.username,
+            password: decryptGlobalPassword(globalConfig.password)
+          };
+        }
+      } catch (err) {
+        console.error('[forgotPassword] Global SMTP fallback error:', err.message);
+      }
+    }
+
+    const { sendPasswordResetEmail } = require('../services/emailService');
+    await sendPasswordResetEmail(smtpConfig, user.email, resetUrl, user.full_name);
     
     res.json({ message: 'If that email exists, a password reset link has been sent.' });
   } catch (error) {
