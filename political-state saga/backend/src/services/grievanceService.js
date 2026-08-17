@@ -504,6 +504,13 @@ const buildAnalysisPayload = ({ analysisData, videoTranscript, sentiment }) => (
     'analysis.category': analysisData.category,
     'analysis.grievance_type': analysisData.grievance_type || 'Normal',
     'analysis.grievance_topic_reasoning': analysisData.grievance_topic_reasoning || '',
+    // The campaign taxonomy. analyzeContent already asks the model for this on every
+    // grievance, so persisting it costs nothing extra — it was simply never listed here
+    // and was therefore thrown away on all five write paths that share this payload.
+    // Null rather than 'Normal' when unclassified: the topic aggregation must be able to
+    // tell "we did not classify this" from "this is genuinely about nothing".
+    'analysis.topic': analysisData.topic || null,
+    'analysis.topic_taxonomy_version': analysisData.topic_taxonomy_version || null,
     'analysis.intent': analysisData.intent,
     'analysis.explanation': analysisData.explanation,
     'analysis.triggered_keywords': analysisData.triggered_keywords || [],
@@ -1731,22 +1738,40 @@ const getGrievanceStats = async () => {
 };
 
 /**
- * Generate 3 search variants from a keyword:
- *  - @handle variant (mention)
- *  - #hashtag variant
- *  - plain text variant (stripped of @ and #)
+ * Search variants for a keyword.
+ *
+ * An UNPREFIXED single word is expanded three ways (@handle, #hashtag, plain), because
+ * for a distinctive term like "ysrcp" all three are the same subject.
+ *
+ * A PREFIXED keyword is used exactly as written, and this is the important case. The
+ * previous version stripped the prefix and re-expanded, so "#ycp" was still searched as
+ * the bare word `ycp` — which on X also matches York College of Pennsylvania and an
+ * Indonesian telco support handle. Three of those posts reached this tenant's Education
+ * topic and produced a campaign about a US university law-school partnership. Writing
+ * "#ycp" is now the way to say "only the hashtag", and it is honoured.
+ *
+ * A MULTI-WORD phrase gets only the plain form: "@YSR Congress Party" and
+ * "#YSR Congress Party" are not things anyone posts, and querying them burned an API
+ * call each per fetch cycle for guaranteed-empty results.
  */
 const generateKeywordVariants = (keyword) => {
-    const raw = keyword.trim();
+    const raw = String(keyword || '').trim();
     if (!raw) return [];
-    // Strip leading @ or # to get the base term
+
+    // Explicitly prefixed — the operator has already said which form they want.
+    if (/^[@#]/.test(raw)) {
+        const prefix = raw[0];
+        const base = raw.replace(/^[@#]+/, '').trim();
+        return base ? [`${prefix}${base}`] : [];
+    }
+
     const base = raw.replace(/^[@#]+/, '').trim();
     if (!base) return [];
-    const variants = new Set();
-    variants.add(`@${base}`);       // as handle/mention
-    variants.add(`#${base}`);       // as hashtag
-    variants.add(base);             // as plain text
-    return [...variants];
+
+    // Phrases cannot be handles or hashtags.
+    if (/\s/.test(base)) return [base];
+
+    return [`@${base}`, `#${base}`, base];
 };
 
 /**
