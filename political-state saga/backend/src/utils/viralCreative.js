@@ -8,6 +8,33 @@
 const CONTENT_TYPES = ['post', 'video', 'reel', 'story', 'tweet', 'short', 'image', 'audio', 'text'];
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'link'];
 
+/**
+ * The canonical platform spellings the UI keys off (CONTENT_TYPES_BY_PLATFORM,
+ * per-platform overrides, influencer briefs). Anything reaching a ViralCampaign must
+ * use these exact strings.
+ *
+ * This matters for the AI path: the suggestion engine feeds the model the platforms it
+ * observed in the data, which come off Grievance.platform as 'x' / 'facebook', and the
+ * model echoes that casing back. Stored lowercase, a platform silently stops matching
+ * its content-type list and its override panel.
+ */
+const CANONICAL_PLATFORMS = ['Instagram', 'X', 'YouTube', 'Facebook'];
+
+const PLATFORM_ALIASES = {
+  x: 'X', twitter: 'X', tweet: 'X',
+  facebook: 'Facebook', fb: 'Facebook', meta: 'Facebook',
+  instagram: 'Instagram', insta: 'Instagram', ig: 'Instagram',
+  youtube: 'YouTube', yt: 'YouTube', youtubeshorts: 'YouTube',
+};
+
+/** Map any casing/alias onto the canonical spelling; unknown platforms are dropped. */
+const normalizePlatforms = (arr) => {
+  const out = (Array.isArray(arr) ? arr : [])
+    .map((p) => PLATFORM_ALIASES[String(p || '').toLowerCase().replace(/[^a-z]/g, '')])
+    .filter(Boolean);
+  return [...new Set(out)];
+};
+
 const sanitizeContentType = (v) => (CONTENT_TYPES.includes(v) ? v : undefined);
 
 const sanitizeMedia = (arr) => (Array.isArray(arr) ? arr : [])
@@ -51,6 +78,8 @@ const buildCreative = (body = {}) => ({
 module.exports = {
   CONTENT_TYPES,
   MEDIA_KINDS,
+  CANONICAL_PLATFORMS,
+  normalizePlatforms,
   sanitizeContentType,
   sanitizeMedia,
   sanitizeHashtags,

@@ -12,7 +12,10 @@ const campaignSuggestionSchema = new mongoose.Schema(
   {
     id: { type: String, default: uuidv4, unique: true, index: true },
     tenant_id: { type: String, required: true, index: true },
-    type: { type: String, enum: ['political', 'police'] },
+    // Mirrors Tenant.type. 'state' was added there for state-party tenants but never
+    // here, so every insert from this saga (which hardcodes SAGA_TYPE = 'state')
+    // failed validation.
+    type: { type: String, enum: ['political', 'police', 'state'] },
 
     title: { type: String, required: true },
     summary: { type: String, default: '' },
@@ -25,17 +28,40 @@ const campaignSuggestionSchema = new mongoose.Schema(
 
     suggested_message: { type: String, default: '' },
     suggested_news: { type: [String], default: [] },
+    // Carried into ViralCampaign.hashtags when the suggestion is converted, so the AI
+    // path produces the same creative fields the manual request form collects.
+    suggested_hashtags: { type: [String], default: [] },
     target_platforms: { type: [String], default: [] },
     recommended_niche: { type: String, default: '' }, // used by Super Admin for influencer matching
     rationale: { type: String, default: '' },
 
     evidence: {
+      // Counts describe the POOL that was analysed for the whole batch — every
+      // suggestion in one run shares them.
       grievance_count: { type: Number, default: 0 },
       alert_count: { type: Number, default: 0 },
       event_count: { type: Number, default: 0 },
       sources: { type: [String], default: [] }, // which content sources fed this batch
       top_topics: { type: [String], default: [] },
       sample_texts: { type: [String], default: [] },
+
+      // …whereas THESE are the specific posts the model cited for THIS suggestion.
+      // Without them a card could only say "based on 30 mentions", which is the size of
+      // the pool, not the reason this particular campaign exists — so an operator had no
+      // way to check whether the AI had actually read anything relevant.
+      source_posts: {
+        type: [{
+          kind: { type: String, enum: ['mention', 'alert', 'event'], default: 'mention' },
+          ref_id: { type: String, default: '' },   // Grievance/Alert/Event.id
+          platform: { type: String, default: '' },
+          url: { type: String, default: '' },
+          author: { type: String, default: '' },
+          sentiment: { type: String, default: '' },
+          text: { type: String, default: '' },     // the truncated excerpt shown to the model
+          at: { type: Date },
+        }],
+        default: [],
+      },
     },
 
     status: { type: String, enum: ['new', 'dismissed', 'converted'], default: 'new', index: true },

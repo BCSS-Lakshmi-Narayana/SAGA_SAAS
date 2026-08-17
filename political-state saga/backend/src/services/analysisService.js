@@ -225,6 +225,11 @@ const analyzeContent = async (text, options = {}) => {
       category: currentCategory,
       grievance_type: llmResult.grievance_type || 'Normal',
       grievance_topic_reasoning: llmResult.grievance_reasoning || '',
+      // Campaign topic — the real-world SUBJECT, orthogonal to grievance_type and to
+      // stance. Null when the model gave nothing usable; the aggregation skips those
+      // rather than filing them under a guessed subject.
+      topic: llmResult.topic || null,
+      topic_taxonomy_version: llmResult.topic_taxonomy_version || null,
       intent: currentCategory,
       violated_policies: mappingResult.platform_policies || [],
       legal_sections: mappingResult.legal_sections || [],

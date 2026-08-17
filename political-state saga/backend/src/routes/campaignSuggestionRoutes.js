@@ -20,10 +20,14 @@ const CampaignSuggestion = require('../models/CampaignSuggestion');
 const ViralCampaign = require('../models/ViralCampaign');
 const { generateForTenant } = require('../services/campaignSuggestionService');
 const { logHistory } = require('../services/historyLogService');
+const { buildCreative, normalizePlatforms, sanitizeHashtags } = require('../utils/viralCreative');
 
 router.use(protect, requireAnyPageAccess(['/ai-suggestions']));
 
 const clampDays = (v) => Math.min(Math.max(Number(v) || 7, 1), 30);
+
+// Local midnight, so a deadline of "today" from an IST browser is not rejected as past.
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 
 // GET /api/campaign-suggestions?status=new|dismissed|converted|all
 router.get('/', async (req, res) => {
@@ -81,12 +85,66 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// POST /api/campaign-suggestions/:id/send-to-viral  { budget, target_reach, location, content_type }
-// Prefill a Viral Campaign request from the suggestion, then mark it converted.
+/**
+ * Compose the campaign brief.
+ *
+ * The suggestion's `summary` diagnoses the SITUATION ("there is negative sentiment
+ * about X"); shipping that as the description produced campaigns that described the
+ * problem instead of stating what to publish. So the brief leads with the objective and
+ * the copy, and keeps the situation at the bottom as background.
+ */
+const buildBrief = (s) => {
+  const goal = s.intent === 'counter'
+    ? 'Counter-campaign — respond to a negative trend with an accurate, on-record reply.'
+    : 'Amplify campaign — boost a positive trend already in our favour.';
+  const points = (s.suggested_news || []).filter(Boolean).slice(0, 4);
+  return [
+    goal,
+    s.suggested_message ? `What to communicate:\n${s.suggested_message}` : '',
+    points.length ? `Talking points:\n${points.map((p) => `• ${p}`).join('\n')}` : '',
+    s.summary ? `Background (what prompted this):\n${s.summary}` : '',
+  ].filter(Boolean).join('\n\n').slice(0, 2000);
+};
+
+// POST /api/campaign-suggestions/:id/send-to-viral
+//   { title, description, budget, target_reach, location, deadline, content_type,
+//     caption, hashtags, media, platform_content }
+// Prefill a Viral Campaign request from the suggestion, then mark it converted. Every
+// field the manual request form collects is accepted here; anything the operator leaves
+// blank falls back to the suggestion's own creative.
 router.post('/:id/send-to-viral', async (req, res) => {
   try {
     const suggestion = await CampaignSuggestion.findOne(withTenant(req, { id: req.params.id }));
     if (!suggestion) return res.status(404).json({ message: 'Suggestion not found' });
+
+    // Same guard the manual path applies — a campaign that has not launched cannot be
+    // due yesterday, and the auction deadline is what drives closure.
+    const deadline = req.body?.deadline ? new Date(req.body.deadline) : null;
+    if (deadline && Number.isNaN(deadline.getTime())) {
+      return res.status(400).json({ message: 'Deadline is not a valid date.' });
+    }
+    if (deadline && deadline < startOfToday()) {
+      return res.status(400).json({ message: 'Deadline cannot be in the past — pick today or a future date.' });
+    }
+
+    const platforms = normalizePlatforms(
+      Array.isArray(req.body?.target_platforms) && req.body.target_platforms.length
+        ? req.body.target_platforms
+        : suggestion.target_platforms,
+    );
+    if (!platforms.length) {
+      return res.status(400).json({ message: 'Select at least one platform — we need to know where this should be posted.' });
+    }
+
+    // The operator's creative wins; otherwise the suggestion supplies it. `caption` is
+    // the important one: suggested_message is the copy meant to be POSTED, and before
+    // this it was dropped entirely, so every AI campaign reached the influencer with
+    // "No caption" and no counter-messaging at all.
+    const creative = buildCreative(req.body);
+    const caption = creative.caption || String(suggestion.suggested_message || '').slice(0, 2000);
+    const hashtags = creative.hashtags.length
+      ? creative.hashtags
+      : sanitizeHashtags(suggestion.suggested_hashtags);
 
     const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
     const now = new Date();
@@ -97,13 +155,16 @@ router.post('/:id/send-to-viral', async (req, res) => {
       created_by: actor,
       created_by_role: 'tenant',
       history: [{ action: 'created', by: actor, role: 'tenant', note: 'From AI suggestion', at: now }],
-      title: String(suggestion.title || 'Awareness campaign').slice(0, 200),
-      description: (suggestion.summary || suggestion.suggested_message || '').slice(0, 2000),
-      content_type: ['post', 'video', 'reel', 'story'].includes(req.body?.content_type) ? req.body.content_type : undefined,
-      target_platforms: Array.isArray(suggestion.target_platforms) ? suggestion.target_platforms.filter(Boolean) : [],
+      title: String(req.body?.title || suggestion.title || 'Awareness campaign').trim().slice(0, 200),
+      description: String(req.body?.description || '').trim().slice(0, 2000) || buildBrief(suggestion),
+      ...creative,
+      caption,
+      hashtags,
+      target_platforms: platforms,
       target_reach: Number(req.body?.target_reach) || undefined,
       budget: Number(req.body?.budget) || undefined,
       location: req.body?.location || undefined,
+      deadline: deadline || undefined,
       status: 'pending',
     });
 

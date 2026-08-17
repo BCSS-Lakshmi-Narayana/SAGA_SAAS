@@ -4,6 +4,7 @@ const Event = require('../models/Event');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 
 const axios = require('axios');
+const { normalizePlatforms, sanitizeHashtags } = require('../utils/viralCreative');
 
 const SAGA_TYPE = 'state';
 
@@ -123,17 +124,19 @@ async function generateForTenant(tenantId, { days = 7, sources, generatedBy = ''
   const [grievances, alerts, events] = await Promise.all([
     useMentions
       ? Grievance.find({ tenant_id: tenantId, created_at: { $gte: cutoff }, is_active: true })
-          .select('content.text analysis.sentiment analysis.category analysis.grievance_type analysis.risk_level platform priority created_at')
+          // id/url/posted_by are selected so a suggestion can name the exact posts it
+          // was built from, not just how many were in the pool.
+          .select('id url posted_by.handle content.text analysis.sentiment analysis.category analysis.grievance_type analysis.risk_level platform priority created_at')
           .sort({ created_at: -1 }).limit(300).lean()
       : [],
     useAlerts
       ? Alert.find({ tenant_id: tenantId, created_at: { $gte: cutoff } })
-          .select('title complaint_text priority alert_type threat_details.intent platform created_at')
+          .select('id title complaint_text priority alert_type threat_details.intent platform created_at')
           .sort({ created_at: -1 }).limit(200).lean()
       : [],
     useEvents
       ? Event.find({ tenant_id: tenantId, created_at: { $gte: cutoff } })
-          .select('name description location keywords platforms status created_at')
+          .select('id name description location keywords platforms status created_at')
           .sort({ created_at: -1 }).limit(150).lean()
       : [],
   ]);
@@ -158,17 +161,52 @@ async function generateForTenant(tenantId, { days = 7, sources, generatedBy = ''
     ...alerts.map((a) => a.platform).filter(Boolean),
     ...events.flatMap((e) => (Array.isArray(e.platforms) ? e.platforms : [])).filter(Boolean),
   ]).slice(0, 6).map(([p]) => p);
-  const samples = [
-    ...grievances.map((g) => g.content?.text),
-    ...alerts.map((a) => a.complaint_text || a.title),
-    ...events.map((e) => [e.name, e.description].filter(Boolean).join(' — ')),
-  ].filter(Boolean).slice(0, 40).map((t) => String(t).replace(/\s+/g, ' ').slice(0, 200));
+  // Numbered samples. Each carries its origin, so when the model cites "ref 4" we can
+  // resolve it back to the real post instead of storing a bare quote nobody can verify.
+  const sampleRefs = [
+    ...grievances.map((g) => ({
+      kind: 'mention', ref_id: g.id || '', text: g.content?.text,
+      platform: g.platform || '', url: g.url || '',
+      author: g.posted_by?.handle || '', sentiment: g.analysis?.sentiment || '', at: g.created_at,
+    })),
+    ...alerts.map((a) => ({
+      kind: 'alert', ref_id: a.id || '', text: a.complaint_text || a.title,
+      platform: a.platform || '', url: '', author: '', sentiment: '', at: a.created_at,
+    })),
+    ...events.map((e) => ({
+      kind: 'event', ref_id: e.id || '', text: [e.name, e.description].filter(Boolean).join(' — '),
+      platform: '', url: '', author: '', sentiment: '', at: e.created_at,
+    })),
+  ].filter((r) => r.text)
+    .slice(0, 40)
+    .map((r, i) => ({ ...r, ref: i + 1, text: String(r.text).replace(/\s+/g, ' ').trim().slice(0, 200) }));
+
+  const samples = sampleRefs.map((r) => r.text);
+  const refIndex = new Map(sampleRefs.map((r) => [r.ref, r]));
 
   const systemPrompt =
 `You are an analyst for a public-affairs awareness team. From aggregated social-media grievances and alerts, identify emerging ISSUES/TRENDS that warrant an awareness campaign.
 For each, decide intent: "counter" (defuse a negative/critical trend, correct misinformation, address complaints) or "amplify" (boost a positive achievement/scheme/appreciation).
 Prioritise by impact (how widespread/important) and urgency (how fast it is rising / how time-sensitive).
-Return ONLY JSON: {"suggestions":[{"title","summary","sentiment":"positive|negative|neutral|mixed","intent":"amplify|counter","impact_score":0-100,"urgency_score":0-100,"priority":"low|medium|high|critical","suggested_message","suggested_news":["..."],"target_platforms":["Instagram","X",...],"recommended_niche","rationale"}]}.
+
+Every suggestion must be about ONE specific, concrete issue taken from the samples — a scheme, a service, a place, a claim. Never bundle several issues into one general suggestion.
+
+"title" names that issue the way a campaign would be filed, e.g. "Pension delays in Kadapa" or "Water supply in Pulivendula".
+  BAD titles (never produce these): "Counter Negative Sentiment", "Political Tensions and Criticism", "Address Public Concerns", or any title describing the sentiment instead of the issue.
+
+"summary" describes the SITUATION you observed, citing what the samples actually said.
+
+"suggested_message" is the copy that will actually be POSTED — finished, publishable text addressed to the public.
+  It MUST mention the specific issue, and any concrete detail present in the samples (place, scheme, service, number).
+  BAD messages (never produce these): "We are committed to transparency and accountability", "dedicated to serving the people with integrity", "join us in promoting positive change", or any wording that would fit any party in any state on any day.
+  For intent "counter" it must answer or correct the specific claim, not restate it and not speak in generalities.
+
+"suggested_hashtags" are 2-5 short campaign tags, without the leading '#'.
+
+"source_refs" lists the "ref" numbers of the sample_texts that led you to this suggestion — cite only refs you actually used, 1 to 8 of them. Every suggestion must cite at least one.
+
+Return ONLY JSON: {"suggestions":[{"title","summary","sentiment":"positive|negative|neutral|mixed","intent":"amplify|counter","impact_score":0-100,"urgency_score":0-100,"priority":"low|medium|high|critical","suggested_message","suggested_news":["..."],"suggested_hashtags":["..."],"source_refs":[1,4],"target_platforms":["Instagram","X","YouTube","Facebook"],"recommended_niche","rationale"}]}.
+target_platforms must use exactly those four spellings.
 Produce 3 to 6 distinct, non-overlapping suggestions, highest priority first. Base everything ONLY on the provided data; do not invent facts.`;
 
   const userPrompt = JSON.stringify({
@@ -178,7 +216,10 @@ Produce 3 to 6 distinct, non-overlapping suggestions, highest priority first. Ba
     top_topics: topics.map(([t, n]) => ({ topic: t, count: n })),
     sentiment_split: Object.fromEntries(sentiments),
     active_platforms: platforms,
-    sample_texts: samples,
+    // Numbered so the model can cite them back via source_refs.
+    sample_texts: sampleRefs.map((r) => ({
+      ref: r.ref, kind: r.kind, platform: r.platform, sentiment: r.sentiment, text: r.text,
+    })),
   });
 
   const raw = await callLLM(systemPrompt, userPrompt, { tenantId });
@@ -194,6 +235,24 @@ Produce 3 to 6 distinct, non-overlapping suggestions, highest priority first. Ba
     sample_texts: samples.slice(0, 5),
   };
 
+  /**
+   * Resolve the refs a suggestion cited back to the real posts.
+   *
+   * Anything unrecognised is dropped rather than guessed — a hallucinated ref should
+   * show as "no sources cited", which is honest, instead of silently pointing the
+   * operator at an unrelated post.
+   */
+  const resolveSources = (refs) => {
+    const seen = new Set();
+    return (Array.isArray(refs) ? refs : [])
+      .map((n) => refIndex.get(Number(n)))
+      .filter((r) => r && !seen.has(r.ref) && seen.add(r.ref))
+      .slice(0, 8)
+      .map(({ kind, ref_id, platform, url, author, sentiment, text, at }) => ({
+        kind, ref_id, platform, url, author, sentiment, text, at,
+      }));
+  };
+
   const docs = parsed.slice(0, 8).map((s) => ({
     tenant_id: tenantId,
     type: SAGA_TYPE,
@@ -206,10 +265,17 @@ Produce 3 to 6 distinct, non-overlapping suggestions, highest priority first. Ba
     priority: PRIORITIES.includes(s.priority) ? s.priority : 'medium',
     suggested_message: String(s.suggested_message || '').slice(0, 2000),
     suggested_news: Array.isArray(s.suggested_news) ? s.suggested_news.map((x) => String(x).slice(0, 300)).slice(0, 6) : [],
-    target_platforms: Array.isArray(s.target_platforms) ? s.target_platforms.map((x) => String(x)).slice(0, 8) : platforms,
+    suggested_hashtags: sanitizeHashtags(s.suggested_hashtags).slice(0, 8),
+    // Canonicalised, because both candidate sources are lowercase: the model echoes the
+    // `active_platforms` we hand it, and the fallback is that same observed list.
+    target_platforms: (() => {
+      const named = normalizePlatforms(s.target_platforms);
+      return named.length ? named.slice(0, 8) : normalizePlatforms(platforms);
+    })(),
     recommended_niche: String(s.recommended_niche || '').slice(0, 120),
     rationale: String(s.rationale || '').slice(0, 1000),
-    evidence,
+    // Batch-wide counts plus the posts THIS suggestion actually cited.
+    evidence: { ...evidence, source_posts: resolveSources(s.source_refs) },
     status: 'new',
     generated_by: generatedBy,
     generated_by_role: generatedByRole,
@@ -218,8 +284,23 @@ Produce 3 to 6 distinct, non-overlapping suggestions, highest priority first. Ba
   }));
 
   // Replace this tenant's existing "new" suggestions; never touch dismissed/converted.
-  await CampaignSuggestion.deleteMany({ tenant_id: tenantId, status: 'new' });
-  if (docs.length) await CampaignSuggestion.insertMany(docs);
+  //
+  // Insert BEFORE deleting, and delete only the batch we saw going in. Deleting first
+  // meant any failed insert — a schema mismatch, a dropped connection — wiped the
+  // previous batch and left the page empty with nothing to fall back on. Likewise, a
+  // run that parses nothing keeps the old suggestions rather than clearing the screen.
+  if (!docs.length) {
+    return CampaignSuggestion.find({ tenant_id: tenantId, status: 'new' })
+      .sort({ impact_score: -1, urgency_score: -1 }).lean();
+  }
+
+  const superseded = (await CampaignSuggestion
+    .find({ tenant_id: tenantId, status: 'new' }).select('id').lean()).map((d) => d.id);
+
+  await CampaignSuggestion.insertMany(docs);
+  if (superseded.length) {
+    await CampaignSuggestion.deleteMany({ tenant_id: tenantId, status: 'new', id: { $in: superseded } });
+  }
 
   return CampaignSuggestion.find({ tenant_id: tenantId, status: 'new' })
     .sort({ impact_score: -1, urgency_score: -1 }).lean();

@@ -9,6 +9,12 @@ const Settings = require('../models/Settings');
 const Keyword = require('../models/Keyword');
 const Comment = require('../models/Comment');
 const { analyzeContent } = require('./analysisService');
+// Same builder the backfill uses, so a post classified on arrival and one classified
+// months later are stored in exactly the same shape.
+const { buildPoliticalBlock } = require('../utils/politicalBlock');
+// Same location resolver the backfill uses, so a constituency never gets two
+// spellings depending on when the post was processed.
+const { loadLocationConfig, detectContentLocation } = require('../utils/contentLocation');
 const { sendAlertEmail } = require('./emailService');
 const { getActiveEvents, autoArchiveEndedEvents, scanEventOnce, shouldPollEvent } = require('./eventMonitorService');
 const { checkAndCreateVelocityAlerts, createNewPostAlert, updateEngagementHistory, checkVelocity } = require('./velocityAlertService');
@@ -1881,32 +1887,49 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       });
     }
 
+    // Both write paths below persist the SAME field set — build it once so the
+    // fallback can never drift from the primary the way it did before, when the
+    // political block existed on the analysis result but on neither write.
+    const contentPatch = {
+      risk_score: analysisData.risk_score ?? 0,
+      risk_level: toContentRiskLevel(analysisData.risk_level),
+      threat_intent: analysisData.intent || 'Neutral',  // Save intent (e.g., Violence, Political)
+      threat_reasons: analysisData.reasons || [],       // Save reasons (The "Why")
+      risk_factors: uniqueRiskFactors,
+      sentiment: analysisData.sentiment || 'neutral',
+      // Resolved against this tenant's own AC/village index. The campaign engine
+      // filters on detected_location.constituency, so a post without it can only
+      // ever appear in a tenant-wide campaign, never a constituency-scoped one.
+      // Config is cached per tenant inside grievanceService, so this is not a
+      // per-post lookup.
+      detected_location: await detectContentLocation(
+        textToAnalyze,
+        await loadLocationConfig(options.tenantId || options.tenant_id || null)
+      ),
+      grievance_type: analysisData.grievance_type || 'Normal',
+      // Null rather than a default: the campaign aggregation must be able to tell
+      // "no subject" from "not classified yet", and a defaulted value would file
+      // unclassifiable posts under a real topic.
+      topic: analysisData.topic || null,
+      topic_taxonomy_version: analysisData.topic_taxonomy_version || null,
+      political: buildPoliticalBlock(analysisData),
+    };
+
     const updateQuery = { id: content.id };
     console.log(`[Monitor] Updating Content with query:`, updateQuery);
     const updateResult = await Content.findOneAndUpdate(
       updateQuery,
-      {
-        risk_score: analysisData.risk_score ?? 0,
-        risk_level: toContentRiskLevel(analysisData.risk_level),
-        threat_intent: analysisData.intent || 'Neutral',  // Save intent (e.g., Violence, Political)
-        threat_reasons: analysisData.reasons || [],       // Save reasons (The "Why")
-        risk_factors: uniqueRiskFactors,
-        sentiment: analysisData.sentiment || 'neutral'
-      },
+      contentPatch,
       { new: true }
     );
     if (!updateResult) {
       console.log(`[Monitor] WARNING: Content update returned null! Query:`, updateQuery);
       // Try fallback to content_id
       console.log(`[Monitor] Trying fallback update by content_id: ${content.content_id}`);
-      await Content.findOneAndUpdate({ content_id: content.content_id, platform: content.platform }, {
-        risk_score: analysisData.risk_score ?? 0,
-        risk_level: toContentRiskLevel(analysisData.risk_level),
-        threat_intent: analysisData.intent || 'Neutral',
-        threat_reasons: analysisData.reasons || [],
-        risk_factors: uniqueRiskFactors,
-        sentiment: analysisData.sentiment || 'neutral'
-      });
+      await Content.findOneAndUpdate(
+        { content_id: content.content_id, platform: content.platform },
+        contentPatch
+      );
     } else {
       console.log(`[Monitor] Content updated successfully. New Score: ${updateResult.risk_score}`);
     }
