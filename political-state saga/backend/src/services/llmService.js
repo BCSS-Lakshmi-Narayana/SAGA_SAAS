@@ -62,6 +62,83 @@ const GRIEVANCE_TOPICS_BLOCK = `- Political Criticism — criticism of politicia
 - Normal — neutral content with no complaint, grievance, or praise (greetings, casual chat, memes, jokes, blessings)`;
 
 /**
+ * Campaign topic — the real-world SUBJECT a post is about.
+ *
+ * Deliberately separate from `grievance_type`, and deliberately orthogonal to
+ * stance. grievance_type answers "what kind of post is this" (Public Complaint,
+ * Government Praise); topic answers "what is it about" (Water Supply); stance
+ * answers "whose side does it help". A post criticising the government over
+ * borewells is grievance_type=Public Complaint, topic=Water Supply,
+ * stance=anti_client — three independent axes, and the campaign engine needs all
+ * three.
+ *
+ * This exists because grievance_type is too coarse to campaign on: its
+ * "Public Complaint" value covers water, electricity, sanitation, hospitals,
+ * schools and pensions at once, so aggregating on it yields one undifferentiated
+ * mega-bucket instead of the per-issue split a campaign needs.
+ *
+ * Keep this list SHORT and STABLE — it is the aggregation's group key. Adding a
+ * value means historical posts never carry it until they are re-classified, so
+ * additions should be rare and deliberate (bump TOPIC_TAXONOMY_VERSION when they
+ * happen).
+ */
+const CAMPAIGN_TOPICS = [
+  'Water Supply',
+  'Electricity',
+  'Sanitation & Waste',
+  'Roads & Transport',
+  'Health Services',
+  'Education',
+  'Housing & Land',
+  'Pensions & Welfare',
+  'Employment & Jobs',
+  'Agriculture & Farmers',
+  'Law & Order',
+  'Corruption',
+  'Environment',
+  'Governance & Administration',
+  'Elections & Politics',
+  'None',
+];
+
+const TOPIC_TAXONOMY_VERSION = 1;
+
+/**
+ * Match an LLM-returned topic to the taxonomy, or null when it does not belong.
+ *
+ * Returns null — never a guess — for anything unrecognised, and for the explicit
+ * "None". A wrong topic is worse than a missing one: the aggregation would surface
+ * a phantom issue and a campaign would be written about it.
+ */
+const normalizeCampaignTopic = (raw) => {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return null;
+  // Case- and separator-insensitive: models return "water supply", "Water_Supply",
+  // "Water and Sanitation" — the first two are the same topic, the third is not.
+  const key = (v) => v.toLowerCase().replace(/[\s_&-]+/g, '');
+  const hit = CAMPAIGN_TOPICS.find((t) => key(t) === key(s));
+  if (!hit || hit === 'None') return null;
+  return hit;
+};
+
+const CAMPAIGN_TOPICS_BLOCK = `- Water Supply — drinking water, borewells, taps, tankers, pipelines, water scarcity or contamination
+- Electricity — power cuts, voltage, billing, transformers, street lighting supply
+- Sanitation & Waste — garbage collection, drainage, sewage, open defecation, public toilets
+- Roads & Transport — potholes, road quality, bridges, buses, traffic, parking, public transport
+- Health Services — hospitals, clinics, doctors, medicines, ambulances, disease outbreaks
+- Education — schools, colleges, teachers, fees, admissions, scholarships, mid-day meals
+- Housing & Land — housing schemes, land disputes, encroachment, evictions, property records
+- Pensions & Welfare — pensions, ration, subsidies, welfare schemes, benefit delays
+- Employment & Jobs — unemployment, recruitment, job notifications, wages, labour issues
+- Agriculture & Farmers — crops, irrigation, fertiliser, procurement, MSP, farm loans, compensation
+- Law & Order — crime, police action or inaction, safety, drugs, communal tension
+- Corruption — bribery, scams, misuse of funds, nepotism, tender irregularities
+- Environment — pollution, tree felling, lakes, mining, industrial waste, climate
+- Governance & Administration — general administration, officials, delays, transfers, policy with no single service above
+- Elections & Politics — elections, campaigning, party politics, alliances, political statements with no civic issue
+- None — no identifiable real-world subject (greetings, memes, jokes, casual chat, spam)`;
+
+/**
  * @param {string} text
  * @param {number} retryCount
  * @param {object|null} tenantContext
@@ -120,6 +197,7 @@ async function categorizeText(text, retryCount = 1, tenantContext = null, opts =
       CATEGORIES: categoryListStr,
       CATEGORY_DEFINITIONS: definitionsStr,
       TOPICS: GRIEVANCE_TOPICS_BLOCK,
+      CAMPAIGN_TOPICS: CAMPAIGN_TOPICS_BLOCK,
       SENTIMENT_SECTION: sentimentSection,
       CONTENT: text,
     });
@@ -130,6 +208,7 @@ async function categorizeText(text, retryCount = 1, tenantContext = null, opts =
       CATEGORIES: categoryListStr,
       CATEGORY_DEFINITIONS: definitionsStr,
       TOPICS: GRIEVANCE_TOPICS_BLOCK,
+      CAMPAIGN_TOPICS: CAMPAIGN_TOPICS_BLOCK,
       SENTIMENT_SECTION: sentimentSection,
       CONTENT: text,
     });
@@ -224,6 +303,18 @@ async function categorizeText(text, retryCount = 1, tenantContext = null, opts =
       }
     }
 
+    // --- CAMPAIGN TOPIC VALIDATION ---
+    // The aggregation groups on this, so an unrecognised value would silently
+    // create a one-post topic. Anything not in the taxonomy collapses to 'None'
+    // rather than being stored as-is.
+    //
+    // A tenant running a CUSTOM classification prompt written before Job 3 existed
+    // will not return `topic` at all. That is expected: it stays null here, the
+    // backfill leaves those posts unclassified for topic, and the aggregation
+    // simply does not see them — far better than guessing a subject from the
+    // moderation category.
+    const finalCampaignTopic = normalizeCampaignTopic(result.topic);
+
     // --- SENTIMENT VALIDATION ---
     const ALLOWED_SENTIMENTS = ['positive', 'negative', 'neutral'];
     let finalSentiment = result.sentiment || 'neutral';
@@ -236,6 +327,8 @@ async function categorizeText(text, retryCount = 1, tenantContext = null, opts =
       reasoning: result.reasoning || "",
       grievance_type: finalTopic,
       grievance_reasoning: result.grievance_reasoning || "",
+      topic: finalCampaignTopic,
+      topic_taxonomy_version: finalCampaignTopic ? TOPIC_TAXONOMY_VERSION : null,
       sentiment: finalSentiment,
       risk_level: result.risk_level || 'low',
       risk_score: result.risk_score || 10
@@ -255,5 +348,11 @@ async function categorizeText(text, retryCount = 1, tenantContext = null, opts =
 
 module.exports = {
   categorizeText,
-  buildSentimentSection
+  buildSentimentSection,
+  // Exported for the campaign aggregation (which validates a caller-supplied topic
+  // filter against the taxonomy) and for the backfill.
+  CAMPAIGN_TOPICS,
+  CAMPAIGN_TOPICS_BLOCK,
+  TOPIC_TAXONOMY_VERSION,
+  normalizeCampaignTopic,
 };

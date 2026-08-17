@@ -620,8 +620,9 @@ const RequestCard = ({ r, onReject, onApproved }) => {
       {/* Auto-approval evaluation — shown whenever criteria are configured, so admins
           see what would (not) auto-approve even while the feature is off. */}
       {r.status === 'pending' && <EvalBadge evaluation={r.evaluation} />}
-      {r.description && <p className="text-sm text-gray-600 mt-2">{r.description}</p>}
-      {r.caption && <p className="text-sm text-gray-700 mt-2 bg-gray-50 rounded-lg p-2"><span className="font-semibold">Caption: </span>{r.caption}</p>}
+      {/* pre-line: AI-generated briefs are multi-line (objective / copy / talking points). */}
+      {r.description && <p className="text-sm text-gray-600 mt-2 whitespace-pre-line">{r.description}</p>}
+      {r.caption && <p className="text-sm text-gray-700 mt-2 bg-gray-50 rounded-lg p-2 whitespace-pre-line"><span className="font-semibold">Caption: </span>{r.caption}</p>}
       {Array.isArray(r.media) && r.media.length > 0 && (
         <div className="flex flex-wrap gap-2 mt-2">{r.media.map((m, i) => <MediaThumb key={i} m={m} />)}</div>
       )}

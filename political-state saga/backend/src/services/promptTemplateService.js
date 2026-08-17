@@ -25,12 +25,14 @@ const render = (template, vars = {}) => {
   return out;
 };
 
-// ── DEFAULT: classification (moderation category + grievance topic + sentiment) ──
+// ── DEFAULT: classification (moderation category + grievance topic + campaign
+//    topic + sentiment) ──
 const DEFAULT_CLASSIFICATION_TEMPLATE = `You are an elite multilingual content moderation expert specializing in the Indian sociopolitical context.
-You have THREE jobs:
+You have FOUR jobs:
 1. CONTENT MODERATION: Select EXACTLY ONE moderation category from the provided list.
-2. GRIEVANCE TOPIC: Classify what real-world issue this post is about.
-3. SENTIMENT ANALYSIS: Determine the emotional tone of the post.
+2. GRIEVANCE TOPIC: Classify what KIND of post this is.
+3. CAMPAIGN TOPIC: Classify what real-world SUBJECT the post is about.
+4. SENTIMENT ANALYSIS: Determine the emotional tone of the post.
 
 ════════════════════════
 JOB 1: CONTENT MODERATION
@@ -68,12 +70,35 @@ RULES:
 - Default to "Normal" when unsure.
 
 ════════════════════════
-JOB 3: SENTIMENT ANALYSIS
+JOB 3: CAMPAIGN TOPIC CLASSIFICATION
+════════════════════════
+Classify the real-world SUBJECT of the post into EXACTLY ONE campaign topic.
+
+This is INDEPENDENT of Job 2 and of who is being praised or blamed. Job 2 says what
+kind of post it is; this says what it is ABOUT.
+  • "Government failed us, no water for 5 days"  → Water Supply
+  • "Great work by the govt on the new water plant" → Water Supply
+Both are Water Supply. Praise and criticism about the same subject share a topic.
+
+ALLOWED CAMPAIGN TOPICS:
+{{CAMPAIGN_TOPICS}}
+
+RULES:
+- Select EXACTLY ONE topic from the list above. Do NOT invent new topics.
+- Choose the MOST SPECIFIC applicable topic. Only use "Governance & Administration"
+  when no specific service topic fits.
+- If the post is purely party politics with no civic subject → "Elections & Politics".
+- If there is no identifiable real-world subject (greeting, meme, joke, spam) → "None".
+- Do NOT let the sentiment influence the choice — a complaint and a compliment about
+  the same subject get the SAME topic.
+
+════════════════════════
+JOB 4: SENTIMENT ANALYSIS
 ════════════════════════
 {{SENTIMENT_SECTION}}
 
 ════════════════════════
-JOB 4: RISK ASSESSMENT
+JOB 5: RISK ASSESSMENT
 ════════════════════════
 Determine the risk level and score:
 - 'low' (0-40): Harmless, informational, or minor citizen complaints.
@@ -88,6 +113,7 @@ OUTPUT FORMAT (STRICT JSON ONLY):
   "reasoning": "<why this moderation category>",
   "grievance_type": "<short 2-4 word topic label>",
   "grievance_reasoning": "<1-line plain summary of what the person is complaining about>",
+  "topic": "<EXACTLY ONE campaign topic from the Job 3 list>",
   "sentiment": "positive | negative | neutral",
   "risk_level": "low | medium | high",
   "risk_score": <number 0-100 indicating severity>

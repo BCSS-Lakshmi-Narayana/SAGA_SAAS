@@ -198,6 +198,94 @@ const contentSchema = new mongoose.Schema({
     default: 'neutral'
   },
 
+  /**
+   * Where the post is about, resolved against THIS tenant's own assembly-segment /
+   * village index — the same matcher Grievance and NewsArticle already use, never a
+   * static keyword list.
+   *
+   * Content had no location at all, which meant the campaign engine could not honour
+   * a constituency filter over social posts: passing one would have silently matched
+   * nothing. `location_found: false` is a real answer (we could not tell) and is
+   * distinct from the field being absent (never attempted).
+   */
+  detected_location: {
+    location_found: { type: Boolean, default: false },
+    district: { type: String, default: '' },
+    city: { type: String, default: '' },
+    state: { type: String, default: '' },
+    constituency: { type: String, default: '' },
+    keyword_matched: { type: String, default: '' },
+  },
+
+  /**
+   * What KIND of post this is — the existing grievance taxonomy (Public Complaint,
+   * Government Praise, Corruption Complaint…). Persisted here because it was already
+   * being computed and discarded, same as the political block below.
+   */
+  grievance_type: { type: String },
+
+  /**
+   * What the post is ABOUT — the campaign topic taxonomy (Water Supply, Electricity,
+   * Roads & Transport…), defined in services/llmService.js.
+   *
+   * Separate from grievance_type on purpose. grievance_type collapses water,
+   * electricity, sanitation, hospitals and schools into one "Public Complaint"
+   * value, so grouping on it yields a single mega-bucket instead of the per-issue
+   * split a campaign needs. This field is the campaign aggregation's group key.
+   *
+   * Null means "no usable subject" — either the post genuinely has none (a greeting)
+   * or the classifier returned something outside the taxonomy. Never guessed: a
+   * wrong topic surfaces a phantom issue and a campaign gets written about it.
+   */
+  topic: { type: String },
+  // Which version of the taxonomy produced `topic`. Lets a future taxonomy change
+  // re-classify only stale rows instead of everything.
+  topic_taxonomy_version: { type: Number },
+
+  /**
+   * Target-aware political classification — the same block Grievance already carries.
+   *
+   * analyzeContent() has always RETURNED these (analysisService consolidates them from
+   * politicalSentimentService), but nothing declared them here, so Mongoose's strict
+   * mode silently dropped every one of them on write. Content therefore kept only a
+   * generic positive/neutral/negative sentiment, which cannot express the distinction
+   * the campaign engine runs on: "negative about us" vs "positive about the opposition"
+   * are opposite signals that both reduce to plain `negative`.
+   *
+   * `stance` + `beneficiary` are the routing keys. Everything else is evidence the
+   * admin sees when reviewing why a campaign was suggested.
+   *
+   * Left undefined (not defaulted) so "never classified" stays distinguishable from
+   * "classified as neutral" — the backfill selects on exactly that difference.
+   */
+  political: {
+    client_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
+    generic_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
+    stance: {
+      type: String,
+      enum: ['pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect', 'neutral', 'unrelated']
+    },
+    beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
+    target_entity: { type: String },
+    target_entity_canonical: { type: String },
+    attack_target: { type: String },
+    narrative_direction: { type: String },
+    political_alignment: { type: String },
+    client_relevance: { type: Number, default: 0 },
+    relevance_score: { type: Number, default: 0 },
+    language_detected: { type: String },
+    reasoning: { type: String },
+    // Which path produced this verdict: 'ollama' | 'github' | 'fallback'. A 'fallback'
+    // verdict is a heuristic, not a model read — the campaign engine weights it lower
+    // and the backfill can be re-run over just those.
+    provider: { type: String },
+    // Stamped on every successful classification. Its absence is the backfill's cursor.
+    classified_at: { type: Date },
+    // Bumped when the classification contract changes, so a future re-run can target
+    // records produced by an older prompt without re-reading everything.
+    classifier_version: { type: Number },
+  },
+
   engagement: {
     views: { type: Number, default: 0 },
     likes: { type: Number, default: 0 },
@@ -232,5 +320,30 @@ contentSchema.index({ source_id: 1, risk_level: 1 });
 contentSchema.index({ platform: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ platform: 1, source_id: 1, content_type: 1, published_at: -1 });
 contentSchema.index({ is_deleted: 1 });
+
+// ── Campaign engine ──────────────────────────────────────────────────────────
+// Stage A of campaign generation is a single aggregation: match one tenant's posts
+// in a date window, keep the ones with a stance worth campaigning on, group by
+// topic. This index is what makes that O(matching docs) instead of a collection
+// scan — at 20K+ posts per tenant the difference is the whole feature.
+//
+// Field order matters: tenant_id is the equality match and must lead, published_at
+// is the range that bounds the scan, then topic (the group key) and stance (the
+// filter) ride along so the aggregation can be served from the index rather than
+// fetching every matched document. Do not reorder without re-checking explain().
+contentSchema.index({ tenant_id: 1, published_at: -1, topic: 1, 'political.stance': 1 });
+
+// The constituency-scoped variant of the same aggregation. Separate index rather
+// than one wider one: a tenant-wide campaign never filters on constituency, and
+// putting an optional equality after the published_at range would not help it.
+contentSchema.index({ tenant_id: 1, 'detected_location.constituency': 1, published_at: -1, topic: 1 });
+
+// The backfill's own cursor: find this tenant's unclassified posts, oldest first.
+// Sparse because a fully classified collection should not carry an index entry per
+// document for a field the backfill no longer queries.
+contentSchema.index(
+  { tenant_id: 1, 'political.classified_at': 1, published_at: -1 },
+  { sparse: true }
+);
 
 module.exports = tenantModel('Content', contentSchema);
