@@ -3,7 +3,7 @@ import api from '../lib/api';
 import { useRegisterRefresh } from '../components/PageRefresh';
 import {
   Sparkles, TrendingUp, ShieldAlert, Megaphone, Newspaper, X, Send, RefreshCw, Pencil,
-  FileSearch, ChevronDown, ChevronUp, ExternalLink, RotateCcw, Archive,
+  FileSearch, ChevronDown, ChevronUp, ExternalLink, RotateCcw, Archive, SlidersHorizontal,
 } from 'lucide-react';
 // The same creative editor the manual request form uses, so an AI draft gets media
 // upload, tag pills and per-platform variants rather than a thinner second form.
@@ -25,6 +25,20 @@ const DAY_OPTIONS = [
   { v: 7, label: 'Last 7 days' },
   { v: 30, label: 'Last 30 days' },
 ];
+/**
+ * What the operator can narrow the run to.
+ *
+ * "All posts" is the engine's own behaviour: it counts both sides and lets the majority
+ * decide the direction. The other two are an explicit instruction, so they also fix the
+ * direction — filtering the evidence to criticism and THEN counting it would make
+ * "counter" true by construction on every run.
+ */
+const STANCE_OPTIONS = [
+  { v: 'all', label: 'Both sides', hint: 'Default — the bigger side decides Counter or Amplify' },
+  { v: 'criticize', label: 'Criticism only', hint: 'Always Counter, written from the critical posts' },
+  { v: 'support', label: 'Support only', hint: 'Always Amplify, written from the supportive posts' },
+];
+
 const STATUS_TABS = [
   { key: 'all', label: 'All' },
   { key: 'new', label: 'New' },
@@ -56,6 +70,17 @@ export default function AiSuggestions() {
   const [source, setSource] = useState('all');
   const [statusTab, setStatusTab] = useState('all');
 
+  // ── Optional narrowing. Every one of these empty = the engine picks, exactly as before.
+  const [showFilters, setShowFilters] = useState(false);
+  const [topicOptions, setTopicOptions] = useState([]);
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [selTopics, setSelTopics] = useState([]);
+  const [perTopic, setPerTopic] = useState('');
+  const [maxTopics, setMaxTopics] = useState('');
+  const [stance, setStance] = useState('all');
+  const filtersActive = selTopics.length > 0 || perTopic !== '' || maxTopics !== '' || stance !== 'all';
+  const resetFilters = () => { setSelTopics([]); setPerTopic(''); setMaxTopics(''); setStance('all'); };
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -70,6 +95,32 @@ export default function AiSuggestions() {
 
   useEffect(() => { load(); }, [load]);
 
+  /**
+   * The issues that actually have posts in this window, with their stance split.
+   *
+   * Fetched rather than hardcoded from the 16-value taxonomy: most of those have no
+   * posts on any given week, and offering "Electricity" when nobody mentioned it would
+   * produce a run that returns nothing and looks broken. Re-fetched when the window
+   * changes, because the counts and the list both depend on it.
+   */
+  useEffect(() => {
+    if (!showFilters) return;
+    let cancelled = false;
+    setTopicsLoading(true);
+    api.get('/campaign-suggestions/topics', { params: { days } })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.data.topics || [];
+        setTopicOptions(list);
+        // Drop any selection that no longer exists in the new window, so the panel can
+        // never submit a topic the server will silently ignore.
+        setSelTopics((cur) => cur.filter((t) => list.some((o) => o.topic === t)));
+      })
+      .catch(() => { if (!cancelled) setTopicOptions([]); })
+      .finally(() => { if (!cancelled) setTopicsLoading(false); });
+    return () => { cancelled = true; };
+  }, [showFilters, days]);
+
   // The card grid is this one request. `load` sends the status tab to the
   // server and already carries it in its own useCallback deps, so listing
   // load's identity keeps the header button on the tab the user is viewing.
@@ -79,7 +130,14 @@ export default function AiSuggestions() {
     setGenerating(true); setMsg('');
     try {
       const sources = source === 'all' ? ['mentions', 'alerts', 'events'] : [source];
-      await api.post('/campaign-suggestions/generate', { days, sources });
+      // Only what the operator actually chose. An omitted key means "use the default",
+      // so the server never has to distinguish "not set" from "set to the default".
+      const payload = { days, sources };
+      if (selTopics.length) payload.topics = selTopics;
+      if (perTopic !== '') payload.per_topic = Number(perTopic);
+      if (!selTopics.length && maxTopics !== '') payload.max_topics = Number(maxTopics);
+      if (stance !== 'all') payload.stance = stance;
+      await api.post('/campaign-suggestions/generate', payload);
       setStatusTab('new');
       await load();
       setMsg('Suggestions generated.');
@@ -136,6 +194,111 @@ export default function AiSuggestions() {
             {generating ? 'Analysing…' : 'Generate suggestions'}
           </button>
         </div>
+      </div>
+
+      {/* ── Optional narrowing ──
+          Collapsed by default and empty by default: the engine's own choices (top 5
+          topics by volume, 8 posts each, both sides counted) are what runs unless
+          something here is set. */}
+      <div className="mb-3">
+        <button
+          onClick={() => setShowFilters((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-600 hover:text-orange-600"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Choose topics &amp; posts
+          {filtersActive && <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[10px] font-bold">on</span>}
+          {showFilters ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
+
+        {showFilters && (
+          <div className="mt-2 rounded-xl border border-gray-200 bg-white p-4 space-y-4">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest">Topics</label>
+                <span className="text-[11px] text-gray-400">
+                  {selTopics.length ? `${selTopics.length} selected` : `Auto — top ${maxTopics || 5} by number of posts`}
+                </span>
+              </div>
+              {topicsLoading && <p className="text-xs text-gray-400">Loading topics…</p>}
+              {!topicsLoading && !topicOptions.length && (
+                <p className="text-xs text-gray-400">No classified topics in this window — widen the time range.</p>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {topicOptions.map((t) => {
+                  const on = selTopics.includes(t.topic);
+                  return (
+                    <button
+                      key={t.topic}
+                      onClick={() => setSelTopics((cur) => (on ? cur.filter((x) => x !== t.topic) : [...cur, t.topic]))}
+                      title={`${t.posts} posts — ${t.anti} critical, ${t.pro} supportive`}
+                      className={`px-2.5 py-1 rounded-lg border text-xs transition ${on
+                        ? 'bg-orange-50 border-orange-300 text-orange-700 font-semibold'
+                        : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'}`}
+                    >
+                      {t.topic}
+                      {/* The split is the whole reason to pick one topic over another. */}
+                      <span className="ml-1.5 text-[10px] text-gray-400">{t.posts} · {t.anti}&#8595; {t.pro}&#8593;</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Posts per topic</label>
+                <input
+                  type="number" min={3} max={100} placeholder="8"
+                  value={perTopic} onChange={(e) => setPerTopic(e.target.value)}
+                  className="h-9 w-full px-3 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-orange-300"
+                />
+                {/* Said here rather than discovered later: the ceiling is real but the
+                    useful range is lower, and a run of 100 is minutes not seconds. */}
+                <p className={`text-[10px] mt-1 ${Number(perTopic) > 30 ? 'text-amber-600' : 'text-gray-400'}`}>
+                  {Number(perTopic) > 30
+                    ? 'Above ~30 the model starts summarising instead of citing, and each topic takes noticeably longer.'
+                    : '3–100. More posts means more evidence but a longer prompt.'}
+                </p>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">How many topics</label>
+                <input
+                  type="number" min={1} max={10} placeholder="5"
+                  value={maxTopics} onChange={(e) => setMaxTopics(e.target.value)}
+                  disabled={selTopics.length > 0}
+                  className="h-9 w-full px-3 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-orange-300 disabled:bg-gray-50 disabled:text-gray-400"
+                />
+                <p className="text-[10px] text-gray-400 mt-1">
+                  {selTopics.length ? 'Set by your topic selection.' : 'Each topic is one campaign, and one more AI call.'}
+                </p>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Posts to use</label>
+                <select
+                  value={stance} onChange={(e) => setStance(e.target.value)}
+                  className="h-9 w-full px-3 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-orange-300"
+                >
+                  {STANCE_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </select>
+                <p className="text-[10px] text-gray-400 mt-1">{STANCE_OPTIONS.find((o) => o.v === stance)?.hint}</p>
+              </div>
+            </div>
+
+            {filtersActive && (
+              <div className="flex items-center justify-between pt-1 border-t border-gray-100">
+                <p className="text-[11px] text-gray-500">
+                  {/* Said plainly, because a filtered run's counts still describe the whole
+                      topic — the card would otherwise look like it contradicts itself. */}
+                  The post counts shown on each card stay the true totals for the topic, not just the posts used.
+                </p>
+                <button onClick={resetFilters} className="text-[11px] font-semibold text-gray-500 hover:text-orange-600 whitespace-nowrap ml-3">
+                  Reset to auto
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <p className="text-xs text-gray-400 mb-3">
@@ -316,6 +479,7 @@ function SourcePosts({ evidence }) {
   const [open, setOpen] = useState(false);
   const posts = evidence?.source_posts || [];
   const pool = (evidence?.grievance_count || 0) + (evidence?.alert_count || 0) + (evidence?.event_count || 0);
+  const filters = evidence?.retrieval?.filters;
 
   if (!posts.length) {
     return (
@@ -334,6 +498,17 @@ function SourcePosts({ evidence }) {
         <span className="font-normal text-gray-400">of {pool} analysed</span>
         {open ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
       </button>
+      {/* A card built from a narrowed run has to say so. Its Counter/Amplify badge was
+          chosen by the operator rather than by the counts, and read months later that is
+          not something anyone would guess from the numbers on the card. */}
+      {filters && filters.defaults === false && (
+        <p className="text-[10px] text-gray-400 mt-0.5">
+          Narrowed run:
+          {filters.topics?.length ? ` topic chosen manually ·` : ''}
+          {filters.stance && filters.stance !== 'all' ? ` ${filters.stance === 'criticize' ? 'critical' : 'supportive'} posts only ·` : ''}
+          {` up to ${filters.per_topic} posts per topic`}
+        </p>
+      )}
       {open && (
         <ul className="mt-1.5 space-y-1.5">
           {posts.map((p, i) => (
@@ -394,8 +569,19 @@ function EditAndSendModal({ s, onClose, onSent, setBusy }) {
 
   const toggleOverride = (p, on) => setOverrides((o) => {
     const next = { ...o };
-    if (on) next[p] = { title: '', content_type: (CONTENT_TYPES_BY_PLATFORM[p] || ['post'])[0], caption: '', hashtags: '', media: [] };
-    else delete next[p];
+    if (on) {
+      // X caps a post at 280 characters and the shared caption is now a full-length
+      // post, so an X override that opened blank left the operator retyping it. The AI
+      // writes a compressed variant for exactly this; start from that instead.
+      const short = p === 'X' ? (s.suggested_message_short || '') : '';
+      next[p] = {
+        title: '',
+        content_type: (CONTENT_TYPES_BY_PLATFORM[p] || ['post'])[0],
+        caption: short,
+        hashtags: short ? (s.suggested_hashtags || []).slice(0, 2).join(' ') : '',
+        media: [],
+      };
+    } else delete next[p];
     return next;
   });
 
@@ -481,7 +667,11 @@ function EditAndSendModal({ s, onClose, onSent, setBusy }) {
           <p className="text-xs font-bold text-gray-600 mb-2">Creative <span className="font-normal text-gray-400">— used for every platform by default</span></p>
           <CreativeEditor
             captionLabel="Caption / post text"
-            captionHint="Prefilled with the AI's suggested message — this is what actually gets published."
+            captionHint={
+              form.target_platforms.includes('X') && form.caption.length > 280
+                ? `This is what actually gets published. ${form.caption.length} characters — X allows 280, so tick "Customize" under X below for the short version.`
+                : "Prefilled with the AI's suggested message — this is what actually gets published."
+            }
             value={{ content_type: form.content_type, caption: form.caption, hashtags: form.hashtags, media: form.media }}
             onChange={(v) => setForm((f) => ({ ...f, ...v }))}
           />
