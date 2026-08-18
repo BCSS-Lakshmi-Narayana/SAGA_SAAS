@@ -80,7 +80,8 @@ router.get('/topics', async (req, res) => {
 
 // POST /api/campaign-suggestions/generate
 //   { days, sources: ['mentions','alerts','events'],
-//     topics: ['Corruption', …], per_topic: 8, max_topics: 5, stance: 'all'|'criticize'|'support' }
+//     topics: ['Corruption', …], per_topic: 8, max_topics: 5, campaigns_per_topic: 2,
+//     stance: 'all'|'criticize'|'support' }
 // Every filter is optional; omitting them all reproduces the original behaviour exactly.
 router.post('/generate', async (req, res) => {
   try {
@@ -90,10 +91,11 @@ router.post('/generate', async (req, res) => {
     const perTopic = req.body?.per_topic;
     const maxTopics = req.body?.max_topics;
     const stance = req.body?.stance;
+    const campaignsPerTopic = req.body?.campaigns_per_topic;
     const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
     // Strictly this tenant — generateForTenant filters every read/write by tenant_id.
     const suggestions = await generateForTenant(req.tenantId, {
-      days, sources, topics, perTopic, maxTopics, stance,
+      days, sources, topics, perTopic, maxTopics, stance, campaignsPerTopic,
       generatedBy: actor, generatedByRole: 'tenant',
     });
     // One entry for the run, not one per suggestion — the batch is the user's action.
@@ -101,7 +103,7 @@ router.post('/generate', async (req, res) => {
       module: 'ai_suggestions',
       action: 'create',
       recordLabel: `${suggestions?.length || 0} suggestion${suggestions?.length === 1 ? '' : 's'} generated`,
-      changes: { days, sources: sources || 'all', topics: topics || 'auto', per_topic: perTopic || 'default', stance: stance || 'all' }
+      changes: { days, sources: sources || 'all', topics: topics || 'auto', per_topic: perTopic || 'default', stance: stance || 'all', campaigns_per_topic: campaignsPerTopic || 'auto' }
     });
     res.json({ ok: true, suggestions });
   } catch (err) {

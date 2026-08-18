@@ -20,6 +20,15 @@ const campaignSuggestionSchema = new mongoose.Schema(
     // The Stage A issue this campaign answers (16-value campaign taxonomy). Empty when
     // the aggregation fell back to the coarse label or ran on the recency path.
     topic: { type: String, default: '' },
+    /**
+     * Which of the topic's campaigns this is (0-based) and how many there were.
+     *
+     * Two campaigns off one topic legitimately share their post counts, impact and
+     * urgency — it is the same issue — so on screen they look like the page rendered a
+     * duplicate. These let a card say "Campaign 2 of 3 on this issue" instead.
+     */
+    variant_index: { type: Number, default: 0 },
+    variant_count: { type: Number, default: 1 },
     title: { type: String, required: true },
     summary: { type: String, default: '' },
     /**
@@ -86,6 +95,8 @@ const campaignSuggestionSchema = new mongoose.Schema(
           per_topic: { type: Number, default: 0 },
           stance: { type: String, default: 'all' },   // all | criticize | support
           max_topics: { type: Number, default: 0 },
+          // null when the operator left it on auto and volume decided per topic.
+          campaigns_per_topic: { type: Number, default: null },
           defaults: { type: Boolean, default: true },
         },
       },

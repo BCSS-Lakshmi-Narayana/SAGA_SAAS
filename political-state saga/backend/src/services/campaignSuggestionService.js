@@ -33,6 +33,51 @@ const SUGGESTION_RETENTION_DAYS = Number(process.env.SUGGESTION_RETENTION_DAYS |
  * construction, so every filtered run would come back "counter" no matter what the
  * conversation actually looked like. The counts stored on the card stay unfiltered.
  */
+/**
+ * How many campaigns one topic is allowed to produce.
+ *
+ * A topic with 84 posts has more than one story in it; a topic with 4 does not, and
+ * asking for three campaigns out of four posts produces three paraphrases of the same
+ * sentence. So volume sets the ceiling, and the default stays deliberately low —
+ * every extra campaign is two more LLM calls and one more card to review.
+ */
+const campaignAllowance = (posts) => {
+  const n = Number(posts) || 0;
+  if (n < 10) return 1;
+  if (n <= 20) return 3;
+  if (n <= 30) return 5;
+  if (n <= 40) return 7;
+  return 10;
+};
+
+/** Two once a topic is big enough to hold two distinct stories, otherwise one. */
+const defaultCampaigns = (posts) => ((Number(posts) || 0) >= 10 ? 2 : 1);
+
+/**
+ * A different lens per campaign on the same topic.
+ *
+ * Without this, two campaigns off one topic came back as the same argument with the
+ * words moved around — same headline claim, same closing ask. Pairing a distinct angle
+ * with a distinct slice of the retrieved posts is what makes the second card worth
+ * reading rather than a near-duplicate of the first.
+ */
+const CAMPAIGN_ANGLES = [
+  'Lead with the single most concrete thing in these posts — the number, the scheme or the place.',
+  'Write it from the point of view of an ordinary person living there, not the party.',
+  'Lead with what changed between then and now, using only what the posts state.',
+  'Lead with the specific claim being made about us and answer it directly.',
+  'Lead with the named people in these posts and what they actually did.',
+  'Lead with the place itself — make it unmistakably local to the constituency named.',
+  'Lead with what happens next and what the reader should watch for.',
+  'Lead with the least-reported detail in these posts rather than the obvious headline.',
+  'Lead with a plain question the reader can answer from their own experience.',
+  'Lead with the scale of it — how many people this reaches.',
+];
+
+// A backstop on a whole run, so "10 campaigns" across 5 topics cannot silently become
+// 50 topics' worth of LLM calls. Each campaign is two calls.
+const MAX_SUGGESTIONS_PER_RUN = Number(process.env.CAMPAIGN_MAX_PER_RUN || 20);
+
 const STANCE_MODES = {
   all: { stances: null, intent: null, label: 'all posts' },
   criticize: { stances: ['anti_client', 'anti_client_indirect'], intent: 'counter', label: 'criticism only' },
@@ -76,7 +121,16 @@ const normalizeTopicFilter = (v) => (Array.isArray(v) ? v : [v])
  * Computed per call rather than pinned high, because num_ctx sizes the KV cache and a
  * 32k window on every short call would waste VRAM on the shared server.
  */
-const MAX_CTX = Number(process.env.OLLAMA_MAX_CTX || 32768);
+/**
+ * The ceiling is 8192, NOT the model's 32,768.
+ *
+ * qwen2.5 advertises a 32k window, but requesting num_ctx=32768 from the shared Ollama
+ * server made even a three-word prompt time out — allocating that KV cache is more than
+ * the box will do while it is also serving the monitoring pipeline. 8192 is roughly
+ * double the silent default and comfortably fits the largest prompt this service builds.
+ * Raise it with OLLAMA_MAX_CTX only against a server with the VRAM to spare.
+ */
+const MAX_CTX = Number(process.env.OLLAMA_MAX_CTX || 8192);
 const estimateCtx = (...parts) => {
   const chars = parts.reduce((n, part) => n + String(part || '').length, 0);
   // ~3 chars per token on this corpus — English is nearer 4, but the posts are 63%
@@ -307,7 +361,7 @@ const derivePriority = (unit, maxPosts) => {
  * default is all three. Everything is filtered by tenant_id (strict isolation).
  */
 async function generateForTenant(tenantId, {
-  days = 7, sources, topics: topicFilter, perTopic, maxTopics, stance,
+  days = 7, sources, topics: topicFilter, perTopic, maxTopics, stance, campaignsPerTopic,
   generatedBy = '', generatedByRole = '',
 } = {}) {
   if (!tenantId) throw new Error('tenantId is required');
@@ -319,6 +373,11 @@ async function generateForTenant(tenantId, {
    */
   const perTopicN = clampInt(perTopic, 3, 100, RETRIEVE_PER_TOPIC);
   const wanted = normalizeTopicFilter(topicFilter);
+  // undefined = size it from each topic's own volume; a number = the operator's choice,
+  // still capped per topic by what that topic can actually support.
+  const campaignsReq = campaignsPerTopic === undefined || campaignsPerTopic === null || campaignsPerTopic === ''
+    ? null
+    : clampInt(campaignsPerTopic, 1, 10, null);
   const stanceKey = String(stance || 'all').toLowerCase();
   const stanceMode = STANCE_MODES[stanceKey] ? stanceKey : 'all';
   // With an explicit topic list, Stage A has to look past its usual top-N or a chosen
@@ -444,8 +503,13 @@ async function generateForTenant(tenantId, {
         // seen inside the group keeps the query in the corpus's own words rather than
         // the taxonomy's, which matters when the label is as blunt as "Public Complaint".
         const query = [t.topic, ...(t.grievance_types || []).slice(0, 3)].filter(Boolean).join(' ');
+        // How many campaigns this topic gets, and therefore how many posts to pull:
+        // each campaign is grounded in its own perTopicN, so they cite different posts
+        // rather than three cards all quoting the same top-ranked one.
+        const nCampaigns = Math.min(campaignsReq ?? defaultCampaigns(t.posts), campaignAllowance(t.posts));
+        const wantK = Math.min(perTopicN * nCampaigns, 100);
         const res = await retrieval.retrieve(Grievance, {
-          tenantId, query, k: perTopicN, since: stage.window.since, until: stage.window.until,
+          tenantId, query, k: wantK, since: stage.window.since, until: stage.window.until,
           // Scope retrieval to the group Stage A actually counted — but ONLY when the
           // grouping used analysis.topic. If it fell back to grievance_type (corpus not
           // yet backfilled), filtering on analysis.topic would match nothing and every
@@ -459,9 +523,35 @@ async function generateForTenant(tenantId, {
           stances: STANCE_MODES[stanceMode].stances || topicSvc.CAMPAIGNABLE_STANCES,
         });
         retrievalMeta.mode = retrievalMeta.mode || res.mode;
-        retrievalMeta.topics.push({ topic: t.topic, intent: t.intent, posts: t.posts, retrieved: res.docs.length });
+        retrievalMeta.topics.push({ topic: t.topic, intent: t.intent, posts: t.posts, retrieved: res.docs.length, campaigns: nCampaigns });
         const refs = res.docs.map((d) => asRef(d, t.topic)).filter((r) => r.text);
-        if (refs.length) units.push({ topic: t.topic, intent: STANCE_MODES[stanceMode].intent || t.intent, posts: t.posts, anti: t.anti, pro: t.pro, refs });
+        if (!refs.length) continue;
+
+        /**
+         * Deal the retrieved posts round-robin, not in contiguous blocks.
+         *
+         * Retrieval returns them ranked, so slicing 1-10 / 11-20 would hand the first
+         * campaign every strong post and the last one the dregs. Dealing them out gives
+         * each campaign an even spread of relevance, and no two campaigns share a post.
+         */
+        for (let v = 0; v < nCampaigns; v += 1) {
+          const slice = refs.filter((_, idx) => idx % nCampaigns === v);
+          if (!slice.length) break;
+          units.push({
+            topic: t.topic,
+            intent: STANCE_MODES[stanceMode].intent || t.intent,
+            posts: t.posts, anti: t.anti, pro: t.pro,
+            refs: slice,
+            // Same issue, different story. Both are carried into the prompt.
+            variant: v,
+            variants: nCampaigns,
+            angle: nCampaigns > 1 ? CAMPAIGN_ANGLES[v % CAMPAIGN_ANGLES.length] : '',
+          });
+        }
+      }
+      if (units.length > MAX_SUGGESTIONS_PER_RUN) {
+        console.log(`[campaignSuggestions] ${units.length} campaigns requested, capping the run at ${MAX_SUGGESTIONS_PER_RUN}`);
+        units.length = MAX_SUGGESTIONS_PER_RUN;
       }
       retrievalMeta.used = units.length > 0;
     } catch (err) {
@@ -689,7 +779,7 @@ Do not use "committed to", "with integrity", "dedicated to serving" or "positive
     const user =
 `Campaign: ${one.title}
 Issue: ${u.topic}
-Angle: ${u.intent === 'counter' ? 'answer the criticism by stating what was actually done' : 'amplify what is already going well'}
+Angle: ${u.intent === 'counter' ? 'answer the criticism by stating what was actually done' : 'amplify what is already going well'}${u.angle ? `\nThis post's own angle: ${u.angle}` : ''}
 ${facts.length ? `\nFacts you may use:\n${facts.map((f) => `- ${f}`).join('\n')}\n` : ''}
 Posts these must come from:
 ${u.refs.map((r) => `[${r.ref}] (${r.stance || r.kind}) ${r.text}`).join('\n')}
@@ -720,7 +810,7 @@ Write the post now, in the format given. Only the post.`;
   const generateOne = async (u) => {
     const user =
 `Issue: "${u.topic}" — ${u.posts} posts in the last ${days} days, ${u.anti} critical of us, ${u.pro} supportive. Recommended intent: ${u.intent}.
-
+${u.angle ? `\nThis is campaign ${u.variant + 1} of ${u.variants} on this issue, so it must not repeat the others. Your angle: ${u.angle}\n` : ''}
 Posts:
 ${u.refs.map((r) => `[${r.ref}] (${r.stance || r.kind}) ${r.text}`).join('\n')}
 
@@ -789,7 +879,8 @@ Write ONE campaign for this issue as a single JSON object in the shape given. No
         per_topic: perTopicN,
         stance: stanceMode,
         max_topics: topN,
-        defaults: !wanted.length && stanceMode === 'all' && perTopicN === RETRIEVE_PER_TOPIC && topN === MAX_TOPICS,
+        campaigns_per_topic: campaignsReq,   // null = sized from each topic's volume
+        defaults: !wanted.length && stanceMode === 'all' && perTopicN === RETRIEVE_PER_TOPIC && topN === MAX_TOPICS && campaignsReq === null,
       },
     },
   };
@@ -871,6 +962,8 @@ Write ONE campaign for this issue as a single JSON object in the shape given. No
     priority: derivePriority(s.__unit, maxTopicPosts),
     // pickHashtags is pure, and calling it here as well as below is what guarantees the
     // caption's tag line and the suggested_hashtags array can never disagree.
+    variant_index: Number(s.__unit?.variant) || 0,
+    variant_count: Number(s.__unit?.variants) || 1,
     suggested_message: composeCaption(s.suggested_message, pickHashtags(s.suggested_hashtags, s.__unit)),
     // The long post cannot fit X. Rather than let it be silently truncated at 280, the
     // model writes a compressed variant and the Edit & send modal prefills X's override

@@ -78,8 +78,24 @@ export default function AiSuggestions() {
   const [perTopic, setPerTopic] = useState('');
   const [maxTopics, setMaxTopics] = useState('');
   const [stance, setStance] = useState('all');
-  const filtersActive = selTopics.length > 0 || perTopic !== '' || maxTopics !== '' || stance !== 'all';
-  const resetFilters = () => { setSelTopics([]); setPerTopic(''); setMaxTopics(''); setStance('all'); };
+  const [perTopicCampaigns, setPerTopicCampaigns] = useState('');
+  const filtersActive = selTopics.length > 0 || perTopic !== '' || maxTopics !== '' || stance !== 'all' || perTopicCampaigns !== '';
+  const resetFilters = () => { setSelTopics([]); setPerTopic(''); setMaxTopics(''); setStance('all'); setPerTopicCampaigns(''); };
+
+  /**
+   * The same ceiling the server applies, mirrored so the hint can name a real number.
+   * A topic with four posts has one story in it, not three.
+   */
+  const allowanceFor = (posts) => {
+    if (posts < 10) return 1;
+    if (posts <= 20) return 3;
+    if (posts <= 30) return 5;
+    if (posts <= 40) return 7;
+    return 10;
+  };
+  // Across the topics in play, the most any single one of them will actually produce.
+  const inPlay = selTopics.length ? topicOptions.filter((t) => selTopics.includes(t.topic)) : topicOptions;
+  const bestAllowance = inPlay.length ? Math.max(...inPlay.map((t) => allowanceFor(t.posts))) : 10;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -137,6 +153,7 @@ export default function AiSuggestions() {
       if (perTopic !== '') payload.per_topic = Number(perTopic);
       if (!selTopics.length && maxTopics !== '') payload.max_topics = Number(maxTopics);
       if (stance !== 'all') payload.stance = stance;
+      if (perTopicCampaigns !== '') payload.campaigns_per_topic = Number(perTopicCampaigns);
       await api.post('/campaign-suggestions/generate', payload);
       setStatusTab('new');
       await load();
@@ -245,7 +262,7 @@ export default function AiSuggestions() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Posts per topic</label>
                 <input
@@ -271,6 +288,22 @@ export default function AiSuggestions() {
                 />
                 <p className="text-[10px] text-gray-400 mt-1">
                   {selTopics.length ? 'Set by your topic selection.' : 'Each topic is one campaign, and one more AI call.'}
+                </p>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest block mb-1.5">Campaigns per topic</label>
+                <input
+                  type="number" min={1} max={10} placeholder="Auto"
+                  value={perTopicCampaigns} onChange={(e) => setPerTopicCampaigns(e.target.value)}
+                  className="h-9 w-full px-3 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-orange-300"
+                />
+                {/* The cap is per topic and comes from that topic's own post count, so
+                    asking for 5 across a mixed selection quietly gives fewer on the
+                    thinner ones. Said here so the result is not a surprise. */}
+                <p className={`text-[10px] mt-1 ${Number(perTopicCampaigns) > bestAllowance ? 'text-amber-600' : 'text-gray-400'}`}>
+                  {Number(perTopicCampaigns) > bestAllowance
+                    ? `No topic here has the posts for ${perTopicCampaigns} — you will get up to ${bestAllowance}.`
+                    : 'Auto: 2 for a topic with 10+ posts, 1 below that. Bigger topics allow more (up to 10).'}
                 </p>
               </div>
               <div>
@@ -372,6 +405,13 @@ function SuggestionCard({ s, onDismiss, onRestore, onChanged, setMsg }) {
       {(s.topic || s.evidence?.topic_posts) && (
         <p className="text-[11px] text-gray-500 mt-1.5">
           {s.topic && <span className="font-semibold text-gray-600">{s.topic}</span>}
+          {/* Sibling campaigns share this whole line — same topic, same counts, same
+              scores, because it is the same issue. Without this they read as a bug. */}
+          {s.variant_count > 1 && (
+            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[10px] font-bold">
+              {(s.variant_index || 0) + 1} of {s.variant_count}
+            </span>
+          )}
           {s.evidence?.topic_posts ? (
             <span>
               {s.topic ? ' · ' : ''}
