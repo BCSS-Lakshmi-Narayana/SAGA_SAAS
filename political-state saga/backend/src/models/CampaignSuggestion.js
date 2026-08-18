@@ -17,8 +17,20 @@ const campaignSuggestionSchema = new mongoose.Schema(
     // failed validation.
     type: { type: String, enum: ['political', 'police', 'state'] },
 
+    // The Stage A issue this campaign answers (16-value campaign taxonomy). Empty when
+    // the aggregation fell back to the coarse label or ran on the recency path.
+    topic: { type: String, default: '' },
     title: { type: String, required: true },
     summary: { type: String, default: '' },
+    /**
+     * The creator-facing brief — what an influencer is actually told to do.
+     *
+     * Deliberately NOT `summary`. Summary is our internal read of the conversation and
+     * carries our monitoring numbers; pushing it to a campaign meant an external creator
+     * saw "161 posts on this issue — 108 supportive, 53 critical" and the word "AMPLIFY".
+     * That is the client's own intelligence and does not belong outside the tenant.
+     */
+    brief: { type: String, default: '' },
     sentiment: { type: String, enum: ['positive', 'negative', 'neutral', 'mixed'], default: 'mixed' },
     intent: { type: String, enum: ['amplify', 'counter'], default: 'amplify' },
 
@@ -44,6 +56,21 @@ const campaignSuggestionSchema = new mongoose.Schema(
       sources: { type: [String], default: [] }, // which content sources fed this batch
       top_topics: { type: [String], default: [] },
       sample_texts: { type: [String], default: [] },
+      // Scale of the ONE issue this suggestion is about (the counts above describe the
+      // whole batch and are identical on every card).
+      topic_posts: { type: Number, default: 0 },
+      topic_anti: { type: Number, default: 0 },
+      topic_pro: { type: Number, default: 0 },
+
+      // How the evidence was selected — retrieved per topic, or a recency fallback —
+      // and which vocabulary those topics came from.
+      retrieval: {
+        used: { type: Boolean, default: false },
+        mode: { type: String, default: '' },        // e.g. "atlas/atlas" or "fallback/fallback"
+        topics_considered: { type: [String], default: [] },
+        taxonomy: { type: String, default: '' },   // 'campaign topic' | 'grievance_type (fallback)'
+        note: { type: String, default: '' },
+      },
 
       // …whereas THESE are the specific posts the model cited for THIS suggestion.
       // Without them a card could only say "based on 30 mentions", which is the size of
@@ -64,7 +91,15 @@ const campaignSuggestionSchema = new mongoose.Schema(
       },
     },
 
-    status: { type: String, enum: ['new', 'dismissed', 'converted'], default: 'new', index: true },
+    /**
+     * new         — the current batch, shown by default
+     * superseded  — from an earlier Generate run. Kept, not deleted: a suggestion the
+     *               operator liked should not vanish because someone pressed Generate
+     *               again, and comparing runs is how you tell a real trend from noise.
+     * dismissed   — explicitly rejected by a person
+     * converted   — sent to a viral campaign
+     */
+    status: { type: String, enum: ['new', 'superseded', 'dismissed', 'converted'], default: 'new', index: true },
     linked_campaign_id: { type: String },
 
     // ── Audit / tracking ──────────────────────────────────────────────────────

@@ -71,7 +71,9 @@ router.post('/generate', async (req, res) => {
 router.put('/:id', async (req, res) => {
   try {
     const update = {};
-    if (['new', 'dismissed', 'converted'].includes(req.body?.status)) update.status = req.body.status;
+    // 'superseded' is accepted so an archived suggestion can be restored to the current
+    // batch, and so a dismissal can be undone back to the archive rather than to 'new'.
+    if (['new', 'superseded', 'dismissed', 'converted'].includes(req.body?.status)) update.status = req.body.status;
     if (req.body?.linked_campaign_id !== undefined) update.linked_campaign_id = req.body.linked_campaign_id;
     const suggestion = await CampaignSuggestion.findOneAndUpdate(
       withTenant(req, { id: req.params.id }), update, { new: true },
@@ -93,16 +95,39 @@ router.put('/:id', async (req, res) => {
  * problem instead of stating what to publish. So the brief leads with the objective and
  * the copy, and keeps the situation at the bottom as background.
  */
+/**
+ * The campaign description — read by an EXTERNAL influencer, not by us.
+ *
+ * This is the field that leaked. It used to be assembled from our own analysis, so a
+ * creator opening the auction saw:
+ *
+ *     AMPLIFY — push a story that is already going our way.
+ *     161 posts on this issue — 108 supportive, 53 critical.
+ *     Why now: … Work these points in: …
+ *
+ * Three things wrong with that. It publishes the client's monitoring data to someone
+ * outside the tenant. It uses internal vocabulary ("AMPLIFY", "counter") that means
+ * nothing to a creator. And it reads as strategy notes rather than a brief — the reader
+ * is being asked to make a post, and nothing there told them how.
+ *
+ * So the model now writes a `brief` addressed to the creator, and that is what ships.
+ * The counts, the intent and the evidence stay on the suggestion, where the tenant and
+ * the Super Admin can see them and the influencer cannot.
+ */
 const buildBrief = (s) => {
-  const goal = s.intent === 'counter'
-    ? 'Counter-campaign — respond to a negative trend with an accurate, on-record reply.'
-    : 'Amplify campaign — boost a positive trend already in our favour.';
   const points = (s.suggested_news || []).filter(Boolean).slice(0, 4);
+
+  // Fallback only — used when an older suggestion predates the `brief` field.
+  const fallback = s.summary
+    ? `This campaign is about ${s.topic || s.title}. ${s.summary}`
+    : `This campaign is about ${s.topic || s.title}.`;
+
   return [
-    goal,
-    s.suggested_message ? `What to communicate:\n${s.suggested_message}` : '',
-    points.length ? `Talking points:\n${points.map((p) => `• ${p}`).join('\n')}` : '',
-    s.summary ? `Background (what prompted this):\n${s.summary}` : '',
+    String(s.brief || fallback).trim(),
+    points.length ? `Key points to include:\n${points.map((p) => `• ${p}`).join('\n')}` : '',
+    // The caption is stored on the campaign and rendered directly beneath this, so
+    // repeating it here made the card state the same paragraph twice under two headings.
+    'Post the copy provided below. You may adapt it to your own voice, but keep the facts and the hashtags.',
   ].filter(Boolean).join('\n\n').slice(0, 2000);
 };
 

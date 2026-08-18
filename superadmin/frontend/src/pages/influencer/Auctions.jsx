@@ -495,8 +495,12 @@ const Auctions = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
           <div className="lg:col-span-2 space-y-6">
             <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 p-8 shadow-xs space-y-4">
-              <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">Campaign Overview</h3>
-              <p className="text-sm text-gray-600 dark:text-slate-350 leading-relaxed whitespace-pre-line">{c.description}</p>
+              {/* "Overview" undersold what this is: it is the client's instructions to
+                  the creator — what to post about, in what tone, and what to avoid. */}
+              <h3 className="font-semibold text-lg text-gray-900 dark:text-slate-100">What this campaign is about</h3>
+              {c.description
+                ? <p className="text-sm text-gray-600 dark:text-slate-350 leading-relaxed whitespace-pre-line">{c.description}</p>
+                : <p className="text-sm text-gray-400 dark:text-slate-500 italic">The client has not added a brief for this campaign yet.</p>}
             </div>
             
             <div className="bg-white dark:bg-[#162033] rounded-2xl border border-gray-150 p-8 shadow-xs space-y-4">

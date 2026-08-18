@@ -3,7 +3,7 @@ import api from '../lib/api';
 import { useRegisterRefresh } from '../components/PageRefresh';
 import {
   Sparkles, TrendingUp, ShieldAlert, Megaphone, Newspaper, X, Send, RefreshCw, Pencil,
-  FileSearch, ChevronDown, ChevronUp, ExternalLink,
+  FileSearch, ChevronDown, ChevronUp, ExternalLink, RotateCcw, Archive,
 } from 'lucide-react';
 // The same creative editor the manual request form uses, so an AI draft gets media
 // upload, tag pills and per-platform variants rather than a thinner second form.
@@ -28,6 +28,9 @@ const DAY_OPTIONS = [
 const STATUS_TABS = [
   { key: 'all', label: 'All' },
   { key: 'new', label: 'New' },
+  // Earlier runs. Generate archives the previous batch instead of deleting it, so this
+  // is where a suggestion you were still weighing up goes when you regenerate.
+  { key: 'superseded', label: 'Previous runs' },
   { key: 'converted', label: 'Sent to Campaign' },
   { key: 'dismissed', label: 'Dismissed' },
 ];
@@ -96,6 +99,15 @@ export default function AiSuggestions() {
     } catch (e) { setMsg(e?.response?.data?.message || 'Failed to dismiss.'); }
   };
 
+  // Undo a dismissal. Restores to the archive rather than to 'new', so it does not
+  // silently reappear alongside the current batch as if it had just been generated.
+  const restore = async (s, status) => {
+    try {
+      await api.put(`/campaign-suggestions/${s.id}`, { status });
+      load();
+    } catch (e) { setMsg(e?.response?.data?.message || 'Failed to restore.'); }
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 p-4 md:p-6">
       {/* ── Controls ── */}
@@ -128,6 +140,7 @@ export default function AiSuggestions() {
 
       <p className="text-xs text-gray-400 mb-3">
         Suggestions are generated from your own selected content (mentions, alerts, events), analysed by AI and ranked by impact and urgency.
+        Generating again archives the current batch under &ldquo;Previous runs&rdquo; rather than deleting it.
       </p>
       {msg && <p className="text-sm text-gray-500 mb-3">{msg}</p>}
 
@@ -155,7 +168,7 @@ export default function AiSuggestions() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {suggestions.map((s) => (
-            <SuggestionCard key={s.id} s={s} onDismiss={() => dismiss(s)} onChanged={load} setMsg={setMsg} />
+            <SuggestionCard key={s.id} s={s} onDismiss={() => dismiss(s)} onRestore={(st) => restore(s, st)} onChanged={load} setMsg={setMsg} />
           ))}
         </div>
       )}
@@ -163,7 +176,7 @@ export default function AiSuggestions() {
   );
 }
 
-function SuggestionCard({ s, onDismiss, onChanged, setMsg }) {
+function SuggestionCard({ s, onDismiss, onRestore, onChanged, setMsg }) {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const IntentIcon = s.intent === 'counter' ? ShieldAlert : Megaphone;
@@ -172,7 +185,14 @@ function SuggestionCard({ s, onDismiss, onChanged, setMsg }) {
   return (
     <div className="bg-white rounded-xl border border-gray-100 p-5 flex flex-col shadow-sm">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="font-bold text-gray-800">{s.title}</h3>
+        <h3 className="font-bold text-gray-800">
+          {s.status === 'superseded' && (
+            <span className="inline-flex items-center gap-1 align-middle mr-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">
+              <Archive className="h-3 w-3" /> earlier run
+            </span>
+          )}
+          {s.title}
+        </h3>
         <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded-full border ${PRIORITY_CLS[s.priority] || PRIORITY_CLS.low}`}>{s.priority}</span>
       </div>
 
@@ -184,7 +204,33 @@ function SuggestionCard({ s, onDismiss, onChanged, setMsg }) {
         <span className="inline-flex items-center gap-1 text-[10px] text-gray-500"><TrendingUp className="h-3 w-3" /> Impact {s.impact_score} · Urgency {s.urgency_score}</span>
       </div>
 
+      {/* The issue and its scale — the aggregation's numbers, not the model's. This is
+          what tells an operator whether the campaign is worth a budget. */}
+      {(s.topic || s.evidence?.topic_posts) && (
+        <p className="text-[11px] text-gray-500 mt-1.5">
+          {s.topic && <span className="font-semibold text-gray-600">{s.topic}</span>}
+          {s.evidence?.topic_posts ? (
+            <span>
+              {s.topic ? ' · ' : ''}
+              {s.evidence.topic_posts} post{s.evidence.topic_posts === 1 ? '' : 's'}
+              {(s.evidence.topic_pro || s.evidence.topic_anti)
+                ? ` — ${s.evidence.topic_pro || 0} supportive, ${s.evidence.topic_anti || 0} critical`
+                : ''}
+            </span>
+          ) : null}
+        </p>
+      )}
+
       {s.summary && <p className="text-sm text-gray-600 mt-2">{s.summary}</p>}
+
+      {/* What the influencer will be shown. Surfaced here so it is reviewed before it
+          leaves the tenant — this text goes to an external creator. */}
+      {s.brief && (
+        <div className="mt-2 rounded-lg border border-gray-100 bg-white p-2">
+          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-0.5">Brief for the creator</p>
+          <p className="text-xs text-gray-600 whitespace-pre-line">{s.brief}</p>
+        </div>
+      )}
       {s.suggested_message && (
         <div className="mt-2 text-sm bg-gray-50 rounded-lg p-2 text-gray-700 whitespace-pre-line">
           <span className="font-semibold">Message to post: </span>{s.suggested_message}
@@ -196,7 +242,7 @@ function SuggestionCard({ s, onDismiss, onChanged, setMsg }) {
 
       {(s.suggested_news || []).length > 0 && (
         <div className="mt-2">
-          <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Newspaper className="h-3 w-3" /> Talking points</p>
+          <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1"><Newspaper className="h-3 w-3" /> Points to work in</p>
           <ul className="list-disc list-inside text-xs text-gray-500">{s.suggested_news.slice(0, 4).map((n, i) => <li key={i}>{n}</li>)}</ul>
         </div>
       )}
@@ -225,12 +271,19 @@ function SuggestionCard({ s, onDismiss, onChanged, setMsg }) {
           <Send className="h-3.5 w-3.5" /> Sent to Viral Campaign
         </div>
       ) : (
-        <div className="mt-4 pt-4 border-t border-gray-50 flex gap-2">
+        <div className="mt-4 pt-4 border-t border-gray-50 flex flex-wrap gap-2">
+          {/* Archived suggestions stay fully usable — they were valid when generated and
+              a newer run does not make them wrong, only older. */}
           <button onClick={() => setEditing(true)} disabled={busy || s.status === 'dismissed'}
             className="flex items-center gap-1 h-9 px-4 rounded-lg text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-60">
             <Pencil className="h-4 w-4" /> Edit &amp; send
           </button>
-          {s.status !== 'dismissed' && (
+          {s.status === 'dismissed' ? (
+            <button onClick={() => onRestore('superseded')} disabled={busy}
+              className="flex items-center gap-1 h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200 hover:bg-gray-50">
+              <RotateCcw className="h-4 w-4" /> Restore
+            </button>
+          ) : (
             <button onClick={onDismiss} disabled={busy}
               className="flex items-center gap-1 h-9 px-4 rounded-lg text-xs font-bold text-gray-500 border border-gray-200 hover:bg-gray-50">
               <X className="h-4 w-4" /> Dismiss
@@ -320,6 +373,7 @@ function SourcePosts({ evidence }) {
 function EditAndSendModal({ s, onClose, onSent, setBusy }) {
   const [form, setForm] = useState({
     title: s.title || '',
+    description: s.brief || '',
     target_platforms: (s.target_platforms || []).filter((p) => PLATFORMS.includes(p)),
     target_reach: '', budget: '', location: '', deadline: '',
     content_type: 'post',
@@ -363,6 +417,7 @@ function EditAndSendModal({ s, onClose, onSent, setBusy }) {
     try {
       await api.post(`/campaign-suggestions/${s.id}/send-to-viral`, {
         title: form.title,
+        description: form.description,
         target_platforms: form.target_platforms,
         target_reach: form.target_reach,
         budget: form.budget,
@@ -399,9 +454,18 @@ function EditAndSendModal({ s, onClose, onSent, setBusy }) {
           <button type="button" onClick={onClose} className="text-gray-300 hover:text-gray-600 shrink-0"><X className="h-5 w-5" /></button>
         </div>
 
-        <Field label="Title">
+        <Field label="Campaign title">
           <input className={inp} required value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })} />
+        </Field>
+
+        {/* This is what an EXTERNAL influencer reads. Editable here because it leaves the
+            tenant, and nothing internal should travel with it. */}
+        <Field label="Brief for the creator — this is shown to the influencer">
+          <textarea rows={5} className={inp + ' h-auto py-2 leading-relaxed'}
+            placeholder="What the campaign is about, the angle, the tone, what to avoid."
+            value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          <p className="text-[11px] text-gray-400">Your monitoring numbers and the amplify/counter label are never sent with this.</p>
         </Field>
 
         {/* The brief the reviewer will read is composed server-side from the suggestion;

@@ -14,7 +14,55 @@
  */
 
 const Content = require('../models/Content');
+const Grievance = require('../models/Grievance');
 const { CAMPAIGN_TOPICS, normalizeCampaignTopic } = require('./llmService');
+
+/**
+ * Where the posts live.
+ *
+ * The same aggregation serves two collections because the platform has two, populated by
+ * different paths: the monitoring pipeline writes Content, while the keyword/mentions
+ * fetch writes Grievance — and today Grievance is the one with data (501 posts vs 0).
+ * They carry the same information under different names, so rather than duplicate the
+ * grouping (and let the copies drift, which is how the classification fields ended up
+ * written on one path and dropped on the other) the field names are a parameter.
+ *
+ * Both now carry the 16-value campaign taxonomy — Content at `topic`, Grievance at
+ * `analysis.topic`. Grievance additionally declares a `topicFallback`, because its
+ * documents predate the field: until the backfill has covered enough of a window the
+ * aggregation groups on the coarse `grievance_type` instead, rather than ranking
+ * whichever posts the backfill happened to reach first.
+ */
+const SOURCES = {
+  content: {
+    model: () => Content,
+    topic: 'topic',
+    stance: 'political.stance',
+    beneficiary: 'political.beneficiary',
+    date: 'published_at',
+    subtype: 'grievance_type',
+    live: { is_deleted: { $ne: true } },
+  },
+  grievance: {
+    model: () => Grievance,
+    // The 16-value campaign taxonomy, not `grievance_type`. grievance_type's "Public
+    // Complaint" merges water, power, roads, schools and pensions into one bucket, and
+    // its "Normal" swallowed half the corpus — neither can produce the per-issue split
+    // a campaign needs. `analysis.topic` is populated on ingest and by
+    // scripts/backfill-grievance-topics.js.
+    topic: 'analysis.topic',
+    // Falls back to the coarse label for documents the topic backfill has not reached,
+    // so a partially-classified corpus still aggregates instead of returning nothing.
+    topicFallback: 'analysis.grievance_type',
+    stance: 'analysis.stance',
+    beneficiary: 'analysis.beneficiary',
+    date: 'post_date',
+    subtype: 'analysis.grievance_type',
+    live: { is_active: { $ne: false } },
+  },
+};
+
+const sourceFor = (name) => SOURCES[String(name || 'grievance').toLowerCase()] || SOURCES.grievance;
 
 // Same sentinel tenantFilter uses. A missing tenant scopes the aggregation to a
 // tenant_id that cannot exist, so it returns nothing rather than every tenant's
@@ -34,6 +82,9 @@ const DEFAULT_TOP_N = 8;
 // deliberately low enough for a small constituency and high enough that one angry
 // thread does not become a campaign.
 const DEFAULT_MIN_POSTS = 10;
+// Below this share of classified posts, grouping on the campaign taxonomy would rank a
+// biased sample — whichever posts the backfill happened to reach first.
+const MIN_TOPIC_COVERAGE = Number(process.env.RAG_MIN_TOPIC_COVERAGE || 0.5);
 
 const clampInt = (v, min, max, fallback) => {
   const n = Math.floor(Number(v));
@@ -46,16 +97,18 @@ const clampInt = (v, min, max, fallback) => {
  * Every filter the spec requires is applied here, before any grouping: tenant,
  * constituency, date window, and a classified-and-campaignable stance.
  */
-const buildMatch = ({ tenantId, constituency, since, until, stances }) => {
+const buildMatch = ({ tenantId, constituency, since, until, stances, source = 'grievance', topicField = null }) => {
+  const S = sourceFor(source);
+  const field = topicField || S.topic;
   const match = {
     // Fails closed — see NO_TENANT above.
     tenant_id: tenantId || NO_TENANT,
-    published_at: { $gte: since, ...(until ? { $lte: until } : {}) },
-    is_deleted: { $ne: true },
+    [S.date]: { $gte: since, ...(until ? { $lte: until } : {}) },
+    ...S.live,
     // Unclassified posts (topic null) are excluded rather than bucketed: they would
     // otherwise form a giant "null" group that looks like the biggest issue.
-    topic: { $ne: null },
-    'political.stance': { $in: stances },
+    [field]: { $nin: [null, ''] },
+    [S.stance]: { $in: stances },
   };
   // Constituency is optional — a tenant-wide campaign is legitimate — but when it is
   // supplied it is mandatory, never a soft preference. Resolved location lives under
@@ -86,7 +139,10 @@ const getSignificantTopics = async ({
   topN = DEFAULT_TOP_N,
   minPosts = DEFAULT_MIN_POSTS,
   stances = CAMPAIGNABLE_STANCES,
+  source = 'grievance',
 } = {}) => {
+  const S = sourceFor(source);
+  const Model = S.model();
   if (!tenantId) {
     // Loud, because this is a wiring bug rather than an empty result — the
     // aggregation below would return nothing anyway, but silence would hide why.
@@ -99,25 +155,52 @@ const getSignificantTopics = async ({
   const limit = clampInt(topN, 1, 50, DEFAULT_TOP_N);
   const floor = clampInt(minPosts, 1, 10000, DEFAULT_MIN_POSTS);
 
-  const match = buildMatch({ tenantId, constituency, since, until: end, stances });
+  /**
+   * Which field to group on.
+   *
+   * A partially-backfilled corpus must not mix taxonomies: grouping on
+   * `$ifNull(topic, grievance_type)` would return "Elections & Politics" next to
+   * "Normal", two different vocabularies in one ranked list, and the shares would be
+   * meaningless. So the choice is all-or-nothing and made from measured coverage.
+   *
+   * Below the threshold the coarse label is still better than a list built from the
+   * handful of posts that happen to have been classified so far.
+   */
+  const coverageFilter = {
+    tenant_id: tenantId || NO_TENANT,
+    [S.date]: { $gte: since, $lte: end },
+    ...S.live,
+  };
+  const inWindow = await Model.countDocuments(coverageFilter);
+  const withTopic = inWindow
+    ? await Model.countDocuments({ ...coverageFilter, [S.topic]: { $nin: [null, ''] } })
+    : 0;
+  const coverage = inWindow ? withTopic / inWindow : 0;
+  const useFallback = !!S.topicFallback && coverage < MIN_TOPIC_COVERAGE;
+  const topicField = useFallback ? S.topicFallback : S.topic;
+  if (useFallback) {
+    console.warn(`[campaignTopics] only ${(coverage * 100).toFixed(0)}% of ${inWindow} posts have a campaign topic — grouping on ${S.topicFallback}. Run scripts/backfill-grievance-topics.js.`);
+  }
+
+  const match = buildMatch({ tenantId, constituency, since, until: end, stances, source, topicField });
 
   // Everything below runs in the database. Counts, stance splits and platform
   // splits are all $group work — the LLM is never asked to count anything.
-  const rows = await Content.aggregate([
+  const rows = await Model.aggregate([
     { $match: match },
     {
       $group: {
-        _id: '$topic',
+        _id: `$${topicField}`,
         posts: { $sum: 1 },
         // The counter/amplify decision is made from these, not from raw sentiment:
         // "negative about us" and "positive about them" are different campaigns.
-        anti: { $sum: { $cond: [{ $in: ['$political.stance', ['anti_client', 'anti_client_indirect']] }, 1, 0] } },
-        pro: { $sum: { $cond: [{ $in: ['$political.stance', ['pro_client', 'pro_client_indirect']] }, 1, 0] } },
-        opposition_benefit: { $sum: { $cond: [{ $eq: ['$political.beneficiary', 'opposition'] }, 1, 0] } },
+        anti: { $sum: { $cond: [{ $in: [`$${S.stance}`, ['anti_client', 'anti_client_indirect']] }, 1, 0] } },
+        pro: { $sum: { $cond: [{ $in: [`$${S.stance}`, ['pro_client', 'pro_client_indirect']] }, 1, 0] } },
+        opposition_benefit: { $sum: { $cond: [{ $eq: [`$${S.beneficiary}`, 'opposition'] }, 1, 0] } },
         platforms: { $addToSet: '$platform' },
-        grievance_types: { $addToSet: '$grievance_type' },
-        latest_at: { $max: '$published_at' },
-        earliest_at: { $min: '$published_at' },
+        grievance_types: { $addToSet: `$${S.subtype}` },
+        latest_at: { $max: `$${S.date}` },
+        earliest_at: { $min: `$${S.date}` },
         // Kept so Stage B (RAG retrieval) and the final campaign can cite sources.
         // Capped hard — a 4,000-post topic must not drag 4,000 ids through memory.
         sample_ids: { $push: '$id' },
@@ -138,10 +221,10 @@ const getSignificantTopics = async ({
   ]);
 
   // One extra count for the denominator, so the caller can say "4,000 of 20,000".
-  const totalInWindow = await Content.countDocuments({
+  const totalInWindow = await Model.countDocuments({
     tenant_id: tenantId || NO_TENANT,
-    published_at: { $gte: since, $lte: end },
-    is_deleted: { $ne: true },
+    [S.date]: { $gte: since, $lte: end },
+    ...S.live,
     ...(constituency ? { 'detected_location.constituency': constituency } : {}),
   });
 
@@ -160,6 +243,13 @@ const getSignificantTopics = async ({
 
   return {
     window: { days: windowDays, since, until: end, constituency: constituency || null },
+    // What the grouping was actually built from, so a caller can say so rather than
+    // implying campaign-taxonomy quality from a coarse fallback.
+    grouping: {
+      field: topicField,
+      taxonomy: useFallback ? 'grievance_type (fallback)' : 'campaign topic',
+      coverage: Number(coverage.toFixed(3)),
+    },
     totals: {
       posts_in_window: totalInWindow,
       topics_found: topics.length,

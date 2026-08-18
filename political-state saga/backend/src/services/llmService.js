@@ -110,15 +110,63 @@ const TOPIC_TAXONOMY_VERSION = 1;
  * "None". A wrong topic is worse than a missing one: the aggregation would surface
  * a phantom issue and a campaign would be written about it.
  */
+/**
+ * Near-misses that are UNAMBIGUOUS — the model named the right bucket by a shorter or
+ * more common name. Measured against real output: "Transport" came back for a bus-pass
+ * complaint and was discarded, losing a correctly classified post.
+ *
+ * Only synonyms with exactly one possible target belong here. Anything that could
+ * plausibly be two topics is deliberately absent, so it still returns null rather than
+ * being filed under a guess.
+ */
+const CAMPAIGN_TOPIC_ALIASES = {
+  transport: 'Roads & Transport',
+  roads: 'Roads & Transport',
+  road: 'Roads & Transport',
+  infrastructure: 'Roads & Transport',
+  water: 'Water Supply',
+  drinkingwater: 'Water Supply',
+  power: 'Electricity',
+  powersupply: 'Electricity',
+  sanitation: 'Sanitation & Waste',
+  waste: 'Sanitation & Waste',
+  garbage: 'Sanitation & Waste',
+  health: 'Health Services',
+  healthcare: 'Health Services',
+  hospitals: 'Health Services',
+  schools: 'Education',
+  housing: 'Housing & Land',
+  land: 'Housing & Land',
+  pension: 'Pensions & Welfare',
+  pensions: 'Pensions & Welfare',
+  welfare: 'Pensions & Welfare',
+  employment: 'Employment & Jobs',
+  jobs: 'Employment & Jobs',
+  unemployment: 'Employment & Jobs',
+  agriculture: 'Agriculture & Farmers',
+  farmers: 'Agriculture & Farmers',
+  lawandorder: 'Law & Order',
+  crime: 'Law & Order',
+  police: 'Law & Order',
+  corruption: 'Corruption',
+  governance: 'Governance & Administration',
+  administration: 'Governance & Administration',
+  politics: 'Elections & Politics',
+  elections: 'Elections & Politics',
+  election: 'Elections & Politics',
+};
+
 const normalizeCampaignTopic = (raw) => {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return null;
   // Case- and separator-insensitive: models return "water supply", "Water_Supply",
   // "Water and Sanitation" — the first two are the same topic, the third is not.
   const key = (v) => v.toLowerCase().replace(/[\s_&-]+/g, '');
-  const hit = CAMPAIGN_TOPICS.find((t) => key(t) === key(s));
-  if (!hit || hit === 'None') return null;
-  return hit;
+  const k = key(s);
+  const hit = CAMPAIGN_TOPICS.find((t) => key(t) === k);
+  if (hit) return hit === 'None' ? null : hit;
+  // Exact match failed — try the unambiguous synonyms before giving up.
+  return CAMPAIGN_TOPIC_ALIASES[k] || null;
 };
 
 const CAMPAIGN_TOPICS_BLOCK = `- Water Supply — drinking water, borewells, taps, tankers, pipelines, water scarcity or contamination
