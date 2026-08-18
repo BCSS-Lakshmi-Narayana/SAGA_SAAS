@@ -94,7 +94,12 @@ export default function AiSuggestions() {
     return 10;
   };
   // Across the topics in play, the most any single one of them will actually produce.
-  const inPlay = selTopics.length ? topicOptions.filter((t) => selTopics.includes(t.topic)) : topicOptions;
+  // What "How many topics" resolves to right now — used to light the chips it would
+  // take, so the number is not an invisible decision.
+  const autoCount = selTopics.length ? 0 : Math.min(Number(maxTopics) || 5, 10, topicOptions.length);
+  const inPlay = selTopics.length
+    ? topicOptions.filter((t) => selTopics.includes(t.topic))
+    : topicOptions.slice(0, autoCount);
   const bestAllowance = inPlay.length ? Math.max(...inPlay.map((t) => allowanceFor(t.posts))) : 10;
 
   const load = useCallback(async () => {
@@ -234,7 +239,9 @@ export default function AiSuggestions() {
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-[11px] font-bold text-gray-500 uppercase tracking-widest">Topics</label>
                 <span className="text-[11px] text-gray-400">
-                  {selTopics.length ? `${selTopics.length} selected` : `Auto — top ${maxTopics || 5} by number of posts`}
+                  {selTopics.length
+                    ? `${selTopics.length} selected`
+                    : `Auto — the ${autoCount} highlighted below will be used`}
                 </span>
               </div>
               {topicsLoading && <p className="text-xs text-gray-400">Loading topics…</p>}
@@ -242,24 +249,42 @@ export default function AiSuggestions() {
                 <p className="text-xs text-gray-400">No classified topics in this window — widen the time range.</p>
               )}
               <div className="flex flex-wrap gap-1.5">
-                {topicOptions.map((t) => {
+                {topicOptions.map((t, i) => {
                   const on = selTopics.includes(t.topic);
+                  // In auto mode the number in "How many topics" decides silently, so the
+                  // chips show its answer: the ones it would take are lit, the rest are
+                  // dimmed. Change the number and you watch the selection move.
+                  const auto = !selTopics.length && i < autoCount;
+                  const out = !selTopics.length && i >= autoCount;
                   return (
                     <button
                       key={t.topic}
                       onClick={() => setSelTopics((cur) => (on ? cur.filter((x) => x !== t.topic) : [...cur, t.topic]))}
-                      title={`${t.posts} posts — ${t.anti} critical, ${t.pro} supportive`}
+                      title={out
+                        ? `${t.posts} posts — outside the top ${autoCount}. Click to use it anyway.`
+                        : `${t.posts} posts — ${t.anti} critical, ${t.pro} supportive`}
                       className={`px-2.5 py-1 rounded-lg border text-xs transition ${on
-                        ? 'bg-orange-50 border-orange-300 text-orange-700 font-semibold'
-                        : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'}`}
+                        ? 'bg-orange-500 border-orange-500 text-white font-semibold'
+                        : auto
+                          ? 'bg-orange-50 border-orange-300 text-orange-700 font-semibold'
+                          : out
+                            ? 'bg-white border-gray-150 text-gray-400 hover:border-gray-300'
+                            : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'}`}
                     >
                       {t.topic}
                       {/* The split is the whole reason to pick one topic over another. */}
-                      <span className="ml-1.5 text-[10px] text-gray-400">{t.posts} · {t.anti}&#8595; {t.pro}&#8593;</span>
+                      <span className={`ml-1.5 text-[10px] ${on ? 'text-orange-100' : 'text-gray-400'}`}>
+                        {t.posts} · {t.anti}&#8595; {t.pro}&#8593;
+                      </span>
                     </button>
                   );
                 })}
               </div>
+              <p className="text-[10px] text-gray-400 mt-1.5">
+                {selTopics.length
+                  ? 'Only the highlighted topics will be used. Click one again to remove it.'
+                  : 'Change "How many topics" to move the highlight, or click any topic to choose them yourself.'}
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
