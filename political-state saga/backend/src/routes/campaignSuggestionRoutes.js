@@ -19,6 +19,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 const ViralCampaign = require('../models/ViralCampaign');
 const { generateForTenant } = require('../services/campaignSuggestionService');
+const topicSvc = require('../services/campaignTopicService');
 const { logHistory } = require('../services/historyLogService');
 const { buildCreative, normalizePlatforms, sanitizeHashtags } = require('../utils/viralCreative');
 
@@ -44,20 +45,65 @@ router.get('/', async (req, res) => {
   }
 });
 
-// POST /api/campaign-suggestions/generate   { days, sources: ['mentions','alerts','events'] }
+/**
+ * GET /api/campaign-suggestions/topics?days=30
+ *
+ * The issues present in this tenant's window, ranked by volume, with their stance split.
+ * Feeds the Generate filter panel: without it the operator would be picking from the
+ * 16-value taxonomy blind, including topics that have no posts at all this window.
+ */
+router.get('/topics', async (req, res) => {
+  try {
+    const days = clampDays(req.query?.days);
+    const stage = await topicSvc.getSignificantTopics({
+      tenantId: req.tenantId,
+      days,
+      // Show everything available rather than the top 5 the engine would pick — the
+      // point of the panel is to reach an issue the volume ranking would have dropped.
+      topN: topicSvc.CAMPAIGN_TOPICS.length,
+      minPosts: 1,
+      source: 'grievance',
+    });
+    res.json({
+      ok: true,
+      days,
+      grouping: stage.grouping || null,
+      topics: (stage.topics || []).map((t) => ({
+        topic: t.topic, posts: t.posts, anti: t.anti, pro: t.pro, intent: t.intent,
+      })),
+    });
+  } catch (err) {
+    console.error('[campaignSuggestions:topics]', err.message);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/campaign-suggestions/generate
+//   { days, sources: ['mentions','alerts','events'],
+//     topics: ['Corruption', …], per_topic: 8, max_topics: 5, campaigns_per_topic: 2,
+//     stance: 'all'|'criticize'|'support' }
+// Every filter is optional; omitting them all reproduces the original behaviour exactly.
 router.post('/generate', async (req, res) => {
   try {
     const days = clampDays(req.body?.days);
     const sources = Array.isArray(req.body?.sources) ? req.body.sources : undefined;
+    const topics = Array.isArray(req.body?.topics) ? req.body.topics : undefined;
+    const perTopic = req.body?.per_topic;
+    const maxTopics = req.body?.max_topics;
+    const stance = req.body?.stance;
+    const campaignsPerTopic = req.body?.campaigns_per_topic;
     const actor = req.user?.full_name || req.user?.email || req.user?.id || 'tenant';
     // Strictly this tenant — generateForTenant filters every read/write by tenant_id.
-    const suggestions = await generateForTenant(req.tenantId, { days, sources, generatedBy: actor, generatedByRole: 'tenant' });
+    const suggestions = await generateForTenant(req.tenantId, {
+      days, sources, topics, perTopic, maxTopics, stance, campaignsPerTopic,
+      generatedBy: actor, generatedByRole: 'tenant',
+    });
     // One entry for the run, not one per suggestion — the batch is the user's action.
     logHistory(req, {
       module: 'ai_suggestions',
       action: 'create',
       recordLabel: `${suggestions?.length || 0} suggestion${suggestions?.length === 1 ? '' : 's'} generated`,
-      changes: { days, sources: sources || 'all' }
+      changes: { days, sources: sources || 'all', topics: topics || 'auto', per_topic: perTopic || 'default', stance: stance || 'all', campaigns_per_topic: campaignsPerTopic || 'auto' }
     });
     res.json({ ok: true, suggestions });
   } catch (err) {

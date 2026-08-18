@@ -20,6 +20,15 @@ const campaignSuggestionSchema = new mongoose.Schema(
     // The Stage A issue this campaign answers (16-value campaign taxonomy). Empty when
     // the aggregation fell back to the coarse label or ran on the recency path.
     topic: { type: String, default: '' },
+    /**
+     * Which of the topic's campaigns this is (0-based) and how many there were.
+     *
+     * Two campaigns off one topic legitimately share their post counts, impact and
+     * urgency — it is the same issue — so on screen they look like the page rendered a
+     * duplicate. These let a card say "Campaign 2 of 3 on this issue" instead.
+     */
+    variant_index: { type: Number, default: 0 },
+    variant_count: { type: Number, default: 1 },
     title: { type: String, required: true },
     summary: { type: String, default: '' },
     /**
@@ -39,6 +48,14 @@ const campaignSuggestionSchema = new mongoose.Schema(
     priority: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'medium' },
 
     suggested_message: { type: String, default: '' },
+    /**
+     * The same post cut down for X.
+     *
+     * suggested_message is now a full-length post (10+ lines); X allows 280 characters,
+     * so publishing the long one there means an arbitrary mid-sentence truncation. This
+     * is written by the model alongside it and prefills X's per-platform override.
+     */
+    suggested_message_short: { type: String, default: '' },
     suggested_news: { type: [String], default: [] },
     // Carried into ViralCampaign.hashtags when the suggestion is converted, so the AI
     // path produces the same creative fields the manual request form collects.
@@ -70,6 +87,18 @@ const campaignSuggestionSchema = new mongoose.Schema(
         topics_considered: { type: [String], default: [] },
         taxonomy: { type: String, default: '' },   // 'campaign topic' | 'grievance_type (fallback)'
         note: { type: String, default: '' },
+        // The operator's filter choices for this run. `defaults: true` means nothing was
+        // selected and the engine picked the topics itself, which is the original
+        // behaviour and the only case where the volume ranking chose the issues.
+        filters: {
+          topics: { type: [String], default: [] },
+          per_topic: { type: Number, default: 0 },
+          stance: { type: String, default: 'all' },   // all | criticize | support
+          max_topics: { type: Number, default: 0 },
+          // null when the operator left it on auto and volume decided per topic.
+          campaigns_per_topic: { type: Number, default: null },
+          defaults: { type: Boolean, default: true },
+        },
       },
 
       // …whereas THESE are the specific posts the model cited for THIS suggestion.
@@ -84,6 +113,8 @@ const campaignSuggestionSchema = new mongoose.Schema(
           url: { type: String, default: '' },
           author: { type: String, default: '' },
           sentiment: { type: String, default: '' },
+          // pro_client / anti_client / … — what makes a stance-filtered run auditable.
+          stance: { type: String, default: '' },
           text: { type: String, default: '' },     // the truncated excerpt shown to the model
           at: { type: Date },
         }],
