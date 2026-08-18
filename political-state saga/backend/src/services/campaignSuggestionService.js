@@ -1,6 +1,7 @@
 const Grievance = require('../models/Grievance');
 const Alert = require('../models/Alert');
 const Event = require('../models/Event');
+const NewsArticle = require('../models/NewsArticle');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 
 const axios = require('axios');
@@ -76,6 +77,14 @@ const CAMPAIGN_ANGLES = [
 
 // A backstop on a whole run, so "10 campaigns" across 5 topics cannot silently become
 // 50 topics' worth of LLM calls. Each campaign is two calls.
+// The NewsArticle.category enum, in words a person would use on a card.
+const NEWS_CATEGORY_LABELS = {
+  crime: 'Crime', politics: 'Politics', development: 'Development',
+  agriculture: 'Agriculture', health: 'Health', education: 'Education',
+  law_order: 'Law & Order', accident: 'Accidents', sports: 'Sport',
+  culture: 'Culture', general: 'General',
+};
+
 const MAX_SUGGESTIONS_PER_RUN = Number(process.env.CAMPAIGN_MAX_PER_RUN || 20);
 
 const STANCE_MODES = {
@@ -140,7 +149,10 @@ const estimateCtx = (...parts) => {
   return Math.min(MAX_CTX, Math.max(4096, Math.ceil(tokens / 1024) * 1024));
 };
 
-const ALL_SOURCES = ['mentions', 'alerts', 'events'];
+// 'news' is the RSS feed (NewsArticle). It joins as a first-class source, but grouped
+// on its own `category` enum rather than the campaign taxonomy — see the news adapter in
+// campaignTopicService for why.
+const ALL_SOURCES = ['mentions', 'alerts', 'events', 'news'];
 const normalizeSources = (sources) => {
   const picked = Array.isArray(sources) ? sources.map((s) => String(s).toLowerCase()) : [];
   const valid = picked.filter((s) => ALL_SOURCES.includes(s));
@@ -390,10 +402,11 @@ async function generateForTenant(tenantId, {
   const useMentions = picked.includes('mentions');
   const useAlerts = picked.includes('alerts');
   const useEvents = picked.includes('events');
+  const useNews = picked.includes('news');
 
   // Only query the collections the operator selected — an unselected source
   // contributes nothing to the analysis.
-  const [grievances, alerts, events] = await Promise.all([
+  const [grievances, alerts, events, news] = await Promise.all([
     useMentions
       ? Grievance.find({ tenant_id: tenantId, created_at: { $gte: cutoff }, is_active: true })
           // id/url/posted_by are selected so a suggestion can name the exact posts it
@@ -411,11 +424,19 @@ async function generateForTenant(tenantId, {
           .select('id name description location keywords platforms status created_at')
           .sort({ created_at: -1 }).limit(150).lean()
       : [],
+    // RSS articles are longer than a post, so fewer of them fill the same budget.
+    // published_date rather than scraped_at: the operator picked a window of NEWS, not
+    // a window of when the crawler happened to run.
+    useNews
+      ? NewsArticle.find({ tenant_id: tenantId, published_date: { $gte: cutoff } })
+          .select('_id title title_english summary summary_english source_url source_name category relevance_score analysis.sentiment analysis.stance published_date')
+          .sort({ published_date: -1 }).limit(200).lean()
+      : [],
   ]);
 
   // The pool this run reasoned over. Logged because "why did it suggest that?" is
   // unanswerable after the fact without knowing how much it actually looked at.
-  console.log(`[campaignSuggestions] tenant=${tenantId} window=${days}d pool: ${grievances.length} mentions, ${alerts.length} alerts, ${events.length} events`);
+  console.log(`[campaignSuggestions] tenant=${tenantId} window=${days}d pool: ${grievances.length} mentions, ${alerts.length} alerts, ${events.length} events, ${news.length} news`);
 
   if (!grievances.length && !alerts.length && !events.length) {
     // Nothing to analyse. Archive rather than delete: an empty window (a narrower date
@@ -462,6 +483,21 @@ async function generateForTenant(tenantId, {
    */
   const units = [];
   const retrievalMeta = { used: false, topics: [], mode: null, reason: '', grouping: null };
+
+  // An article is a headline plus a summary; the model gets both, because the headline
+  // alone is often the only part that names the place or the number.
+  const asNewsRef = (a, topic) => ({
+    kind: 'news',
+    ref_id: String(a._id || ''),
+    text: [a.title_english || a.title, a.summary_english || a.summary].filter(Boolean).join(' — '),
+    platform: a.source_name || 'news',
+    url: a.source_url || '',
+    author: a.source_name || '',
+    sentiment: a.analysis?.sentiment || '',
+    stance: a.analysis?.stance || '',
+    topic,
+    at: a.published_date,
+  });
 
   const asRef = (d, topic) => ({
     kind: 'mention', ref_id: d.id || '', text: d.content?.text,
@@ -559,6 +595,61 @@ async function generateForTenant(tenantId, {
       // embedder or the aggregation fails, generation still runs on recent posts.
       retrievalMeta.reason = err.message;
       console.warn(`[campaignSuggestions] retrieval unavailable, using recency: ${err.message}`);
+    }
+  }
+
+  /**
+   * RSS news — its own Stage A, on its own vocabulary.
+   *
+   * It cannot share the mentions path: NewsArticle has no `analysis.topic` and no
+   * `embedding`, so neither the 16-value taxonomy nor the vector retrieval applies to
+   * it. What it does have is an ingest-time `category` and a stance, which is enough to
+   * group, rank and route exactly as mentions do — the only thing it gives up is
+   * relevance-ranked retrieval, so its articles are taken by relevance_score then
+   * recency inside each category.
+   *
+   * The topic filter is deliberately NOT applied here: those are campaign-taxonomy
+   * values ("Water Supply") and news categories are a different vocabulary
+   * ("development"), so matching one against the other would silently return nothing.
+   */
+  if (useNews && news.length) {
+    try {
+      const newsStage = await topicSvc.getSignificantTopics({
+        tenantId, days, minPosts: 1, topN, source: 'news',
+        stances: STANCE_MODES[stanceMode].stances || undefined,
+      });
+      const wantStances = STANCE_MODES[stanceMode].stances;
+      for (const t of newsStage.topics) {
+        const inCategory = news
+          .filter((a) => (a.category || 'general') === t.topic)
+          .filter((a) => !wantStances || wantStances.includes(a.analysis?.stance))
+          // relevance_score is set by the RSS matcher; recency breaks its ties.
+          .sort((a, b) => (b.relevance_score || 0) - (a.relevance_score || 0)
+            || new Date(b.published_date) - new Date(a.published_date));
+        if (!inCategory.length) continue;
+
+        const nCampaigns = Math.min(campaignsReq ?? defaultCampaigns(t.posts), campaignAllowance(t.posts));
+        const picked2 = inCategory.slice(0, Math.min(perTopicN * nCampaigns, 100));
+        const label = `News: ${NEWS_CATEGORY_LABELS[t.topic] || t.topic}`;
+        for (let v = 0; v < nCampaigns; v += 1) {
+          const slice = picked2.filter((_, idx) => idx % nCampaigns === v).map((a) => asNewsRef(a, label));
+          if (!slice.length) break;
+          units.push({
+            topic: label,
+            intent: STANCE_MODES[stanceMode].intent || t.intent,
+            posts: t.posts, anti: t.anti, pro: t.pro,
+            refs: slice,
+            variant: v, variants: nCampaigns,
+            angle: nCampaigns > 1 ? CAMPAIGN_ANGLES[v % CAMPAIGN_ANGLES.length] : '',
+          });
+        }
+      }
+      retrievalMeta.topics.push(...newsStage.topics.map((t) => ({
+        topic: `News: ${NEWS_CATEGORY_LABELS[t.topic] || t.topic}`, intent: t.intent, posts: t.posts, retrieved: 0,
+      })));
+    } catch (err) {
+      // News is additive. If its aggregation fails the mentions campaigns still ship.
+      console.warn(`[campaignSuggestions] news grouping failed: ${err.message}`);
     }
   }
 
@@ -858,6 +949,7 @@ Write ONE campaign for this issue as a single JSON object in the shape given. No
     grievance_count: grievances.length,
     alert_count: alerts.length,
     event_count: events.length,
+    news_count: news.length,
     sources: picked,
     top_topics: topTopicNames,
     sample_texts: samples.slice(0, 5),

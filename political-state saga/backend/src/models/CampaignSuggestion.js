@@ -70,6 +70,8 @@ const campaignSuggestionSchema = new mongoose.Schema(
       grievance_count: { type: Number, default: 0 },
       alert_count: { type: Number, default: 0 },
       event_count: { type: Number, default: 0 },
+      // RSS articles (NewsArticle) in the window when 'news' was one of the sources.
+      news_count: { type: Number, default: 0 },
       sources: { type: [String], default: [] }, // which content sources fed this batch
       top_topics: { type: [String], default: [] },
       sample_texts: { type: [String], default: [] },
@@ -107,7 +109,7 @@ const campaignSuggestionSchema = new mongoose.Schema(
       // way to check whether the AI had actually read anything relevant.
       source_posts: {
         type: [{
-          kind: { type: String, enum: ['mention', 'alert', 'event'], default: 'mention' },
+          kind: { type: String, enum: ['mention', 'alert', 'event', 'news'], default: 'mention' },
           ref_id: { type: String, default: '' },   // Grievance/Alert/Event.id
           platform: { type: String, default: '' },
           url: { type: String, default: '' },

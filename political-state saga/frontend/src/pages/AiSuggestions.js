@@ -18,6 +18,7 @@ const SOURCE_OPTIONS = [
   { v: 'mentions', label: 'Mentions' },
   { v: 'alerts', label: 'Alerts' },
   { v: 'events', label: 'Events' },
+  { v: 'news', label: 'RSS news' },
 ];
 const DAY_OPTIONS = [
   { v: 1, label: 'Last 24 hrs' },
@@ -240,6 +241,11 @@ export default function AiSuggestions() {
               {topicsLoading && <p className="text-xs text-gray-400">Loading topics…</p>}
               {!topicsLoading && !topicOptions.length && (
                 <p className="text-xs text-gray-400">No classified topics in this window — widen the time range.</p>
+              )}
+              {(source === 'news' || source === 'all') && (
+                <p className="text-[10px] text-gray-400 mb-1.5">
+                  RSS news is grouped by its own categories (Politics, Development, Law &amp; Order…) and is not affected by these topics.
+                </p>
               )}
               <div className="flex flex-wrap gap-1.5">
                 {topicOptions.map((t) => {
