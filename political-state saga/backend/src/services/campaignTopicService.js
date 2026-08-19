@@ -15,6 +15,7 @@
 
 const Content = require('../models/Content');
 const Grievance = require('../models/Grievance');
+const NewsArticle = require('../models/NewsArticle');
 const { CAMPAIGN_TOPICS, normalizeCampaignTopic } = require('./llmService');
 
 /**
@@ -59,6 +60,24 @@ const SOURCES = {
     date: 'post_date',
     subtype: 'analysis.grievance_type',
     live: { is_active: { $ne: false } },
+  },
+  /**
+   * RSS news. Grouped on its OWN `category` enum rather than the campaign taxonomy.
+   *
+   * NewsArticle carries analysis.stance (rssAnalysisService sets it) but has neither
+   * `analysis.topic` nor an `embedding`, so it can join neither the 16-value taxonomy
+   * nor the vector retrieval without a classification backfill. Its ingest-time
+   * `category` — politics, development, agriculture, law_order… — is already populated
+   * on every article, so it groups and ranks today with nothing to run first.
+   */
+  news: {
+    model: () => NewsArticle,
+    topic: 'category',
+    stance: 'analysis.stance',
+    beneficiary: 'analysis.beneficiary',
+    date: 'published_date',
+    subtype: 'source_name',
+    live: {},
   },
 };
 
