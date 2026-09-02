@@ -137,6 +137,9 @@ const userSchema = new mongoose.Schema({
     default: null,
     select: false
   },
+  passwordResetToken: String,
+  passwordResetExpires: Date,
+  passwordChangedAt: Date,
   created_at: {
     type: Date,
     default: Date.now

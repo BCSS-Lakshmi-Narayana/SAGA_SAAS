@@ -303,9 +303,174 @@ const getMe = async (req, res) => {
   }
 };
 
+const forgotPassword = async (req, res) => {
+  try {
+    const { buildEmailLookup } = require('../utils/authIdentity');
+    const email = String(req.body.email || '').toLowerCase().trim();
+    if (!email) {
+      return res.status(400).json({ message: 'Email is required' });
+    }
+
+    let user = await User.findOne({ email });
+    if (!user) {
+      const emailLookup = buildEmailLookup(email);
+      user = await User.findOne({ email: emailLookup });
+    }
+
+    if (!user || !user.is_active) {
+      return res.json({ message: 'If that email exists, a password reset link has been sent.' });
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    user.passwordResetToken = hashedToken;
+    user.passwordResetExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+    await user.save();
+
+    const origin = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : null) || 'http://localhost:3000';
+    const resetUrl = `${origin}/reset-password/${rawToken}`;
+
+    const Settings = require('../models/Settings');
+    const settings = await Settings.findOne({ tenant_id: req.tenantId });
+    let smtpConfig = settings?.smtp_config;
+
+    // Fallback to Global SMTP Config from saga-super-admin database if tenant hasn't set one up
+    if (!smtpConfig || !smtpConfig.host || !smtpConfig.username || !smtpConfig.password) {
+      try {
+        const mongoose = require('mongoose');
+        const adminDb = mongoose.connection.useDb('saga-super-admin', { useCache: true });
+        let SmtpConfig;
+        try {
+          SmtpConfig = adminDb.model('SmtpConfig');
+        } catch {
+          const SmtpSchema = new mongoose.Schema({
+            mailDriver: String,
+            host: String,
+            port: Number,
+            encryption: String,
+            username: String,
+            password: String,
+            enabled: Boolean
+          }, { collection: 'smtp_config' });
+          SmtpConfig = adminDb.model('SmtpConfig', SmtpSchema);
+        }
+        
+        const globalConfig = await SmtpConfig.findOne({ enabled: true });
+        if (globalConfig) {
+          const decryptGlobalPassword = (encryptedText) => {
+            try {
+              const crypto = require('crypto');
+              const key = ('f022c0e59ba42539e5b3fb1f63cf8f24e6035b7b2152d91607e75c47dcb613b2').padEnd(32, '0').slice(0, 32);
+              let parts = encryptedText.split(':');
+              if (parts.length !== 2) return encryptedText;
+              let iv = Buffer.from(parts.shift(), 'hex');
+              let encrypted = Buffer.from(parts.join(':'), 'hex');
+              let decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(key), iv);
+              let decrypted = decipher.update(encrypted);
+              decrypted = Buffer.concat([decrypted, decipher.final()]);
+              return decrypted.toString();
+            } catch (err) {
+              return encryptedText;
+            }
+          };
+          
+          smtpConfig = {
+            host: globalConfig.host,
+            port: globalConfig.port,
+            username: globalConfig.username,
+            password: decryptGlobalPassword(globalConfig.password)
+          };
+        }
+      } catch (err) {
+        console.error('[forgotPassword] Global SMTP fallback error:', err.message);
+      }
+    }
+
+    const { sendPasswordResetEmail } = require('../services/emailService');
+    await sendPasswordResetEmail(smtpConfig, user.email, resetUrl, user.full_name);
+    
+    res.json({ message: 'If that email exists, a password reset link has been sent.' });
+  } catch (error) {
+    console.error('[forgotPassword] Error:', error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const verifyResetToken = async (req, res) => {
+  try {
+    const { token } = req.params;
+    const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+    const user = await User.findOne({
+      passwordResetToken: hashedToken,
+      passwordResetExpires: { $gt: new Date() }
+    });
+
+    if (!user) {
+      return res.status(400).json({ valid: false, message: 'Reset token is invalid or has expired' });
+    }
+
+    res.json({ valid: true, message: 'Token is valid' });
+  } catch (error) {
+    console.error('[verifyResetToken] Error:', error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const resetPassword = async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { password } = req.body;
+
+    if (!password || password.length < 8) {
+      return res.status(400).json({ message: 'Password must be at least 8 characters long' });
+    }
+
+    const strongRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
+    if (!strongRegex.test(password)) {
+      return res.status(400).json({
+        message: 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
+      });
+    }
+
+    const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+    const user = await User.findOne({
+      passwordResetToken: hashedToken,
+      passwordResetExpires: { $gt: new Date() }
+    });
+
+    if (!user) {
+      return res.status(400).json({ message: 'Reset token is invalid or has expired' });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+    user.password = hashedPassword;
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    user.passwordChangedAt = new Date();
+    await user.save();
+
+    try {
+      const { createAuditLog } = require('../services/auditService');
+      const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip;
+      const userAgent = req.headers['user-agent'] || null;
+      await createAuditLog(user, 'password_reset', 'user', user.id, { ip, user_agent: userAgent }, user.tenant_id);
+    } catch (_) { /* ignore audit errors */ }
+
+    res.json({ message: 'Password has been reset successfully. You can now log in.' });
+  } catch (error) {
+    console.error('[resetPassword] Error:', error.message);
+    res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
   register,
   login,
   logout,
   getMe,
+  forgotPassword,
+  verifyResetToken,
+  resetPassword,
 };
