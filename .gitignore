@@ -72,6 +72,23 @@ deepfake_detection_py/
 **/.env
 **/.env.*
 
+# Spelled out per app as well. Each deployment keeps its own values, so a pull
+# must never overwrite a server's config, and a server-side edit must never turn
+# into a merge conflict. These four were tracked before the rules above existed;
+# an ignore rule does not apply to a file git already tracks, so each also needs
+#   git rm --cached <path>
+# once, to drop it from the index while leaving it on disk.
+police saga/backend/.env
+police saga/frontend/.env
+police saga/Blura-Engine-master/.env.police
+political-state saga/backend/.env
+political-state saga/frontend/.env
+superadmin/backend/.env
+superadmin/frontend/.env
+
+# Template files are the exception — they carry no secrets and stay tracked.
+!**/.env.example
+
 # Large SHRUG geo key datasets (host externally / Git LFS, not in repo)
 political saga/shrug-con-keys-csv/
 political saga/shrug-shrid-keys-csv/
