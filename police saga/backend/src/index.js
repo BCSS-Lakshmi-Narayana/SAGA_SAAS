@@ -17,7 +17,7 @@ const Content = require('./models/Content');
 const Report = require('./models/Report');
 const GrievanceSource = require('./models/GrievanceSource');
 const SearchHistory = require('./models/SearchHistory');
-const { google } = require('googleapis');
+const { buildYouTubeClient } = require('./services/youtube.service');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { seedRecurringEvents } = require('./controllers/masterCalendarController');
@@ -216,8 +216,7 @@ const createDefaultAdmin = async () => {
 const seedSources = async () => {
   try {
     const sourcesList = require('./data/sources_list.json');
-    const apiKey = process.env.YOUTUBE_API_KEY;
-    const youtube = apiKey ? google.youtube({ version: 'v3', auth: apiKey }) : null;
+    const youtube = buildYouTubeClient();
 
     //console.log(`Seeding ${sourcesList.length} sources...`);
 
@@ -551,8 +550,22 @@ const runAvailabilityCheckOnce = async () => {
   availabilityCheckerRunning = true;
   try {
     const { runFullAvailabilityCheck } = require('./services/availabilityCheckerService');
-    const stats = await runFullAvailabilityCheck();
-    console.log('[AvailabilityChecker] Scheduled check complete:', JSON.stringify(stats));
+    const { forEachTenant } = require('./config/tenantContext');
+    const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+
+    // The content and stories this checks belong to individual tenants, so the
+    // sweep runs once per tenant in that tenant's own scope. Under
+    // TENANT_DB_MODE=per-tenant the models refuse to resolve without one, and
+    // the failure would be swallowed by the catch below rather than surfacing.
+    const results = await forEachTenant(await getActiveTenants(), async () => {
+      return runFullAvailabilityCheck();
+    });
+
+    const failed = results.filter((r) => r.error).length;
+    console.log(
+      `[AvailabilityChecker] Scheduled check complete across ${results.length} tenant(s)` +
+      (failed ? ` — ${failed} failed` : '')
+    );
   } catch (err) {
     console.error('[AvailabilityChecker] Scheduled check error:', err.message);
   } finally {

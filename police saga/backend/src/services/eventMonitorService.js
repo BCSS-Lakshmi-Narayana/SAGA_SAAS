@@ -132,17 +132,45 @@ const filterPostsByEventRelevance = (posts, event, getText) => {
   });
 };
 
+// How many keyword queries of one platform are in flight at once. Bounded rather
+// than unlimited: an event can carry dozens of keywords, and firing them all at
+// the gateway together earns a 429 for the whole batch instead of results.
+const QUERY_CONCURRENCY = Math.max(1, Number(process.env.EVENT_QUERY_CONCURRENCY) || 4);
+
+// Pause before hydrating one author's media, so back-to-back misses don't spray
+// the gateway. Paid once per author, not once per tweet.
+const MEDIA_HYDRATION_DELAY_MS = Math.max(0, Number(process.env.EVENT_MEDIA_HYDRATION_DELAY_MS) || 1500);
+
+// How many scanned items are turned into content records at once. The work per
+// item is a database upsert plus, for X, a possible media-hydration call — all
+// independent, so a serial loop over a few hundred hits was the single biggest
+// remaining cost in a scan.
+const ITEM_CONCURRENCY = Math.max(1, Number(process.env.EVENT_ITEM_CONCURRENCY) || 6);
+
+/** Run `worker` over `items` in bounded batches, preserving per-item isolation. */
+const inBatches = async (items, worker, limit = ITEM_CONCURRENCY) => {
+  for (let i = 0; i < items.length; i += limit) {
+    await Promise.all(items.slice(i, i + limit).map(worker));
+  }
+};
+
 const fetchUniqueByQueries = async (queries, fetcher) => {
   const merged = [];
-  for (const query of queries) {
-    try {
-      const batch = await fetcher(query);
-      if (Array.isArray(batch) && batch.length > 0) {
-        merged.push(...batch);
+  // Queries are independent, so run them in bounded batches instead of one at a
+  // time — a serial loop made a 14-keyword event take minutes per platform.
+  for (let i = 0; i < queries.length; i += QUERY_CONCURRENCY) {
+    const batchQueries = queries.slice(i, i + QUERY_CONCURRENCY);
+    const results = await Promise.all(batchQueries.map(async (query) => {
+      try {
+        const batch = await fetcher(query);
+        return Array.isArray(batch) ? batch : [];
+      } catch (error) {
+        // One bad query must not lose the others in its batch.
+        console.warn(`[EventMonitor] Query failed "${query}": ${error.message}`);
+        return [];
       }
-    } catch (error) {
-      console.warn(`[EventMonitor] Query failed "${query}": ${error.message}`);
-    }
+    }));
+    for (const batch of results) if (batch.length > 0) merged.push(...batch);
   }
   return uniqueById(merged);
 };
@@ -230,43 +258,59 @@ const scanEventOnce = async ({ event, settings }) => {
   let alerts = 0;
   let scanned = 0;
 
+  // Keyed by handle and holding the in-flight PROMISE, not the resolved map: many
+  // tweets share an author, so caching only the result would let a dozen of them
+  // race past the check and each fire its own hydration call for the same handle.
   const tweetMediaCache = new Map();
-  const getHandleMediaMap = async (handle) => {
-    if (!handle) return null;
+  const getHandleMediaMap = (handle) => {
+    if (!handle) return Promise.resolve(null);
     const cleanHandle = String(handle).replace('@', '').trim();
-    if (!cleanHandle) return null;
+    if (!cleanHandle) return Promise.resolve(null);
 
     if (tweetMediaCache.has(cleanHandle)) return tweetMediaCache.get(cleanHandle);
 
-    try {
-      const result = await rapidApiXService.fetchUserTweets(cleanHandle);
-      const tweets = Array.isArray(result) ? result : (result?.tweets || []);
-      const map = new Map();
-      for (const t of tweets) {
-        if (t?.id) map.set(t.id, t);
+    const pending = (async () => {
+      // Throttle only the call that actually reaches the provider. This used to sit
+      // at the call site, so every tweet paid it — including the ones answered from
+      // this cache, which is most of them.
+      await new Promise((r) => setTimeout(r, MEDIA_HYDRATION_DELAY_MS));
+      try {
+        const result = await rapidApiXService.fetchUserTweets(cleanHandle);
+        const tweets = Array.isArray(result) ? result : (result?.tweets || []);
+        const map = new Map();
+        for (const t of tweets) {
+          if (t?.id) map.set(t.id, t);
+        }
+        return map;
+      } catch (error) {
+        console.warn(`[EventScan] Failed to hydrate media for @${cleanHandle}:`, error.message);
+        return null;
       }
-      tweetMediaCache.set(cleanHandle, map);
-      return map;
-    } catch (error) {
-      console.warn(`[EventScan] Failed to hydrate media for @${cleanHandle}:`, error.message);
-      tweetMediaCache.set(cleanHandle, null);
-      return null;
-    }
+    })();
+
+    tweetMediaCache.set(cleanHandle, pending);
+    return pending;
   };
 
   const platforms = event.platforms && event.platforms.length > 0 ? event.platforms : ['youtube', 'x', 'facebook', 'instagram'];
 
+  // The four platform blocks are independent — different gateways, different
+  // results, no shared state beyond the counters below. Running them in sequence
+  // meant a slow or rate-limited platform (YouTube quota, typically) held up every
+  // platform after it, so they are started together and awaited as a group. Each
+  // keeps its own try/catch, so one platform failing still cannot sink the others.
+  const platformTasks = [];
+
   // X / Twitter
-  if (platforms.includes('x')) {
+  if (platforms.includes('x')) platformTasks.push((async () => {
     try {
       const tweets = await fetchUniqueByQueries(queries, (q) => rapidApiXService.searchTweets(q));
       const relevantTweets = filterTweetsByEventRelevance(tweets, event);
       scanned += relevantTweets.length;
 
-      for (const t of relevantTweets) {
+      await inBatches(relevantTweets, async (t) => {
         if ((!t.media || t.media.length === 0) && t.author_handle) {
-          // Add a delay to avoid spraying requests if many tweets need hydration
-          await new Promise(r => setTimeout(r, 1500));
+          // The throttle now lives inside getHandleMediaMap, on the cache-miss path.
           const mediaMap = await getHandleMediaMap(t.author_handle);
           const enriched = mediaMap?.get(t.id);
           if (enriched?.media?.length) {
@@ -303,15 +347,14 @@ const scanEventOnce = async ({ event, settings }) => {
         });
 
         if (isNew) ingested++;
-
-      }
+      });
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring X for event ${event.name}: ${error.message}`);
     }
-  }
+  })());
 
   // YouTube
-  if (platforms.includes('youtube')) {
+  if (platforms.includes('youtube')) platformTasks.push((async () => {
     try {
       const videos = await fetchUniqueByQueries(queries, (q) => youtubeService.searchVideos(q));
       const relevantVideos = filterPostsByEventRelevance(
@@ -360,10 +403,10 @@ const scanEventOnce = async ({ event, settings }) => {
         console.error(`[EventMonitor] Error monitoring YouTube for event ${event.name}: ${error.message}`);
       }
     }
-  }
+  })());
 
   // Facebook
-  if (platforms.includes('facebook')) {
+  if (platforms.includes('facebook')) platformTasks.push((async () => {
     try {
       const posts = await fetchUniqueByQueries(queries, (q) => rapidApiFacebookService.searchPosts(q));
       const relevantPosts = filterPostsByEventRelevance(posts, event, (p) => p?.text || '');
@@ -409,10 +452,10 @@ const scanEventOnce = async ({ event, settings }) => {
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring Facebook for event ${event.name}: ${error.message}`);
     }
-  }
+  })());
 
   // Instagram
-  if (platforms.includes('instagram')) {
+  if (platforms.includes('instagram')) platformTasks.push((async () => {
     try {
       const posts = await fetchUniqueByQueries(queries, (q) => rapidApiInstagramService.searchPosts(q));
       const relevantPosts = filterPostsByEventRelevance(posts, event, (p) => p?.text || '');
@@ -446,7 +489,11 @@ const scanEventOnce = async ({ event, settings }) => {
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring Instagram for event ${event.name}: ${error.message}`);
     }
-  }
+  })());
+
+  // Every platform must finish before the poll timestamp is written, or the next
+  // tick would skip an event whose scan is still in flight.
+  await Promise.all(platformTasks);
 
   event.last_polled_at = new Date();
   // Status is controlled manually — don't auto-set to active

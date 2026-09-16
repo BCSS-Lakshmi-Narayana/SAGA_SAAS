@@ -1,61 +1,52 @@
 const axios = require('axios');
 
-const getRapidApiHeaders = () => {
-    const apiKey = process.env.RAPIDAPI_KEY;
-    const apiHost = process.env.RAPIDAPI_HOST;
+const blugate = require('./blugate');
 
-    if (!apiKey || !apiHost) {
-        throw new Error('RAPIDAPI_KEY or RAPIDAPI_HOST is not configured');
-    }
-
-    return {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-    };
-};
-
-
+/**
+ * Every X request this service makes.
+ *
+ * The transport is BluGate: it holds the upstream twitter241 credentials, meters
+ * each tenant's usage, and returns the provider payload unchanged — so every
+ * parser below still sees exactly the shapes it saw when this service called
+ * RapidAPI directly.
+ *
+ * Callers pass `endpoint` (e.g. 'user-tweets'); the path is resolved against the
+ * BluGate endpoint catalogue, so no provider URL is spelled out here or at any
+ * call site.
+ *
+ * Retries and the global rate-limit pause are kept: BluGate meters quota, but a
+ * 429 or a network blip still benefits from backing off rather than hammering
+ * the gateway on behalf of every source in the cycle.
+ */
 const rapidRequestX = async (config, retryCount = 0) => {
     const maxRetries = Math.max(1, parseInt(process.env.RAPIDAPI_X_MAX_RETRIES || '3', 10));
     const baseDelay = Math.max(1000, parseInt(process.env.RAPIDAPI_X_RETRY_DELAY_MS || '4000', 10));
     const requestTimeout = Math.max(15000, parseInt(process.env.RAPIDAPI_X_TIMEOUT_MS || '45000', 10));
 
-    let apiKey = (process.env.RAPIDAPI_KEY || '').trim();
-    let apiHost = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
-    const rapidApiDebugLogs = String(process.env.RAPIDAPI_DEBUG_LOGS || '').toLowerCase() === 'true';
-
-    if (rapidApiDebugLogs) {
-        console.log(`[RapidAPI DEBUG] Key: ${apiKey.substring(0, 10)}... Host: ${apiHost}`);
-    }
-
     try {
         // Global rate-limit pause: if a 429 triggered a global pause, wait it out
         if (Date.now() < globalRateLimitPauseUntil) {
             const waitMs = globalRateLimitPauseUntil - Date.now();
-            console.warn(`[RapidAPI] ⏸️ Global rate-limit pause active — waiting ${Math.ceil(waitMs / 1000)}s`);
+            console.warn(`[BluGate:X] ⏸️ Global rate-limit pause active — waiting ${Math.ceil(waitMs / 1000)}s`);
             await new Promise(r => setTimeout(r, waitMs));
         }
 
-        // Throttle: enforce minimum gap between requests
+        // Throttle: enforce a minimum gap between requests
         const elapsed = Date.now() - lastRequestTime;
         if (elapsed < MIN_REQUEST_GAP_MS) {
             await new Promise(r => setTimeout(r, MIN_REQUEST_GAP_MS - elapsed));
         }
         lastRequestTime = Date.now();
 
-        const response = await axios({
-            ...config,
-            headers: {
-                ...config.headers,
-                'x-rapidapi-key': apiKey,
-                'x-rapidapi-host': apiHost
-            },
-            timeout: requestTimeout
+        const data = await blugate.callByPath('x', config.endpoint, config.params || {}, {
+            timeout: requestTimeout,
         });
-        return response;
+        // The call sites read `response.data`, the axios shape they were written
+        // against; keeping it means none of them had to change.
+        return { data, status: 200 };
     } catch (error) {
-        const status = error.response?.status;
-        const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
+        const status = error.status || error.response?.status;
+        const msg = error.message || '';
         const isTimeoutOrNetwork =
             !status ||
             ['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ENOTFOUND'].includes(error.code) ||
@@ -63,17 +54,22 @@ const rapidRequestX = async (config, retryCount = 0) => {
             msg.includes('network');
         const is5xx = status >= 500 && status <= 599;
 
+        // A missing credential or a disabled platform will not fix itself on a
+        // retry — surface it immediately instead of burning the backoff budget.
+        if (error.code === 'BLUGATE_NOT_CONFIGURED' || error.code === 'ENDPOINT_UNSUPPORTED') {
+            throw error;
+        }
+
         if (status === 429 && retryCount < maxRetries) {
             const delay = baseDelay * (retryCount + 1);
-            console.warn(`[RapidAPI] Rate limited (429). Retrying in ${delay / 1000}s... (attempt ${retryCount + 1}/${maxRetries})`);
+            console.warn(`[BluGate:X] Rate limited (429). Retrying in ${delay / 1000}s... (attempt ${retryCount + 1}/${maxRetries})`);
             await new Promise(r => setTimeout(r, delay));
             return rapidRequestX(config, retryCount + 1);
         }
 
-        // 429 after all retries exhausted → global pause to protect other sources
         if (status === 429) {
             globalRateLimitPauseUntil = Date.now() + GLOBAL_RATE_LIMIT_PAUSE_MS;
-            console.error(`[RapidAPI] 🛑 Rate limit exhausted after ${maxRetries} retries. Global pause for ${GLOBAL_RATE_LIMIT_PAUSE_MS / 1000}s`);
+            console.error(`[BluGate:X] 🛑 Rate limit exhausted after ${maxRetries} retries. Global pause for ${GLOBAL_RATE_LIMIT_PAUSE_MS / 1000}s`);
             const err = new Error('Rate limit exhausted (429)');
             err.isRateLimit = true;
             throw err;
@@ -81,35 +77,32 @@ const rapidRequestX = async (config, retryCount = 0) => {
 
         if ((isTimeoutOrNetwork || is5xx) && retryCount < maxRetries) {
             const delay = baseDelay * (retryCount + 1);
-            console.warn(`[RapidAPI] Transient error (${error.code || status || 'network'}). Retrying in ${delay / 1000}s...`);
+            console.warn(`[BluGate:X] Transient error (${error.code || status || 'network'}). Retrying in ${delay / 1000}s...`);
             await new Promise(r => setTimeout(r, delay));
             return rapidRequestX(config, retryCount + 1);
         }
 
-        if (status !== 200) {
-            console.error(`[RapidAPI] Request failed (${status}): ${msg}. Response Body:`, JSON.stringify(error.response?.data || 'No body'));
-        }
-
+        console.error(`[BluGate:X] Request failed (${status || 'network'}): ${msg}`);
         throw error;
     }
 };
+
 const rapidGet = async (endpoint, params = {}) => {
     const cleanEndpoint = String(endpoint || '').replace(/^\/+/, '').trim();
     if (!cleanEndpoint) {
         throw new Error('Endpoint is required');
     }
 
-    const host = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
-    const endpointKey = `${host}:${cleanEndpoint}`;
+    const endpointKey = cleanEndpoint;
     if (unsupportedEndpointCache.has(endpointKey)) {
-        const err = new Error(`Endpoint '${cleanEndpoint}' previously returned 404 on host ${host}`);
+        const err = new Error(`Endpoint '${cleanEndpoint}' is not available through BluGate`);
         err.code = 'ENDPOINT_UNSUPPORTED';
         throw err;
     }
 
     const response = await rapidRequestX({
         method: 'get',
-        url: `https://${host}/${cleanEndpoint}`,
+        endpoint: cleanEndpoint,
         params
     });
 
@@ -274,7 +267,7 @@ const fetchUserProfile = async (handle) => {
 
         const userResponse = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/user`,
+            endpoint: 'user',
             params: { username: cleanHandle }
         });
 
@@ -314,7 +307,6 @@ const fetchUserProfileById = async (userId) => {
         const cleanUserId = String(userId || '').trim();
         if (!cleanUserId) return null;
 
-        const host = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
         const endpointAttempts = [
             {
                 path: 'get-users',
@@ -356,7 +348,7 @@ const fetchUserProfileById = async (userId) => {
                 try {
                     const response = await rapidRequestX({
                         method: 'get',
-                        url: `https://${host}/${attempt.path}`,
+                        endpoint: attempt.path,
                         params
                     });
                     result = extractUserResultFromPayload(response.data);
@@ -453,7 +445,7 @@ const fetchUserTweets = async (handle, limit = 20) => {
         if (!userId) {
             const userResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/user`,
+                endpoint: 'user',
                 params: { username: cleanHandle }
             });
 
@@ -497,12 +489,10 @@ const fetchUserTweets = async (handle, limit = 20) => {
             userIdCache.set(cleanHandle + '_meta', { isVerified: freshVerified, profileImageUrl: freshImage });
         }
 
-        const host = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
         const perPage = Math.min(limit, 40); // per-page count sent to API
         const maxPages = Math.min(Math.ceil(limit / 20), 5); // max pagination rounds (cap at 5 to avoid runaway)
         const tweetEndpointAttempts = [
             { path: 'user-tweets', paramKey: 'user' },
-            { path: 'user-tweets-v2', paramKey: 'user' },
             { path: 'user-tweets', paramKey: 'user_id' }
         ];
 
@@ -524,7 +514,7 @@ const fetchUserTweets = async (handle, limit = 20) => {
 
                     const tweetsResponse = await rapidRequestX({
                         method: 'get',
-                        url: `https://${host}/${attempt.path}`,
+                        endpoint: attempt.path,
                         params
                     });
 
@@ -728,7 +718,7 @@ const fetchAllUserTweetsSince = async (handle, sinceDate, maxTweets = 200) => {
         if (!userId) {
             const userResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/user`,
+                endpoint: 'user',
                 params: { username: cleanHandle }
             });
 
@@ -758,10 +748,8 @@ const fetchAllUserTweetsSince = async (handle, sinceDate, maxTweets = 200) => {
             userIdCache.set(cleanHandle + '_meta', { isVerified: freshVerified, profileImageUrl: freshImage });
         }
 
-        const host = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
         const endpoints = [
             { path: 'user-tweets', paramKey: 'user' },
-            { path: 'user-tweets-v2', paramKey: 'user' },
             { path: 'user-tweets', paramKey: 'user_id' }
         ];
 
@@ -783,7 +771,7 @@ const fetchAllUserTweetsSince = async (handle, sinceDate, maxTweets = 200) => {
 
                     const resp = await rapidRequestX({
                         method: 'get',
-                        url: `https://${host}/${endpoint.path}`,
+                        endpoint: endpoint.path,
                         params
                     });
 
@@ -932,7 +920,7 @@ const searchUsers = async (query, limit = 30) => {
         try {
             const searchResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                endpoint: 'search',
                 params: {
                     query: cleanQuery,
                     type: 'People',
@@ -961,7 +949,7 @@ const searchUsers = async (query, limit = 30) => {
         // Fallback: Try exact username lookup
         const response = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/user`,
+            endpoint: 'user',
             params: { username: cleanQuery }
         });
 
@@ -1643,7 +1631,7 @@ const searchTweets = async (query, limit = 50) => {
 
                 const response = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                    endpoint: 'search',
                     params
                 });
 
@@ -1727,7 +1715,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
             try {
                 const response = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}${attempt.path}`,
+                    endpoint: attempt.path,
                     params: attempt.params
                 });
 
@@ -1776,7 +1764,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                 // Search for the ID directly which is very reliable for many APIs
                 const searchRes = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                    endpoint: 'search',
                     params: { query: searchQuery, type: 'Latest', count: 10 }
                 });
 
@@ -1838,7 +1826,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                     log(`Specific URL search failed for ${key}, trying keyword search fallback (count: 20)...`);
                     const broadRes = await rapidRequestX({
                         method: 'get',
-                        url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                        endpoint: 'search',
                         params: { query: key, type: 'Latest', count: 20 }
                     });
 
@@ -1905,8 +1893,7 @@ const fetchTweetRetweeters = async (tweetId, options = {}) => {
             }
         } catch (error) {
             const status = error?.response?.status;
-            const host = (process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
-            const endpointKey = `${host}:${attempt.endpoint}`;
+            const endpointKey = attempt.endpoint;
             if (status === 404 || status === 422) {
                 unsupportedEndpointCache.add(endpointKey);
                 continue;
@@ -1942,7 +1929,7 @@ const fetchTweetRepliers = async (tweetId, authorHandle, options = {}) => {
         try {
             const response = await rapidRequestX({
                 method: 'get',
-                url: `https://${(process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim()}/search`,
+                endpoint: 'search',
                 params: { query, type: 'Latest', count }
             });
 
@@ -2003,7 +1990,7 @@ const fetchTweetQuoteTweeters = async (tweetId, authorHandle, options = {}) => {
         try {
             const response = await rapidRequestX({
                 method: 'get',
-                url: `https://${(process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim()}/search`,
+                endpoint: 'search',
                 params: { query, type: 'Latest', count }
             });
 
@@ -2041,7 +2028,18 @@ const fetchTweetQuoteTweeters = async (tweetId, authorHandle, options = {}) => {
     return quoters;
 };
 
+/**
+ * Whether X can be reached for the tenant currently in scope.
+ *
+ * Callers used to decide this by testing an environment key. That is no longer
+ * what governs access: credentials are per tenant and live in the tenant's own
+ * database, so the only honest answer comes from BluGate. Mirrors
+ * isInstagramConfigured in the Instagram service.
+ */
+const isXConfigured = () => blugate.isConfigured('x');
+
 module.exports = {
+    isXConfigured,
     fetchUserTweets,
     fetchAllUserTweetsSince,
     searchUsers,

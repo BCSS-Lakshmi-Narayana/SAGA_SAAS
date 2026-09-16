@@ -1331,6 +1331,88 @@ const superAdminController = {
   // ───────────────────────────────────────────────────────────────────────────
 
   // GET /api/tenants/:tenantId/:type/grievance-sources  (?platform=)
+  // ── BluGate credentials (proxied to the tenant's saga backend) ──────────
+  // BluGate issues ONE API key + client code per tenant; the same pair serves
+  // every platform. They are stored in that tenant's own database by the saga
+  // backend — this side only forwards. Credentials travel one way: responses
+  // report whether a value is set, never the value, so nothing sensitive
+  // reaches the dashboard or its network log.
+
+  getTenantBlugate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to view ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/blugate`;
+      const response = await axios.get(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[getTenantBlugate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  updateTenantBlugate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/blugate`;
+      const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[updateTenantBlugate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  deleteTenantBlugate: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/blugate`;
+      const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 10000 });
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[deleteTenantBlugate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  // Verifies the stored credentials against the live gateway for one platform,
+  // so a wrong key is caught while the operator is still on the screen rather
+  // than by a silent monitoring failure hours later. Generous timeout: real call.
+  testTenantBlugate: async (req, res) => {
+    try {
+      const { tenantId, type, slug } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/blugate/test/${encodeURIComponent(slug)}`;
+      const response = await axios.post(endpoint, {}, { headers: svcHeaders(), timeout: 30000 });
+      res.json({ ...response.data, system: type });
+    } catch (error) {
+      console.error('[testTenantBlugate]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
   getTenantGrievanceSources: async (req, res) => {
     try {
       const { tenantId, type } = req.params;

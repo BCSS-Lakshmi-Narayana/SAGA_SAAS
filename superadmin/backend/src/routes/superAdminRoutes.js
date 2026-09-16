@@ -85,6 +85,14 @@ router.put('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminCont
 router.delete('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminController.deleteTenantEvent);
 router.post('/tenants/:tenantId/:type/events/:eventId/:action', canManage, superAdminController.eventActionTenantEvent);
 
+// Tenant BluGate credentials (proxied to the tenant's Saga backend).
+// One API key + client code per tenant, shared by every platform, stored in the
+// tenant's own database. Write-only — reads report "set / not set" only.
+router.get('/tenants/:tenantId/:type/blugate', superAdminController.getTenantBlugate);
+router.put('/tenants/:tenantId/:type/blugate', canManage, superAdminController.updateTenantBlugate);
+router.delete('/tenants/:tenantId/:type/blugate', canManage, superAdminController.deleteTenantBlugate);
+router.post('/tenants/:tenantId/:type/blugate/test/:slug', canManage, superAdminController.testTenantBlugate);
+
 // Tenant Grievance Management (proxied to the tenant's Saga backend)
 // Config = "mention handles" CRUD; analytics is read-only and type-aware.
 router.get('/tenants/:tenantId/:type/grievance-analytics', superAdminController.getTenantGrievanceAnalytics);

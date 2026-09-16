@@ -1,12 +1,10 @@
-const axios = require('axios');
+const blugate = require('./blugate');
 
-const FACEBOOK_DEFAULT_HOST = 'facebook-scraper3.p.rapidapi.com';
 
-// Simple in-memory throttling + key rotation to handle RapidAPI 429s gracefully.
+// Page-id resolution is cached so the same URL is not resolved on every cycle.
+// Key rotation used to live here too; BluGate issues one key per tenant and
+// meters it centrally, so there is nothing left to rotate.
 const fbState = {
-    keys: null,
-    keyIndex: 0,
-    cooldownUntilByKey: new Map(),
     lastCooldownLogAt: 0,
     // Cache page_id resolution so we don't repeatedly call /search/pages for the same URL/slug
     pageIdCache: new Map()
@@ -89,123 +87,36 @@ const setCachedResolvedPageId = (cacheKey, id) => {
     fbState.pageIdCache.set(cacheKey, { id, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
 };
 
-const getFacebookRapidApiHost = () => {
-    return process.env.RAPIDAPI_FACEBOOK_HOST || FACEBOOK_DEFAULT_HOST;
-};
-
-const parseFacebookRapidApiKeys = () => {
-    // Priority:
-    // 1) RAPIDAPI_FACEBOOK_KEYS (comma-separated)
-    // 2) RAPIDAPI_FACEBOOK_KEY (may also be comma-separated)
-    // 3) RAPIDAPI_KEY (legacy/shared)
-    const multi = (process.env.RAPIDAPI_FACEBOOK_KEYS || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (multi.length > 0) return multi;
-    const single = (process.env.RAPIDAPI_FACEBOOK_KEY || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (single.length > 0) return single;
-    if (process.env.RAPIDAPI_KEY) return [process.env.RAPIDAPI_KEY.trim()];
-    return [];
-};
-
 const getCooldownSeconds = () => {
     const v = Number(process.env.RAPIDAPI_FACEBOOK_COOLDOWN_SECONDS);
     return Number.isFinite(v) && v > 0 ? v : 90;
 };
 
-const pickUsableKey = async (options = {}) => {
-    if (!fbState.keys) fbState.keys = parseFacebookRapidApiKeys();
-    if (!fbState.keys || fbState.keys.length === 0) {
-        throw new Error('Facebook RapidAPI key is not configured (set RAPIDAPI_FACEBOOK_KEY or RAPIDAPI_FACEBOOK_KEYS, or RAPIDAPI_KEY)');
-    }
-
-    const now = Date.now();
-    const n = fbState.keys.length;
-
-    for (let i = 0; i < n; i++) {
-        const idx = (fbState.keyIndex + i) % n;
-        const key = fbState.keys[idx];
-        const until = fbState.cooldownUntilByKey.get(key) || 0;
-        if (now >= until) {
-            fbState.keyIndex = idx;
-            return key;
-        }
-    }
-
-    // All keys are cooling down.
-    // Interactive search paths should fail fast so API handlers can return quickly.
-    const nextReady = Math.min(...fbState.keys.map(k => fbState.cooldownUntilByKey.get(k) || 0));
-    const waitMs = Math.max(1000, nextReady - now);
-    const secondsLeft = Math.ceil(waitMs / 1000);
-
-    if (options.waitForCooldown === false) {
-        const err = new Error('Facebook RapidAPI in cooldown (429)');
-        err.code = 'FB_RAPIDAPI_COOLDOWN';
-        err.retryAfterSeconds = secondsLeft;
-        throw err;
-    }
-
-    console.warn(`[Facebook] ⏸️ All keys cooling down — waiting ${secondsLeft}s for key recovery`);
-    await new Promise(r => setTimeout(r, waitMs));
-
-    // After waiting, pick the now-available key
-    for (let i = 0; i < n; i++) {
-        const idx = (fbState.keyIndex + i) % n;
-        const key = fbState.keys[idx];
-        const until = fbState.cooldownUntilByKey.get(key) || 0;
-        if (Date.now() >= until) {
-            fbState.keyIndex = idx;
-            return key;
-        }
-    }
-
-    // Still no key available (shouldn't happen) — throw as last resort
-    const err = new Error('Facebook RapidAPI in cooldown (429)');
-    err.code = 'FB_RAPIDAPI_COOLDOWN';
-    err.retryAfterSeconds = 1;
-    throw err;
-};
-
-const markKeyRateLimited = (key, retryAfterSeconds) => {
-    const seconds = Math.max(1, Number(retryAfterSeconds) || getCooldownSeconds());
-    fbState.cooldownUntilByKey.set(key, Date.now() + seconds * 1000);
-
-    // Rotate to next key for the next attempt.
-    if (fbState.keys && fbState.keys.length > 1) {
-        fbState.keyIndex = (fbState.keyIndex + 1) % fbState.keys.length;
-    }
-
-    console.warn(`[Facebook] RapidAPI 429. Cooling down key for ${seconds}s.`);
-};
-
 const rapidGet = async (path, params, options = {}, _attempt = 0) => {
-    const key = await pickUsableKey(options);
-    const host = getFacebookRapidApiHost();
     try {
-        return await axios.get(`https://${host}${path}`, {
-            params,
-            headers: {
-                'x-rapidapi-key': key,
-                'x-rapidapi-host': host
-            },
-            timeout: Math.max(5000, Number(options.timeoutMs) || 20000)
+        // BluGate holds the upstream facebook-scraper3 credentials and meters
+        // this tenant's usage, so the payload below is the same one this service
+        // parsed when it called RapidAPI directly.
+        const data = await blugate.callByPath('facebook', path, params, {
+            timeout: Math.max(5000, Number(options.timeoutMs) || 20000),
         });
+        // Callers read `response.data` — keep the axios shape they expect.
+        return { data, status: 200 };
     } catch (error) {
-        const status = error?.response?.status;
-        const msg = String(error?.response?.data?.message || '').toLowerCase();
+        const status = error.status || error?.response?.status;
 
-        if (status === 429) {
-            const ra = error?.response?.headers?.['retry-after'];
-            markKeyRateLimited(key, ra);
-            // Retry with next key (pickUsableKey will wait if all are cooling)
-            if (_attempt < 3) {
-                console.warn(`[Facebook] 429 on ${path} — rotating key and retrying (attempt ${_attempt + 1}/3)`);
-                return rapidGet(path, params, options, _attempt + 1);
-            }
+        // Nothing retryable about a missing credential or an unsupported route.
+        if (error.code === 'BLUGATE_NOT_CONFIGURED' || error.code === 'ENDPOINT_UNSUPPORTED') {
+            throw error;
         }
 
-        // 403 "not subscribed" — permanently skip this key and retry with next
-        if (status === 403 && msg.includes('not subscribed') && _attempt < 3) {
-            console.warn(`[Facebook] Key ${key.substring(0, 8)}... not subscribed. Trying next key.`);
-            markKeyRateLimited(key, 86400); // cooldown for 24h
+        // Per-key rotation is gone — BluGate issues one key per tenant and does
+        // its own metering. A short backoff still helps: it stops one saturated
+        // source from spending the rest of the cycle's budget on retries.
+        if (status === 429 && _attempt < 3) {
+            const waitMs = getCooldownSeconds() * 1000 * (_attempt + 1);
+            console.warn(`[BluGate:Facebook] 429 on ${path} — backing off ${waitMs / 1000}s (attempt ${_attempt + 1}/3)`);
+            await new Promise((r) => setTimeout(r, waitMs));
             return rapidGet(path, params, options, _attempt + 1);
         }
 
