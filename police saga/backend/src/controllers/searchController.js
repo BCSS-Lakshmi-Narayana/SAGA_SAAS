@@ -1057,8 +1057,12 @@ async function fetchPostByUrl(req, res) {
                     errorMessages.push(`[Official X API] ${error.message}`);
                 }
             }
-            // If still not found, try scraping
-            if (!tweet && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+            // If still not found, try scraping — but only when no API path exists for
+            // this tenant. The gateway half of this test used to read RAPIDAPI_KEY,
+            // which X no longer uses, so it reflected an unrelated key rather than
+            // whether X is actually reachable.
+            const xApiAvailable = (await rapidApiXService.isXConfigured()) || !!process.env.X_BEARER_TOKEN;
+            if (!tweet && !xApiAvailable) {
                 try {
                     const { scrapeProfile, getHealthyAccount } = require('../services/scraperService');
                     if (authorHandle) {

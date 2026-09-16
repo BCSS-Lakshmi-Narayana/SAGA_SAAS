@@ -6,7 +6,7 @@ import {
   Users, MessageSquare, Bell, FileText, Hash, Activity,
   Settings2, Clock, AlertTriangle, CheckCircle2, RefreshCw,
   Globe, Edit3, Save, X, SlidersHorizontal, UserSquare2, CalendarDays, Gauge, Scale,
-  Radar, Phone, Brain, Send, Share2, Newspaper, Database
+  Radar, Phone, Brain, Send, Share2, Newspaper, Database, KeyRound
 } from 'lucide-react';
 import ProfilesManager from '../components/ProfilesManager';
 import CandidatesManager from '../components/CandidatesManager';
@@ -18,6 +18,7 @@ import ThresholdsManager from '../components/ThresholdsManager';
 import AccessManager from '../components/AccessManager';
 import TemplatesManager from '../components/TemplatesManager';
 import PoliciesManager from '../components/PoliciesManager';
+import PlatformsManager from '../components/PlatformsManager';
 import TenantConfigCard from '../components/TenantConfigCard';
 import TenantAccountCard from '../components/TenantAccountCard';
 import BrandingManager from '../components/BrandingManager';
@@ -387,6 +388,7 @@ const TenantDetail = () => {
               { key: 'events', label: 'Events', icon: CalendarDays },
               { key: 'grievances', label: 'Grievances', icon: MessageSquare },
               { key: 'thresholds', label: 'Thresholds', icon: Gauge },
+              { key: 'platforms', label: 'BluGate Keys', icon: KeyRound },
               { key: 'access', label: 'Access', icon: ShieldCheck },
               // Report templates + Policy Manager are police-saga features.
               ...(type === 'police' ? [{ key: 'templates', label: 'Report Templates', icon: FileText }] : []),
@@ -455,6 +457,10 @@ const TenantDetail = () => {
 
           {configTab === 'thresholds' && (
             <ThresholdsManager tenantId={tenant.id} type={type} tenant={tenant} />
+          )}
+
+          {configTab === 'platforms' && (
+            <PlatformsManager tenantId={tenant.id} type={type} />
           )}
 
           {configTab === 'access' && (

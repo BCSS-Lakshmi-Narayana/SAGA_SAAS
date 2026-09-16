@@ -1,4 +1,5 @@
 const axios = require('axios');
+const blugate = require('./blugate');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
@@ -254,22 +255,10 @@ function extractTweetId(url) {
 // Remove all local saving for X/Twitter videos
 async function downloadTweetMedia(tweetId, originalUrl) {
   try {
-    const apiKey = process.env.RAPIDAPI_KEY;
-    const apiHost = process.env.RAPIDAPI_HOST;
-
-    if (!apiKey || !apiHost) {
-      throw new Error('RapidAPI credentials not configured');
-    }
-
-    // Fetch tweet details
-    const response = await axios.get(`https://${apiHost}/tweet`, {
-      params: { id: tweetId },
-      headers: {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-      },
-      timeout: 30000
-    });
+    // Tweet media is fetched through BluGate, which holds the upstream
+    // credentials for this tenant. Payload shape is unchanged.
+    const data = await blugate.x('TWEET_DETAIL_LEGACY', { id: tweetId }, { timeout: 30000 });
+    const response = { data };
 
     const tweetData = response.data?.result?.legacy || response.data?.tweet?.legacy || response.data;
     const mediaItems = extractMediaFromTweet(tweetData);

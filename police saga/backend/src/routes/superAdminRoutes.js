@@ -89,6 +89,14 @@ router.post('/tenants/:tenantId/events/:id/resume', superAdminController.resumeT
 router.post('/tenants/:tenantId/events/:id/archive', superAdminController.archiveTenantEvent);
 router.post('/tenants/:tenantId/events/:id/scan', superAdminController.scanTenantEvent);
 
+// Tenant BluGate credentials. One API key + client code per tenant, shared by
+// every platform, stored encrypted in that tenant's own database. Write-only —
+// reads report "set / not set" only.
+router.get('/tenants/:tenantId/blugate', superAdminController.getTenantBlugate);
+router.put('/tenants/:tenantId/blugate', superAdminController.updateTenantBlugate);
+router.delete('/tenants/:tenantId/blugate', superAdminController.deleteTenantBlugate);
+router.post('/tenants/:tenantId/blugate/test/:slug', superAdminController.testTenantBlugate);
+
 // Tenant Grievance Management (POLICE). Config = monitored "mention handles"
 // (GrievanceSource); the rest are read-only analytics (workflow-status driven:
 // total / pending / escalated / closed / FIR + platform-wise). No sentiment or

@@ -54,7 +54,11 @@ class GlobalSearchService {
                 xError = e;
             }
         }
-        if ((!xResults || xResults.length === 0) && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+        // Scrape only when no API path exists for this tenant. The gateway half of
+        // this test used to read RAPIDAPI_KEY, which X no longer uses — so the
+        // fallback was gated on an unrelated key rather than on real availability.
+        const xApiAvailable = (await rapidApiXService.isXConfigured()) || !!process.env.X_BEARER_TOKEN;
+        if ((!xResults || xResults.length === 0) && !xApiAvailable) {
             try {
                 const { scrapeProfile, getHealthyAccount } = require('./scraperService');
                 const account = await getHealthyAccount();
@@ -113,7 +117,11 @@ class GlobalSearchService {
                 xError = e;
             }
         }
-        if ((!xResults || xResults.length === 0) && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+        // Scrape only when no API path exists for this tenant. The gateway half of
+        // this test used to read RAPIDAPI_KEY, which X no longer uses — so the
+        // fallback was gated on an unrelated key rather than on real availability.
+        const xApiAvailable = (await rapidApiXService.isXConfigured()) || !!process.env.X_BEARER_TOKEN;
+        if ((!xResults || xResults.length === 0) && !xApiAvailable) {
             try {
                 const { scrapeProfile, getHealthyAccount } = require('./scraperService');
                 const account = await getHealthyAccount();

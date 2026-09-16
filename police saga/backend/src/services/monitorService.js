@@ -1,5 +1,5 @@
 const { v4: uuidv4 } = require('uuid');
-const { google } = require('googleapis');
+const { buildYouTubeClient } = require('./youtube.service');
 const { TwitterApi } = require('twitter-api-v2');
 const Source = require('../models/Source');
 const Content = require('../models/Content');
@@ -20,9 +20,6 @@ const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
 const tenantContextService = require('./pipeline/tenantContextService');
 const { createPipelineLogger } = require('../utils/tenantLogger');
 const isStrictAnalysisMode = () => String(process.env.ANALYSIS_STRICT_LLM_MODE || 'true').toLowerCase() === 'true';
-
-let lastMediaBackfillAt = 0;
-const MEDIA_BACKFILL_INTERVAL_MS = 15 * 60 * 1000;
 
 const normalizeInstagramHandle = (value) => {
   if (!value) return value;
@@ -80,12 +77,9 @@ const extractAndFetchUrlContent = async (text) => {
   }
 };
 
-const monitorYoutubeSource = async (source, apiKey) => {
+const monitorYoutubeSource = async (source) => {
   try {
-    const youtube = google.youtube({
-      version: 'v3',
-      auth: apiKey
-    });
+    const youtube = buildYouTubeClient();
 
     // ─── Resolve identifier to channel ID if needed ───────────────────
     let channelId = source.identifier;
@@ -207,12 +201,18 @@ const { syncRetweetRelationshipsForSource } = require('./retweetNetworkService')
 const monitorXSource = async (source) => {
   try {
     let tweets = [];
-    const useRapidApi = !!process.env.RAPIDAPI_KEY;
+    // Whether the gateway path is available is a per-tenant question now, so ask
+    // BluGate rather than testing an environment key. The old `RAPIDAPI_KEY` test
+    // was left over from before the migration: X stopped using that key, but the
+    // check survived, so on a host where it happened to be unset (it is only
+    // still needed by google-trends) this branch would be skipped and X sources
+    // would quietly fall through to the scraper instead of being fetched.
+    const useGatewayApi = await rapidApiXService.isXConfigured();
     const useOfficialApi = !!process.env.X_BEARER_TOKEN;
 
     let userData = null;
 
-    if (useRapidApi) {
+    if (useGatewayApi) {
       const result = await rapidApiXService.fetchUserTweets(source.identifier);
 
       // Handle null (API error), array, and object returns safely
@@ -260,7 +260,7 @@ const monitorXSource = async (source) => {
     // Fallback or legacy path if API fails or not configured
     if (!tweets || tweets.length === 0) {
       // Corrected Logic: Check if NO API is configured
-      if (!useRapidApi && !useOfficialApi) {
+      if (!useGatewayApi && !useOfficialApi) {
         //console.log(`[Monitor] API not configured, falling back to scraper for ${source.display_name}`);
         const account = await getHealthyAccount();
         if (account) {
@@ -487,9 +487,10 @@ const monitorXSource = async (source) => {
 
 const monitorInstagramSource = async (source, accessToken) => {
   try {
-    const igKeys = rapidApiInstagramService.getInstagramRapidApiKeys();
-    if (!igKeys || igKeys.length === 0) {
-      console.warn('[Instagram Monitor] ⚠️ No RapidAPI Instagram keys configured. Skipping scan.');
+    // Credentials live in this tenant's BluGate row, so "configured" is a
+    // per-tenant question — skip the scan rather than log an error per source.
+    if (!(await rapidApiInstagramService.isInstagramConfigured())) {
+      console.warn('[Instagram Monitor] ⚠️ BluGate Instagram is not configured for this tenant. Skipping scan.');
       // Do NOT update last_checked — keys not configured is not a successful check
       return [];
     }
@@ -1651,34 +1652,35 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
 const scanSourceOnce = async (source, options = {}) => {
   if (!source) throw new Error('Source is required');
 
-  // Per-tenant context (preferred). Legacy global settings only as a fallback.
+  // Per-tenant context (preferred). The scheduler always supplies it; the manual
+  // scan endpoints in sourceController do not, so fall back to reading this
+  // source's OWN tenant settings. The fallback used to look for a single
+  // `global_settings` document, which no longer exists in the multi-tenant model —
+  // so every manual "Scan now" threw "Settings not found".
   const ctx = options.context || null;
-  const settings = ctx?.settings || await Settings.findOne({ id: 'global_settings' });
-  if (!settings) throw new Error('Settings not found');
+  const settings = ctx?.settings
+    || await Settings.findOne({ tenant_id: source.tenant_id, district: '' })
+    || await Settings.findOne({ tenant_id: source.tenant_id });
+  if (!settings) throw new Error(`Settings not found for tenant ${source.tenant_id}`);
 
-  const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
   const xBearerToken = process.env.X_BEARER_TOKEN || settings.x_bearer_token;
   const fbAccessToken = settings.facebook_access_token || process.env.FACEBOOK_ACCESS_TOKEN;
-  const rapidApiKey = process.env.RAPIDAPI_KEY || settings.rapidapi_key;
-  const rapidApiInstagramKey = settings.rapidapi_instagram_key || process.env.RAPIDAPI_INSTAGRAM_KEY;
-  const rapidApiInstagramKeys = settings.rapidapi_instagram_keys || process.env.RAPIDAPI_INSTAGRAM_KEYS;
-  const rapidApiInstagramHost = settings.rapidapi_instagram_host || process.env.RAPIDAPI_INSTAGRAM_HOST;
 
-  // Some services read from process.env; keep env in sync with DB settings.
-  if (youtubeApiKey) process.env.YOUTUBE_API_KEY = youtubeApiKey;
+  // The provider keys that used to be copied into process.env here are gone:
+  // BluGate holds them per tenant, read from that tenant's own database. Copying
+  // a tenant's key into a process-wide variable was never safe in a multi-tenant
+  // process — the next tenant's scan would read whatever the last one wrote.
   if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
-  if (rapidApiKey) process.env.RAPIDAPI_KEY = rapidApiKey;
-  if (rapidApiInstagramKey) process.env.RAPIDAPI_INSTAGRAM_KEY = rapidApiInstagramKey;
-  if (rapidApiInstagramKeys) process.env.RAPIDAPI_INSTAGRAM_KEYS = rapidApiInstagramKeys;
-  if (rapidApiInstagramHost) process.env.RAPIDAPI_INSTAGRAM_HOST = rapidApiInstagramHost;
 
   // Tenant-scoped: prefer the per-tenant context keywords; the fallback is scoped to
   // this source's tenant so we never match against another tenant's keywords.
   const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ tenant_id: source.tenant_id, is_active: true });
 
   let newContent = [];
-  if (source.platform === 'youtube' && youtubeApiKey) {
-    newContent = await monitorYoutubeSource(source, youtubeApiKey);
+  if (source.platform === 'youtube') {
+    // Credentials are resolved per tenant inside the BluGate client; a missing
+    // one fails closed there with a message naming the platform.
+    newContent = await monitorYoutubeSource(source);
   } else if (source.platform === 'x') {
     newContent = await monitorXSource(source);
   } else if (source.platform === 'instagram') {
@@ -2529,31 +2531,70 @@ const monitorTenant = async (tenant) => {
     }
   }
 
-  // ── Per-tenant active events (uses this tenant's settings) ──
-  try {
-    if (settings.api_config?.events?.enabled !== false) {
-      const activeEvents = await getActiveEvents(tenant.id);
-      for (const event of activeEvents) {
-        let pollMinutes = event.polling_interval_minutes;
-        if (!pollMinutes) {
-          const evtPlatforms = event.platforms && event.platforms.length > 0
-            ? event.platforms
-            : ['x', 'instagram', 'facebook', 'youtube'];
-          const intervals = evtPlatforms.map((p) => settings?.api_config?.events?.[p] || 60);
-          pollMinutes = Math.min(...intervals);
-        }
-        if (!shouldPollEvent(event, pollMinutes)) continue;
-        await scanEventOnce({ event, settings });
-      }
-    }
-  } catch (err) {
-    log.error('event scan failed', err);
-  }
+  // Events used to be scanned here, at the tail of this function. They now run as
+  // their own tenant pipeline (eventScanTenant) so they start immediately on their
+  // own tick instead of queueing behind every source of every category.
 
   if (scannedCats.length > 0 || ingested > 0) {
     log.summary({ categories: scannedCats.length, ingested, errors });
   }
   return { ingested, errors, categories: scannedCats.length };
+};
+
+/**
+ * Scan this tenant's active events — its own pipeline, peer to source monitoring
+ * and grievance fetching rather than a step appended to either.
+ *
+ * Events were previously scanned at the end of monitorTenant, which meant an event
+ * could not begin until every source in every category had finished. Sources are
+ * scanned in parallel batches and events are not urgent individually, but coupling
+ * the two made event latency a function of how many sources a tenant happens to
+ * have. As a separate pipeline they tick independently and start fetching at once.
+ *
+ * Events within a tenant are scanned in parallel: each one is a distinct keyword
+ * set, and scanEventOnce already isolates failures per platform inside itself.
+ */
+const eventScanTenant = async (tenant) => {
+  const log = createPipelineLogger('event', tenant);
+  const ctx = await tenantContextService.getContext(tenant.id);
+  if (!ctx) { log.warn('no context (tenant missing?)'); return { scanned: 0, ingested: 0 }; }
+
+  const settings = ctx.settings || {};
+  if (settings.api_config?.events?.enabled === false) return { scanned: 0, ingested: 0 };
+
+  const activeEvents = await getActiveEvents(tenant.id);
+  const due = activeEvents.filter((event) => {
+    let pollMinutes = event.polling_interval_minutes;
+    if (!pollMinutes) {
+      const evtPlatforms = event.platforms && event.platforms.length > 0
+        ? event.platforms
+        : ['x', 'instagram', 'facebook', 'youtube'];
+      const intervals = evtPlatforms.map((p) => settings?.api_config?.events?.[p] || 60);
+      pollMinutes = Math.min(...intervals);
+    }
+    return shouldPollEvent(event, pollMinutes);
+  });
+  if (due.length === 0) return { scanned: 0, ingested: 0 };
+
+  let scanned = 0;
+  let ingested = 0;
+  let errors = 0;
+
+  const outcomes = await Promise.allSettled(
+    due.map((event) => scanEventOnce({ event, settings }))
+  );
+  outcomes.forEach((outcome, i) => {
+    if (outcome.status === 'fulfilled') {
+      scanned += outcome.value?.scanned || 0;
+      ingested += outcome.value?.ingested || 0;
+    } else {
+      errors += 1;
+      log.error(`event "${due[i].name}" scan failed`, outcome.reason);
+    }
+  });
+
+  log.summary({ events: due.length, scanned, ingested, errors });
+  return { scanned, ingested, errors };
 };
 
 /**
@@ -2565,12 +2606,18 @@ const startAuxMonitorTasks = () => {
   const AUX_INTERVAL_MS = 5 * 60 * 1000;
   const runAux = async () => {
     try {
-      await autoArchiveEndedEvents();
-      const rapidApiKey = process.env.RAPIDAPI_KEY;
-      if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
-        lastMediaBackfillAt = Date.now();
-      }
-      await retryPendingAnalyses();
+      // These sweep events and analyses that belong to individual tenants, so
+      // each pass runs once per tenant inside that tenant's own scope. Without
+      // it the models have no database to resolve against under
+      // TENANT_DB_MODE=per-tenant, and the whole tick fails into the catch
+      // below — silently, since nothing here surfaces to a user.
+      const { forEachTenant } = require('../config/tenantContext');
+      const { getActiveTenants } = require('./pipeline/tenantScheduler');
+      await forEachTenant(await getActiveTenants(), async () => {
+        await autoArchiveEndedEvents();
+        // Guarantees eventual analysis for items the background path missed.
+        await retryPendingAnalyses();
+      });
     } catch (err) {
       console.error('[Monitor Aux] tick failed:', err.message);
     }
@@ -2633,20 +2680,17 @@ const startMonitoring = async () => {
         return;
       }
 
-      // Sync API keys to process.env
-      const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
+      // Only the official-API bearer token is still environment-backed; every
+      // provider key now comes from this tenant's BluGate row.
       const xBearerToken = process.env.X_BEARER_TOKEN || settings.x_bearer_token;
-      const rapidApiKey = process.env.RAPIDAPI_KEY || settings.rapidapi_key;
-      if (youtubeApiKey) process.env.YOUTUBE_API_KEY = youtubeApiKey;
       if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
 
       // Platform-specific startup logging
       if (platform === 'x') {
-        console.log(`[Monitor:x] RAPIDAPI_KEY: ${rapidApiKey?.substring(0, 15)}...`);
       }
       if (platform === 'instagram') {
-        const igKeys = rapidApiInstagramService.getInstagramRapidApiKeys();
-        console.log(`[Monitor:instagram] Keys available this cycle: ${igKeys.length}`);
+        const igReady = await rapidApiInstagramService.isInstagramConfigured();
+        console.log(`[Monitor:instagram] BluGate configured this cycle: ${igReady}`);
       }
 
       // Check if monitoring is enabled
@@ -2803,10 +2847,10 @@ const startMonitoring = async () => {
         await scanEventOnce({ event, settings });
       }
 
-      const rapidApiKey = process.env.RAPIDAPI_KEY;
-      if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
-        lastMediaBackfillAt = Date.now();
-      }
+      // A media-backfill trigger stood here, gated on RAPIDAPI_KEY. The backfill it
+      // drove was removed with the S3 archival pipeline, leaving a branch whose only
+      // effect was to move its own timestamp — and whose condition read a key X no
+      // longer uses. This loop is itself never launched (see startMonitoring).
 
       // Guarantee eventual analysis for items that failed in background analysis path.
       await retryPendingAnalyses();
@@ -2835,6 +2879,20 @@ const startMonitoring = async () => {
     jobFn: monitorTenant,
     timeoutMs: jobTimeoutMs,
   });
+
+  // Events run as a peer pipeline, not a step inside monitorTenant — the two tick
+  // independently, so event fetching starts right away instead of waiting for the
+  // source sweep. Its own start delay keeps the two from opening every gateway
+  // connection in the same instant on boot.
+  const eventIntervalMs = Math.max(30000, (Number(process.env.EVENT_INTERVAL_MIN) || 5) * 60 * 1000);
+  scheduleTenantPipeline({
+    name: 'event',
+    intervalMs: eventIntervalMs,
+    startDelayMs: 20000,
+    jobFn: eventScanTenant,
+    timeoutMs: jobTimeoutMs,
+  });
+
   startAuxMonitorTasks();
   // Keep the LLM model resident on the shared GPU so analysis stays warm (~1.9s)
   // instead of paying the cold-load tax (~15s) after a cross-saga eviction. Idle-
@@ -2850,6 +2908,7 @@ const startMonitoring = async () => {
 module.exports = {
   startMonitoring,
   monitorTenant,
+  eventScanTenant,
   performFullAnalysis,
   rescanContent,
   scanSourceOnce,

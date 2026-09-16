@@ -1,4 +1,5 @@
-const { google } = require('googleapis');
+const { buildYouTubeClient } = require('./youtube.service');
+const blugate = require('./blugate');
 const rapidApiXService = require('./rapidApiXService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
@@ -116,12 +117,13 @@ const resolveYouTubeIdentity = async (identifier) => {
     };
   }
 
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) {
-    return { platformUserId: null, normalizedIdentifier: parsed.query || identifier, method: 'no-api-key' };
+  // YouTube reaches the provider through BluGate, so availability depends on
+  // this tenant's credentials rather than a shared environment key.
+  if (!(await blugate.isConfigured('youtube'))) {
+    return { platformUserId: null, normalizedIdentifier: parsed.query || identifier, method: 'youtube-not-configured' };
   }
 
-  const youtube = google.youtube({ version: 'v3', auth: apiKey });
+  const youtube = buildYouTubeClient();
 
   const tryForHandle = async (handle) => {
     if (!handle) return null;
@@ -344,8 +346,7 @@ const resolveFacebookIdentityFromSource = async (source) => {
 const resolveYouTubeIdentityFromSource = async (source) => {
   const channelId = String(source?.platform_user_id || source?.identifier || '').trim();
   if (isLikelyYouTubeChannelId(channelId)) {
-    const apiKey = process.env.YOUTUBE_API_KEY;
-    if (!apiKey) {
+    if (!(await blugate.isConfigured('youtube'))) {
       return {
         platformUserId: channelId,
         normalizedIdentifier: channelId,
@@ -355,7 +356,7 @@ const resolveYouTubeIdentityFromSource = async (source) => {
     }
 
     try {
-      const youtube = google.youtube({ version: 'v3', auth: apiKey });
+      const youtube = buildYouTubeClient();
       const response = await youtube.channels.list({ part: ['snippet'], id: [channelId], maxResults: 1 });
       const item = response?.data?.items?.[0];
       const custom = item?.snippet?.customUrl || null;

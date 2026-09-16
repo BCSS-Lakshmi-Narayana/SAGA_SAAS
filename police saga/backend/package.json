@@ -9,7 +9,9 @@
     "lint": "eslint src/**/*.js",
     "index:retweet-optimize": "node src/scripts/optimize_retweet_indexes.js",
     "index:alert-optimize": "node src/scripts/optimize_alert_indexes.js",
-    "media:backfill:facebook": "node scripts/backfill_facebook_media.js"
+    "media:backfill:facebook": "node scripts/backfill_facebook_media.js",
+    "test": "node --test src/**/*.test.js",
+    "test:blugate": "node --test src/services/blugate/blugate.test.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",

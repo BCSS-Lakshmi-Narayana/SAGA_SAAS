@@ -1,4 +1,5 @@
 const axios = require('axios');
+const blugate = require('./blugate');
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
@@ -13,20 +14,6 @@ const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
  * Grievance Service
  * Handles fetching mentions from X, processing grievances, and generating reports
  */
-
-const getRapidApiHeaders = () => {
-    const apiKey = process.env.RAPIDAPI_KEY;
-    const apiHost = process.env.RAPIDAPI_HOST;
-
-    if (!apiKey || !apiHost) {
-        throw new Error('RAPIDAPI_KEY or RAPIDAPI_HOST is not configured');
-    }
-
-    return {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-    };
-};
 
 const extractMediaFromLegacy = (legacy) => {
     const media = [];
@@ -141,11 +128,7 @@ const fetchTweetById = async (tweetId, cache = null, handle = null) => {
 
     for (const attempt of endpointAttempts) {
         try {
-            const res = await axios.get(`https://${process.env.RAPIDAPI_HOST}${attempt.path}`, {
-                params: attempt.params,
-                headers: getRapidApiHeaders(),
-                timeout: 5000
-            });
+            const res = { data: await blugate.callByPath('x', attempt.path, attempt.params, { timeout: 5000 }) };
 
             const tweetResult = res.data?.result?.tweet ||
                 res.data?.result?.tweet_results?.result ||
@@ -169,11 +152,7 @@ const fetchTweetById = async (tweetId, cache = null, handle = null) => {
         for (const searchQuery of searchQueries) {
             if (snapshot) break;
             try {
-                const res = await axios.get(`https://${process.env.RAPIDAPI_HOST}/search`, {
-                    params: { query: searchQuery, type: 'Latest', count: 20 },
-                    headers: getRapidApiHeaders(),
-                    timeout: 15000
-                });
+                const res = { data: await blugate.x('SEARCH', { query: searchQuery, type: 'Latest', count: 20 }, { timeout: 15000 }) };
 
                 const entries = getTimelineEntriesFromSearchResponse(res.data);
                 for (const entry of entries) {
@@ -309,10 +288,7 @@ const fetchUserProfile = async (handle) => {
     try {
         const cleanHandle = handle.replace('@', '').trim();
 
-        const userResponse = await axios.get(`https://${process.env.RAPIDAPI_HOST}/user`, {
-            params: { username: cleanHandle },
-            headers: getRapidApiHeaders()
-        });
+        const userResponse = { data: await blugate.x('USER_BY_NAME', { username: cleanHandle }) };
 
         let result = null;
         if (userResponse.data?.result?.data?.user?.result) {
@@ -385,14 +361,11 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
         
 
 
-        const response = await axios.get(`https://${process.env.RAPIDAPI_HOST}/search`, {
-            params: {
-                query: searchQuery,
-                type: 'Latest',
-                count: adjustedLimit
-            },
-            headers: getRapidApiHeaders()
-        });
+        const response = { data: await blugate.x('SEARCH', {
+            query: searchQuery,
+            type: 'Latest',
+            count: adjustedLimit
+        }) };
 
         
         // Log raw response structure for debugging
