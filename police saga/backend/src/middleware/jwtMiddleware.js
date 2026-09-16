@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { isEnforcedRole, validateSingleSession } = require('../utils/sessionSecurity');
+const { readTokenCookie } = require('../utils/authCookie');
 
 // Only re-write last_active_at when it's this stale, so a busy officer doesn't
 // generate a DB write on every single request.
@@ -9,7 +10,8 @@ const LAST_ACTIVE_THROTTLE_MS = 60 * 1000;
 const jwtMiddleware = async (req, res, next) => {
   console.log(`[jwtMiddleware] ${req.method} ${req.path}`);
   try {
-    const token = req.headers.authorization?.split(' ')[1];
+    // httpOnly cookie first; Authorization header kept for non-browser callers.
+    const token = readTokenCookie(req) || req.headers.authorization?.split(' ')[1];
 
     if (!token) {
       console.log('[jwtMiddleware] No token provided');

@@ -424,14 +424,7 @@ const getContent = async (req, res) => {
         let: { cid: '$id' },
         pipeline: [
           { $match: { $expr: { $eq: ['$content_id', '$$cid'] } } },
-          {
-            $addFields: {
-              hasForensics: {
-                $cond: { if: { $gt: [{ $size: { $ifNull: ['$forensic_results', []] } }, 0] }, then: 1, else: 0 }
-              }
-            }
-          },
-          { $sort: { hasForensics: -1, analyzed_at: -1 } },
+          { $sort: { analyzed_at: -1 } },
           { $limit: 1 }
         ],
         as: 'analysis'

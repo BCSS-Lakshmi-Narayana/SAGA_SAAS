@@ -646,39 +646,9 @@ const deleteContentMediaFromS3 = async (mediaArray, tenantId = null) => {
   );
 };
 
-/**
- * Archive X/Twitter media to S3.
- * - Uses unique file names
- * - Preserves original media URL fields and enriches with s3_* metadata
- * @param {Array} mediaArray – media items to archive
- * @param {string} contentId – tweet ID or content ID
- * @param {object} options   – { postUrl } – the tweet page URL for yt-dlp video downloads
- */
-const archiveTwitterMedia = async (mediaArray, contentId, options = {}) => {
-  return archiveContentMedia(mediaArray, contentId, {
-    folder: TWITTER_FOLDER,
-    useUniqueFileName: true,
-    replaceOriginalUrls: false,
-    postUrl: options.postUrl,
-    ...options
-  });
-};
-
-const archiveFacebookMedia = async (mediaArray, contentId, options = {}) => {
-  return archiveContentMedia(mediaArray, contentId, {
-    folder: FACEBOOK_FOLDER,
-    useUniqueFileName: true,
-    replaceOriginalUrls: false,
-    postUrl: options.postUrl,
-    ...options
-  });
-};
-
 module.exports = {
   archiveMediaItem,
   archivePreview,
   archiveContentMedia,
-  archiveFacebookMedia,
-  archiveTwitterMedia,
   deleteContentMediaFromS3,
 };

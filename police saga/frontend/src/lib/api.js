@@ -79,6 +79,12 @@ export const OSINT_BASE_URL = getServiceUrl(
   process.env.REACT_APP_OSINT_API_URL, 8100, '/osint'
 );
 
+// Marks that this browser holds a session. The token itself now lives in an
+// httpOnly cookie that JavaScript cannot read, so the app needs some signal to
+// decide whether to attempt an authenticated request. This flag is NOT a
+// credential — forging it only earns a 401 from the server.
+export const AUTH_FLAG_KEY = 'authed';
+
 // localStorage key holding the State Admin's globally-selected district.
 // Exported so the navbar selector and any consumer use the same key.
 export const DISTRICT_FILTER_KEY = 'districtFilter';
@@ -98,14 +104,20 @@ export const SESSION_ENDED_KEY = 'sessionEndedReason';
 
 const api = axios.create({
   baseURL: API_URL,
+  // Required for the httpOnly auth cookie to travel — in dev the API is a
+  // different origin (CRA :3000 -> backend port), and the browser only attaches
+  // cookies cross-origin when the request explicitly asks for credentials.
+  withCredentials: true,
 });
 
 // Request interceptor to add token and tenant info
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      config.headers['Authorization'] = `Bearer ${token}`;
+    // The auth cookie is attached by the browser. This header remains only so a
+    // session issued before the cookie migration keeps working until it expires.
+    const legacyToken = localStorage.getItem('token');
+    if (legacyToken) {
+      config.headers['Authorization'] = `Bearer ${legacyToken}`;
     }
     // Add tenant slug from localStorage if in dev/localhost
     const tenantSlug = localStorage.getItem('tenantSlug');
@@ -162,6 +174,7 @@ api.interceptors.response.use(
     if (status === 401 && !isUploadRequest) {
       // Token expired or invalid
       localStorage.removeItem('token');
+      localStorage.removeItem(AUTH_FLAG_KEY);
       localStorage.removeItem(ALERTS_CACHE_KEY);
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';

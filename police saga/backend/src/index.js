@@ -26,7 +26,6 @@ const fs = require('fs');
 const tenantMiddleware = require('./middleware/tenantMiddleware');
 const jwtMiddleware = require('./middleware/jwtMiddleware');
 const tenantValidationMiddleware = require('./middleware/tenantValidationMiddleware');
-const queryScopingMiddleware = require('./middleware/queryScopingMiddleware');
 const { isPerTenant } = require('./config/tenantConnections');
 
 const app = express();
@@ -134,7 +133,6 @@ app.use(tenantValidationMiddleware);
 // controllers now scope explicitly via withTenant(req, ...).
 
 // Routes
-app.use('/api/deepfake', require('./routes/deepfakeRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/sources', require('./routes/sourceRoutes'));
 app.use('/api/content', require('./routes/contentRoutes'));
@@ -174,7 +172,6 @@ app.use('/api/suggestions', require('./routes/suggestionRoutes'));
 app.use('/api/policies', require('./routes/policyRoutes'));
 app.use('/api/templates', require('./routes/templatesRoutes'));
 app.use('/api/poi', require('./routes/poiRoutes'));
-app.use('/api/telegram', require('./routes/telegramRoutes'));
 app.use('/api/master-calendar', require('./routes/masterCalendarRoutes'));
 app.use('/api/rag', require('./routes/ragRoutes'));
 app.use('/api/daily-intelligence-report', require('./routes/dailyIntelligenceReportRoutes'));
@@ -185,9 +182,7 @@ app.use('/api/police-news',   require('./routes/policeNewsRoutes'));
 
 
 app.get('/api/verify-v2', (req, res) => res.json({ status: 'ok', version: 'v2-diagnostic', timestamp: new Date() }));
-app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 app.use('/api/rbac', require('./routes/rbacRoutes'));
-//app.get('/api/ping', (req, res) => res.json({ status: 'ok', msg: 'Deepfake integration check' }));
 
 // Catch-all 404 handler for debugging untracked routes
 app.use((req, res, next) => {
@@ -376,29 +371,6 @@ const ensureSearchHistoryIndexes = async () => {
   } catch (error) {
     if (error.code !== 27) {
       console.error('Error fixing AlertThreshold indexes:', error.message);
-    }
-  }
-
-  // Fix TelegramGroup index: telegram_id was GLOBALLY unique (only one tenant could
-  // ever monitor a given Telegram channel). Now per-tenant accounts mean the same
-  // channel can be monitored independently by multiple tenants → tenant-scoped unique.
-  try {
-    const TelegramGroup = require('./models/TelegramGroup');
-    const tgIndexes = await TelegramGroup.collection.indexes();
-    if (tgIndexes.find(idx => idx.name === 'telegram_id_1')) {
-      await TelegramGroup.collection.dropIndex('telegram_id_1');
-      console.log('[fixIndexes] Dropped old GLOBAL TelegramGroup unique index telegram_id_1');
-    }
-    if (!tgIndexes.find(idx => idx.name === 'tenant_id_1_telegram_id_1')) {
-      await TelegramGroup.collection.createIndex(
-        { tenant_id: 1, telegram_id: 1 },
-        { unique: true, name: 'tenant_id_1_telegram_id_1' }
-      );
-      console.log('[fixIndexes] Created tenant-scoped TelegramGroup unique index tenant_id_1_telegram_id_1');
-    }
-  } catch (error) {
-    if (error.code !== 27) {
-      console.error('Error fixing TelegramGroup indexes:', error.message);
     }
   }
 
@@ -658,18 +630,6 @@ const startServer = async () => {
   // } catch (err) {
   //   console.warn('[Server] Could not initialize Retweet Sync Scheduler:', err.message);
   // }
-
-  // Start Telegram Auto-Sync/Scrape only in legacy mode.
-  if (!useEngine) {
-    try {
-      const telegramService = require('./services/telegramService');
-      telegramService.startTelegramAutoSync();
-    } catch (err) {
-      console.warn('[Server] Could not initialize Telegram Auto-Sync:', err.message);
-    }
-  } else {
-    console.log('[Server] USE_ENGINE=true -> skipping backend Telegram Auto-Sync (handled by engine)');
-  }
 
   await initTrendsQueue();
   registerWorker();

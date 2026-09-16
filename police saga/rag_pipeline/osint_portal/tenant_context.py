@@ -32,6 +32,8 @@ _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Same secret + algorithm the Node backend signs with (authController.js).
 JWT_SECRET = os.getenv("JWT_SECRET", "blura-hub-secret-key-change-in-production")
+# Must match backend/src/utils/authCookie.js
+AUTH_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "auth_token")
 JWT_ALGORITHMS = ["HS256"]
 
 # Per-tenant storage roots (kept out of the legacy shared files).
@@ -56,7 +58,16 @@ def _extract_token():
     xat = request.headers.get("X-Access-Token", "")
     if xat:
         return xat.strip()
+    # The SAGA app now keeps the JWT in an httpOnly cookie, which JavaScript
+    # cannot read — so it can no longer build the header or the query param
+    # below. The portal is same-origin with the app (proxied at /osint), so the
+    # browser attaches the cookie to ordinary fetches AND to EventSource, which
+    # is what makes SSE keep working without a token in the URL.
+    cookie_token = (request.cookies.get(AUTH_COOKIE_NAME) or "").strip()
+    if cookie_token:
+        return cookie_token
     # EventSource/SSE (and iframe navigations) cannot set headers → query param.
+    # Kept for sessions issued before the cookie migration.
     return (request.args.get("token") or "").strip()
 
 

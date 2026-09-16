@@ -15,7 +15,7 @@ import { DISTRICT_FILTER_EVENT } from '../hooks/useDistrictFilter';
 const DISTRICT_SELF_SCOPED = new Set(['/dashboard']);
 import {
   Shield, LayoutDashboard, Rss, AlertTriangle, BarChart3,
-  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Scan, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
+  Settings, FileText, LogOut, Menu, X, Moon, Sun, ChevronRight, HelpCircle, Youtube, Twitter, Facebook, Instagram, Globe, CalendarDays, BellOff, MessageSquare, PhoneCall, Monitor, UserSearch, Search, Wrench, Bot, TrendingUp, Megaphone, History, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -200,9 +200,7 @@ const Layout = () => {
     { name: 'Analysis Tools', href: '/analysis-tools', icon: Wrench },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
     { name: 'AI Assistant', href: '/ai-assistant', icon: Bot },
-    //{ name: 'Deepfake Analysis', href: '/deepfake-analysis', icon: Scan },
     //{ name: 'Access Management', href: '/access-management', icon: Shield, roles: ['superadmin'] },
-    //{ name: 'Telegram', href: '/telegram', icon: MessageSquare },
     //{ name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'RSS News', href: '/police-rss-news', icon: Rss },
     { name: 'Settings', href: '/settings', icon: Settings },
@@ -222,7 +220,6 @@ const Layout = () => {
   const isFullWidthPage = (location.pathname.includes('/person-of-interest/') && location.pathname.split('/').length > 2) ||
     location.pathname.startsWith('/reports/generate/') ||
     location.pathname === '/sources' ||
-    location.pathname === '/telegram' ||
     // The command centre paints its own background and spacing edge-to-edge.
     location.pathname === '/dashboard' ||
     location.pathname === '/settings';

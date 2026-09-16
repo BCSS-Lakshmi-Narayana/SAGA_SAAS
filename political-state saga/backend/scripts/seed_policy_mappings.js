@@ -1,9 +1,18 @@
 /**
- * One-time script: seed 12 PolicyMapping categories into MongoDB.
- * Run: node scripts/seed_policy_mappings.js
+ * Seed the 12 PolicyMapping categories.
+ *
+ *   node scripts/seed_policy_mappings.js              # every active tenant
+ *   node scripts/seed_policy_mappings.js <slug>       # one tenant
+ *
+ * These categories are reference data each tenant needs its own copy of, so in
+ * per-tenant mode the seed runs once per tenant database. Existing categories
+ * are skipped, making re-runs safe.
  */
 require('dotenv').config();
-const mongoose = require('mongoose');
+const connectDB = require('../src/config/db');
+const { runWithTenant } = require('../src/config/tenantContext');
+const { forTenant, isPerTenant, dbNameFor } = require('../src/config/tenantConnections');
+const Tenant = require('../src/models/Tenant');
 const PolicyMapping = require('../src/models/PolicyMapping');
 
 const categories = [
@@ -247,25 +256,59 @@ const categories = [
   }
 ];
 
-async function seed() {
-  try {
-    await mongoose.connect(process.env.MONGODB_URI, { dbName: process.env.DB_NAME });
-    console.log('Connected to MongoDB');
+// Seed one tenant. The caller supplies the tenant context; the model resolves to
+// that tenant's database on its own (see models/tenantModel.js).
+const seedTenant = async (tenant) => {
+  const connection = forTenant(tenant);
+  const dbLabel = isPerTenant() ? dbNameFor(tenant) : connection.name;
+  console.log(`\ntenant "${tenant.slug}"  →  ${dbLabel}`);
 
+  return runWithTenant({ tenant, tenantId: tenant.id, connection }, async () => {
     let inserted = 0, skipped = 0;
     for (const cat of categories) {
-      const exists = await PolicyMapping.findOne({ category_id: cat.category_id });
+      // tenant_id is still carried on the row itself — the per-tenant database
+      // decides which rows exist, the field is what the app's queries filter on.
+      const exists = await PolicyMapping.findOne({ tenant_id: tenant.id, category_id: cat.category_id });
       if (exists) {
-        console.log(`  SKIP  ${cat.category_id} (already exists)`);
         skipped++;
       } else {
-        await PolicyMapping.create(cat);
+        await PolicyMapping.create({ ...cat, tenant_id: tenant.id });
         console.log(`  INSERT ${cat.category_id}`);
         inserted++;
       }
     }
+    console.log(`  inserted: ${inserted}, skipped: ${skipped}`);
+    return { inserted, skipped };
+  });
+};
 
-    console.log(`\nDone — inserted: ${inserted}, skipped: ${skipped}`);
+async function seed() {
+  try {
+    await connectDB();
+    console.log('Connected to MongoDB');
+
+    const slug = process.argv[2];
+    const query = slug ? { slug } : { status: { $in: ['trial', 'active'] } };
+    const tenants = await Tenant.find(query);
+
+    if (!tenants.length) {
+      console.error(slug ? `No tenant with slug "${slug}".` : 'No active tenants found.');
+      process.exit(1);
+    }
+
+    const totals = { inserted: 0, skipped: 0 };
+    for (const tenant of tenants) {
+      // One tenant's failure must not stop the rest of the sweep.
+      try {
+        const r = await seedTenant(tenant);
+        totals.inserted += r.inserted;
+        totals.skipped += r.skipped;
+      } catch (err) {
+        console.error(`  FAILED ${tenant.slug}: ${err.message}`);
+      }
+    }
+
+    console.log(`\nDone — ${tenants.length} tenant(s), inserted: ${totals.inserted}, skipped: ${totals.skipped}`);
     process.exit(0);
   } catch (err) {
     console.error('Seed failed:', err.message);

@@ -15,7 +15,6 @@ const { getActiveEvents, autoArchiveEndedEvents, scanEventOnce, shouldPollEvent 
 const { checkAndCreateVelocityAlerts, createNewPostAlert, updateEngagementHistory, checkVelocity } = require('./velocityAlertService');
 const { queueUrlEnrichment } = require('./urlEnrichmentService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
-const { archiveContentMedia, archiveTwitterMedia, archiveFacebookMedia } = require('./contentS3Service');
 const { enqueueMediaLocationExtraction } = require('./mediaLocationService');
 const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
 const tenantContextService = require('./pipeline/tenantContextService');
@@ -41,285 +40,6 @@ const normalizeInstagramHandle = (value) => {
   return id.toLowerCase();
 };
 
-const archiveXTweetMedia = async (tweetId, media = [], quotedContent = null) => {
-  const normalizedMedia = Array.isArray(media) ? media : [];
-  const quoted = quotedContent && typeof quotedContent === 'object' ? { ...quotedContent } : quotedContent;
-
-  if (normalizedMedia.length === 0 && (!quoted?.media || quoted.media.length === 0)) {
-    return {
-      media: normalizedMedia,
-      quoted_content: quoted,
-      is_media_archived: false,
-      upload_failures: 0
-    };
-  }
-
-  let archivedMedia = normalizedMedia;
-  let archivedQuoted = quoted;
-  let uploadFailures = 0;
-
-  try {
-    if (normalizedMedia.length > 0) {
-      archivedMedia = await archiveTwitterMedia(normalizedMedia, `${tweetId}`);
-      uploadFailures += archivedMedia.filter((item) => item?.url && !item?.s3_url).length;
-    }
-
-    if (quoted?.media && Array.isArray(quoted.media) && quoted.media.length > 0) {
-      const archivedQuotedMedia = await archiveTwitterMedia(
-        quoted.media,
-        `${tweetId}_quoted_${quoted.author_handle || 'unknown'}`
-      );
-      uploadFailures += archivedQuotedMedia.filter((item) => item?.url && !item?.s3_url).length;
-      archivedQuoted = {
-        ...quoted,
-        media: archivedQuotedMedia
-      };
-    }
-  } catch (error) {
-    console.error(`[Monitor] X media archive failed for ${tweetId}: ${error.message}`);
-    return {
-      media: normalizedMedia,
-      quoted_content: quoted,
-      is_media_archived: false,
-      upload_failures: normalizedMedia.length
-    };
-  }
-
-  return {
-    media: archivedMedia,
-    quoted_content: archivedQuoted,
-    is_media_archived: archivedMedia.length > 0 && archivedMedia.every((item) => !!item?.s3_url),
-    upload_failures: uploadFailures
-  };
-};
-
-const hasS3Gaps = (media = []) => {
-  if (!Array.isArray(media) || media.length === 0) return false;
-  return media.some((item) => {
-    const hasSource = Boolean(item?.video_url || item?.url);
-    return hasSource && !item?.s3_url;
-  });
-};
-
-const hasAnyMedia = (media = []) => Array.isArray(media) && media.length > 0;
-
-const hasAnyTwitterMedia = (media = [], quotedContent = null) => {
-  const mainHasMedia = hasAnyMedia(media);
-  const quotedHasMedia = hasAnyMedia(quotedContent?.media);
-  return mainHasMedia || quotedHasMedia;
-};
-
-const queueXTweetMediaArchive = ({
-  query,
-  tweetId,
-  media = [],
-  quotedContent = null,
-  sourceTag = 'x-monitor'
-}) => {
-  if (!query || !tweetId || !hasAnyTwitterMedia(media, quotedContent)) return;
-
-  archiveXTweetMedia(tweetId, media, quotedContent)
-    .then(async (archived) => {
-      if (archived.upload_failures > 0) {
-        console.warn(`[Monitor] X archive partial failure (${sourceTag}) for ${tweetId}: ${archived.upload_failures} media item(s)`);
-      }
-
-      const patch = {
-        media: archived.media,
-        is_media_archived: archived.is_media_archived
-      };
-
-      if (archived.quoted_content) {
-        patch.quoted_content = archived.quoted_content;
-      }
-
-      await Content.updateOne(query, { $set: patch });
-    })
-    .catch((error) => {
-      console.error(`[Monitor] X media archive background error (${sourceTag}) for ${tweetId}: ${error.message}`);
-    });
-};
-
-const queueInstagramMediaArchive = ({
-  query,
-  contentId,
-  media = [],
-  sourceTag = 'instagram-monitor'
-}) => {
-  if (!query || !contentId || !hasAnyMedia(media) || !hasS3Gaps(media)) return;
-
-  // Find the correct post/story URL for yt-dlp
-  let postUrl = undefined;
-  if (media && media.length > 0) {
-    // Try to find a valid Instagram post/story URL
-    // For posts: https://www.instagram.com/p/{shortcode}/
-    // For stories: https://www.instagram.com/stories/{handle}/{contentId}/
-    const first = media[0];
-    if (first.type === 'video' || first.type === 'reel') {
-      // Try to find post_url or fallback to content_url
-      postUrl = first.post_url || first.content_url || undefined;
-    }
-  }
-  archiveContentMedia(media, `${contentId}`, {
-    useUniqueFileName: true,
-    replaceOriginalUrls: false,
-    postUrl
-  })
-    .then(async (archivedMedia) => {
-      const uploadFailures = archivedMedia.filter((item) => (item?.url || item?.video_url) && !item?.s3_url).length;
-      if (uploadFailures > 0) {
-        console.warn(`[Monitor] Instagram archive partial failure (${sourceTag}) for ${contentId}: ${uploadFailures} media item(s)`);
-      }
-
-      await Content.updateOne(query, {
-        $set: {
-          media: archivedMedia,
-          is_media_archived: archivedMedia.length > 0 && !hasS3Gaps(archivedMedia)
-        }
-      });
-    })
-    .catch((error) => {
-      console.error(`[Monitor] Instagram media archive background error (${sourceTag}) for ${contentId}: ${error.message}`);
-    });
-};
-
-const queueFacebookMediaArchive = ({
-  query,
-  contentId,
-  media = [],
-  postUrl,
-  sourceTag = 'facebook-monitor'
-}) => {
-  if (!query || !contentId || !hasAnyMedia(media) || !hasS3Gaps(media)) return;
-
-  archiveFacebookMedia(media, `${contentId}`, {
-    postUrl,
-    replaceOriginalUrls: false
-  })
-    .then(async (archivedMedia) => {
-      const uploadFailures = archivedMedia.filter((item) => (item?.url || item?.video_url) && !item?.s3_url).length;
-      if (uploadFailures > 0) {
-        console.warn(`[Monitor] Facebook archive partial failure (${sourceTag}) for ${contentId}: ${uploadFailures} media item(s)`);
-      }
-
-      await Content.updateOne(query, {
-        $set: {
-          media: archivedMedia,
-          is_media_archived: archivedMedia.length > 0 && !hasS3Gaps(archivedMedia)
-        }
-      });
-    })
-    .catch((error) => {
-      console.error(`[Monitor] Facebook media archive background error (${sourceTag}) for ${contentId}: ${error.message}`);
-    });
-};
-
-const backfillRecentXMedia = async ({ limit = 200, hours = 24, maxUpdates = 50 } = {}) => {
-  try {
-    const since = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const alerts = await Alert.find({ platform: 'x', created_at: { $gte: since } })
-      .sort({ created_at: -1 })
-      .limit(limit)
-      .lean();
-
-    if (!alerts.length) return 0;
-
-    const cache = new Map();
-    let updated = 0;
-
-    for (const alert of alerts) {
-      if (updated >= maxUpdates) break;
-
-      const content = await Content.findOne({ id: alert.content_id });
-      if (!content) continue;
-      if (content.media && content.media.length > 0) continue;
-
-      const source = content.source_id ? await Source.findOne({ id: content.source_id }).lean() : null;
-      const handle = content.author_handle || source?.identifier;
-      if (!handle) continue;
-
-      if (!cache.has(handle)) {
-        const res = await rapidApiXService.fetchUserTweets(handle, 40);
-        const tweets = Array.isArray(res) ? res : (res?.tweets || []);
-        cache.set(handle, tweets);
-      }
-
-      const tweets = cache.get(handle) || [];
-      const match = tweets.find(t => t.id === content.content_id);
-      if (!match || !Array.isArray(match.media) || match.media.length === 0) continue;
-
-      content.media = match.media;
-      if (match.quoted_content) content.quoted_content = match.quoted_content;
-      content.is_media_archived = false;
-      if (match.url_cards && match.url_cards.length > 0) content.url_cards = match.url_cards;
-      if (match.is_repost !== undefined) content.is_repost = match.is_repost;
-
-      const isUnknown = (val) => !val || String(val).trim().toLowerCase() === 'unknown' || String(val).trim().toLowerCase() === 'unknown user';
-
-      if (match.original_author && (!isUnknown(match.original_author) || isUnknown(content.original_author))) {
-        content.original_author = match.original_author;
-      }
-      if (match.original_author_name && (!isUnknown(match.original_author_name) || isUnknown(content.original_author_name))) {
-        content.original_author_name = match.original_author_name;
-      }
-      if (match.original_author_avatar) content.original_author_avatar = match.original_author_avatar;
-      content.scraped_content = `Media Count: ${match.media.length}`;
-
-      await content.save();
-      queueXTweetMediaArchive({
-        query: { id: content.id },
-        tweetId: match.id || content.content_id,
-        media: match.media,
-        quotedContent: match.quoted_content,
-        sourceTag: 'x-backfill'
-      });
-      updated++;
-    }
-
-    if (updated > 0) {
-      //console.log(`[Monitor] Media backfill updated ${updated} X items.`);
-    }
-    return updated;
-  } catch (error) {
-    //console.error(`[Monitor] Media backfill failed: ${error.message}`);
-    return 0;
-  }
-};
-
-const backfillRecentInstagramMedia = async ({ limit = 300, hours = 72, maxUpdates = 80 } = {}) => {
-  try {
-    const since = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const docs = await Content.find({
-      platform: 'instagram',
-      published_at: { $gte: since },
-      media: { $exists: true, $ne: [] }
-    })
-      .sort({ published_at: -1 })
-      .limit(limit)
-      .lean();
-
-    if (!docs.length) return 0;
-
-    let queued = 0;
-    for (const doc of docs) {
-      if (queued >= maxUpdates) break;
-      const media = Array.isArray(doc.media) ? doc.media : [];
-      if (!hasS3Gaps(media)) continue;
-      queueInstagramMediaArchive({
-        query: { id: doc.id },
-        contentId: doc.content_id || doc.id,
-        media,
-        sourceTag: 'instagram-backfill'
-      });
-      queued++;
-    }
-    return queued;
-  } catch (_) {
-    return 0;
-  }
-};
-
-// Helper to extract and fetch URL content
 const extractAndFetchUrlContent = async (text) => {
   try {
     const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -622,28 +342,8 @@ const monitorXSource = async (source) => {
         const existingQuoted = existing.quoted_content || null;
         const incomingQuoted = tweet.quoted_content || null;
 
-        // Keep already-archived media to avoid replacing it with raw URLs on each poll.
-        const preserveArchivedMainMedia =
-          existing.is_media_archived === true &&
-          existingMedia.length > 0 &&
-          !hasS3Gaps(existingMedia);
-        const mediaForSave = incomingMedia.length > 0
-          ? (preserveArchivedMainMedia ? existingMedia : incomingMedia)
-          : existingMedia;
-
-        const preserveArchivedQuotedMedia =
-          Array.isArray(existingQuoted?.media) &&
-          existingQuoted.media.length > 0 &&
-          !hasS3Gaps(existingQuoted.media);
-        const quotedForSave = incomingQuoted
-          ? (preserveArchivedQuotedMedia ? { ...incomingQuoted, media: existingQuoted.media } : incomingQuoted)
-          : existingQuoted;
-
-        const archiveMainCandidates = incomingMedia.length > 0 ? incomingMedia : existingMedia;
-        const archiveQuotedCandidates = incomingQuoted || existingQuoted;
-        const needsArchive =
-          hasAnyTwitterMedia(archiveMainCandidates, archiveQuotedCandidates) &&
-          (hasS3Gaps(mediaForSave) || hasS3Gaps(quotedForSave?.media));
+        const mediaForSave = incomingMedia.length > 0 ? incomingMedia : existingMedia;
+        const quotedForSave = incomingQuoted || existingQuoted;
 
         const shouldUpdate =
           (incomingMedia.length > 0 && (!existing.media || existing.media.length === 0)) ||
@@ -684,7 +384,6 @@ const monitorXSource = async (source) => {
 
                 original_author_avatar: tweet.original_author_avatar || existing.original_author_avatar,
                 media: mediaForSave,
-                is_media_archived: mediaForSave.length > 0 ? !hasS3Gaps(mediaForSave) : existing.is_media_archived,
                 scraped_content: mediaForSave.length > 0 ? `Media Count: ${mediaForSave.length}` : existing.scraped_content,
                 engagement: newEngagement,
                 location: tweet.location || existing.location,
@@ -708,23 +407,12 @@ const monitorXSource = async (source) => {
           // We attach a flag 'is_update' so analysis service can skip re-analysis if needed
           updatedDoc.is_update = true;
           newContent.push(updatedDoc);
-
-          if (needsArchive) {
-            queueXTweetMediaArchive({
-              query: { id: existing.id },
-              tweetId: tweet.id,
-              media: archiveMainCandidates,
-              quotedContent: archiveQuotedCandidates,
-              sourceTag: 'x-update'
-            });
-          }
         }
         continue;
       }
 
       const incomingMedia = Array.isArray(tweet.media) ? tweet.media : [];
       const incomingQuoted = tweet.quoted_content || null;
-      const shouldArchive = hasAnyTwitterMedia(incomingMedia, incomingQuoted);
 
       const content = new Content({
         source_id: source.id,
@@ -737,7 +425,6 @@ const monitorXSource = async (source) => {
         text: tweet.text,
         scraped_content: incomingMedia.length > 0 ? `Media Count: ${incomingMedia.length}` : '',
         media: incomingMedia,
-        is_media_archived: false,
         is_repost: tweet.is_repost || false,
         original_author: tweet.original_author,
         original_author_name: tweet.original_author_name,
@@ -759,16 +446,6 @@ const monitorXSource = async (source) => {
       await content.save();
       newContent.push(content);
       enqueueMediaLocationExtraction(content.id);
-
-      if (shouldArchive) {
-        queueXTweetMediaArchive({
-          query: { id: content.id },
-          tweetId: tweet.id,
-          media: incomingMedia,
-          quotedContent: incomingQuoted,
-          sourceTag: 'x-create'
-        });
-      }
       //console.log(`New X post: ${tweet.id} from ${source.display_name}`);
     }
 
@@ -1233,20 +910,25 @@ const monitorInstagramSource = async (source, accessToken) => {
 
         // Geotag — try the feed payload first; if absent, fall back to the
         // per-post detail endpoint (costs +1 RapidAPI call, but only when
-        // missing). Skip enrichment for already-stored content that already
-        // has a location so we don't burn quota re-fetching.
+        // missing). The lookup runs AT MOST ONCE per post: most posts carry no
+        // geotag, and without location_checked a post that simply has none would
+        // be re-fetched on every single scan for the life of the content.
         let location = rapidApiInstagramService.extractInstagramLocation(post);
+        let locationChecked = content?.location_checked === true;
         if (!location && shortcode) {
           const existingLoc = content?.location?.name ? content.location : null;
           if (existingLoc) {
             location = existingLoc;
-          } else {
+          } else if (!locationChecked) {
             try {
               const detail = await rapidApiInstagramService.fetchInstagramPostDetail(shortcode);
               if (detail?.location?.name) location = detail.location;
             } catch (locErr) {
               // Non-fatal — location is best-effort
             }
+            // Mark it either way: a lookup that found nothing is still a lookup,
+            // and repeating it would cost the same quota for the same answer.
+            locationChecked = true;
           }
         }
 
@@ -1270,13 +952,7 @@ const monitorInstagramSource = async (source, accessToken) => {
 
         if (content) {
           const existingMedia = Array.isArray(content.media) ? content.media : [];
-          const preserveArchivedMedia = content.is_media_archived === true &&
-            existingMedia.length > 0 &&
-            !hasS3Gaps(existingMedia);
-          const mediaForSave = media.length > 0
-            ? (preserveArchivedMedia ? existingMedia : media)
-            : existingMedia;
-          const needsArchive = hasS3Gaps(mediaForSave);
+          const mediaForSave = media.length > 0 ? media : existingMedia;
 
           // ── UPDATE existing content (metrics refresh, like X monitoring) ──
           const newEngagement = { likes, comments, views, retweets: 0 };
@@ -1287,9 +963,9 @@ const monitorInstagramSource = async (source, accessToken) => {
               $set: {
                 text: caption || content.text,
                 media: mediaForSave,
-                is_media_archived: mediaForSave.length > 0 ? !hasS3Gaps(mediaForSave) : content.is_media_archived,
                 engagement: newEngagement,
                 location: location || content.location || null,
+                location_checked: locationChecked || content.location_checked || false,
                 author: profile?.fullName || content.author || source.display_name,
                 author_handle: handle || content.author_handle || source.identifier
               },
@@ -1324,15 +1000,6 @@ const monitorInstagramSource = async (source, accessToken) => {
             updatedDoc.is_update = true;
             newContent.push(updatedDoc);
             updatedCount++;
-
-            if (needsArchive) {
-              queueInstagramMediaArchive({
-                query: { id: content.id },
-                contentId,
-                media: mediaForSave,
-                sourceTag: 'instagram-update'
-              });
-            }
           }
         } else {
           // ── CREATE new content ────────────────────────────────────────────
@@ -1351,6 +1018,7 @@ const monitorInstagramSource = async (source, accessToken) => {
             author_handle: handle || source.identifier,
             published_at: createdAt,
             location: location || null,
+            location_checked: locationChecked,
             engagement: {
               likes,
               comments,
@@ -1363,13 +1031,6 @@ const monitorInstagramSource = async (source, accessToken) => {
           processedCount++;
           console.log(`[Instagram Monitor] 🆕 New post: ${contentId} from @${handle}`);
           enqueueMediaLocationExtraction(content.id);
-
-          queueInstagramMediaArchive({
-            query: { id: content.id },
-            contentId,
-            media,
-            sourceTag: 'instagram-create'
-          });
         }
       } catch (postErr) {
         errorCount++;
@@ -1421,34 +1082,18 @@ const monitorInstagramSource = async (source, accessToken) => {
             const existingHasMedia = hasUsableMedia(existingStory.media);
             const incomingHasMedia = hasUsableMedia(media);
             const existingMedia = Array.isArray(existingStory.media) ? existingStory.media : [];
-            const preserveArchivedMedia = existingStory.is_media_archived === true &&
-              existingMedia.length > 0 &&
-              !hasS3Gaps(existingMedia);
-            const mediaForSave = incomingHasMedia
-              ? (preserveArchivedMedia ? existingMedia : media)
-              : existingMedia;
-            const needsArchive = hasS3Gaps(mediaForSave);
+            const mediaForSave = incomingHasMedia ? media : existingMedia;
 
-            if ((!existingHasMedia && incomingHasMedia) || (incomingHasMedia && !preserveArchivedMedia)) {
+            if ((!existingHasMedia && incomingHasMedia) || incomingHasMedia) {
               existingStory.media = mediaForSave;
               existingStory.content_url = storyUrl || existingStory.content_url;
               existingStory.scraped_content = `Story expires: ${expiresAt.toISOString()}`;
-              existingStory.is_media_archived = mediaForSave.length > 0 ? !hasS3Gaps(mediaForSave) : existingStory.is_media_archived;
               if ((!existingStory.text || existingStory.text === 'Instagram Story') && caption) {
                 existingStory.text = caption;
               }
               await existingStory.save();
               updatedCount++;
               //console.log(`[Instagram Monitor] 🔧 Repaired story media: ${storyId} from @${handle}`);
-            }
-
-            if (needsArchive) {
-              queueInstagramMediaArchive({
-                query: { id: existingStory.id },
-                contentId: storyId,
-                media: mediaForSave,
-                sourceTag: 'instagram-story-update'
-              });
             }
 
             continue;
@@ -1480,13 +1125,6 @@ const monitorInstagramSource = async (source, accessToken) => {
           newContent.push(storyContent);
           storiesCount++;
           //console.log(`[Instagram Monitor] 📖 New story: ${storyId} from @${handle}`);
-
-          queueInstagramMediaArchive({
-            query: { id: storyContent.id },
-            contentId: storyId,
-            media,
-            sourceTag: 'instagram-story-create'
-          });
         } catch (storyErr) {
           //console.warn(`[Instagram Monitor] ⚠️ Error processing story: ${storyErr.message}`);
         }
@@ -1868,8 +1506,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
     // 2. Fetch Posts - prefer numeric id from details when available, else use the stored page URL
     const pageKey = details?.id || pageUrl;
     let posts = await rapidApiFacebookService.fetchPagePosts(pageKey, 10, source.display_name, { throwOnCooldown: !!options.throwOnCooldown });
-    if (!posts || posts.length === 0) {
-      // fallback: try the URL form (covers cases where pageKey is numeric but API expects URL)
+    if ((!posts || posts.length === 0) && pageKey !== pageUrl) {
+      // fallback: try the URL form (covers cases where pageKey is numeric but API expects URL).
+      // Only worth a second call when the key actually differs — when fetchPageDetails
+      // gave us no id, pageKey IS pageUrl and this would repeat the identical request.
       posts = await rapidApiFacebookService.fetchPagePosts(pageUrl, 10, source.display_name, { throwOnCooldown: !!options.throwOnCooldown });
     }
 
@@ -1929,7 +1569,6 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
         if (mediaNeedsRefresh(content.media, incomingMedia)) {
           content.media = incomingMedia;
           content.scraped_content = `Media Count: ${incomingMedia.length}`;
-          content.is_media_archived = false;
         }
 
         if (post.location?.name && !content.location?.name) {
@@ -1937,13 +1576,6 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
         }
 
         await content.save();
-        queueFacebookMediaArchive({
-          query: { id: content.id },
-          contentId: post.id,
-          media: content.media,
-          postUrl: post.url,
-          sourceTag: 'facebook-update'
-        });
       } else {
         // Create new content
         const mediaItems = incomingMedia;
@@ -1974,13 +1606,6 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
         await content.save();
         newContent.push(content);
         enqueueMediaLocationExtraction(content.id);
-        queueFacebookMediaArchive({
-          query: { id: content.id },
-          contentId: post.id,
-          media: mediaItems,
-          postUrl: post.url,
-          sourceTag: 'facebook-create'
-        });
       }
 
       // 3. Fetch Comments for this post
@@ -2393,7 +2018,6 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       confidence: 0,
       language: 'en',
       llm_analysis: analysisData.llm_analysis || null, // Save rich LLM data
-      forensic_results: analysisData.forensic_results || null
     });
     await analysis.save();
 
@@ -2945,8 +2569,6 @@ const startAuxMonitorTasks = () => {
       const rapidApiKey = process.env.RAPIDAPI_KEY;
       if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
         lastMediaBackfillAt = Date.now();
-        await backfillRecentXMedia();
-        await backfillRecentInstagramMedia();
       }
       await retryPendingAnalyses();
     } catch (err) {
@@ -3184,8 +2806,6 @@ const startMonitoring = async () => {
       const rapidApiKey = process.env.RAPIDAPI_KEY;
       if (rapidApiKey && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS) {
         lastMediaBackfillAt = Date.now();
-        await backfillRecentXMedia();
-        await backfillRecentInstagramMedia();
       }
 
       // Guarantee eventual analysis for items that failed in background analysis path.
@@ -3236,10 +2856,5 @@ module.exports = {
   __private: {
     monitorXSource,
     monitorInstagramSource,
-    archiveXTweetMedia,
-    queueXTweetMediaArchive,
-    hasS3Gaps,
-    queueInstagramMediaArchive,
-    backfillRecentInstagramMedia
   }
 };

@@ -4,7 +4,6 @@ const { categorizeText } = require('./llmService');
 const mappingService = require('./mappingService');
 const LegalSection = require('../models/LegalSection');
 const PlatformPolicy = require('../models/PlatformPolicy');
-const { enqueueForensicTask } = require('./forensicQueueService');
 
 const ANALYSIS_CACHE_TTL_MS = Math.max(60000, Number(process.env.ANALYSIS_CACHE_TTL_MS || 30 * 60 * 1000));
 const ANALYSIS_CACHE_MAX_ITEMS = Math.max(100, Number(process.env.ANALYSIS_CACHE_MAX_ITEMS || 5000));
@@ -59,56 +58,7 @@ const setCachedAnalysis = (text, value, tenantId) => {
  * Pass A: LLM (qwen2.5:14b) for Category, Intent, Sentiment, Risk Score, Risk Level
  * Pass B: Deterministic Mapping Engine for Legal & Policy Mapping
  * Pass C: (REMOVED — ML risk scoring replaced by LLM)
- * Pass D: Standalone Deepfake Forensics (S3-First, Async)
  */
-
-const triggerForensicAnalysis = async (content, analysisId) => {
-  const log = (msg) => console.log(`[ForensicQueue] ${msg}`);
-  // Fallback must point at the deepfake ML service (8007), NEVER the app's own
-  // port (8001) — otherwise forensics calls loop back into this backend, hit
-  // jwtMiddleware, and fail with "No token provided".
-  const mlServiceUrl = process.env.DEEPFAKE_ML_URL || 'http://localhost:8007';
-
-  // Queue background alert-batch forensics at normal priority.
-  return enqueueForensicTask(async () => {
-    try {
-      log(`Starting alert-batch analysis: ${analysisId}`);
-      let mediaItems = content.media || [];
-
-      // Fallback: If no media items but platform is YouTube/Facebook, use content_url
-      if (mediaItems.length === 0 && (content.platform === 'youtube' || content.platform === 'facebook')) {
-        const url = content.content_url || content.url;
-        if (url) {
-          mediaItems = [{ url, type: 'video' }];
-        }
-      }
-
-      if (mediaItems.length === 0) return null;
-
-      // Prioritize S3 URLs if archived, fallback to platform URL
-      const payload = {
-        media_items: mediaItems.map(m => ({
-          url: m.s3_url || m.video_url || m.url,
-          type: m.type === 'video' ? 'video' : 'image'
-        })),
-        include_previews: false
-      };
-
-      log(`Triggering batch forensics for ${payload.media_items.length} items (Analysis: ${analysisId})`);
-
-      const response = await axios.post(`${mlServiceUrl}/detect/batch`, payload, {
-        timeout: 300000,
-        headers: { 'x-api-key': process.env.GATEWAY_API_KEY || '' }
-      });
-      log(`Alert-batch complete: ${analysisId}`);
-      return response.data.results || null;
-
-    } catch (err) {
-      log(`Alert-batch failed for ${analysisId}: ${err.message}`);
-      return null;
-    }
-  }, { priority: 'normal', label: `alert-batch:${analysisId}` });
-};
 
 const analyzeContent = async (text, options = {}) => {
   const log = (msg) => console.log(`[AnalysisService] ${msg}`);
@@ -231,19 +181,7 @@ const analyzeContent = async (text, options = {}) => {
       ...finalResult.legal_sections.map(l => `Legal: ${l.act} ${l.section}`)
     ].filter(Boolean);
 
-    // --- PASS D: STANDALONE FORENSICS (POST-SAVE TRIGGER) ---
-    let forensicResults = null;
-    if (!options.skipForensics && options.content && options.analysisId) {
-      forensicResults = await triggerForensicAnalysis(options.content, options.analysisId);
-    }
-
-    finalResult.forensic_results = forensicResults;
-
-    // Cache only the deterministic analysis payload (exclude content-specific forensic output).
-    setCachedAnalysis(text, {
-      ...finalResult,
-      forensic_results: null
-    }, options.tenant_id);
+    setCachedAnalysis(text, finalResult, options.tenant_id);
 
     return finalResult;
 

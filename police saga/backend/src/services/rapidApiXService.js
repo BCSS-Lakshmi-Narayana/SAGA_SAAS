@@ -1717,9 +1717,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
         const endpointAttempts = [
             { path: '/tweet-v2', params: { pid: key } },
             { path: '/tweet', params: { pid: key } },
-            { path: '/tweet-details', params: { tweet_id: key } },
             { path: '/tweet', params: { id: key } },
-            { path: '/tweet-details', params: { id: key } },
             { path: '/tweet', params: { tweet_id: key } }
         ];
 
@@ -1892,11 +1890,7 @@ const fetchTweetRetweeters = async (tweetId, options = {}) => {
         { endpoint: 'post/retweets', params: { pid: key, count } },
         { endpoint: 'post/retweets', params: { tweet_id: key, count } },
         { endpoint: 'post/retweets', params: { id: key, count } },
-        // Legacy fallback endpoints
-        { endpoint: 'tweet-retweets', params: { pid: key, count } },
-        { endpoint: 'tweet-retweets', params: { tweet_id: key, count } },
-        { endpoint: 'tweet-retweets', params: { id: key, count } },
-        { endpoint: 'tweet-retweets', params: { pid: key } },
+        // Legacy fallback endpoint
         { endpoint: 'tweet-retweets-v2', params: { tweet_id: key, count } }
     ];
 

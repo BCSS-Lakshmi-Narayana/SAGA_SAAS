@@ -5,7 +5,6 @@ const youtubeService = require('./youtube.service');
 const rapidApiXService = require('./rapidApiXService');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
-const { archiveTwitterMedia, archiveContentMedia } = require('./contentS3Service');
 
 const normalizeText = (text) => String(text || '').toLowerCase();
 const squeezeWhitespace = (text) => String(text || '').replace(/\s+/g, ' ').trim();
@@ -305,22 +304,6 @@ const scanEventOnce = async ({ event, settings }) => {
 
         if (isNew) ingested++;
 
-        // Trigger S3 Archiving for X
-        if (content.media && content.media.length > 0) {
-          try {
-            const archivedMedia = await archiveTwitterMedia(content.media, content.content_id, {
-              postUrl: content.content_url
-            });
-            if (archivedMedia && archivedMedia.length > 0) {
-              await Content.findByIdAndUpdate(content._id, {
-                media: archivedMedia,
-                is_media_archived: true
-              });
-            }
-          } catch (err) {
-            console.error(`[EventMonitor] S3 Archive failed for X ${content.content_id}:`, err.message);
-          }
-        }
       }
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring X for event ${event.name}: ${error.message}`);
@@ -422,24 +405,6 @@ const scanEventOnce = async ({ event, settings }) => {
 
         if (isNew) ingested++;
 
-        // Trigger S3 Archiving for Facebook
-        if (content.media && content.media.length > 0) {
-          try {
-            const archivedMedia = await archiveContentMedia(content.media, content.content_id, {
-              folder: 'facebook-content',
-              useUniqueFileName: true,
-              postUrl: content.content_url
-            });
-            if (archivedMedia && archivedMedia.length > 0) {
-              await Content.findByIdAndUpdate(content._id, {
-                media: archivedMedia,
-                is_media_archived: true
-              });
-            }
-          } catch (err) {
-            console.error(`[EventMonitor] S3 Archive failed for Facebook ${content.content_id}:`, err.message);
-          }
-        }
       }
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring Facebook for event ${event.name}: ${error.message}`);
@@ -477,24 +442,6 @@ const scanEventOnce = async ({ event, settings }) => {
 
         if (isNew) ingested++;
 
-        // Trigger S3 Archiving for Instagram
-        if (content.media && content.media.length > 0) {
-          try {
-            const archivedMedia = await archiveContentMedia(content.media, content.content_id, {
-              folder: 'instagram-content',
-              useUniqueFileName: true,
-              postUrl: content.content_url
-            });
-            if (archivedMedia && archivedMedia.length > 0) {
-              await Content.findByIdAndUpdate(content._id, {
-                media: archivedMedia,
-                is_media_archived: true
-              });
-            }
-          } catch (err) {
-            console.error(`[EventMonitor] S3 Archive failed for Instagram ${content.content_id}:`, err.message);
-          }
-        }
       }
     } catch (error) {
       console.error(`[EventMonitor] Error monitoring Instagram for event ${event.name}: ${error.message}`);

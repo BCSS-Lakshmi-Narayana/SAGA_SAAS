@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 // Single source of truth for the backend origin. This used to duplicate the
 // resolution logic, which meant a non-default backend port had to be fixed in
 // two places — and this copy also lacked the https mixed-content guard.
-import { BACKEND_URL } from '../lib/api';
+import { BACKEND_URL, AUTH_FLAG_KEY } from '../lib/api';
 
 const TenantContext = createContext();
 
@@ -14,7 +14,9 @@ export const TenantProvider = ({ children }) => {
   const fetchTenantConfig = async (isRefetch = false, allowSlugFallback = true) => {
     if (!isRefetch) setLoading(true);
     try {
-      const token = localStorage.getItem('token');
+      // The auth cookie is unreadable from JS, so the session flag decides which
+      // endpoint to call; the cookie itself travels via credentials: 'include'.
+      const token = localStorage.getItem(AUTH_FLAG_KEY) === '1';
       const tenantSlug = localStorage.getItem('tenantSlug');
 
       // Use public endpoint if no token (login page), protected endpoint if authenticated
@@ -22,16 +24,14 @@ export const TenantProvider = ({ children }) => {
         ? `${BACKEND_URL}/api/tenant/config`
         : `${BACKEND_URL}/api/tenant/public-config`;
 
-      const headers = token
-        ? { 'Authorization': `Bearer ${token}` }
-        : {};
+      const headers = {};
 
       // For public endpoint on localhost, send tenant slug header if available
       if (!token && tenantSlug) {
         headers['X-Tenant-Slug'] = tenantSlug;
       }
 
-      const response = await fetch(endpoint, { headers });
+      const response = await fetch(endpoint, { headers, credentials: 'include' });
 
       if (!response.ok) {
         // Stale tenant slug: the cached slug points to a tenant that no longer
@@ -86,7 +86,7 @@ export const TenantProvider = ({ children }) => {
 
     // Also listen for storage changes (cross-tab)
     const handleStorageChange = (e) => {
-      if (e.key === 'token') {
+      if (e.key === AUTH_FLAG_KEY) {
         console.log('[TenantContext] Storage token changed (cross-tab), refetching...');
         fetchTenantConfig();
       }

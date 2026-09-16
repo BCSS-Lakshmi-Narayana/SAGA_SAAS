@@ -4,8 +4,15 @@ const { validateSingleSession } = require('../utils/sessionSecurity');
 const { getTenantContext, runWithTenant } = require('../config/tenantContext');
 const { forTenant, isPerTenant } = require('../config/tenantConnections');
 const { findActiveTenantById } = require('../services/tenantLookupService');
+const { readTokenCookie } = require('../utils/authCookie');
 
 const getTokenFromHeader = (req) => {
+  // The httpOnly cookie is the normal path for browser sessions. The header
+  // forms below still work for service-to-service callers, and for sessions
+  // issued before the cookie existed.
+  const cookieToken = readTokenCookie(req);
+  if (cookieToken) return cookieToken;
+
   if (req.headers.authorization) {
     const parts = req.headers.authorization.split(' ');
     if (parts.length === 2 && parts[0] === 'Bearer') {

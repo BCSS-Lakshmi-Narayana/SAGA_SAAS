@@ -37,7 +37,7 @@ const SOURCE_CATEGORY_OPTIONS = [
   { value: 'others', label: 'Others' }
 ];
 
-const PLATFORM_DISPLAY_ORDER = ['x', 'youtube', 'facebook', 'instagram', 'whatsapp', 'telegram'];
+const PLATFORM_DISPLAY_ORDER = ['x', 'youtube', 'facebook', 'instagram', 'whatsapp'];
 
 export default function Alerts() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -151,7 +151,6 @@ export default function Alerts() {
       facebook: 'Facebook',
       instagram: 'Instagram',
       whatsapp: 'WhatsApp',
-      telegram: 'Telegram',
       unknown: 'Unknown'
     };
     return labels[normalized] || normalized.charAt(0).toUpperCase() + normalized.slice(1);
@@ -185,11 +184,6 @@ export default function Alerts() {
         rowClass: 'bg-emerald-200/60 hover:bg-emerald-300/60',
         stickyClass: 'bg-emerald-200/75'
       },
-      telegram: {
-        iconClass: 'text-cyan-700',
-        rowClass: 'bg-cyan-200/60 hover:bg-cyan-300/60',
-        stickyClass: 'bg-cyan-200/75'
-      },
       unknown: {
         iconClass: 'text-amber-700',
         rowClass: 'bg-amber-200/60 hover:bg-amber-300/60',
@@ -215,7 +209,6 @@ export default function Alerts() {
       case 'instagram':
         return <Instagram className={iconClass} />;
       case 'whatsapp':
-      case 'telegram':
         return <MessageSquare className={iconClass} />;
       default:
         return <AlertTriangle className={iconClass} />;

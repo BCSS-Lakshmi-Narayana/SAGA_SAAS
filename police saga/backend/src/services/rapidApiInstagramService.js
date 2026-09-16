@@ -229,9 +229,7 @@ const fetchUserPosts = async (username, maxId = "") => {
         { method: 'GET', path: '/posts', data: { username, maxId } }
     ];
     const apiEndpoints = [
-        { method: 'POST', path: '/api/instagram/posts', data: { username, maxId } },
-        { method: 'POST', path: '/api/instagram/user/posts', data: { username, maxId } },
-        { method: 'POST', path: '/api/instagram/media', data: { username } }
+        { method: 'POST', path: '/api/instagram/posts', data: { username, maxId } }
     ];
     const endpoints = buildEndpointOrder(legacyEndpoints, apiEndpoints);
 
@@ -275,7 +273,6 @@ const fetchUserProfile = async (username) => {
     ];
     const apiEndpoints = [
         { method: 'POST', path: '/api/instagram/userInfo', data: { username } },
-        { method: 'POST', path: '/api/instagram/user/info', data: { username } },
         { method: 'POST', path: '/api/instagram/profile', data: { username } }
     ];
     const endpoints = buildEndpointOrder(legacyEndpoints, apiEndpoints);
@@ -329,11 +326,9 @@ const fetchUserProfileById = async (userId) => {
         { method: 'GET', path: '/profile', data: { id: cleanUserId } },
         { method: 'POST', path: '/api/instagram/userInfoById', data: { user_id: cleanUserId } },
         { method: 'POST', path: '/api/instagram/user/info/by/id', data: { user_id: cleanUserId } },
-        { method: 'POST', path: '/api/instagram/user/info', data: { user_id: cleanUserId } },
         { method: 'POST', path: '/api/instagram/profile', data: { user_id: cleanUserId } },
         { method: 'GET', path: '/api/instagram/userInfoById', data: { user_id: cleanUserId } },
         { method: 'GET', path: '/api/instagram/user/info/by/id', data: { user_id: cleanUserId } },
-        { method: 'GET', path: '/api/instagram/user/info', data: { user_id: cleanUserId } },
         { method: 'GET', path: '/api/instagram/profile', data: { user_id: cleanUserId } }
     ];
 
@@ -387,10 +382,7 @@ const fetchInstagramPostDetail = async (shortcode) => {
         { method: 'POST', path: '/mediaByShortcode', data: { shortcode } },
         { method: 'GET', path: '/mediaByShortcode', data: { shortcode } },
         { method: 'POST', path: '/reels', data: { shortcode } },
-        { method: 'GET', path: '/reels', data: { shortcode } },
-        { method: 'POST', path: '/api/instagram/postInfo', data: { shortcode } },
-        { method: 'POST', path: '/api/instagram/post/info', data: { shortcode } },
-        { method: 'POST', path: '/api/instagram/media/info', data: { shortcode } }
+        { method: 'GET', path: '/reels', data: { shortcode } }
     ];
 
     for (const ep of endpoints) {
