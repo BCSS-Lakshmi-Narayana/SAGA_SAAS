@@ -77,7 +77,6 @@ const RAPID_ENDPOINT_ALIASES = {
     'post/comments-v2': 'tweet-comments-v2',
     'post/quotes': 'tweet-quotes',
     'post/retweets': 'retweets',
-    'tweet/details-v2': 'tweet-details',
     'tweets/details-by-ids': 'tweets',
     'tweets/details-by-ids-v2': 'tweets-v2',
 

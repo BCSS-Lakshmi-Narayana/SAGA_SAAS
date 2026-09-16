@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react';
-import api, { ALERTS_CACHE_KEY } from '../lib/api';
+import api, { ALERTS_CACHE_KEY, AUTH_FLAG_KEY } from '../lib/api';
 import { toast } from 'sonner';
 
 const AuthContext = createContext(null);
@@ -14,12 +14,14 @@ export const useAuth = () => {
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('token'));
+  // The JWT lives in an httpOnly cookie now, so it cannot be read here. This
+  // flag only records that a session should exist; the server stays the authority.
+  const [authed, setAuthed] = useState(() => localStorage.getItem(AUTH_FLAG_KEY) === '1');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const initAuth = async () => {
-      if (token) {
+      if (authed) {
         try {
           const response = await api.get('/auth/me');
           setUser(response.data);
@@ -32,7 +34,7 @@ export const AuthProvider = ({ children }) => {
     };
 
     initAuth();
-  }, [token]);
+  }, [authed]);
 
   // login() resolves to:
   //   • the user object                         → success (unchanged contract)
@@ -57,7 +59,7 @@ export const AuthProvider = ({ children }) => {
           throw err;
         }
       }
-      const { access_token, user: userData } = response.data;
+      const { user: userData } = response.data;
 
       // This browser may have a previous session's cached alerts (Alerts.js's
       // localStorage cache has no user/tenant/district scoping of its own) —
@@ -65,8 +67,10 @@ export const AuthProvider = ({ children }) => {
       // before its first API call lands.
       localStorage.removeItem(ALERTS_CACHE_KEY);
 
-      localStorage.setItem('token', access_token);
-      setToken(access_token);
+      // No token is persisted — the server returned it as an httpOnly cookie,
+      // which is the point of the migration.
+      localStorage.setItem(AUTH_FLAG_KEY, '1');
+      setAuthed(true);
       setUser(userData);
 
       // Dispatch custom event to notify TenantContext of token change
@@ -100,13 +104,11 @@ export const AuthProvider = ({ children }) => {
   const logout = () => {
     // Local teardown runs FIRST and synchronously, so signing out is instant and
     // never gated behind backend latency (callers navigate away immediately and
-    // don't await this). Capture the token before clearing it — the server-side
-    // revoke needs it to identify the session.
-    const token = localStorage.getItem('token');
-
-    localStorage.removeItem('token');
+    // don't await this).
+    localStorage.removeItem(AUTH_FLAG_KEY);
+    localStorage.removeItem('token'); // any pre-cookie session
     localStorage.removeItem(ALERTS_CACHE_KEY);
-    setToken(null);
+    setAuthed(false);
     setUser(null);
 
     // Dispatch custom event to notify TenantContext of token change
@@ -115,20 +117,16 @@ export const AuthProvider = ({ children }) => {
     toast.info('Logged out');
 
     // Best-effort server-side session teardown (clears active_session + refresh
-    // token so the token is immediately dead). Fire-and-forget with an explicit
-    // Authorization header (localStorage token is already gone, so the request
-    // interceptor won't add it) and a short timeout so a stalled backend can
-    // never delay the already-completed local sign-out.
-    if (token) {
-      api.post('/auth/logout', null, {
-        headers: { Authorization: `Bearer ${token}` },
-        timeout: 3000,
-      }).catch(() => { /* ignore — local logout already done */ });
-    }
+    // token so the session is immediately dead), with a short timeout so a
+    // stalled backend can never delay the already-completed local sign-out.
+    // The auth cookie still rides along (withCredentials), so the server can
+    // revoke the session and clear the cookie in its response.
+    api.post('/auth/logout', null, { timeout: 3000 })
+      .catch(() => { /* ignore — local logout already done */ });
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, register, logout, loading }}>
+    <AuthContext.Provider value={{ user, authed, isAuthenticated: authed, login, register, logout, loading }}>
       {children}
     </AuthContext.Provider>
   );

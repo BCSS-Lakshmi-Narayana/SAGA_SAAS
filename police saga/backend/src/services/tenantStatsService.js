@@ -45,8 +45,6 @@ const QueryReport = safeRequire('../models/QueryReport');
 const SuggestionReport = safeRequire('../models/SuggestionReport');
 const DailyIntelligenceReport = safeRequire('../models/DailyIntelligenceReport');
 const GrievanceWorkflowReport = safeRequire('../models/GrievanceWorkflowReport');
-const TelegramGroup = safeRequire('../models/TelegramGroup');
-const TelegramMessage = safeRequire('../models/TelegramMessage');
 const TwitterAccount = safeRequire('../models/TwitterAccount');
 const InstagramStory = safeRequire('../models/InstagramStory');
 const YouTubeTranscript = safeRequire('../models/YouTubeTranscript');
@@ -656,7 +654,6 @@ async function buildTenantStats(tenantId, opts = {}) {
     analyses, analysesBySentiment, analysesByRisk, pois, engagerAnalyses,
     reports, reportsByStatus, comprehensiveReports, criticismReports,
     queryReports, suggestionReports, dailyIntelReports, grievanceWorkflowReports,
-    telegramGroups, telegramGroupsByStatus, telegramMessages,
     twitterAccounts, instagramStories, youtubeTranscripts,
     policyMappings, legalSections, platformPolicies, templates,
     auditLogs, auditLogs7d
@@ -685,8 +682,6 @@ async function buildTenantStats(tenantId, opts = {}) {
     safeCount(Report, T), safeGroup(Report, T, 'status'), safeCount(ComprehensiveReport, T),
     safeCount(CriticismReport, T), safeCount(QueryReport, T), safeCount(SuggestionReport, T),
     safeCount(DailyIntelligenceReport, T), safeCount(GrievanceWorkflowReport, T),
-
-    safeCount(TelegramGroup, T), safeGroup(TelegramGroup, T, 'status'), safeCount(TelegramMessage, T),
 
     safeCount(TwitterAccount, T), safeCount(InstagramStory, T), safeCount(YouTubeTranscript, T),
 

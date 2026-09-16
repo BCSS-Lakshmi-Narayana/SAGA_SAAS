@@ -13,6 +13,8 @@ const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 // enforcement can match this token against the user's stored active_session.
 // It is only ever passed for enforced roles (District Officers); admin/superadmin
 // tokens are minted exactly as before (no sid), so their behaviour is unchanged.
+const { setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
+
 const generateToken = (user, sessionId = null) => {
   const payload = {
     sub: user.id,
@@ -246,6 +248,11 @@ const login = async (req, res) => {
 
       await User.findByIdAndUpdate(user._id, update);
 
+      // The browser session now rides on an httpOnly cookie. access_token stays
+      // in the body so non-browser clients (and any older build still reading it)
+      // keep working.
+      setAuthCookie(res, access_token);
+
       res.json({
         access_token,
         refresh_token,
@@ -325,6 +332,10 @@ const refreshToken = async (req, res) => {
     }
     await user.save();
 
+    // A refresh mints a new access token, so the cookie has to follow it —
+    // otherwise the browser keeps presenting the previous, soon-expired one.
+    setAuthCookie(res, access_token);
+
     res.json({
       access_token,
       refresh_token,
@@ -351,8 +362,12 @@ const logout = async (req, res) => {
       { $set: { active_session: null, refreshToken: '', refreshTokenExpiresAt: null } }
     );
     createAuditLog(req.user, 'logout', 'user', req.user.id, { ip: req.ip }).catch(() => {});
+    clearAuthCookie(res);
     res.status(200).json({ message: 'Logged out' });
   } catch (error) {
+    // The session is revoked server-side regardless, so the cookie must go even
+    // on a failure path — otherwise the browser keeps sending a dead token.
+    clearAuthCookie(res);
     res.status(500).json({ message: error.message });
   }
 };

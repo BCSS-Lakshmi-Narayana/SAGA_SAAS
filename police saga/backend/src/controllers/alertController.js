@@ -11,7 +11,6 @@ const { parsePostUrl } = require('../services/urlParserService');
 const { analyzeContent } = require('../services/analysisService');
 const { analyzeInvestigationText } = require('../services/investigationAnalysisService');
 const { enqueueInvestigation } = require('../services/investigationQueueService');
-const { archiveContentMedia, archiveTwitterMedia, archiveFacebookMedia } = require('../services/contentS3Service');
 const cacheService = require('../services/cacheService');
 const translationService = require('../services/translationService');
 const cheerio = require('cheerio');
@@ -54,80 +53,6 @@ const normalizeIdentifier = (platform, identifier) => {
     default:
       return id;
   }
-};
-
-const mediaHasS3Gaps = (media = []) => {
-  if (!Array.isArray(media) || media.length === 0) return false;
-  return media.some((item) => {
-    const hasSource = Boolean(item?.video_url || item?.url);
-    return hasSource && !item?.s3_url;
-  });
-};
-
-const archiveAlertMediaForContent = async (contentDetails = {}) => {
-  const platform = String(contentDetails.platform || '').toLowerCase();
-  const contentId = contentDetails.id;
-  if (!contentId || !['x', 'instagram', 'facebook'].includes(platform)) return;
-
-  const media = Array.isArray(contentDetails.media) ? contentDetails.media : [];
-  const quotedMedia = Array.isArray(contentDetails?.quoted_content?.media) ? contentDetails.quoted_content.media : [];
-
-  if (!mediaHasS3Gaps(media) && (platform !== 'x' || !mediaHasS3Gaps(quotedMedia))) {
-    return;
-  }
-
-  try {
-    const patch = {};
-
-    if (platform === 'x') {
-      if (mediaHasS3Gaps(media)) {
-        patch.media = await archiveTwitterMedia(media, contentDetails.content_id || contentId);
-      }
-      if (mediaHasS3Gaps(quotedMedia)) {
-        patch.quoted_content = {
-          ...(contentDetails.quoted_content || {}),
-          media: await archiveTwitterMedia(
-            quotedMedia,
-            `${contentDetails.content_id || contentId}_quoted_${contentDetails?.quoted_content?.author_handle || 'unknown'}`
-          )
-        };
-      }
-      const effectiveMedia = patch.media || media;
-      patch.is_media_archived = effectiveMedia.length > 0 && !mediaHasS3Gaps(effectiveMedia);
-    } else if (platform === 'instagram' && mediaHasS3Gaps(media)) {
-      patch.media = await archiveContentMedia(media, contentDetails.content_id || contentId, {
-        useUniqueFileName: true,
-        replaceOriginalUrls: false
-      });
-      patch.is_media_archived = patch.media.length > 0 && !mediaHasS3Gaps(patch.media);
-    } else if (platform === 'facebook' && mediaHasS3Gaps(media)) {
-      patch.media = await archiveFacebookMedia(media, contentDetails.content_id || contentId, {
-        replaceOriginalUrls: false,
-        postUrl: contentDetails.content_url
-      });
-      patch.is_media_archived = patch.media.length > 0 && !mediaHasS3Gaps(patch.media);
-    }
-
-    if (Object.keys(patch).length > 0) {
-      await Content.updateOne({ id: contentId }, { $set: patch });
-    }
-  } catch (error) {
-    console.warn(`[Alerts] Media archive retry failed for ${platform}:${contentDetails.content_id || contentId} - ${error.message}`);
-  }
-};
-
-const queueAlertMediaArchival = (alerts = []) => {
-  const candidates = (Array.isArray(alerts) ? alerts : [])
-    .map((a) => a?.content_details)
-    .filter((content) => content && (content.platform === 'x' || content.platform === 'instagram' || content.platform === 'facebook'))
-    .slice(0, 10);
-
-  if (candidates.length === 0) return;
-
-  Promise.allSettled(candidates.map((content) => archiveAlertMediaForContent(content)))
-    .catch(() => {
-      // Intentionally swallow background errors.
-    });
 };
 
 const getCacheKey = (prefix, params) => {
@@ -477,21 +402,9 @@ const getAlerts = async (req, res) => {
     // Use a map of content_id -> last analysis (most recent)
     analyses.forEach(a => {
       const current = analysisMap.get(a.content_id);
-      const hasForensics = a.forensic_results && Array.isArray(a.forensic_results) && a.forensic_results.length > 0;
 
-      if (!current) {
+      if (!current || new Date(a.analyzed_at) > new Date(current.analyzed_at)) {
         analysisMap.set(a.content_id, a);
-      } else {
-        const currentHasForensics = current.forensic_results && Array.isArray(current.forensic_results) && current.forensic_results.length > 0;
-
-        // Prefer one with forensics, or if both/neither, take the more recent one
-        if (hasForensics && !currentHasForensics) {
-          analysisMap.set(a.content_id, a);
-        } else if (hasForensics === currentHasForensics) {
-          if (new Date(a.analyzed_at) > new Date(current.analyzed_at)) {
-            analysisMap.set(a.content_id, a);
-          }
-        }
       }
     });
 
@@ -515,7 +428,6 @@ const getAlerts = async (req, res) => {
       };
     });
 
-    queueAlertMediaArchival(hydrated);
 
     const responsePayload = {
       alerts: hydrated,
@@ -907,15 +819,7 @@ const getAlertById = async (req, res) => {
                 }
               }
             },
-            // Sort to prefer records WITH forensic_results, and then by latest timestamp
-            {
-              $addFields: {
-                hasForensics: {
-                  $cond: { if: { $gt: [{ $size: { $ifNull: ['$forensic_results', []] } }, 0] }, then: 1, else: 0 }
-                }
-              }
-            },
-            { $sort: { hasForensics: -1, analyzed_at: -1, created_at: -1 } },
+            { $sort: { analyzed_at: -1, created_at: -1 } },
             { $limit: 1 }
           ],
           as: 'analysis_data'
@@ -953,7 +857,6 @@ const getAlertById = async (req, res) => {
 
     const responsePayload = result[0];
     if (responsePayload?.content_details) {
-      queueAlertMediaArchival([responsePayload]);
     }
 
     res.status(200).json(responsePayload);
@@ -1580,8 +1483,7 @@ const investigateLink = async (req, res) => {
             ...metadata,
             media: metadata.media || (platform === 'youtube' ? [{ url: resolvedUrl, type: 'video' }] : [])
           },
-          analysisId: manualAnalysisId,
-          skipForensics: true
+          analysisId: manualAnalysisId
         });
       }, {
         timeoutMs: Math.max(5000, Number(process.env.INVESTIGATION_QUEUE_JOB_TIMEOUT_MS || 55000)),
@@ -2161,8 +2063,7 @@ const getAlertsByIds = async (req, res) => {
           let: { alertAnalysisId: '$analysis_id', contentId: '$content_id' },
           pipeline: [
             { $match: { $expr: { $or: [{ $eq: ['$id', '$$alertAnalysisId'] }, { $eq: ['$content_id', '$$contentId'] }] } } },
-            { $addFields: { hasForensics: { $cond: { if: { $gt: [{ $size: { $ifNull: ['$forensic_results', []] } }, 0] }, then: 1, else: 0 } } } },
-            { $sort: { hasForensics: -1, analyzed_at: -1 } },
+            { $sort: { analyzed_at: -1 } },
             { $limit: 1 }
           ],
           as: 'analysis_data'

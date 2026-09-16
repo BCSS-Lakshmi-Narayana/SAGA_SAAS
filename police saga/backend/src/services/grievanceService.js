@@ -6,7 +6,6 @@ const Grievance = require('../models/Grievance');
 const GrievanceSource = require('../models/GrievanceSource');
 const GrievanceSettings = require('../models/GrievanceSettings');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
-const { archiveTwitterMedia } = require('./contentS3Service');
 const { generateComplaintCode } = require('./complaintCodeService');
 const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
 
@@ -137,9 +136,7 @@ const fetchTweetById = async (tweetId, cache = null, handle = null) => {
     // Attempt 1: provider-specific tweet endpoint (if available)
     const endpointAttempts = [
         { path: '/tweet', params: { id: key } },
-        { path: '/tweet', params: { tweet_id: key } },
-        { path: '/tweet-details', params: { id: key } },
-        { path: '/tweet-details', params: { tweet_id: key } }
+        { path: '/tweet', params: { tweet_id: key } }
     ];
 
     for (const attempt of endpointAttempts) {
@@ -639,104 +636,9 @@ const normalizeFacebookMedia = (mediaArray = []) => {
         .filter(Boolean);
 };
 
-const archiveTwitterMediaSafe = async (mediaItems, contentId, archiveMediaFn = archiveTwitterMedia, options = {}) => {
-    if (!Array.isArray(mediaItems) || mediaItems.length === 0) {
-        return { media: [], failures: 0 };
-    }
-
-    try {
-        const archived = await archiveMediaFn(mediaItems, contentId, options);
-        const failures = archived.filter((item) => (item?.url || item?.video_url) && !item?.s3_url).length;
-        return { media: archived, failures };
-    } catch (error) {
-        console.error(`[Grievance] Failed to archive media for ${contentId}: ${error.message}`);
-        return { media: mediaItems, failures: mediaItems.length };
-    }
-};
-
-const archiveMentionMediaForStorage = async (mention, archiveMediaFn = archiveTwitterMedia) => {
-    const prepared = { ...mention };
-    let failures = 0;
-
-    // Pass tweet URL so the Python service (yt-dlp) can download videos from the page
-    const tweetUrl = mention.url || (mention.tweet_id ? `https://x.com/i/status/${mention.tweet_id}` : undefined);
-    const mainArchive = await archiveTwitterMediaSafe(mention.media, mention.tweet_id, archiveMediaFn, { postUrl: tweetUrl });
-    prepared.media = mainArchive.media;
-    failures += mainArchive.failures;
-
-    if (mention.context && typeof mention.context === 'object') {
-        const contextCopy = { ...mention.context };
-        const contextKeys = ['in_reply_to', 'reposted_from', 'quoted', 'thread_parent'];
-
-        for (const key of contextKeys) {
-            const contextPost = mention.context[key];
-            if (!contextPost?.content || !Array.isArray(contextPost.content.media) || contextPost.content.media.length === 0) continue;
-
-            // Use context post's tweet_url for video downloads
-            const contextTweetUrl = contextPost.tweet_url || 
-                (contextPost.tweet_id ? `https://x.com/i/status/${contextPost.tweet_id}` : undefined);
-
-            const contextArchive = await archiveTwitterMediaSafe(
-                contextPost.content.media,
-                `${mention.tweet_id}_${key}_${contextPost.tweet_id || 'unknown'}`,
-                archiveMediaFn,
-                { postUrl: contextTweetUrl }
-            );
-
-            failures += contextArchive.failures;
-            contextCopy[key] = {
-                ...contextPost,
-                content: {
-                    ...contextPost.content,
-                    media: contextArchive.media
-                }
-            };
-        }
-
-        if (Array.isArray(mention.context.thread_chain) && mention.context.thread_chain.length > 0) {
-            const archivedThreadChain = [];
-            for (let i = 0; i < mention.context.thread_chain.length; i += 1) {
-                const chainPost = mention.context.thread_chain[i];
-                if (!chainPost?.content || !Array.isArray(chainPost.content.media) || chainPost.content.media.length === 0) {
-                    archivedThreadChain.push(chainPost);
-                    continue;
-                }
-
-                const chainTweetUrl = chainPost.tweet_url ||
-                    (chainPost.tweet_id ? `https://x.com/i/status/${chainPost.tweet_id}` : undefined);
-
-                const chainArchive = await archiveTwitterMediaSafe(
-                    chainPost.content.media,
-                    `${mention.tweet_id}_thread_chain_${chainPost.tweet_id || i}`,
-                    archiveMediaFn,
-                    { postUrl: chainTweetUrl }
-                );
-
-                failures += chainArchive.failures;
-                archivedThreadChain.push({
-                    ...chainPost,
-                    content: {
-                        ...chainPost.content,
-                        media: chainArchive.media
-                    }
-                });
-            }
-
-            contextCopy.thread_chain = archivedThreadChain;
-        }
-
-        prepared.context = contextCopy;
-    }
-
-    prepared.upload_failures = failures;
-    return prepared;
-};
-
 const upsertXGrievancesForSource = async (source, startDate = null, endDate = null, deps = {}) => {
     const searchMentionsFn = deps.searchMentionsFn || searchMentions;
     const GrievanceModel = deps.GrievanceModel || Grievance;
-    const archiveMentionFn = deps.archiveMentionFn || archiveMentionMediaForStorage;
-    const archiveMediaFn = deps.archiveMediaFn || archiveTwitterMedia;
     const complaintCodeFn = deps.complaintCodeFn || generateComplaintCode;
 
     const mentions = await searchMentionsFn(source.handle, 100, startDate, endDate);
@@ -749,10 +651,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
         const existing = await GrievanceModel.findOne({ tweet_id: mention.tweet_id, tenant_id: source.tenant_id });
         if (existing) continue;
 
-        const preparedMention = await archiveMentionFn(mention, archiveMediaFn);
-        if (preparedMention.upload_failures > 0) {
-            console.warn(`[Grievance] Partial media archive failure for tweet ${mention.tweet_id}: ${preparedMention.upload_failures} item(s)`);
-        }
+        const preparedMention = mention;
 
         const grievance = new GrievanceModel({
             complaint_code: await complaintCodeFn(),
@@ -819,10 +718,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
         const postText = String(post.text || '').trim() || '[Facebook post without text]';
 
         if (!existingPost) {
-            // Archive Facebook media to S3 for permanent availability
-            const archivedPostMedia = postMedia.length > 0
-                ? (await archiveTwitterMediaSafe(postMedia, canonicalPostId, archiveTwitterMedia, { postUrl })).media
-                : [];
+            const archivedPostMedia = postMedia;
 
             const grievance = new Grievance({
                 complaint_code: await generateComplaintCode(),
@@ -888,10 +784,7 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
                 ? `${postUrl}&comment_id=${encodeURIComponent(commentId)}`
                 : `${postUrl}?comment_id=${encodeURIComponent(commentId)}`;
 
-            // Archive parent post media for comment context (reuse archived if available)
-            const archivedContextMedia = postMedia.length > 0
-                ? (await archiveTwitterMediaSafe(postMedia, canonicalPostId, archiveTwitterMedia, { postUrl })).media
-                : [];
+            const archivedContextMedia = postMedia;
 
             const grievance = new Grievance({
                 complaint_code: await generateComplaintCode(),
@@ -1268,7 +1161,6 @@ module.exports = {
     extractTweetSnapshot,
     buildReplyThreadChain,
     __private: {
-        archiveMentionMediaForStorage,
         upsertXGrievancesForSource
     }
 };

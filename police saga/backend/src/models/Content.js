@@ -194,6 +194,13 @@ const contentSchema = new mongoose.Schema({
     default: null
   },
 
+  // Whether the per-post geotag lookup has already run for this content.
+  // Needed because "no location" and "not looked up yet" are otherwise
+  // indistinguishable: most Instagram posts carry no geotag, so without this
+  // the enrichment below would re-call the paid detail endpoint on every scan,
+  // forever. Mirrors the status marker media_location already uses.
+  location_checked: { type: Boolean, default: false },
+
   // Result of running every media item through the EXIF/GPS extraction
   // pipeline. Most social-media images have EXIF stripped so this will
   // typically settle at status='checked_no_gps'. When GPS *is* present we
