@@ -179,6 +179,7 @@ app.use('/api/comprehensive-report', require('./routes/comprehensiveReportRoutes
 app.use('/api/search-trends', require('./routes/searchTrends'));
 app.use('/api/post-location', require('./routes/postLocationRoutes'));
 app.use('/api/police-news',   require('./routes/policeNewsRoutes'));
+app.use('/api/web-articles',  require('./routes/webArticlesRoutes'));
 
 
 app.get('/api/verify-v2', (req, res) => res.json({ status: 'ok', version: 'v2-diagnostic', timestamp: new Date() }));

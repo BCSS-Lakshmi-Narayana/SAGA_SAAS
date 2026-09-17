@@ -15,6 +15,7 @@ const ALL_PAGES = [
   { path: '/ai-assistant', name: 'AI Assistant', icon: 'Bot' },
   { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/police-rss-news', name: 'RSS News', icon: 'Rss' },
+  { path: '/web-articles', name: 'Web Articles', icon: 'Newspaper' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
   { path: '/history-log', name: 'History Log', icon: 'History' },
   //  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
@@ -79,6 +80,7 @@ const PAGE_FEATURES = {
   '/analysis-tools': [
     { id: 'global_search', label: 'Global Search' },
     { id: 'osint_tools', label: 'OSINT Tools' },
+    { id: 'web_articles', label: 'Web Articles' },
     { id: 'hcp_cyber_crime_llm', label: 'HCP Cyber Crime LLM' }
   ],
   '/intelligence-dashboard': [
