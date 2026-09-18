@@ -4,6 +4,7 @@ const PolicyMapping = require('../models/PolicyMapping');
 const Tenant = require('../models/Tenant');
 const { isPerTenant } = require('../config/tenantConnections');
 const { forEachTenant } = require('../config/tenantContext');
+const { containsTerm } = require('./sentiment/sentiment.keywords');
 
 /**
  * Deterministic Mapping Engine
@@ -192,16 +193,15 @@ class MappingService {
      * @returns {object} { legal_sections: [], platform_policies: [], triggered_keywords: [] }
      */
     resolveMapping(category, text, platform = 'x', country = 'IN', tenantId = null, districts = null) {
-        const platformKey = platform.toLowerCase();
+        const platformKey = String(platform || 'x').toLowerCase() === 'twitter' ? 'x' : String(platform || 'x').toLowerCase();
 
         // Find mapping for category and country WITHIN this tenant's mappings only,
         // further restricted to the content's district(s) when provided.
         const categories = this.getTenantCategories(tenantId, districts);
-        const mapping = categories.find(
-            m => m.category_id === category && m.country === country
-        );
+        const mapping = this.findMapping(categories, category, country);
 
         const result = {
+            category_id: mapping?.category_id || this.normalizeCategoryId(categories, category) || null,
             legal_sections: [],
             platform_policies: [],
             triggered_keywords: []
@@ -215,7 +215,7 @@ class MappingService {
             }));
 
             // Handle both Map object and plain object in case of different load states
-            const policiesMap = mapping.platform_policies;
+            const policiesMap = mapping.platform_policies || {};
             const policies = policiesMap[platformKey] || [];
 
             result.platform_policies = policies.map(p => ({
@@ -223,40 +223,89 @@ class MappingService {
                 policy_name: p.name,
                 platform: platformKey
             }));
-        } else {
+        } else if (category && categories.length) {
             console.warn(`[MappingService] No mapping found for category: ${category} (tenant: ${tenantId || 'none'}, country: ${country})`);
         }
 
-        // Always extract keywords for explainability, regardless of mapping
-        result.triggered_keywords = this.extractKeywords(text);
+        // Keywords come from this tenant's own policy for the category — no global list.
+        result.triggered_keywords = this.extractKeywords(text, mapping ? mapping.keywords : []);
 
         return result;
     }
 
-    extractKeywords(text) {
-        if (!text) return [];
-        const text_norm = text.toLowerCase();
-        const keywords_found = new Set();
+    /**
+     * "Hate Speech" / "hate_speech" -> the tenant's own category_id ("Hate_Speech").
+     * Unknown labels are returned in the same underscore shape.
+     */
+    normalizeCategoryId(categories, category) {
+        const raw = String(category || '').trim();
+        if (!raw) return '';
+        const collapsed = raw.replace(/[\s-]+/g, '_');
+        const hit = (categories || []).find((m) => String(m.category_id).toLowerCase() === collapsed.toLowerCase());
+        if (hit) return hit.category_id;
+        return collapsed
+            .split('_')
+            .filter(Boolean)
+            .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+            .join('_');
+    }
 
-        const KR_MAP = {
-            "violence": ["kill", "murder", "attack", "wipe out", "revolt", "overthrow", "weapons", "terrorism", "extremist", "bomb", "explode", "sovereignty", "integrity", "చంపేస్తా", "దాడి", "मारो", "बम"],
-            "sexual": ["rape", "sex", "modesty", "nudity", "porn", "బలాత్కారం", "బలాత్కరించు", "बलात्कार"],
-            "hate": ["scum", "drive them out", "dehumanizing", "hateful conduct", "promoting enmity", "తరిమేస్తాం", "నికృష్ట", "కుక్కలు", "भगाओ", "नीच"],
-            "harassment": ["idiot", "stupid", "moron", "useless", "shut up", "అవినీతి", "దొంగ", "बेवकूफ", "चोर"],
-            "religious": ["religion", "god", "mulla", "temple", "mosque", "church", "prophet", "idol", "blasphemy", "దేవుడు", "గుడి", "మసీదు", "చర్చి", "धर्म", "भगवान", "मंदिर"],
-            "communal": ["hindu", "muslim", "christian", "dalit", "brahmin", "caste", "minority", "majority", "కులం", "హిందూ", "ముస్లిం", "जाతి", "हिंदू", "मुस्लिम"],
-            "privacy": ["address", "phone number", "aadhaar", "ssn", "passport", "చిరునామా", "ఫోన్ నంబర్", "आधार", "पता"],
-            "civic": ["election", "vote", "voter card", "evm", "rigging", "misinformation", "ఓటు", "ఎన్నికలు", "चुनाव", "वोट"]
-        };
+    findMapping(categories, category, country = 'IN') {
+        const id = this.normalizeCategoryId(categories, category).toLowerCase();
+        if (!id) return null;
+        const same = (m) => String(m.category_id).toLowerCase() === id;
+        return (categories || []).find((m) => same(m) && (m.country || 'IN') === country)
+            || (categories || []).find(same)
+            || null;
+    }
 
-        for (const cat in KR_MAP) {
-            for (const kw of KR_MAP[cat]) {
-                if (text_norm.includes(kw.toLowerCase())) {
-                    keywords_found.add(kw);
-                }
+    /** Best non-Normal category by policy keywords found in the text, or null. */
+    inferCategoryFromText(categories, text) {
+        const hay = String(text || '').toLowerCase();
+        if (!hay.trim()) return null;
+        let best = null;
+        let bestScore = 0;
+        for (const m of categories || []) {
+            const id = String(m.category_id || '');
+            if (!id || /^normal$/i.test(id)) continue;
+            let score = 0;
+            for (const kw of Array.isArray(m.keywords) ? m.keywords : []) {
+                const term = String(kw || '').toLowerCase().trim();
+                if (term.length >= 2 && containsTerm(hay, term)) score += Math.min(40, 8 + term.length);
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = id;
             }
         }
-        return Array.from(keywords_found).sort();
+        return bestScore > 0 ? best : null;
+    }
+
+    /**
+     * Mapping for an analysed post: the service's category, or — when it says
+     * Normal/Unknown — the category inferred from this tenant's policy keywords.
+     * @returns {object} { category_id, legal_sections, platform_policies, triggered_keywords }
+     */
+    resolveForAnalysis({ category, text, platform = 'x', country = 'IN', tenantId = null, districts = null } = {}) {
+        const categories = this.getTenantCategories(tenantId, districts);
+        let cat = this.normalizeCategoryId(categories, category);
+        if (!cat || /^(normal|unknown|neutral)$/i.test(cat)) {
+            const inferred = this.inferCategoryFromText(categories, text);
+            if (inferred) cat = inferred;
+        }
+        return this.resolveMapping(cat, text, platform, country, tenantId, districts);
+    }
+
+    /** Policy keywords present in the text (case-insensitive), sorted. */
+    extractKeywords(text, keywords = []) {
+        if (!text || !Array.isArray(keywords) || keywords.length === 0) return [];
+        const text_norm = String(text).toLowerCase();
+        const found = new Set();
+        for (const kw of keywords) {
+            const term = String(kw || '').trim();
+            if (term && containsTerm(text_norm, term)) found.add(term);
+        }
+        return Array.from(found).sort();
     }
 }
 

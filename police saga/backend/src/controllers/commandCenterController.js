@@ -33,9 +33,9 @@ const geoService = require('../services/geoService');
 
 let queueStats = () => null;
 try {
-  // Optional: the analysis queue powers the "engine" health tile. Never fatal.
-  queueStats = require('../services/pipeline/ollamaQueue').stats;
-} catch (_) { /* queue module unavailable — health tile degrades gracefully */ }
+  // Optional: the sentiment dispatcher powers the "engine" health tile. Never fatal.
+  queueStats = require('../services/sentiment').dispatcherStats;
+} catch (_) { /* module unavailable — health tile degrades gracefully */ }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RISK_ORDER = ['critical', 'high', 'medium', 'low'];

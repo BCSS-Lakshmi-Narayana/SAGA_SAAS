@@ -2,6 +2,7 @@
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
+const { analysisStatusFields, applyAnalysisStatusIndexes } = require('./analysisStatusFields');
 const contentSchema = new mongoose.Schema({
   id: {
     type: String,
@@ -260,6 +261,9 @@ const contentSchema = new mongoose.Schema({
     enum: ['positive', 'neutral', 'negative'],
     default: 'neutral'
   },
+  // Sentiment-service work tracking. `sentiment`/`risk_*` above hold defaults until
+  // analysis_status is 'done' — read that, not the defaults, to know if it was analysed.
+  ...analysisStatusFields,
 
   engagement: {
     views: { type: Number, default: 0 },
@@ -307,5 +311,6 @@ contentSchema.index({ event_ids: 1, published_at: -1 }); // Event dashboard pagi
 contentSchema.index({ tenant_id: 1, districts: 1, published_at: -1 });
 contentSchema.index({ is_deleted: 1 });
 contentSchema.index({ published_at: -1 }); // General sort index for unfiltered listings
+applyAnalysisStatusIndexes(contentSchema);
 
 module.exports = tenantModel('Content', contentSchema);

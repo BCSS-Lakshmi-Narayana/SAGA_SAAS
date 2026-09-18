@@ -113,6 +113,21 @@ const analysisSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: null
   },
+  // Sentiment service output (same fields as soceye's analysis_result)
+  category: { type: String },
+  sentiment_confidence: { type: Number },
+  recommended_action: { type: String },
+  signals: [{ type: String }],
+  keyword_context: { type: mongoose.Schema.Types.Mixed, default: [] },
+  stance: { type: String },              // Support | Oppose | Neutral | Unclear
+  stance_confidence: { type: Number },
+  matched_keywords: { type: mongoose.Schema.Types.Mixed, default: [] },
+  policy_triggered_keywords: [{ type: String }],
+  english_text: { type: String },
+  was_translated: { type: Boolean },
+  analysis_source: { type: String },
+  model: { type: String },
+  thresholds: { type: mongoose.Schema.Types.Mixed },
   analyzed_at: {
     type: Date,
     default: Date.now
@@ -120,6 +135,9 @@ const analysisSchema = new mongoose.Schema({
 });
 
 analysisSchema.index({ content_id: 1 });
+// One analysis per content — re-analysis updates it in place.
+// Existing duplicates must be removed first (scripts/migrate-sentiment-service.js).
+analysisSchema.index({ tenant_id: 1, content_id: 1 }, { unique: true });
 analysisSchema.index({ tenant_id: 1, districts: 1, risk_level: 1 }); // district-scoped risk aggregation
 
 module.exports = tenantModel('Analysis', analysisSchema);

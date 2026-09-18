@@ -194,8 +194,9 @@ const collectAlertsData = async (tenantId, start, end) => {
     let escalatedCount = 0;
 
     alerts.forEach(alert => {
-        const priority = (alert.priority || '').toLowerCase();
-        if (priority === 'high') {
+        // Counted by risk level. Alert.priority holds viral priority, which must not read as risk.
+        const priority = (alert.risk_level || '').toLowerCase();
+        if (priority === 'high' || priority === 'critical') {
             byPriority.high++;
         } else if (priority === 'medium') {
             byPriority.medium++;
@@ -223,7 +224,7 @@ const collectAlertsData = async (tenantId, start, end) => {
         category: alert.source_category || 'Unknown',
         platform: alert.platform || 'Unknown',
         author: alert.author || 'Unknown',
-        risk_score: alert.risk_level === 'high' ? 85 : alert.risk_level === 'medium' ? 60 : 35,
+        risk_score: alert.threat_details?.risk_score ?? 0,
         created_at: alert.created_at
     }));
 
@@ -399,14 +400,22 @@ const collectSummaryStatistics = async (tenantId, start, end) => {
         created_at: { $gte: start, $lt: end }
     });
 
+    // Risk and sentiment only exist once analysed; unanalysed posts hold schema defaults.
+    const analysedContent = await Content.countDocuments({
+        tenant_id: tenantId,
+        created_at: { $gte: start, $lt: end },
+        analysis_status: 'done'
+    });
+
     const highRiskContent = await Content.countDocuments({
         tenant_id: tenantId,
         created_at: { $gte: start, $lt: end },
+        analysis_status: 'done',
         risk_level: 'high'
     });
 
     const sentimentCounts = await Content.aggregate([
-        { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end } } },
+        { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end }, analysis_status: 'done' } },
         { $group: { _id: '$sentiment', count: { $sum: 1 } } }
     ]);
 
@@ -431,7 +440,7 @@ const collectSummaryStatistics = async (tenantId, start, end) => {
 
     return {
         total_content_processed: totalContent,
-        threat_rate_percentage: totalContent > 0 ? Math.round((highRiskContent / totalContent) * 100) : 0,
+        threat_rate_percentage: analysedContent > 0 ? Math.round((highRiskContent / analysedContent) * 100) : 0,
         sentiment_breakdown: sentimentBreakdown,
         viral_posts_count: viralPosts
     };

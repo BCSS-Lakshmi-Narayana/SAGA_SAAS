@@ -1,6 +1,7 @@
 const axios = require('axios');
 const Alert = require('../models/Alert');
 const Content = require('../models/Content');
+const Analysis = require('../models/Analysis');
 const { createAuditLog } = require('../services/auditService');
 const { withTenant } = require('../utils/tenantFilter');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
@@ -8,8 +9,7 @@ const YouTubeService = require('../services/youtube.service');
 const { fetchInstagramPostDetail } = require('../services/rapidApiInstagramService');
 const { searchPosts: searchFacebookPosts } = require('../services/rapidApiFacebookService');
 const { parsePostUrl } = require('../services/urlParserService');
-const { analyzeContent } = require('../services/analysisService');
-const { analyzeInvestigationText } = require('../services/investigationAnalysisService');
+const sentiment = require('../services/sentiment');
 const { enqueueInvestigation } = require('../services/investigationQueueService');
 const cacheService = require('../services/cacheService');
 const translationService = require('../services/translationService');
@@ -1464,41 +1464,34 @@ const investigateLink = async (req, res) => {
     }
 
     console.log(`[Investigation] Successfully fetched metadata for ${platform}:${contentId}. Content length: ${metadata.text?.length || 0}`);
-    console.log(`[Investigation] Calling analyzeContent for ID: ${contentId}`);
+    console.log(`[Investigation] Sending ${platform}:${contentId} to the sentiment service`);
 
-    // 3. Analyze Content
+    // 3. Analyze Content — sentiment service, 'live' lane (an officer is waiting)
     let analysis;
-    const manualAnalysisId = uuidv4();
     try {
-      analysis = await enqueueInvestigation(async () => {
-        return analyzeInvestigationText(metadata.text || metadata.description || metadata.title, {
-          tenant_id: req.tenantId,
-          // District-scope the categories/keywords used for this investigation
-          // to the officer's own district(s), same as the monitoring path —
-          // admin (or no districts assigned) gets the unrestricted tenant set.
+      analysis = await enqueueInvestigation(
+        () => sentiment.analyzeText(metadata.text || metadata.description || metadata.title, {
+          tenantId: req.tenantId,
+          // Officer's own district(s) scope the categories/keywords; admin gets the whole tenant.
           districts: req.user?.role === 'admin' ? null : (req.user?.districts || null),
           platform,
-          content_id: contentId,
-          content: {
-            ...metadata,
-            media: metadata.media || (platform === 'youtube' ? [{ url: resolvedUrl, type: 'video' }] : [])
-          },
-          analysisId: manualAnalysisId
-        });
-      }, {
-        timeoutMs: Math.max(5000, Number(process.env.INVESTIGATION_QUEUE_JOB_TIMEOUT_MS || 55000)),
-        label: `${platform}:${contentId}`
-      });
+        }),
+        {
+          timeoutMs: Math.max(5000, Number(process.env.INVESTIGATION_QUEUE_JOB_TIMEOUT_MS || 180000)),
+          label: `${platform}:${contentId}`
+        }
+      );
       console.log(`[Investigation] Analysis completed for ID: ${contentId}. Risk: ${analysis.risk_level}`);
     } catch (analysisError) {
-      console.log(`[Investigation] Analysis failed for ID: ${contentId}: ${analysisError.message}`);
-      // Fallback analysis object
-      analysis = {
-        risk_level: 'low',
-        risk_score: 10,
-        intent: 'unknown',
-        reasons: [`Analysis failed: ${analysisError.message}`]
-      };
+      // No alert without a completed analysis: nothing is saved, the officer retries.
+      console.log(`[Investigation] Analysis unavailable for ID: ${contentId}: ${analysisError.message}`);
+      const tooShort = analysisError.kind === 'skipped';
+      return res.status(tooShort ? 422 : 503).json({
+        message: tooShort
+          ? 'This post has no text to analyse.'
+          : 'Sentiment analysis is unavailable right now, so no alert was created. Please try again in a minute.',
+        retryable: !tooShort
+      });
     }
 
     // 4. Save Content Record (permanent)
@@ -1523,7 +1516,11 @@ const investigateLink = async (req, res) => {
           risk_level: analysis.risk_level || 'low',
           threat_intent: analysis.intent,
           threat_reasons: analysis.reasons || [],
-          engagement: metadata.metrics || metadata.statistics || {}
+          engagement: metadata.metrics || metadata.statistics || {},
+          // Already analysed synchronously: keep the pipeline from claiming it
+          // before the result is stored below.
+          analysis_status: 'processing',
+          analysis_claimed_at: new Date()
         });
         console.log(`[Investigation] Created new Content record: ${contentRecord.id}`);
       } else {
@@ -1557,6 +1554,28 @@ const investigateLink = async (req, res) => {
     } catch (contentError) {
       console.error(`[Investigation] Failed to save Content record:`, contentError.message);
       // Continue anyway, we can still create the alert
+    }
+
+    // 4b. One Analysis row per content, same as the pipeline.
+    let analysisId = null;
+    if (contentRecord) {
+      try {
+        const stored = await Analysis.findOneAndUpdate(
+          { tenant_id: req.tenantId, content_id: contentRecord.id },
+          {
+            $set: { ...analysis.analysisFields, districts: contentRecord.districts || [] },
+            $setOnInsert: { id: uuidv4() }
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        ).select('id').lean();
+        analysisId = stored?.id || null;
+        await Content.updateOne(withTenant(req, { id: contentRecord.id }), {
+          $set: { ...analysis.contentFields, analysis_status: 'done', analysis_error: null, analysis_retries: 0, analyzed_at: new Date() },
+          $unset: { analysis_claim_token: 1, analysis_claimed_at: 1, analysis_next_attempt_at: 1 }
+        });
+      } catch (storeError) {
+        console.error(`[Investigation] Failed to store analysis:`, storeError.message);
+      }
     }
 
     // 5. Check if author is already in Sources (monitoring status)
@@ -1598,6 +1617,7 @@ const investigateLink = async (req, res) => {
         content_id: contentRecord?.id || contentId,
         content_published_at: contentRecord?.published_at || metadata?.published_at || new Date(),
         content_ref_id: contentRecord?.id || null,
+        analysis_id: analysisId,
         source_id: existingSource?.id || null, // Link to source if monitored
         source_category: existingSource?.category || null,
         title: metadata.title || metadata.text?.substring(0, 100) || 'Investigated Post',

@@ -63,7 +63,7 @@ const loadContext = async (tenantId) => {
     language: k.language,
     weight: k.weight,
     // Needed so analysis can apply a district's keywords only to that district's
-    // content (performFullAnalysis filters on this). Empty = tenant-wide keyword.
+    // content (services/sentiment/sentiment.keywords filters on this). Empty = tenant-wide keyword.
     districts: k.districts || [],
   }));
 
