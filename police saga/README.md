@@ -171,6 +171,22 @@ python police_main.py --once   # one-shot scrape
 python police_main.py          # continuous, every 15 min
 ```
 
+### Web Articles (Python/FastAPI)
+Standalone, independently deployable — the Node backend talks to it over
+HTTP (see `WEB_ARTICLES_URL`/`WEB_ARTICLES_API_KEY` below), never spawns it.
+```bash
+cd "web articles"
+pip install -r requirements.txt
+cp .env.web_articles.example .env.web_articles   # set MONGODB_URI/DB_NAME to match the Node backend, and API_KEY
+uvicorn api.main:app --host 0.0.0.0 --port 8110
+```
+In the Node backend's own `.env`, set `WEB_ARTICLES_URL=http://localhost:8110` and
+`WEB_ARTICLES_API_KEY=<the same value as API_KEY above>`. See
+`web articles/DEPLOYMENT.md` for the full standalone deployment guide and
+`web articles/INTEGRATION.md` for the `/internal/web-articles/*` API contract.
+Optionally also run `python background_worker.py` in the same folder for
+scheduled (not just on-demand) scraping — see that doc's §6.
+
 ---
 
 ## Port Map
@@ -182,6 +198,7 @@ python police_main.py          # continuous, every 15 min
 | **8006** | ML Risk Service (FastAPI) |
 | **8100** | RAG Pipeline / Case Assistant (FastAPI) |
 | **8500** | Media Download/Analysis (FastAPI, suggested) |
+| **8110** | Web Articles (FastAPI, suggested — see `web articles/DEPLOYMENT.md`) |
 | **11434** | Ollama (LLM) |
 
 ---

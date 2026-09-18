@@ -35,6 +35,7 @@ const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 const HistoryLog = lazy(() => import('./pages/HistoryLog'));
 const HelpGuide = lazy(() => import('./pages/HelpGuide'));
 const PoliceRssNews = lazy(() => import('./pages/PoliceRssNews'));
+const WebArticles = lazy(() => import('./pages/WebArticles'));
 const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
 const ViralCampaigns = lazy(() => import('./pages/ViralCampaigns'));
@@ -163,6 +164,7 @@ function App() {
                     <Route path="post-location-lookup" element={<PostLocationLookup />} />
                     <Route path="search-analytics" element={<SearchAnalytics />} />
                     <Route path="police-rss-news" element={<PoliceRssNews />} />
+                    <Route path="web-articles" element={<WebArticles />} />
                   </Route>
                 </Routes>
               </Suspense>

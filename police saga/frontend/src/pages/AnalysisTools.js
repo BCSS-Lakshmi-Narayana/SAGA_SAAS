@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Search, ArrowRight, ExternalLink, ShieldAlert } from 'lucide-react';
+import { Globe, Search, ArrowRight, ExternalLink, ShieldAlert, Newspaper } from 'lucide-react';
 import { useRbac } from '../contexts/RbacContext';
 
 const tools = [
@@ -25,6 +25,17 @@ const tools = [
     color: 'from-emerald-500 to-teal-600',
     bg: 'bg-emerald-50 dark:bg-emerald-950/30',
     border: 'border-emerald-200 dark:border-emerald-800',
+  },
+  {
+    name: 'Web Articles',
+    featureId: 'web_articles',
+    description:
+      'Monitored news coverage from 365 registered sources across languages and regions. Configure the keywords that matter to your department and the feed narrows to matching coverage — or search the full archive directly.',
+    icon: Newspaper,
+    href: '/web-articles',
+    color: 'from-sky-500 to-indigo-600',
+    bg: 'bg-sky-50 dark:bg-sky-950/30',
+    border: 'border-sky-200 dark:border-sky-800',
   },
   {
     name: 'HCP Cyber Crime LLM',
