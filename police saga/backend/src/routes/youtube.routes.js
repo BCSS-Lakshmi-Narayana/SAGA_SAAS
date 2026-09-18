@@ -1,15 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const youtubeService = require('../services/youtube.service');
-const analysisService = require('../services/analysisService');
+const sentiment = require('../services/sentiment');
 const Source = require('../models/Source');
 const Content = require('../models/Content');
 const Comment = require('../models/Comment');
 const AuditLog = require('../models/AuditLog');
-const Analysis = require('../models/Analysis');
-const Alert = require('../models/Alert');
-const Settings = require('../models/Settings');
-const Keyword = require('../models/Keyword');
 const { v4: uuidv4 } = require('uuid');
 const YouTubeTranscript = require('../models/YouTubeTranscript');
 const mediaAnalyzerService = require('../services/mediaAnalyzerService');
@@ -216,9 +212,6 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
         const source = await Source.findOne({ tenant_id: req.tenantId, id: req.params.id });
         if (!source) return res.status(404).json({ message: 'Source not found' });
 
-        const settings = await Settings.findOne({ tenant_id: req.tenantId });
-        const activeKeywords = await Keyword.find({ tenant_id: req.tenantId, is_active: true });
-
         // Always fetch latest channel stats during sync
         const details = await youtubeService.getChannelDetails(source.identifier);
 
@@ -251,19 +244,15 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
             processedCount++;
             const existing = await Content.findOne({ tenant_id: source.tenant_id, content_id: video.id });
             if (!existing) {
-                // Use Python threat detection model via analysisService
-                const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
-                const { risk_score: maxScore, risk_level: riskLevel, evidence, triggered_keywords, intent, reasons, highlights } = analysisResult;
-
-                const alertRiskLevel = maxScore >= (settings?.high_risk_threshold ?? 70) ? 'HIGH' : 'MEDIUM';
-
+                // Saved pending; the sentiment pipeline analyses it and raises any alert.
                 const newContent = new Content({
                     tenant_id: source.tenant_id,
                     source_id: source.id,
+                    districts: source.districts || [],
                     platform: 'youtube',
                     content_id: video.id,
                     content_url: `https://www.youtube.com/watch?v=${video.id}`,
-                    text: video.title + '\n' + video.description,
+                    text: `${video.title}\n${video.description}`,
                     author: video.channelTitle,
                     author_handle: video.channelId,
                     published_at: video.publishedAt,
@@ -271,11 +260,6 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                     thumbnails: video.thumbnails,
                     tags: video.tags,
                     category_id: video.categoryId,
-                    risk_score: maxScore,
-                    risk_level: riskLevel,
-                    threat_intent: intent || 'Neutral',
-                    threat_reasons: reasons || [],
-                    risk_factors: evidence,
                     engagement: {
                         views: video.statistics.viewCount,
                         likes: video.statistics.likeCount,
@@ -285,70 +269,7 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                 await newContent.save();
                 newCount++;
 
-                // Create detailed analysis record
-                const analysisDoc = await Analysis.create({
-                    tenant_id: source.tenant_id,
-                    content_id: newContent.content_id,
-                    violence_score: analysisResult.violence_score || 0,
-                    threat_score: analysisResult.threat_score || 0,
-                    hate_score: analysisResult.hate_score || 0,
-                    sentiment: analysisResult.sentiment || 'neutral',
-                    sentiment_score: analysisResult.sentiment_score,
-                    risk_level: riskLevel,
-                    triggered_keywords: triggered_keywords || [],
-                    explanation: analysisResult.explanation || 'Analyzed by threat detection model.'
-                });
-
-                // Create Alert when threat detected
-                if ((triggered_keywords && triggered_keywords.length > 0) || maxScore >= (settings?.medium_risk_threshold ?? 40)) {
-                    const existingAlert = await Alert.findOne({ tenant_id: source.tenant_id, platform: 'youtube', content_url: newContent.content_url });
-                    if (!existingAlert) {
-                        // Build detailed description
-                        let description = '';
-                        if (intent && intent !== 'Neutral') description += `**Intent:** ${intent}\n`;
-                        if (reasons && reasons.length > 0) {
-                            description += `**Why flagged:**\n${reasons.map(r => `• ${r}`).join('\n')}\n`;
-                        }
-                        if (highlights && highlights.length > 0) {
-                            description += `**Flagged terms:** ${highlights.join(', ')}\n`;
-                        }
-                        description += `**Risk Score:** ${maxScore}%`;
-                        
-                        if (!description.trim()) {
-                            description = `Matched keywords in video "${video.title}". Score: ${maxScore}/100.`;
-                        }
-
-                        await Alert.create({
-                            tenant_id: source.tenant_id,
-                            content_id: newContent.id,
-                            content_published_at: newContent.published_at || new Date(),
-                            analysis_id: analysisDoc.id,
-                            risk_level: alertRiskLevel,
-                            title: `${alertRiskLevel} Risk: ${intent || 'Threat Detected'} - ${source.display_name}`,
-                            description,
-                            threat_details: {
-                                intent: intent || 'Unknown',
-                                reasons: [
-                                    ...((analysisResult.violated_policies || []).map(p => p.policy_name || p.name).filter(Boolean)),
-                                    ...((analysisResult.legal_sections || []).map(l => `${l.act} ${l.section}`).filter(Boolean)),
-                                    ...(reasons || [])
-                                ],
-                                highlights: highlights || [],
-                                risk_score: maxScore,
-                                confidence: analysisResult.confidence || 0
-                            },
-                            violated_policies: analysisResult.violated_policies || [],
-                            legal_sections: analysisResult.legal_sections || [],
-                            complaint_text: analysisResult.complaint_text || '',
-                            classification_explanation: analysisResult.explanation || '',
-                            content_url: newContent.content_url,
-                            platform: 'youtube',
-                            author: newContent.author
-                        });
-                    }
-                }
-
-                if (source.priority === 'high' || riskLevel !== 'low') {
+                if (source.priority === 'high') {
                     await syncCommentsForVideo(newContent);
                 }
             } else {
@@ -358,27 +279,10 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                     comments: video.statistics.commentCount
                 };
                 await existing.save();
-
-                // Check and backfill analysis if missing - use Python model
-                const existingAnalysis = await Analysis.findOne({ tenant_id: source.tenant_id, content_id: existing.content_id });
-                if (!existingAnalysis) {
-                    const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
-                    await Analysis.create({
-                        tenant_id: source.tenant_id,
-                        content_id: existing.content_id,
-                        violence_score: analysisResult.violence_score || 0,
-                        threat_score: analysisResult.threat_score || 0,
-                        hate_score: analysisResult.hate_score || 0,
-                        sentiment: analysisResult.sentiment || 'neutral',
-                        sentiment_score: analysisResult.sentiment_score,
-                        risk_level: analysisResult.risk_level,
-                        triggered_keywords: analysisResult.triggered_keywords || [],
-                        explanation: analysisResult.explanation || 'Analyzed by threat detection model.',
-                        llm_analysis: analysisResult.llm_analysis || null
-                    });
-                }
             }
         }
+
+        if (newCount > 0) sentiment.kick();
 
         source.last_checked = new Date();
         // Update stats
@@ -579,32 +483,26 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
                     doc.transcript_lines = gemini.transcript_lines || doc.transcript_lines;
                     await doc.save();
 
-                    // --- SYNC TO MAIN CONTENT & ANALYSIS COLLECTIONS ---
+                    // --- SYNC TRANSCRIPT TO CONTENT; the sentiment service analyses it ---
                     try {
-                        // 1. Ensure Content exists (tenant-scoped)
                         let content = await Content.findOne({ tenant_id: req.tenantId, platform: 'youtube', content_id: videoId });
 
                         if (!content) {
-                            // If content doesn't exist, we must create a shell content record.
-                            // We might rely on the `youtubeService` to fetch details, but for now use what we have.
                             content = new Content({
                                 tenant_id: req.tenantId,
                                 platform: 'youtube',
                                 content_id: videoId,
                                 content_url: `https://www.youtube.com/watch?v=${videoId}`,
                                 text: transcriptResponse.title || `Video ${videoId}`,
-                                author: 'Unknown', // We might want to fetch this properly
+                                author: 'Unknown',
                                 author_handle: 'unknown',
-                                published_at: new Date(),
-                                risk_level: 'low', // Will update below
-                                risk_score: 0
+                                published_at: new Date()
                             });
-                            // Try to populate more details if possible (optional enhancement: call youtubeService.getVideoDetails(videoId))
                             try {
                                 const details = await youtubeService.getVideoDetails([videoId]);
                                 if (details && details.length > 0) {
                                     const v = details[0];
-                                    content.text = v.title + '\n' + v.description;
+                                    content.text = `${v.title}\n${v.description}`;
                                     content.author = v.channelTitle;
                                     content.author_handle = v.channelId;
                                     content.published_at = v.publishedAt;
@@ -619,63 +517,19 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
                             } catch (e) {
                                 console.warn('Failed to fetch video details for content creation', e);
                             }
-                            await content.save();
                         }
 
-                        // 2. Map Gemini Flags to Analysis Scores
-                        const flags = gemini.flags || {};
-                        const severityMap = { 'none': 0, 'low': 30, 'medium': 60, 'high': 90 };
-
-                        const hateScore = severityMap[flags.hate?.severity] || (flags.hate?.present ? 50 : 0);
-                        const violenceScore = severityMap[flags.violence?.severity] || (flags.violence?.present ? 50 : 0);
-                        const sensitiveScore = severityMap[flags.sensitive?.severity] || (flags.sensitive?.present ? 50 : 0);
-                        const threatScore = 0; // Gemini doesn't explicitly output "threat" in this prompt schema, adapt as needed
-
-                        const maxScore = Math.max(hateScore, violenceScore, sensitiveScore, threatScore);
-
-                        let riskLevel = 'low';
-                        if (maxScore >= 70) riskLevel = 'high'; // or critical
-                        else if (maxScore >= 40) riskLevel = 'medium';
-
-                        // 3. Update Analysis Record (tenant-scoped)
-                        let analysis = await Analysis.findOne({ tenant_id: req.tenantId, content_id: content.content_id });
-                        if (!analysis) {
-                            analysis = new Analysis({ tenant_id: req.tenantId, content_id: content.content_id });
+                        // The transcript is analysed together with title + description.
+                        content.scraped_content = `[MEDIA TRANSCRIPT]:\n${transcriptResponse.transcript}`;
+                        if (content.analysis_status !== 'processing') {
+                            content.analysis_status = 'pending';
+                            content.analysis_attempts = 0;
+                            content.analysis_next_attempt_at = null;
                         }
-
-                        analysis.violence_score = violenceScore;
-                        analysis.hate_score = hateScore;
-                        analysis.threat_score = sensitiveScore; // Mapping sensitive to threat/other for now
-                        analysis.risk_level = riskLevel;
-                        if (!analysis.sentiment) {
-                            analysis.sentiment = maxScore > 50 ? 'negative' : 'neutral';
-                        }
-
-                        // New Fields
-                        analysis.topic = gemini.topic;
-                        analysis.context = gemini.context;
-                        analysis.summary = gemini.summary;
-                        analysis.flagged_lines = gemini.flagged_lines || [];
-
-                        // explanation logic
-                        const reasons = [];
-                        if (flags.hate?.present) reasons.push(`Hate speech detected (${flags.hate.notes})`);
-                        if (flags.violence?.present) reasons.push(`Violence detected (${flags.violence.notes})`);
-                        if (flags.sensitive?.present) reasons.push(`Sensitive content detected (${flags.sensitive.notes})`);
-
-                        analysis.explanation = reasons.length > 0 ? reasons.join('; ') : 'No significant risks detected by AI.';
-                        analysis.analyzed_at = new Date();
-
-                        await analysis.save();
-
-                        // 4. Update Content Risk Level
-                        content.risk_level = riskLevel;
-                        content.risk_score = maxScore;
                         await content.save();
-
+                        sentiment.kick();
                     } catch (syncErr) {
-                        console.error('Failed to sync Gemini results to Content/Analysis:', syncErr);
-                        // Don't fail the whole request, but log it.
+                        console.error('Failed to sync transcript to Content:', syncErr);
                     }
 
                 } catch (geminiErr) {
@@ -721,8 +575,6 @@ async function syncCommentsForVideo(content) {
         for (const c of comments) {
             const existing = await Comment.findOne({ tenant_id: content.tenant_id, comment_id: c.id });
             if (!existing) {
-                const analysis = analysisService.analyzeComment(c);
-
                 await Comment.create({
                     tenant_id: content.tenant_id,
                     content_id: content.id,
@@ -733,10 +585,8 @@ async function syncCommentsForVideo(content) {
                     author_profile_image: c.authorProfileImageUrl,
                     text: c.textDisplay,
                     like_count: c.likeCount,
-                    published_at: c.publishedAt,
-                    sentiment: analysis.riskScore > 50 ? 'negative' : 'neutral',
-                    threat_score: analysis.riskScore,
-                    is_threat: analysis.riskLevel !== 'low'
+                    published_at: c.publishedAt
+                    // sentiment/threat fields are filled by the sentiment pipeline
                 });
             }
         }

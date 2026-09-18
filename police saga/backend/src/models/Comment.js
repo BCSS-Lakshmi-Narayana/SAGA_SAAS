@@ -2,6 +2,7 @@
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
+const { analysisStatusFields, applyAnalysisStatusIndexes } = require('./analysisStatusFields');
 const commentSchema = new mongoose.Schema({
     id: {
         type: String,
@@ -69,6 +70,7 @@ const commentSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    ...analysisStatusFields,
 
     // Structure
     parent_id: { // If reply, ID of parent comment
@@ -83,5 +85,6 @@ const commentSchema = new mongoose.Schema({
 });
 
 commentSchema.index({ video_id: 1, published_at: -1 });
+applyAnalysisStatusIndexes(commentSchema);
 
 module.exports = tenantModel('Comment', commentSchema);

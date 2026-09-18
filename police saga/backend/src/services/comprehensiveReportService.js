@@ -243,7 +243,8 @@ const collectAlerts = async (tenantId, start, end, prevStart, prevEnd) => {
   }));
 
   alerts.forEach(a => {
-    const p = (a.priority || '').toLowerCase();
+    // By risk level. Alert.priority holds viral priority, which must not read as risk.
+    const p = (a.risk_level || '').toLowerCase() === 'critical' ? 'high' : (a.risk_level || '').toLowerCase();
     if (p === 'high') high++; else if (p === 'medium') medium++; else low++;
     if (a.source_category) byCategory[a.source_category] = (byCategory[a.source_category] || 0) + 1;
     if (a.platform) byPlatform[a.platform] = (byPlatform[a.platform] || 0) + 1;
@@ -260,9 +261,9 @@ const collectAlerts = async (tenantId, start, end, prevStart, prevEnd) => {
       if (p === 'high') hourly[idx].high++;
     }
   });
-  const top5Critical = alerts.filter(a => (a.priority || '').toLowerCase() === 'high').slice(0, 5).map(a => ({
+  const top5Critical = alerts.filter(a => ['high', 'critical'].includes((a.risk_level || '').toLowerCase())).slice(0, 5).map(a => ({
     alert_id: a.id, title: a.title || 'Untitled Alert', priority: a.priority || 'HIGH',
-    category: a.source_category || 'Unknown', risk_score: a.threat_details?.risk_score || 75,
+    category: a.source_category || 'Unknown', risk_score: a.threat_details?.risk_score ?? 0,
     created_at: a.created_at, platform: a.platform || 'Unknown', status: a.status || 'active'
   }));
   // Aggregate per-author so each profile appears once (highest priority/risk wins).
@@ -280,7 +281,7 @@ const collectAlerts = async (tenantId, start, end, prevStart, prevEnd) => {
         category: a.source_category || 'General',
         alert_count: 1,
         content_url: a.content_url || '',
-        threat_score: a.threat_details?.risk_score || (a.risk_level === 'high' ? 80 : a.risk_level === 'medium' ? 55 : 30)
+        threat_score: a.threat_details?.risk_score ?? 0
       });
     } else {
       existing.alert_count += 1;
@@ -292,13 +293,23 @@ const collectAlerts = async (tenantId, start, end, prevStart, prevEnd) => {
     .sort((a, b) => b.alert_count - a.alert_count || b.threat_score - a.threat_score)
     .slice(0, 10)
     .map(p => ({ ...p, influence_score: Math.min(100, 40 + p.alert_count * 8) }));
-  const viralPosts = alerts.filter(a => a.velocity_data?.threshold_triggered).slice(0, 10).map(a => ({
-    post_id: a.content_id || a.id, content_preview: (a.title || 'Post content preview').substring(0, 100),
-    platform: a.platform || 'Unknown',
-    engagement: { views: a.velocity_data?.current_value || 1000, likes: Math.floor(Math.random() * 500), shares: Math.floor(Math.random() * 200), comments: Math.floor(Math.random() * 100) },
-    virality_score: a.velocity_data?.velocity ? Math.min(a.velocity_data.velocity * 10, 100) : Math.floor(Math.random() * 60) + 40,
-    ai_explanation: 'High engagement velocity detected. Content spreading rapidly across platform with significant user interaction.'
-  }));
+  // Real engagement from the post itself; virality is display-only and never feeds risk.
+  const viralAlerts = alerts.filter(a => a.velocity_data?.threshold_triggered).slice(0, 10);
+  const viralContent = viralAlerts.length
+    ? await Content.find({ tenant_id: tenantId, id: { $in: viralAlerts.map(a => a.content_id).filter(Boolean) } })
+      .select('id engagement').lean()
+    : [];
+  const engagementById = new Map(viralContent.map(c => [c.id, c.engagement || {}]));
+  const viralPosts = viralAlerts.map(a => {
+    const e = engagementById.get(a.content_id) || {};
+    return {
+      post_id: a.content_id || a.id, content_preview: (a.title || 'Post content preview').substring(0, 100),
+      platform: a.platform || 'Unknown',
+      engagement: { views: e.views || 0, likes: e.likes || 0, shares: e.retweets || 0, comments: e.comments || 0 },
+      virality_score: a.velocity_data?.velocity ? Math.min(a.velocity_data.velocity * 10, 100) : 0,
+      ai_explanation: 'High engagement velocity detected. Content spreading rapidly across platform with significant user interaction.'
+    };
+  });
   const alertSummaries = alerts.slice(0, 50).map(a => ({
     alert_id: a.id, title: a.title || 'Untitled Alert', category: a.source_category || 'General',
     ai_summary: `Alert triggered for ${a.source_category || 'suspicious activity'}. Risk level: ${a.risk_level || 'medium'}. Priority: ${a.priority || 'MEDIUM'}.`,
@@ -432,13 +443,15 @@ const collectKeywords = async (tenantId, start, end) => {
 
 // ─── Summary Statistics ───
 const collectSummaryStats = async (tenantId, start, end) => {
-  const [totalContent, highRiskContent, viralPosts] = await Promise.all([
+  // Risk and sentiment only exist once analysed; unanalysed posts hold schema defaults.
+  const [totalContent, analysedContent, highRiskContent, viralPosts] = await Promise.all([
     Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end } }),
-    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, risk_level: 'high' }),
+    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, analysis_status: 'done' }),
+    Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, analysis_status: 'done', risk_level: 'high' }),
     Content.countDocuments({ tenant_id: tenantId, created_at: { $gte: start, $lt: end }, 'velocity_data.threshold_triggered': true })
   ]);
   const sentimentCounts = await Content.aggregate([
-    { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end } } },
+    { $match: { tenant_id: tenantId, created_at: { $gte: start, $lt: end }, analysis_status: 'done' } },
     { $group: { _id: '$sentiment', count: { $sum: 1 } } }
   ]);
   const sentiment = { positive: 0, negative: 0, neutral: 0 };
@@ -446,7 +459,7 @@ const collectSummaryStats = async (tenantId, start, end) => {
     const s = (_id || 'neutral').toLowerCase();
     if (sentiment[s] !== undefined) sentiment[s] = count;
   });
-  return { total_content_processed: totalContent, threat_rate_percentage: totalContent > 0 ? Math.round((highRiskContent / totalContent) * 100) : 0, sentiment_breakdown: sentiment, viral_posts_count: viralPosts };
+  return { total_content_processed: totalContent, threat_rate_percentage: analysedContent > 0 ? Math.round((highRiskContent / analysedContent) * 100) : 0, sentiment_breakdown: sentiment, viral_posts_count: viralPosts };
 };
 
 // ─── Main Generate Function ───
@@ -519,9 +532,9 @@ const generateLiveSoceyeReport = async (windowHours = 24, tenantId, options = {}
   // ── Threat level: signals-based heuristic. Officers see CRITICAL/HIGH/
   // ELEVATED/NORMAL in the report header so they can triage at a glance.
   const threatScore =
+    // Risk signals only — virality is reported separately and never raises threat level.
     (alerts.priority_scoring?.high || 0) * 3 +
     (alerts.escalated_count || 0) * 2 +
-    (summaryStats.viral_posts_count || 0) * 2 +
     (dial100.critical_incidents || 0) * 4 +
     (profiles.high_risk || 0) * 1;
   let threat_level = 'NORMAL';

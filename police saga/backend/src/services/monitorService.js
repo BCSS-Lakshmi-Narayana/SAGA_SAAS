@@ -1,25 +1,17 @@
-const { v4: uuidv4 } = require('uuid');
 const { buildYouTubeClient } = require('./youtube.service');
 const { TwitterApi } = require('twitter-api-v2');
 const Source = require('../models/Source');
 const Content = require('../models/Content');
-const Analysis = require('../models/Analysis');
-const Alert = require('../models/Alert');
 const Settings = require('../models/Settings');
-const Keyword = require('../models/Keyword');
 const Comment = require('../models/Comment');
-const { analyzeContent } = require('./analysisService');
-const { buildTextWithTranscript } = require('./mediaTranscriptUtils');
-const { sendAlertEmail } = require('./emailService');
+const sentiment = require('./sentiment');
 const { getActiveEvents, autoArchiveEndedEvents, scanEventOnce, shouldPollEvent } = require('./eventMonitorService');
-const { checkAndCreateVelocityAlerts, createNewPostAlert, updateEngagementHistory, checkVelocity } = require('./velocityAlertService');
 const { queueUrlEnrichment } = require('./urlEnrichmentService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const { enqueueMediaLocationExtraction } = require('./mediaLocationService');
 const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
 const tenantContextService = require('./pipeline/tenantContextService');
 const { createPipelineLogger } = require('../utils/tenantLogger');
-const isStrictAnalysisMode = () => String(process.env.ANALYSIS_STRICT_LLM_MODE || 'true').toLowerCase() === 'true';
 
 const normalizeInstagramHandle = (value) => {
   if (!value) return value;
@@ -362,10 +354,16 @@ const monitorXSource = async (source) => {
             views: parseInt(tweet.metrics?.view || tweet.metrics?.views) || 0
           };
 
+          // An edited tweet is analysed again (in-flight claims are left alone).
+          const textChanged = Boolean(tweet.text)
+            && String(tweet.text).trim() !== String(existing.text || '').trim()
+            && existing.analysis_status !== 'processing';
+
           const updatedDoc = await Content.findOneAndUpdate(
             { id: existing.id },
             {
               $set: {
+                ...(textChanged ? { analysis_status: 'pending', analysis_attempts: 0, analysis_next_attempt_at: null } : {}),
                 text: tweet.text || existing.text,
                 quoted_content: quotedForSave || existing.quoted_content,
                 media: incomingMedia.length > 0 ? incomingMedia : existing.media,
@@ -1672,10 +1670,6 @@ const scanSourceOnce = async (source, options = {}) => {
   // process — the next tenant's scan would read whatever the last one wrote.
   if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
 
-  // Tenant-scoped: prefer the per-tenant context keywords; the fallback is scoped to
-  // this source's tenant so we never match against another tenant's keywords.
-  const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ tenant_id: source.tenant_id, is_active: true });
-
   let newContent = [];
   if (source.platform === 'youtube') {
     // Credentials are resolved per tenant inside the BluGate client; a missing
@@ -1694,763 +1688,40 @@ const scanSourceOnce = async (source, options = {}) => {
     newContent = await monitorFacebookSource(source, fbAccessToken, { throwOnCooldown: !!options.throwOnCooldown });
   }
 
-  // Queue analysis in background — don't block the monitoring loop
-  if (newContent.length > 0) {
-    const contentIds = newContent.map(c => ({ id: c.id, content_id: c.content_id }));
-    setImmediate(async () => {
-      for (const content of newContent) {
-        try {
-          // 1. Unified Analysis (Returns Data, updates Content)
-          const analysis = await performFullAnalysis(content, settings, keywords, {
-            skipAlert: true,
-            requireLLM: isStrictAnalysisMode(),
-            tenantContext: ctx?.aiContext || null
-          });
-
-          // 2. Velocity Check (Returns Data if viral)
-          const velocity = await checkVelocity(content, settings);
-
-          // 3. Consolidated Alert Creation
-          // We always create ONE alert per post (User Requirement).
-          // Priority: Critical Risk > Viral High > High Risk > Viral Medium > Medium Risk > Low Risk
-
-          let alertType = 'ai_risk'; // Default
-          let finalRiskLevel = analysis?.content_risk_level || 'low';
-          let titlePrefix = '';
-          let description = '';
-          let viralPriority = null;
-
-          // Determine Alert Type & Level
-          if (velocity) {
-            alertType = 'velocity';
-            viralPriority = velocity.highestPriority.priority;
-            titlePrefix = `🔥 VIRAL: `;
-
-            // Logic: Viral High overrides Low/Medium Risk. Critical Risk overrides Viral.
-            if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
-            if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
-          } else if (analysis?.is_keyword_match) {
-            alertType = 'keyword_risk';
-          }
-
-          // Build Title
-          const intent = analysis?.intent || 'Unknown';
-          const intentStr = (intent !== 'Neutral' && intent !== 'Unknown' && intent !== 'Normal' && intent !== 'Monitor') ? intent + ' - ' : '';
-          let title = `${titlePrefix}${finalRiskLevel.toUpperCase()} Risk: ${intentStr}${content.author}`;
-
-          // Build Description
-          const parts = [];
-          if (velocity) {
-            parts.push(`**Viral Status:** ${velocity.highestPriority.priority} (${velocity.triggeredMetrics.map(m => m.metric).join(', ')})`);
-          }
-
-          if (analysis?.detailedDescription) {
-            parts.push(analysis.detailedDescription);
-          } else if (analysis?.reasons?.length > 0) {
-            parts.push(`**Analysis:**\n${analysis.reasons.map(r => `• ${r}`).join('\n')}`);
-          } else {
-            parts.push(`**Analysis:** ${analysis?.explanation || 'Routine content analysis complete.'}`);
-          }
-          description = parts.join('\n\n');
-
-          // Create Final Alert Object
-          const alertData = {
-            content_id: content.id,
-            tenant_id: content.tenant_id || source?.tenant_id,
-            content_published_at: content.published_at || new Date(),
-            analysis_id: analysis?.analysis_id, // Link to Analysis Doc
-            alert_type: alertType,
-            risk_level: finalRiskLevel,
-            priority: viralPriority || 'LOW',
-            title: title,
-            description: description,
-            classification_explanation: analysis?.explanation || '',
-            threat_details: {
-              intent: analysis?.intent || 'Monitor',
-              reasons: analysis?.reasons || [],
-              highlights: analysis?.highlights || [],
-              risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (velocity.highestPriority.priority === 'HIGH' ? 80 : 45) : 0),
-              violated_policies: analysis?.violated_policies || [],
-              legal_sections: analysis?.legal_sections || []
-            },
-            velocity_data: velocity ? {
-              metric: velocity.triggeredMetrics.map(m => m.metric).join(', '),
-              current_value: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
-              previous_value: 0,
-              velocity: Math.max(...velocity.triggeredMetrics.map(m => m.value)),
-              time_window_minutes: velocity.threshold.time_window_minutes,
-              threshold_triggered: velocity.highestPriority.thresholdTriggered,
-              post_age_minutes: Math.round(velocity.postAgeMinutes),
-              triggered_metrics: velocity.triggeredMetrics
-            } : undefined,
-            violated_policies: analysis?.violated_policies || [],
-            legal_sections: analysis?.legal_sections || [],
-            llm_analysis: analysis?.llm_analysis || null,
-            content_url: content.content_url,
-            platform: content.platform,
-            author: content.author,
-            author_handle: content.author_handle,
-            content_ref_id: content.id,
-            source_id: source?.id || null,
-            source_category: source?.category || null,
-            matched_keywords_normalized: (analysis?.triggered_keywords || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-          };
-
-          // Check for existing alert to avoid duplicates
-          // Actually user wants "no need to raise again new alert", implies updating or just created once.
-          // Since this is "New Content" loop, it's usually the first time we see it.
-          // But scan might run multiple times.
-          let existingAlert = await Alert.findOne({ tenant_id: content.tenant_id, content_id: content.id });
-
-          if (existingAlert) {
-            // Update if upgrading to Viral or Higher Risk
-            /* Skipping update logic for simplicity as requested "new post fetched... analyzed... alert" flow usually implies fresh content */
-            //console.log(`[Monitor] Alert already exists for ${content.id}, skipping duplicate creation.`);
-          } else {
-            const newAlert = new Alert(alertData);
-            await newAlert.save();
-            //console.log(`[Monitor] Unified Alert Created: ${newAlert.id} | ${title}`);
-
-            // Send Email
-            if (settings.enable_email_alerts && settings.alert_emails?.length > 0) {
-              const emailData = {
-                risk_level: finalRiskLevel,
-                platform: content.platform,
-                author: content.author,
-                content_url: content.content_url,
-                description: description,
-                triggered_keywords: analysis?.triggered_keywords || [],
-                created_at: newAlert.created_at
-              };
-              await sendAlertEmail(settings.smtp_config, settings.alert_emails, emailData);
-            }
-          }
-
-          // Update engagement history
-          if (content.engagement) {
-            await updateEngagementHistory(content.id, content.engagement);
-          }
-        } catch (bgErr) {
-          console.warn(`[Analysis:BG] Error analyzing content ${content.content_id || content.id}: ${bgErr.message}`);
-        }
-      }
-      console.log(`[Analysis:BG] Finished background analysis for ${newContent.length} items from ${source?.display_name || 'unknown'}`);
-    });
-  }
+  // New content is saved as analysis_status='pending'; the sentiment pipeline
+  // analyses it (and raises alerts) through the shared service dispatcher.
+  if (newContent.length > 0) sentiment.kick();
 
   return { scanned: newContent.length, ingested: newContent.length };
 };
 
-const toContentRiskLevel = (analysisRiskLevel) => {
-  const v = String(analysisRiskLevel || '').toLowerCase();
-  if (v === 'high') return 'high';
-  if (v === 'critical') return 'critical';
-  if (v === 'medium') return 'medium';
-  return 'low';
-};
-
-const toAlertRiskLevel = (analysisRiskLevel) => {
-  const v = String(analysisRiskLevel || '').toLowerCase();
-  if (v === 'critical') return 'critical';
-  if (v === 'high') return 'high';
-  if (v === 'medium') return 'medium';
-  if (v === 'low') return 'low';
-  return null;
-};
-
-const performFullAnalysis = async (content, settings, keywords, options = {}) => {
-  try {
-    // District-scoped configuration: score this content against ITS district's
-    // thresholds. A district that hasn't customised anything resolves to the
-    // tenant-wide default, so behaviour is unchanged until an officer edits.
-    // Falls back to the settings passed in if resolution yields nothing.
-    let effectiveSettings = settings;
-    try {
-      if (content?.tenant_id) {
-        const { getSettingsForDistricts } = require('./settingsResolver');
-        const resolved = await getSettingsForDistricts(content.tenant_id, content.districts || []);
-        if (resolved) effectiveSettings = resolved;
-      }
-    } catch (e) {
-      console.warn('[Analysis] district settings resolution failed, using provided settings:', e.message);
-    }
-    settings = effectiveSettings;
-
-    const high = settings.high_risk_threshold ?? settings.risk_threshold_high ?? 70;
-    const medium = settings.medium_risk_threshold ?? settings.risk_threshold_medium ?? 40;
-    console.log(`[Analysis] Thresholds from settings: medium=${medium}, high=${high}`);
-
-    //console.log(`[Analysis] Analyzing content ${content.content_id}...`);
-    const baseText = ((content.text || '') + ' ' + (content.scraped_content || '')).trim();
-    const transcriptResult = await buildTextWithTranscript({
-      text: baseText,
-      media: Array.isArray(content.media) ? content.media : [],
-      transcribeFn: async (url) => {
-        const { transcribeVideoUrl } = require('./videoTranscriptionService');
-        return transcribeVideoUrl(url);
-      },
-      tenantId: content.tenant_id || null,
-      returnTranscript: false
-    });
-    const textToAnalyze = transcriptResult;
-    //console.log(`[Analysis] Text sample: ${textToAnalyze.substring(0, 50)}...`);
-    //console.log(`[Analysis] Active Keywords for matching: ${keywords.length}`);
-
-    // --- Layer 1: Explicit User Keyword Matching ---
-    const matchedKeywords = [];
-    let keywordRiskScore = 0;
-
-    // District-scoped keywords: a keyword configured by one district's officer
-    // must not drive analysis of another district's content — otherwise an
-    // officer sees alerts triggered by keywords they never configured.
-    //  * keyword with NO districts  -> tenant-wide (e.g. seeded defaults): always applies
-    //  * keyword WITH districts     -> only content from those districts
-    //  * content with NO districts  -> source-less (event/keyword-search) content is
-    //    tenant-wide anyway, so all keywords apply (keeps existing coverage).
-    const contentDistricts = Array.isArray(content.districts) ? content.districts.filter(Boolean) : [];
-    const applicableKeywords = contentDistricts.length === 0
-      ? keywords
-      : keywords.filter((k) => {
-          const kd = Array.isArray(k.districts) ? k.districts.filter(Boolean) : [];
-          if (kd.length === 0) return true; // tenant-wide keyword
-          return kd.some((d) => contentDistricts.includes(d));
-        });
-
-    // Normalize text for matching
-    const normalize = (str) => String(str || '').toLowerCase().trim();
-    const normalizedText = normalize(textToAnalyze);
-
-    applicableKeywords.forEach(k => {
-      if (!k.keyword) return;
-      const keyLog = normalize(k.keyword);
-      // Simple inclusion check, can be enhanced to regex if needed
-      if (normalizedText.includes(keyLog)) {
-        matchedKeywords.push({
-          keyword: k.keyword,
-          weight: k.weight || 50,
-          category: k.category || 'other'
-        });
-        // Take the highest weight found
-        if ((k.weight || 50) > keywordRiskScore) {
-          keywordRiskScore = k.weight || 50;
-        }
-      }
-    });
-
-    if (matchedKeywords.length > 0) {
-      //console.log(`[Analysis] Layer 1 Match: Found ${matchedKeywords.length} keywords.`);
-    }
-
-    // --- Layer 2: LLM Analysis ---
-    const analysisId = uuidv4();
-    const analysisData = await analyzeContent(textToAnalyze, {
-      platform: content.platform,
-      content_id: content.content_id,
-      media_urls: content.media ? content.media.map(m => m.url) : [],
-      content: content,
-      analysisId: analysisId,
-      requireLLM: options.requireLLM ?? true,
-      tenantContext: options.tenantContext || null,
-      // Tenant scope so the mapping engine resolves THIS tenant's categories/sections.
-      tenant_id: content.tenant_id,
-      // District scope so only policies belonging to this content's district (plus
-      // tenant-wide ones) drive its classification.
-      districts: content.districts || [],
-      // Fair-queue lane: fresh monitoring defaults to 'routine'; the pending-analysis
-      // retry sweep passes 'bulk' so backlog re-analysis never blocks live/routine work.
-      priority: options.priority,
-    });
-
-    // --- Layer 3: Hybrid Merging ---
-    // Merge Keywords into analysis data
-    if (matchedKeywords.length > 0) {
-      // 1. Merge Triggers
-      const existingTriggers = new Set(analysisData.triggered_keywords || []);
-      matchedKeywords.forEach(m => {
-        if (!existingTriggers.has(m.keyword)) {
-          analysisData.triggered_keywords.push(m.keyword);
-        }
-      });
-
-      // 2. Merge Evidence (Custom Evidence)
-      if (!analysisData.custom_evidence) analysisData.custom_evidence = [];
-      matchedKeywords.forEach(m => {
-        analysisData.custom_evidence.push({
-          keyword: m.keyword,
-          weight: m.weight,
-          category: m.category,
-          context: 'User Keyword Match'
-        });
-      });
-
-      // 3. Override Risk Score if Keyword Weight is higher
-      if (keywordRiskScore > analysisData.risk_score) {
-        analysisData.risk_score = keywordRiskScore;
-      }
-    }
-
-    // --- Derive risk_level from risk_score using settings thresholds ---
-    if (analysisData.risk_score >= high) analysisData.risk_level = 'high';
-    else if (analysisData.risk_score >= medium) analysisData.risk_level = 'medium';
-    else analysisData.risk_level = 'low';
-
-    console.log(`[Analysis] Final Result for ${content.content_id}: Score=${analysisData.risk_score}, Level=${analysisData.risk_level}`);
-
-    const analysis = new Analysis({
-      id: analysisId,
-      content_id: content.id,
-      tenant_id: content.tenant_id,
-      districts: content.districts || [],
-      risk_score: Math.round(analysisData.risk_score || 0),
-      risk_level: toContentRiskLevel(analysisData.risk_level),
-      intent: analysisData.intent || 'unknown',
-      explanation: analysisData.explanation,
-      sentiment: analysisData.sentiment || 'neutral',
-
-      // REQUIRED FIELDS (Mapped from Risk Score or specific intent)
-      violence_score: (analysisData.intent === 'Violence' || analysisData.category === 'Communal_Violence' || analysisData.category === 'Sexual_Violence' ? Math.round((analysisData.risk_score || 0) * 10) : 0) || 0,
-      threat_score: (analysisData.category === 'threat' || analysisData.category === 'threat_incitement' || analysisData.category === 'Hate_Speech_Threat' || analysisData.category === 'Hate_Speech_Threat_Extremist' ? Math.round((analysisData.risk_score || 0) * 10) : 0) || 0,
-      hate_score: (analysisData.category === 'Hate_Speech' || analysisData.category === 'Hate_Speech_Threat' || analysisData.category === 'Hate_Speech_Threat_Extremist' ? Math.round((analysisData.risk_score || 0) * 10) : 0) || 0,
-
-      triggered_keywords: analysisData.triggered_keywords || [],
-      legal_sections: analysisData.legal_sections || [],
-      violated_policies: analysisData.violated_policies || [],
-      reasons: analysisData.reasons || [],
-      highlights: analysisData.triggered_keywords || [],
-      confidence: 0,
-      language: 'en',
-      llm_analysis: analysisData.llm_analysis || null, // Save rich LLM data
-    });
-    await analysis.save();
-
-    // Persist derived intelligence back onto the content record for dashboard/reporting.
-    const normalizeText = (value) => String(value || '')
-      .normalize('NFKC')
-      .replace(/[\u200B-\u200D\u2060\uFE0F]/g, '')
-      .replace(/\s+/g, ' ')
-      .toLowerCase()
-      .trim();
-
-    const textNormalized = normalizeText(content.text || '');
-    const customEvidence = Array.isArray(analysisData.custom_evidence) ? analysisData.custom_evidence : [];
-    const aiEvidence = Array.isArray(analysisData.ai_evidence) ? analysisData.ai_evidence : [];
-    const filteredCustomEvidence = customEvidence.filter(e => {
-      const keyword = String(e.keyword || '').trim();
-      if (!keyword) return false;
-      if (keyword.toLowerCase().startsWith('[ai]')) return true;
-      if (!textNormalized) return true;
-      return textNormalized.includes(normalizeText(keyword));
-    });
-    const riskEvidence = [...filteredCustomEvidence, ...aiEvidence];
-    const uniqueRiskFactors = [];
-    const seenRiskKeywords = new Set();
-    for (const e of riskEvidence) {
-      const key = String(e.keyword || '').trim().toLowerCase();
-      if (!key || seenRiskKeywords.has(key)) continue;
-      seenRiskKeywords.add(key);
-      uniqueRiskFactors.push({
-        keyword: e.keyword,
-        weight: e.weight ?? 10,
-        category: e.category || 'other',
-        context: e.context || ''
-      });
-    }
-
-    const updateQuery = { id: content.id };
-    console.log(`[Monitor] Updating Content with query:`, updateQuery);
-    const updateResult = await Content.findOneAndUpdate(
-      updateQuery,
-      {
-        risk_score: analysisData.risk_score ?? 0,
-        risk_level: toContentRiskLevel(analysisData.risk_level),
-        threat_intent: analysisData.intent || 'Neutral',  // Save intent (e.g., Violence, Political)
-        threat_reasons: analysisData.reasons || [],       // Save reasons (The "Why")
-        risk_factors: uniqueRiskFactors,
-        sentiment: analysisData.sentiment || 'neutral'
-      },
-      { new: true }
-    );
-    if (!updateResult) {
-      console.log(`[Monitor] WARNING: Content update returned null! Query:`, updateQuery);
-      // Try fallback to content_id (tenant-scoped: content_id+platform is no longer
-      // globally unique now that content is tenant-partitioned)
-      console.log(`[Monitor] Trying fallback update by content_id: ${content.content_id}`);
-      await Content.findOneAndUpdate({ tenant_id: content.tenant_id, content_id: content.content_id, platform: content.platform }, {
-        risk_score: analysisData.risk_score ?? 0,
-        risk_level: toContentRiskLevel(analysisData.risk_level),
-        threat_intent: analysisData.intent || 'Neutral',
-        threat_reasons: analysisData.reasons || [],
-        risk_factors: uniqueRiskFactors,
-        sentiment: analysisData.sentiment || 'neutral'
-      });
-    } else {
-      console.log(`[Monitor] Content updated successfully. New Score: ${updateResult.risk_score}`);
-    }
-
-    // Manual propagation for in-memory object (used by subsequent velocity/newpost alerts)
-    content.risk_score = analysisData.risk_score ?? 0;
-    content.risk_level = toContentRiskLevel(analysisData.risk_level);
-    content.threat_intent = analysisData.intent || 'Neutral';
-    content.threat_reasons = analysisData.reasons || [];
-    content.risk_factors = uniqueRiskFactors;
-    content.sentiment = analysisData.sentiment || 'neutral';
-    content.violated_policies = analysisData.violated_policies || [];
-    content.legal_sections = analysisData.legal_sections || [];
-
-    const alertRiskLevel = toAlertRiskLevel(analysisData.risk_level);
-    if (!alertRiskLevel) return false;
-
-    const hasKeywordMatch = filteredCustomEvidence.length > 0;
-    const hasAiMatch = aiEvidence.length > 0;
-    const hasPolicyViolation = (analysisData.violated_policies || []).length > 0;
-    const hasLegalViolation = (analysisData.legal_sections || []).length > 0;
-    const hasTriggeredKeywords = (analysisData.triggered_keywords || []).length > 0;
-
-    // Explicitly allow High Risk AI content even if no specific "keyword" matched
-    const isHighRiskAI = (alertRiskLevel === 'high' || alertRiskLevel === 'critical');
-
-    // FORCE-ALLOW: Create alert for every post regardless of risk score (User Request)
-    // The user explicitly requested: "dont skip or archive any alert if risk score is o also it is low alert"
-    // So we bypass the filter below.
-
-    /* 
-    if (!hasKeywordMatch && !hasAiMatch && !hasPolicyViolation && !hasLegalViolation && !hasTriggeredKeywords && !settings.alert_for_every_post) {
-      // Fallback: If it's High Risk AI, we SHOULD alert
-      if (!isHighRiskAI) {
-        return false;
-      }
-    }
-    */
-
-    let existingAlert = await Alert.findOne({
-      tenant_id: content.tenant_id,
-      content_id: content.id,
-      alert_type: { $in: ['keyword_risk', 'ai_risk', null, undefined] }
-    });
-
-    // Second, if not found, check if alert exists for this *Tweet ID* (platform ID) via lookup
-    // OR via content_url (strong secondary signal for Tweets). Tenant-scoped so one
-    // tenant's alert never suppresses another tenant's alert for the same public post.
-    if (!existingAlert) {
-      const sameContents = await Content.find({
-        tenant_id: content.tenant_id,
-        $or: [
-          { content_id: content.content_id, platform: content.platform },
-          { content_url: content.content_url } // Backup check
-        ]
-      });
-      const sameContentIds = sameContents.map(c => c.id);
-
-      // Also check explicitly by content_url on Alert if schema supports it (it does)
-      const orConditions = [
-        { content_id: { $in: sameContentIds } },
-        { content_url: content.content_url }
-      ];
-
-      existingAlert = await Alert.findOne({
-        tenant_id: content.tenant_id,
-        $or: orConditions,
-        alert_type: { $in: ['keyword_risk', 'ai_risk', null, undefined] }
-      });
-    }
-
-    if (existingAlert) {
-      console.log(`[Analysis] Alert already exists for ${content.content_id} (AlertID: ${existingAlert.id}), skipping...`);
-      return false;
-    }
-
-    // Build detailed description with reasons
-    const reasons = analysisData.reasons || [];
-    const intent = analysisData.intent || 'Unknown';
-    const highlights = analysisData.highlights || [];
-
-    let detailedDescription = '';
-
-    // Add intent information
-    if (intent && intent !== 'Neutral' && intent !== 'Unknown') {
-      detailedDescription += `**Intent Detected:** ${intent}\n\n`;
-    }
-
-    // Add structured reasons (Expert Logic, Local Context, etc)
-    if (reasons.length > 0) {
-      reasons.forEach(reason => {
-        // Skip duplicated entries that we show in specific sections below
-        if (reason.startsWith('Legal: ') || reason.startsWith('Policy: ')) return;
-        detailedDescription += `• ${reason}\n`;
-      });
-      detailedDescription += '\n';
-    }
-
-    // Explicitly Add Legal and Policy Sections if present in analysisData
-    if (analysisData.legal_sections?.length > 0) {
-      detailedDescription += `**Indian Laws Violated:**\n`;
-      analysisData.legal_sections.forEach(l => {
-        detailedDescription += `• ${l.act} ${l.section}${l.description ? ': ' + l.description : ''}\n`;
-      });
-      detailedDescription += '\n';
-    }
-
-    if (analysisData.violated_policies?.length > 0) {
-      detailedDescription += `**Platform Policies Violated:**\n`;
-      analysisData.violated_policies.forEach(p => {
-        detailedDescription += `• ${p.policy_name} (${content.platform})\n`;
-      });
-      detailedDescription += '\n';
-    }
-
-    // Add highlighted dangerous phrases
-    if (highlights.length > 0) {
-      detailedDescription += `**Flagged terms:** ${highlights.join(', ')}\n\n`;
-    }
-
-    // Add risk score
-    detailedDescription += `**Risk Score:** ${analysisData.risk_score || 0}%`;
-
-    // Fallback if no details
-    if (!detailedDescription.trim()) {
-      detailedDescription = analysisData.explanation || 'Threat content detected by AI analysis.';
-    }
-
-    if (!options.skipAlert) {
-      const alert = new Alert({
-        tenant_id: content.tenant_id,
-        source_id: content.source_id || null,
-        content_id: content.id,
-        content_published_at: content.published_at || new Date(),
-        analysis_id: analysis.id,
-        alert_type: hasKeywordMatch ? 'keyword_risk' : 'ai_risk',
-        risk_level: alertRiskLevel,
-        title: `${alertRiskLevel.toUpperCase()} Risk: ${intent !== 'Neutral' && intent !== 'Unknown' && intent !== 'Normal' && intent !== 'Monitor' ? intent + ' - ' : ''}${content.author}`,
-        description: detailedDescription,
-        threat_details: {
-          intent: analysisData.intent || analysisData.violated_policies?.[0]?.policy_name || analysisData.violated_policies?.[0]?.name || 'Generic Risk',
-          reasons: analysisData.reasons && analysisData.reasons.length > 0 ? analysisData.reasons : [
-            ...(analysisData.violated_policies || []).map(p => p.policy_name || p.name),
-            ...(analysisData.legal_sections || []).map(l => l.act + ' ' + l.section),
-            ...(analysisData.explanation ? analysisData.explanation.split(' | ') : [])
-          ].filter(Boolean),
-          highlights: analysisData.triggered_keywords || [],
-          risk_score: analysisData.risk_score || 0,
-          confidence: 0
-        },
-        violated_policies: analysisData.violated_policies || [],
-        legal_sections: analysisData.legal_sections || [],
-        complaint_text: analysisData.complaint_text || '',
-        classification_explanation: analysisData.explanation || '',
-        content_url: content.content_url,
-        platform: content.platform,
-        author: content.author,
-        author_handle: content.author_handle,
-        llm_analysis: analysisData.llm_analysis || null
-      });
-
-      await alert.save();
-    }
-
-    // 4. Analysis record already created above (Line 1452)
-
-    // Return the enriched data object for Alert Construction
-    return {
-      ...analysisData,
-      analysis_id: analysis.id,
-      content_risk_level: toContentRiskLevel(analysisData.risk_level),
-      risk_score: analysisData.risk_score ?? 0,
-      uniqueRiskFactors: uniqueRiskFactors,
-      violated_policies: analysisData.violated_policies || [],
-      legal_sections: analysisData.legal_sections || [],
-      intent: analysisData.intent,
-      reasons: analysisData.reasons,
-      highlights: analysisData.highlights,
-      explanation: analysisData.explanation,
-      detailedDescription: detailedDescription
-    };
-  } catch (error) {
-    console.error(`Error analyzing content ${content.id}:`, error);
-    throw error;
-  }
-};
-
-
-// `districts` restricts the rescan to those districts' content. Passed by the
-// controller so a district officer's "rescan" only re-analyzes their own
-// district's content — never the whole state's (which would burn LLM capacity on,
-// and regenerate alerts for, other districts). Empty/omitted = whole tenant (admin).
+/**
+ * Re-analyse the last 24h of monitored-source content through the sentiment
+ * service. Requeues it as pending and kicks the pipeline; results and alerts
+ * arrive asynchronously.
+ *
+ * `districts` restricts the rescan to those districts (a district officer's own);
+ * empty = whole tenant (admin).
+ */
 const rescanContent = async (tenantId, districts = []) => {
-  try {
-    //console.log("Starting retroactive content scan...");
-    if (!tenantId) throw new Error("tenantId is required for rescanContent");
+  if (!tenantId) throw new Error('tenantId is required for rescanContent');
 
-    // Per-tenant settings/keywords/content — keeps the rescan fully tenant-isolated.
-    const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
-    if (!settings) throw new Error("Settings not found");
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const filter = {
+    tenant_id: tenantId,
+    source_id: { $exists: true, $nin: [null, ''] },
+    created_at: { $gte: since },
+    // Leave in-flight claims alone.
+    analysis_status: { $ne: 'processing' },
+  };
+  if (Array.isArray(districts) && districts.length) filter.districts = { $in: districts };
 
-    const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
-
-    const yesterday = new Date(new Date().getTime() - (24 * 60 * 60 * 1000));
-    // Only re-scan monitored-source content; event (keyword-search) content is fetch-only, never analyzed.
-    const districtFilter = (Array.isArray(districts) && districts.length)
-      ? { districts: { $in: districts } }
-      : {};
-    const recentContent = await Content.find({ tenant_id: tenantId, source_id: { $exists: true, $nin: [null, ''] }, created_at: { $gte: yesterday }, ...districtFilter });
-
-    //console.log(`Found ${recentContent.length} items to rescan.`);
-
-    let alertCount = 0;
-    for (const content of recentContent) {
-      // Look up source for category
-      const contentSource = content.source_id ? await Source.findOne({ tenant_id: tenantId, id: content.source_id }).select('category').lean() : null;
-      // Unified Analysis
-      const analysis = await performFullAnalysis(content, settings, keywords, {
-        skipAlert: true,
-        requireLLM: isStrictAnalysisMode()
-      });
-      const velocity = await checkVelocity(content, settings);
-
-      let alertType = 'ai_risk';
-      let finalRiskLevel = analysis?.content_risk_level || 'low';
-      let viralPriority = null;
-
-      if (velocity) {
-        alertType = 'velocity';
-        viralPriority = velocity.highestPriority.priority;
-        if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
-        if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
-      } else if (analysis?.is_keyword_match) {
-        alertType = 'keyword_risk';
-      }
-
-      const alertData = {
-        content_id: content.id,
-        source_id: content.source_id || null,
-        content_published_at: content.published_at || new Date(),
-        analysis_id: analysis?.analysis_id,
-        alert_type: alertType,
-        risk_level: finalRiskLevel,
-        priority: viralPriority || 'LOW',
-        title: (() => {
-          const scanIntent = analysis?.intent || 'Unknown';
-          const scanIntentStr = (scanIntent !== 'Neutral' && scanIntent !== 'Unknown' && scanIntent !== 'Normal' && scanIntent !== 'Monitor') ? scanIntent + ' - ' : '';
-          return `${(viralPriority ? '🔥 VIRAL: ' : '')}${finalRiskLevel.toUpperCase()} Risk: ${scanIntentStr}${content.author}`;
-        })(),
-        description: (() => {
-          const parts = [];
-          if (velocity) {
-            parts.push(`**Viral Status:** ${velocity.highestPriority.priority} (${velocity.triggeredMetrics.map(m => m.metric).join(', ')})`);
-          }
-          if (analysis?.detailedDescription) {
-            parts.push(analysis.detailedDescription);
-          } else {
-            parts.push(analysis?.explanation || 'Rescan analysis.');
-          }
-          return parts.join('\n\n');
-        })(),
-        threat_details: {
-          reasons: analysis?.reasons || [],
-          risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (viralPriority === 'HIGH' ? 80 : 45) : 0),
-        },
-        violated_policies: analysis?.violated_policies || [],
-        legal_sections: analysis?.legal_sections || [],
-        content_url: content.content_url,
-        platform: content.platform,
-        author: content.author,
-        content_ref_id: content.id,
-        tenant_id: tenantId,
-        source_category: contentSource?.category || null,
-        matched_keywords_normalized: (analysis?.triggered_keywords || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-      };
-
-      let existingAlert = await Alert.findOne({ tenant_id: tenantId, content_id: content.id });
-      if (!existingAlert && (finalRiskLevel !== 'low' || velocity)) {
-        await new Alert(alertData).save();
-        alertCount++;
-      }
-    }
-
-    return { scanned: recentContent.length, alerts_triggered: alertCount };
-
-  } catch (error) {
-    //console.error("Rescan failed:", error);
-    throw error;
-  }
-};
-
-const retryPendingAnalyses = async () => {
-  try {
-    // Tenant-isolated retry sweep: iterate each active tenant and re-analyze only
-    // that tenant's pending content using that tenant's own settings + keywords.
-    const Tenant = require('../models/Tenant');
-    const tenants = await Tenant.find({ status: { $in: ['trial', 'active'] } }).select('id').lean();
-    if (!tenants.length) return 0;
-
-    const retryLimit = Math.max(10, Number(process.env.ANALYSIS_RETRY_BATCH_SIZE || 100));
-    const retryWindowHours = Math.max(1, Number(process.env.ANALYSIS_RETRY_WINDOW_HOURS || 48));
-    const since = new Date(Date.now() - retryWindowHours * 60 * 60 * 1000);
-
-    let totalRetried = 0;
-
-    for (const t of tenants) {
-      const tenantId = t.id;
-      const settings = await Settings.findOne({ tenant_id: tenantId, district: '' });
-      if (!settings) continue; // tenant not configured yet
-      const keywords = await Keyword.find({ tenant_id: tenantId, is_active: true });
-
-      // Pick this tenant's recently created content and retry only those with no Analysis record.
-      // Event content (keyword-search hits) is fetch-only and must NOT be analyzed — it has no
-      // source_id, so we restrict analysis to monitored-source content only.
-      const recent = await Content.find({
-        tenant_id: tenantId,
-        source_id: { $exists: true, $nin: [null, ''] },
-        created_at: { $gte: since }
-      })
-        .sort({ created_at: -1 })
-        .limit(retryLimit * 3)
-        .select('id content_id platform author published_at created_at risk_level')
-        .lean();
-
-      if (!recent.length) continue;
-
-      // content ids are globally-unique UUIDs, so scoping the Analysis lookup by
-      // these ids is already tenant-correct.
-      const recentIds = recent.map((c) => c.id).filter(Boolean);
-      const analyzedIds = await Analysis.distinct('content_id', { content_id: { $in: recentIds } });
-      const analyzedSet = new Set(analyzedIds);
-
-      const pendingIds = recent
-        .filter((c) => c?.id && !analyzedSet.has(c.id))
-        .slice(0, retryLimit)
-        .map((c) => c.id);
-
-      const pending = pendingIds.length > 0
-        ? await Content.find({ tenant_id: tenantId, id: { $in: pendingIds } }).sort({ created_at: 1 })
-        : [];
-
-      if (!pending.length) continue;
-
-      for (const content of pending) {
-        try {
-          await performFullAnalysis(content, settings, keywords, {
-            skipAlert: false,
-            requireLLM: isStrictAnalysisMode(),
-            // Backlog re-analysis is low priority: the 'bulk' lane yields to live
-            // investigations and fresh 'routine' monitoring on the shared queue.
-            priority: 'bulk'
-          });
-          totalRetried += 1;
-        } catch (err) {
-          console.warn(`[Monitor:retry] Analysis retry failed for ${content.content_id || content.id}: ${err.message}`);
-        }
-      }
-    }
-
-    if (totalRetried > 0) {
-      console.log(`[Monitor:retry] Re-analyzed ${totalRetried} pending content item(s) across ${tenants.length} tenant(s)`);
-    }
-
-    return totalRetried;
-  } catch (err) {
-    console.error(`[Monitor:retry] Retry sweep failed: ${err.message}`);
-    return 0;
-  }
+  const res = await Content.updateMany(filter, {
+    $set: { analysis_status: 'pending', analysis_attempts: 0, analysis_error: null },
+    $unset: { analysis_next_attempt_at: 1 },
+  });
+  sentiment.kick();
+  return { scanned: res.modifiedCount || 0, queued: res.modifiedCount || 0 };
 };
 
 // Per-tenant, per-platform, per-category last-scan timers (in-memory; reset on
@@ -2615,8 +1886,6 @@ const startAuxMonitorTasks = () => {
       const { getActiveTenants } = require('./pipeline/tenantScheduler');
       await forEachTenant(await getActiveTenants(), async () => {
         await autoArchiveEndedEvents();
-        // Guarantees eventual analysis for items the background path missed.
-        await retryPendingAnalyses();
       });
     } catch (err) {
       console.error('[Monitor Aux] tick failed:', err.message);
@@ -2852,8 +2121,6 @@ const startMonitoring = async () => {
       // effect was to move its own timestamp — and whose condition read a key X no
       // longer uses. This loop is itself never launched (see startMonitoring).
 
-      // Guarantee eventual analysis for items that failed in background analysis path.
-      await retryPendingAnalyses();
     } catch (err) {
       console.error(`[Monitor:housekeeping] Error: ${err.message}`);
     } finally {
@@ -2893,15 +2160,16 @@ const startMonitoring = async () => {
     timeoutMs: jobTimeoutMs,
   });
 
+  // Sentiment analysis: every tick starts each active tenant's run, which claims
+  // pending monitored-source content and comments and sends them to the service
+  // through the shared dispatcher; kick() starts a tenant early after ingest.
+  // Not in the tenant worker pool — see sentiment.scheduler.
+  sentiment.startScheduler({
+    intervalMs: Math.max(10000, Number(process.env.SENTIMENT_POLL_MS) || 30000),
+    startDelayMs: 10000,
+  });
+
   startAuxMonitorTasks();
-  // Keep the LLM model resident on the shared GPU so analysis stays warm (~1.9s)
-  // instead of paying the cold-load tax (~15s) after a cross-saga eviction. Idle-
-  // only and fully disableable (OLLAMA_WARM_KEEPER=false); never blocks the app.
-  try {
-    require('./pipeline/ollamaWarmKeeper').start();
-  } catch (err) {
-    console.warn(`[Monitor] Ollama warm-keeper not started: ${err.message}`);
-  }
   console.log(`[Monitor] Tenant-aware monitoring started (tick=${(intervalMs / 60000).toFixed(1)}m, tenant-concurrency=${process.env.TENANT_CONCURRENCY || 3})`);
 };
 
@@ -2909,7 +2177,6 @@ module.exports = {
   startMonitoring,
   monitorTenant,
   eventScanTenant,
-  performFullAnalysis,
   rescanContent,
   scanSourceOnce,
   __private: {

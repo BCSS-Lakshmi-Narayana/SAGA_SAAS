@@ -1627,8 +1627,9 @@ export default function Alerts() {
       // Alert category filter (risk level or viral)
       if (alertCategory !== 'all') {
         if (alertCategory === 'viral') {
-          // For viral, check if has high engagement metrics
-          const isViral = alert.viral_score > 70 || alert.engagement_velocity > 100;
+          // Viral = the backend's velocity alert type (same signal as the Viral badge).
+          // viral_score / engagement_velocity were never populated, so every alert failed this.
+          const isViral = alert.alert_type === 'velocity';
           if (!isViral) return false;
         } else {
           // For risk levels (high, medium, low)
