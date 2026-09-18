@@ -1,4 +1,5 @@
 const axios = require('axios');
+const fallback = require('../services/webArticlesFallback');
 
 // Web Articles — standalone FastAPI service (police saga/web articles),
 // independently deployable and independently startable from this backend.
@@ -63,24 +64,59 @@ function forwardKeywordError(err, res, fallback) {
   return res.status(status || 502).json({ message: fallback });
 }
 
+// ── Degraded reads ────────────────────────────────────────────────────────────
+// The Python service is still the read path whenever it is up: it owns the
+// filter semantics and the source registry, and keeping one implementation
+// authoritative is why the reads were moved there in the first place.
+//
+// But it being down used to mean the page showed nothing at all, even though
+// the articles and keywords are in a database this process is already connected
+// to. So when — and only when — the service cannot be reached, the request is
+// answered from that stored copy instead, flagged `degraded: true` so the UI
+// can say what the user is looking at. An actual error response from the
+// service (404, 422) is a real answer and is forwarded unchanged.
+const logFallback = (handler, err) =>
+  console.warn(`[WebArticles] ${handler}: service unreachable (${err.message}) — serving stored copy`);
+
 // ── GET /api/web-articles/health ──────────────────────────────────────────────
 exports.getHealth = async (req, res) => {
+  if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
   try {
-    if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
     const { data } = await webArticlesApi.get('/health', tenantHeaders(req));
-    res.json({ status: data.status, articles: data.articles, can_scrape: canTriggerScrape(req.user), scrape_running: !!data.scrape_running });
+    res.json({
+      status: data.status,
+      articles: data.articles,
+      can_scrape: canTriggerScrape(req.user),
+      scrape_running: !!data.scrape_running,
+      degraded: false,
+    });
   } catch (err) {
-    console.error('[WebArticles] getHealth error:', err.message);
-    res.status(503).json({ status: 'error', message: 'Web Articles service is not reachable' });
+    logFallback('getHealth', err);
+    try {
+      const articles = await fallback.countArticles(req.tenantId);
+      // 200, not 503: the page is usable. What is unavailable is scraping, and
+      // can_scrape false says exactly that without blanking the feed.
+      res.json({
+        status: 'degraded',
+        articles,
+        can_scrape: false,
+        scrape_running: false,
+        degraded: true,
+        message: 'Web Articles service is unreachable — showing stored articles. Scraping is unavailable.',
+      });
+    } catch (dbErr) {
+      console.error('[WebArticles] getHealth fallback failed:', dbErr.message);
+      res.status(503).json({ status: 'error', message: 'Web Articles service is not reachable' });
+    }
   }
 };
 
 // ── GET /api/web-articles ─────────────────────────────────────────────────────
 exports.getArticles = async (req, res) => {
-  try {
-    if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
-    const { page = 1, limit = 20, search, country, language, state, district, source, keyword } = req.query;
+  if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
+  const { page = 1, limit = 20, search, country, language, state, district, source, keyword } = req.query;
 
+  try {
     const { data } = await webArticlesApi.get('', {
       params: { page, limit, search, country, language, state, district, source, keyword },
       ...tenantHeaders(req),
@@ -94,35 +130,81 @@ exports.getArticles = async (req, res) => {
       // The feed defaults to the tenant's configured keywords; this says so,
       // so the UI can explain a short result instead of looking broken.
       keyword_filtered: !!data.keyword_filtered,
+      degraded: false,
     });
   } catch (err) {
-    console.error('[WebArticles] getArticles error:', err.message);
-    res.status(err.response?.status || 500).json({ message: 'Failed to fetch web articles' });
+    if (!fallback.isUnreachable(err)) {
+      console.error('[WebArticles] getArticles error:', err.message);
+      return res.status(err.response?.status || 500).json({ message: 'Failed to fetch web articles' });
+    }
+
+    logFallback('getArticles', err);
+    try {
+      const data = await fallback.listArticles(req.tenantId, {
+        page, limit, search, country, language, state, district, source, keyword,
+      });
+      res.json({
+        ...data,
+        can_scrape: false,
+        scrape_running: false,
+        degraded: true,
+        message: 'Showing stored articles — the Web Articles service is unreachable.',
+      });
+    } catch (dbErr) {
+      console.error('[WebArticles] getArticles fallback failed:', dbErr.message);
+      res.status(503).json({ message: 'Failed to fetch web articles' });
+    }
   }
 };
 
 // ── GET /api/web-articles/sources ─────────────────────────────────────────────
 exports.getSources = async (req, res) => {
+  if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
   try {
-    if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
     const { data } = await webArticlesApi.get('/sources', tenantHeaders(req));
-    res.json(data);
+    res.json({ ...data, degraded: false });
   } catch (err) {
-    console.error('[WebArticles] getSources error:', err.message);
-    res.status(err.response?.status || 500).json({ message: 'Failed to fetch web article sources' });
+    if (!fallback.isUnreachable(err)) {
+      console.error('[WebArticles] getSources error:', err.message);
+      return res.status(err.response?.status || 500).json({ message: 'Failed to fetch web article sources' });
+    }
+
+    logFallback('getSources', err);
+    try {
+      const data = await fallback.listSources(req.tenantId);
+      // Narrower than the live answer — only sources this tenant has articles
+      // from, because the source registry lives inside the Python service.
+      res.json({ ...data, degraded: true });
+    } catch (dbErr) {
+      console.error('[WebArticles] getSources fallback failed:', dbErr.message);
+      res.status(503).json({ message: 'Failed to fetch web article sources' });
+    }
   }
 };
 
 // ── GET /api/web-articles/:id ──────────────────────────────────────────────────
 exports.getArticleById = async (req, res) => {
+  if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
   try {
-    if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
     const { data } = await webArticlesApi.get(`/${encodeURIComponent(req.params.id)}`, tenantHeaders(req));
     res.json(data);
   } catch (err) {
     if (err.response?.status === 404) return res.status(404).json({ message: 'Article not found' });
-    console.error('[WebArticles] getArticleById error:', err.message);
-    res.status(err.response?.status || 500).json({ message: 'Failed to fetch article' });
+
+    if (!fallback.isUnreachable(err)) {
+      console.error('[WebArticles] getArticleById error:', err.message);
+      return res.status(err.response?.status || 500).json({ message: 'Failed to fetch article' });
+    }
+
+    logFallback('getArticleById', err);
+    try {
+      const article = await fallback.getArticle(req.tenantId, req.params.id);
+      if (!article) return res.status(404).json({ message: 'Article not found' });
+      res.json({ ...article, degraded: true });
+    } catch (dbErr) {
+      console.error('[WebArticles] getArticleById fallback failed:', dbErr.message);
+      res.status(503).json({ message: 'Failed to fetch article' });
+    }
   }
 };
 
@@ -158,14 +240,34 @@ exports.triggerScrape = async (req, res) => {
 // accepted from, or forwarded on behalf of, the client.
 
 // GET /api/web-articles/keywords
+// Reading the configuration falls back to the stored copy like the feed does;
+// the writes below never do, because the validation and normalisation that make
+// a keyword well-formed live in the Python service and must not be duplicated.
 exports.getKeywords = async (req, res) => {
+  if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
   try {
-    if (!req.tenantId) return res.status(403).json({ message: 'Tenant context required' });
     const { data } = await webArticlesApi.get('/keywords', tenantHeaders(req));
-    res.json({ ...data, can_manage: canManageKeywords(req.user) });
+    res.json({ ...data, can_manage: canManageKeywords(req.user), degraded: false });
   } catch (err) {
-    console.error('[WebArticles] getKeywords error:', err.message);
-    res.status(err.response?.status || 502).json({ message: 'Failed to fetch keywords' });
+    if (!fallback.isUnreachable(err)) {
+      console.error('[WebArticles] getKeywords error:', err.message);
+      return res.status(err.response?.status || 502).json({ message: 'Failed to fetch keywords' });
+    }
+
+    logFallback('getKeywords', err);
+    try {
+      const data = await fallback.listKeywords(req.tenantId);
+      res.json({
+        ...data,
+        // The list is visible but not editable: every write needs the service.
+        can_manage: false,
+        degraded: true,
+        message: 'Showing stored keywords — the Web Articles service is unreachable, so they cannot be edited.',
+      });
+    } catch (dbErr) {
+      console.error('[WebArticles] getKeywords fallback failed:', dbErr.message);
+      res.status(503).json({ message: 'Failed to fetch keywords' });
+    }
   }
 };
 
