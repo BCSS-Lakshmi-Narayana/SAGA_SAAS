@@ -429,7 +429,6 @@ const WebArticles = () => {
   const [country,  setCountry]  = useState('all');
   const [language, setLanguage] = useState('all');
   const [state,    setState]    = useState('all');
-  const [district, setDistrict] = useState('all');
   const [source,   setSource]   = useState('all');
   // A SAVED keyword, picked from this tenant's configuration. Deliberately
   // separate state from `search` (the free-text box): they narrow the feed
@@ -437,7 +436,6 @@ const WebArticles = () => {
   const [keyword,  setKeyword]  = useState('all');
 
   const [sources, setSources] = useState([]);
-  const [districts, setDistricts] = useState([]);
   const [readArticle, setReadArticle] = useState(null);
 
   // ── Tabs + keyword configuration ──────────────────────────────────────────
@@ -453,11 +451,11 @@ const WebArticles = () => {
   const latestIdRef = useRef(null);
 
   const filtersActive = search || country !== 'all' || language !== 'all'
-    || state !== 'all' || district !== 'all' || source !== 'all' || keyword !== 'all';
+    || state !== 'all' || source !== 'all' || keyword !== 'all';
 
   const clearFilters = () => {
     setSearchInput(''); setSearch(''); setCountry('all'); setLanguage('all');
-    setState('all'); setDistrict('all'); setSource('all'); setKeyword('all');
+    setState('all'); setSource('all'); setKeyword('all');
   };
 
   // Only enabled sections are offered as filters — see flattenKeywordOptions.
@@ -478,12 +476,11 @@ const WebArticles = () => {
     (state === 'all'    || s.state === state)
   ));
 
-  // ── Filter options (registry sources + detected districts) ────────────────
+  // ── Filter options (registry sources) ─────────────────────────────────────
   const fetchSources = useCallback(async () => {
     try {
       const res = await api.get('/web-articles/sources');
       setSources(Array.isArray(res.data?.sources) ? res.data.sources : []);
-      setDistricts(Array.isArray(res.data?.districts) ? res.data.districts : []);
     } catch (err) {
       console.error('[WebArticles] fetch sources error:', err);
     }
@@ -533,7 +530,6 @@ const WebArticles = () => {
           country:  country  !== 'all' ? country  : undefined,
           language: language !== 'all' ? language : undefined,
           state:    state    !== 'all' ? state    : undefined,
-          district: district !== 'all' ? district : undefined,
           source:   source   !== 'all' ? source   : undefined,
           keyword:  keyword  !== 'all' ? keyword  : undefined,
         },
@@ -552,7 +548,7 @@ const WebArticles = () => {
       setLoading(false);
       setLoadingMore(false);
     }
-  }, [search, country, language, state, district, source, keyword]);
+  }, [search, country, language, state, source, keyword]);
 
   // The keyword set decides what the feed shows, so a change to it has to
   // refresh BOTH — otherwise adding a keyword appears to do nothing until the
@@ -567,7 +563,7 @@ const WebArticles = () => {
     setArticles([]);
     latestIdRef.current = null;
     fetchArticles(1, false);
-  }, [search, country, language, state, district, source, keyword, fetchArticles]);
+  }, [search, country, language, state, source, keyword, fetchArticles]);
 
   // Silent background poll every 30s — same shape as PoliceRssNews's poll
   useEffect(() => {
@@ -580,7 +576,6 @@ const WebArticles = () => {
             country:  country  !== 'all' ? country  : undefined,
             language: language !== 'all' ? language : undefined,
             state:    state    !== 'all' ? state    : undefined,
-            district: district !== 'all' ? district : undefined,
             source:   source   !== 'all' ? source   : undefined,
             keyword:  keyword  !== 'all' ? keyword  : undefined,
           },
@@ -605,7 +600,7 @@ const WebArticles = () => {
       } catch (_) {}
     }, 30000);
     return () => clearInterval(pollTimer.current);
-  }, [search, country, language, state, district, source, keyword]);
+  }, [search, country, language, state, source, keyword]);
 
   // ── Trigger scrape ─────────────────────────────────────────────────────────
   const handleScrapeNow = async () => {
@@ -789,16 +784,6 @@ const WebArticles = () => {
           <option value="all">All States</option>
           {states.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-
-        {/* Districts are DETECTED per article, so they only exist once
-            something has been scraped — hide the control until then. */}
-        {districts.length > 0 && (
-          <select value={district} onChange={e => setDistrict(e.target.value)}
-            className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-400/30">
-            <option value="all">All Districts</option>
-            {districts.map(d => <option key={d} value={d}>{d}</option>)}
-          </select>
-        )}
 
         <select value={source} onChange={e => setSource(e.target.value)}
           className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-400/30">
