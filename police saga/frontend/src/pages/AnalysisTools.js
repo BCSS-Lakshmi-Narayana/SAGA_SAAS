@@ -1,6 +1,9 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Search, ArrowRight, ExternalLink, ShieldAlert, Newspaper } from 'lucide-react';
+import {
+  Globe, Search, ArrowRight, ExternalLink, ShieldAlert, Newspaper,
+  Fingerprint, MessagesSquare, Send,
+} from 'lucide-react';
 import { useRbac } from '../contexts/RbacContext';
 
 const tools = [
@@ -34,6 +37,54 @@ const tools = [
     icon: Newspaper,
     href: '/web-articles',
     color: 'from-sky-500 to-indigo-600',
+    bg: 'bg-sky-50 dark:bg-sky-950/30',
+    border: 'border-sky-200 dark:border-sky-800',
+  },
+  // ── Unified Saga API ────────────────────────────────────────────────────────
+  // Four separate services behind one external API. Each is its own Tool with
+  // its own page and its own permission, so a department can be granted Reddit
+  // monitoring without also getting Telegram collection, and so on.
+  {
+    name: 'Web Crawler',
+    featureId: 'web_crawler',
+    description:
+      'Crawl any site and keep watching it. Every page is versioned, so you can diff what changed between two captures, and extracted people, organisations and places are clustered into developing stories.',
+    icon: Globe,
+    href: '/web-crawler',
+    color: 'from-cyan-500 to-sky-600',
+    bg: 'bg-cyan-50 dark:bg-cyan-950/30',
+    border: 'border-cyan-200 dark:border-cyan-800',
+  },
+  {
+    name: 'OSINT Investigations',
+    featureId: 'osint_investigations',
+    description:
+      'Look up an email, phone number, username, domain or person and open a tracked investigation. Each one builds an entity graph, a timeline and a full evidence trail you can attach to a case.',
+    icon: Fingerprint,
+    href: '/osint-investigations',
+    color: 'from-emerald-500 to-green-600',
+    bg: 'bg-emerald-50 dark:bg-emerald-950/30',
+    border: 'border-emerald-200 dark:border-emerald-800',
+  },
+  {
+    name: 'Reddit Intelligence',
+    featureId: 'reddit_intelligence',
+    description:
+      'Read-only Reddit monitoring — posts, comments, subreddits and user activity, plus keyword and event watching over Reddit’s public feeds that needs no Reddit account at all.',
+    icon: MessagesSquare,
+    href: '/reddit-intelligence',
+    color: 'from-orange-500 to-red-600',
+    bg: 'bg-orange-50 dark:bg-orange-950/30',
+    border: 'border-orange-200 dark:border-orange-800',
+  },
+  {
+    name: 'Telegram Intelligence',
+    featureId: 'telegram_intelligence',
+    description:
+      'Register Telegram channels and groups, collect their messages on a schedule, backfill history, and run live Telegram-wide keyword searches — all through one managed account.',
+    icon: Send,
+    href: '/telegram-intelligence',
+    color: 'from-sky-500 to-blue-600',
     bg: 'bg-sky-50 dark:bg-sky-950/30',
     border: 'border-sky-200 dark:border-sky-800',
   },
