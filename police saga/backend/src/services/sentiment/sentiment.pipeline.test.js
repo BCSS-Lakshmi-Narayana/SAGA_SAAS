@@ -118,12 +118,14 @@ const createFakeModel = (name) => {
 
 const Content = createFakeModel('Content');
 const Comment = createFakeModel('Comment');
+const Grievance = createFakeModel('Grievance');
 const Analysis = createFakeModel('Analysis');
 const Alert = createFakeModel('Alert');
 const Source = createFakeModel('Source');
 
 stub('../../models/Content.js', Content);
 stub('../../models/Comment.js', Comment);
+stub('../../models/Grievance.js', Grievance);
 stub('../../models/Analysis.js', Analysis);
 stub('../../models/Alert.js', Alert);
 stub('../../models/Source.js', Source);
@@ -134,9 +136,14 @@ const MAPPINGS = {
   'tenant-a': [{ category_id: 'Hate_Speech', definition: 'A', severity_level: 'High', keywords: [], districts: [], legal_sections: [], platform_policies: {} }],
   'tenant-b': [{ category_id: 'Fraud', definition: 'B', severity_level: 'Low', keywords: [], districts: [], legal_sections: [], platform_policies: {} }],
 };
+let mappingOverride = null;
 stub('../mappingService.js', {
   getTenantCategories: (tenantId) => MAPPINGS[tenantId] || [],
-  resolveForAnalysis: ({ category }) => ({ category_id: category, legal_sections: [], platform_policies: [], triggered_keywords: [] }),
+  resolveForAnalysis: ({ category }) => ({
+    category_id: category,
+    legal_sections: [], platform_policies: [], triggered_keywords: [],
+    ...(mappingOverride || {}),
+  }),
 });
 let tenantKeywords = [];
 let districtSettings = null;
@@ -146,6 +153,8 @@ stub('../settingsResolver.js', { getSettingsForDistricts: async () => districtSe
 let velocityResult = null;
 stub('../velocityAlertService.js', { checkVelocity: async () => velocityResult, updateEngagementHistory: async () => {} });
 stub('../emailService.js', { sendAlertEmail: async () => {} });
+let cacheClears = 0;
+stub('../alertCache.js', { clearAlertCache: async () => { cacheClears += 1; } });
 stub('../mediaTranscriptUtils.js', { buildTextWithTranscript: async ({ text }) => text });
 
 // Records every dispatch (key + lane) and runs it immediately.
@@ -190,13 +199,15 @@ const run = (tenantId) => runWithTenant({ tenant: { id: tenantId, slug: tenantId
   () => runTenant({ id: tenantId, slug: tenantId }));
 
 const reset = () => {
-  [Content, Comment, Analysis, Alert, Source].forEach((m) => m.reset());
+  [Content, Comment, Grievance, Analysis, Alert, Source].forEach((m) => m.reset());
   requests.length = 0;
   dispatches.length = 0;
   serviceBehaviour = null;
   velocityResult = null;
   tenantKeywords = [];
   districtSettings = null;
+  mappingOverride = null;
+  cacheClears = 0;
 };
 
 const addContent = (over = {}) => Content.insert({
@@ -531,7 +542,7 @@ test('alert rule: a tenant keyword match alerts even at low risk, in soceye\'s f
   assert.equal(alert.alert_type, 'keyword_risk');
   assert.equal(alert.risk_level, 'low');
   assert.equal(alert.title, 'LOW Risk: Protest call - reporter');
-  assert.equal(alert.description, '**Analysis:**\n• r1\n• s1\n• Keyword match: bandh (weight 50)');
+  assert.equal(alert.description, '**Analysis:**\n\u2022 r1\n\u2022 Risk Score: 10%\n\u2022 Keyword match: bandh (weight 50)');
   assert.deepEqual(alert.matched_keywords_normalized, ['bandh']);
   // The service receives the matched keyword, the policy pack and the tenant labels.
   assert.deepEqual(requests[0].matched_keywords, [[{ keyword: 'bandh', weight: 50 }]]);
@@ -642,4 +653,159 @@ test('keywords: a source=error answer with keywords is retried at once without t
   assert.equal(Content.docs[0].analysis_status, 'done');
   assert.equal(Content.docs[0].risk_score, 45);
   assert.deepEqual(Alert.docs[0].matched_keywords_normalized, ['bandh'], 'the match is still shown');
+});
+
+// ── Grievances ─────────────────────────────────────────────────────────────
+
+const addGrievance = (over = {}) => Grievance.insert({
+  id: `g-${idSeq + 1}`, tenant_id: 'tenant-a', platform: 'x', districts: ['Hyderabad'], is_active: true,
+  content: { text: 'no water supply in our colony for five days', full_text: 'no water supply in our colony for five days' },
+  created_at: new Date(), analysis_status: 'pending', analysis_attempts: 0, ...over,
+});
+
+test('grievances are analysed and stored inline, with no alert', async () => {
+  reset();
+  addGrievance({ id: 'g1' });
+  serviceBehaviour = (body) => ({ results: body.texts.map((t) => okResult(t, { risk_score: 55, category: 'Public_Safety', intent: 'Report water shortage', summary: 'water summary' })) });
+
+  await run('tenant-a');
+
+  const g = Grievance.docs[0];
+  assert.equal(g.analysis_status, 'done');
+  assert.equal(g['analysis.sentiment'], 'negative');
+  assert.equal(g['analysis.risk_score'], 55);
+  assert.equal(g['analysis.risk_level'], 'medium');
+  assert.equal(g['analysis.urgency'], 'medium', 'urgency must mirror the risk level for existing readers');
+  assert.equal(g['analysis.category'], 'Public_Safety');
+  assert.equal(g['analysis.summary'], 'water summary');
+  assert.equal(g['analysis.analysis_source'], 'sentiment-service');
+  assert.equal(Alert.docs.length, 0, 'grievances must not raise alerts');
+  assert.equal(Analysis.docs.length, 0, 'grievances store inline, not in the Analysis collection');
+  assert.equal(dispatches[0].key, 'tenant-a::Hyderabad', 'grievance not dispatched under its district');
+});
+
+// The alerts list, its stats and the dashboard are cached for 20s. socye-2
+// clears them the moment an alert is written; without that the alert is
+// invisible until the TTL lapses and reads as "the alert never fired".
+test('creating or refreshing an alert clears the alert read caches', async () => {
+  reset();
+  Source.insert({ id: 'src-1', tenant_id: 'tenant-a', category: 'political' });
+  addContent({ id: 'c-cache' });
+
+  await run('tenant-a');
+  assert.equal(Alert.docs.length, 1, 'the post should have alerted');
+  assert.ok(cacheClears >= 1, 'a new alert must invalidate the cached alert list');
+
+  // Re-analysing the same post updates the alert; that must invalidate too.
+  const before = cacheClears;
+  Content.docs[0].analysis_status = 'pending';
+  Content.docs[0].analysis_claim_token = null;
+  await run('tenant-a');
+  assert.ok(cacheClears > before, 'refreshing an existing alert must invalidate too');
+});
+
+const MAPPED_POLICY = {
+  legal_sections: [{ id: 'BNS_352', code: '352', title: 'Intentional insult provoking breach of peace' }],
+  platform_policies: [{ id: 'ABUSE_HARASSMENT', name: 'Abuse and Harassment' }],
+};
+
+// The service returns a category, never a law. Sections and platform rules are
+// the Policy Manager's mapping of that category, and grievances show them just
+// as content does.
+test('a grievance carries the legal sections and platform policies its category maps to', async () => {
+  reset();
+  mappingOverride = MAPPED_POLICY;
+  addGrievance({ id: 'g-complaint' });
+  serviceBehaviour = (body) => ({ results: body.texts.map((t) => okResult(t, { risk_score: 20, category: 'Abusive' })) });
+
+  await run('tenant-a');
+
+  const g = Grievance.docs[0];
+  assert.equal(g.analysis_status, 'done');
+  assert.equal(g['analysis.category'], 'Abusive');
+  assert.deepEqual(g['analysis.legal_sections'], MAPPED_POLICY.legal_sections);
+  assert.deepEqual(g['analysis.violated_policies'], MAPPED_POLICY.platform_policies);
+  // ReasonModal reads these when the top-level fields are absent.
+  assert.deepEqual(g['analysis.llm_analysis'].bns_sections_violated, MAPPED_POLICY.legal_sections);
+  assert.deepEqual(g['analysis.llm_analysis'].platform_policies_violated, MAPPED_POLICY.platform_policies);
+});
+
+test('monitored content keeps its legal sections and platform policies', async () => {
+  reset();
+  mappingOverride = MAPPED_POLICY;
+  Source.insert({ id: 'src-1', tenant_id: 'tenant-a', category: 'political' });
+  addContent({ id: 'c-offence' });
+
+  await run('tenant-a');
+
+  const a = Analysis.docs[0];
+  assert.deepEqual(a.legal_sections, MAPPED_POLICY.legal_sections, 'content is where an offence IS attributed to the author');
+  assert.deepEqual(a.violated_policies, MAPPED_POLICY.platform_policies);
+  assert.deepEqual(a.llm_analysis.bns_sections_violated, MAPPED_POLICY.legal_sections);
+});
+
+// The whole point of the rewrite: a grievance is mapped exactly as a monitored
+// post is. If the content pipeline gains a field, the grievance gets it too —
+// this fails if grievance.persist ever goes back to cherry-picking.
+test('a grievance stores every field the content pipeline stores', async () => {
+  reset();
+  mappingOverride = MAPPED_POLICY;
+  Source.insert({ id: 'src-1', tenant_id: 'tenant-a', category: 'political' });
+  addContent({ id: 'c-parity', text: 'same words in both places' });
+  addGrievance({ id: 'g-parity', content: { text: 'same words in both places', full_text: 'same words in both places' } });
+
+  await run('tenant-a');
+
+  const a = Analysis.docs[0];
+  const g = Grievance.docs[0];
+  const missing = Object.keys(a).filter((k) => (
+    !['id', '_id', 'tenant_id', 'content_id', 'districts', 'analyzed_at'].includes(k)
+    && !(`analysis.${k}` in g)
+  ));
+  assert.deepEqual(missing, [], `grievance is missing analysis fields content stores: ${missing.join(', ')}`);
+
+  // Spot-check the ones a subset would most likely have dropped.
+  for (const k of ['signals', 'keyword_context', 'stance_confidence', 'thresholds', 'matched_keywords', 'confidence', 'explanation', 'was_translated']) {
+    assert.deepEqual(g[`analysis.${k}`], a[k], `analysis.${k} differs from the content pipeline`);
+  }
+  // ...and the grievance-only aliases the UI reads.
+  assert.equal(g['analysis.urgency'], g['analysis.risk_level'], 'urgency mirrors risk level');
+  assert.deepEqual(g['analysis.keywords'], g['analysis.highlights']);
+});
+
+test('a grievance that only tags the police account is analysed from the post it replies to', async () => {
+  reset();
+  addGrievance({
+    id: 'g-ctx',
+    content: { text: '@hydcitypolice @TelanganaCOPs', full_text: '@hydcitypolice @TelanganaCOPs' },
+    context: {
+      in_reply_to: { content: { text: 'my bike was stolen near the metro station last night' } },
+      quoted: { content: { full_text: 'chain snatching again in this colony' } },
+      thread_chain: [{ content: { text: 'first' } }, { content: { text: 'second' } }, { content: { text: 'third' } }],
+    },
+  });
+
+  await run('tenant-a');
+
+  assert.equal(Grievance.docs[0].analysis_status, 'done');
+  const sent = requests[0].texts[0];
+  assert.ok(sent.startsWith('@hydcitypolice'));
+  assert.ok(sent.includes('[REPLYING TO]:\nmy bike was stolen'), 'reply text missing');
+  assert.ok(sent.includes('[QUOTED POST]:\nchain snatching'), 'quoted text missing');
+  assert.ok(sent.includes('third') && sent.includes('second') && !sent.includes('first'), 'only the last two thread posts belong');
+});
+
+test('text-less Facebook grievances are skipped, inactive ones are never claimed', async () => {
+  reset();
+  addGrievance({ id: 'g-placeholder', platform: 'facebook', content: { text: '[Facebook post without text]', full_text: '[Facebook post without text]' } });
+  addGrievance({ id: 'g-inactive', is_active: false });
+  addGrievance({ id: 'g-real', platform: 'facebook', content: { text: 'garbage not collected for two weeks', full_text: 'garbage not collected for two weeks' } });
+
+  await run('tenant-a');
+
+  const byId = (id) => Grievance.docs.find((d) => d.id === id);
+  assert.equal(byId('g-placeholder').analysis_status, 'skipped');
+  assert.equal(byId('g-inactive').analysis_status, 'pending', 'an inactive grievance was claimed');
+  assert.equal(byId('g-real').analysis_status, 'done');
+  assert.equal(requests.length, 1);
 });

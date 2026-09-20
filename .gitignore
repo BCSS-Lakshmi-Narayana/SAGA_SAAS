@@ -99,7 +99,6 @@ police saga/tscan_v1
 police saga/soceye
 police saga/socye-2
 
-# The sentiment service, deployed separately. The directory name is
-# "multitennacy" (sic) — the earlier entry spelled it "multitenancy" and
-# therefore matched nothing, leaving its .env (live HF token) exposed.
-police saga/social_media_sentiment_analysis-multitennacy
+# The sentiment service IS tracked, so it can be pulled and deployed on the
+# server. Its own .gitignore keeps .env, .venv/ and models/ out — do not add a
+# blanket ignore here or the source stops being versioned.

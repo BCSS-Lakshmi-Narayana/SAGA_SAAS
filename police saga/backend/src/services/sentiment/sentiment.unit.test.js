@@ -45,6 +45,7 @@ const { buildPolicyPack, districtSignature } = require('./sentiment.policyPack')
 const { matchKeywords } = require('./sentiment.keywords');
 const { mapResult } = require('./sentiment.mapper');
 const { createDispatcher } = require('./sentiment.dispatcher');
+const { stripUrls } = require('./sentiment.analyzer');
 const { toServiceError } = require('./sentiment.http');
 
 test.before(async () => {
@@ -215,7 +216,14 @@ test('mapper: keywords are shown and explained but never change the risk score o
   assert.equal(m.risk_level, 'low');
   assert.equal(m.contentFields.risk_score, 20);
   assert.deepEqual(m.highlights, ['kill']);
-  assert.deepEqual(m.reasons, ['because', 'short', 'Keyword match: kill (weight 50)']);
+  // socye-2's evidence list: why it scored, then what it breaches.
+  assert.deepEqual(m.reasons, [
+    'because',
+    'Risk Score: 20%',
+    'Policy: Hateful Conduct',
+    'Legal: BNS 2023 196',
+    'Keyword match: kill (weight 50)',
+  ]);
   assert.equal(m.contentFields.risk_factors[0].keyword, 'kill');
 });
 
@@ -231,19 +239,29 @@ test('mapper: legal sections and the post\'s own platform policies come from the
   assert.equal(onX.legal_sections[0].section, '196');
   assert.equal(onX.violated_policies[0].policy_name, 'Hateful Conduct');
   assert.deepEqual(onX.analysisFields.policy_triggered_keywords, ['scum']);
-  assert.equal(mapResult(v, { tenantId: 'tenant-a', text: 'you scum', platform: 'youtube' }).violated_policies.length, 0);
-  // The same category means nothing to another tenant.
+  // The same content breaches the same rules wherever it is posted, so a
+  // YouTube post still carries X's policy — that is what lets ReasonModal fill
+  // its X / YouTube / Meta groups instead of leaving two of them empty.
+  const onYouTube = mapResult(v, { tenantId: 'tenant-a', text: 'you scum', platform: 'youtube' });
+  assert.equal(onYouTube.violated_policies.length, 1, 'policies are resolved for every platform');
+  assert.equal(onYouTube.violated_policies[0].platform, 'x', 'and stay tagged with the platform they belong to');
+
+  // Tenant isolation survives the widening: another tenant's mapping is untouched.
   assert.equal(mapResult(v, { tenantId: 'tenant-b', text: 'you scum' }).legal_sections.length, 0);
+  assert.equal(mapResult(v, { tenantId: 'tenant-b', text: 'you scum' }).violated_policies.length, 0);
 });
 
 test('mapper: stores soceye\'s analysis fields and the llm_analysis shape the alert popup reads', () => {
   const m = mapResult(contract.normalizeItem(serviceItem()).value, { tenantId: 'tenant-a', platform: 'x' });
+  // socye-2's llm_analysis shape, which ReasonModal reads.
   assert.deepEqual(Object.keys(m.llm_analysis).sort(),
-    ['bns_sections_violated', 'category', 'intent', 'platform_policies_violated', 'reasoning', 'score', 'sentiment', 'summary']);
+    ['bns_sections_violated', 'category', 'evidence_confidence', 'intent', 'platform_policies_violated',
+      'reasoning', 'recommended_action', 'score', 'sentiment', 'signals', 'summary'].sort());
   for (const k of ['sentiment_confidence', 'recommended_action', 'signals', 'matched_keywords', 'language', 'english_text', 'was_translated', 'model', 'thresholds']) {
     assert.ok(k in m.analysisFields, `analysisFields.${k} missing`);
   }
-  for (const k of ['evidence_confidence', 'intent_label', 'translation_backend', 'low_confidence', 'review_recommended']) {
+  assert.ok('evidence_confidence' in m.analysisFields, 'socye-2 stores evidence_confidence');
+  for (const k of ['intent_label', 'translation_backend', 'low_confidence', 'review_recommended']) {
     assert.ok(!(k in m.analysisFields), `analysisFields.${k} should not be stored`);
   }
 });
@@ -357,4 +375,73 @@ test('dispatcher: an item-level failure does not pause other tenants', async () 
   const bad = Object.assign(new Error('one post unusable'), { kind: 'item_unusable' });
   await assert.rejects(d.run(async () => { throw bad; }));
   assert.equal(d.stats().paused, false);
+});
+
+
+// ── Link-heavy posts ───────────────────────────────────────────────────────
+
+test('links are dropped before analysis, so the complaint is what gets sent', () => {
+  const post = 'https://www.facebook.com/share/v/1MRr7zB7BH/ https://www.instagram.com/x?igsi=abc '
+    + 'Sir please act, they are threatening us daily www.example.com/evidence';
+  const stripped = stripUrls(post);
+  assert.equal(stripped, 'Sir please act, they are threatening us daily');
+  assert.ok(!/https?:|www\./.test(stripped));
+});
+
+test('a post that is only links has nothing to analyse', () => {
+  assert.equal(stripUrls('https://t.co/abc https://t.co/def'), '');
+  assert.equal(stripUrls('  '), '');
+});
+
+test('ordinary text and non-Latin scripts are untouched', () => {
+  assert.equal(stripUrls('no water supply for five days'), 'no water supply for five days');
+  assert.equal(stripUrls('\u0c2c\u0c02\u0c26\u0c4d \u0c2a\u0c3f\u0c32\u0c41\u0c2a\u0c41'), '\u0c2c\u0c02\u0c26\u0c4d \u0c2a\u0c3f\u0c32\u0c41\u0c2a\u0c41');
+});
+
+
+// ── Parity with soceye's flattenResult: every field it reads off a service
+// record must survive police's normalizeItem too, or the mapping silently
+// loses data the service is required to return.
+test('normalizeItem keeps the fields soceye reads (evidence_confidence, intent_label, transliteration, source)', () => {
+  const norm = contract.normalizeItem({
+    sentiment: 'Negative', confidence: 0.91, language: 'te', english_text: 'translated',
+    was_translated: true, was_transliterated: true,
+    intelligence: {
+      category: 'Abusive', intent: 'criticise', intent_label: 'Opinion', risk_score: 20,
+      reasoning: 'r', summary: 's', recommended_action: 'Monitor',
+      evidence_confidence: 'HIGH', stance: 'Oppose', stance_confidence: 0.7,
+      signals: [], keyword_context: [], source: 'provider', model: 'qwen',
+    },
+  });
+  assert.equal(norm.ok, true);
+  assert.equal(norm.value.evidence_confidence, 'high', 'evidence_confidence is required by the service schema');
+  assert.equal(norm.value.intent_label, 'Opinion');
+  assert.equal(norm.value.was_transliterated, true);
+  assert.equal(norm.value.source, 'provider');
+});
+
+test('evidence_confidence falls back to low when the model omits or mangles it', () => {
+  const mk = (over) => contract.normalizeItem({
+    sentiment: 'Neutral',
+    intelligence: { category: 'Normal', risk_score: 0, source: 'provider', ...over },
+  }).value;
+  assert.equal(mk({}).evidence_confidence, 'low', 'a missing value must not become undefined');
+  assert.equal(mk({ evidence_confidence: 'wildly-confident' }).evidence_confidence, 'low');
+  assert.equal(mk({ evidence_confidence: 'Medium' }).evidence_confidence, 'medium');
+});
+
+test('mapResult persists provenance the way soceye does', () => {
+  const value = contract.normalizeItem({
+    sentiment: 'Negative',
+    intelligence: {
+      category: 'Normal', risk_score: 10, source: 'provider', model: 'qwen',
+      evidence_confidence: 'medium', intent_label: 'Opinion',
+    },
+  }).value;
+  const mapped = mapResult(value, { tenantId: 'tenant-a', districts: [], text: 'some text', platform: 'x' });
+  assert.equal(mapped.analysisFields.source, 'provider', 'which provider answered');
+  assert.equal(mapped.analysisFields.analyzed_via, 'analyze/intelligence', 'which endpoint produced it');
+  assert.equal(mapped.analysisFields.analysis_source, 'sentiment-service');
+  assert.equal(mapped.analysisFields.evidence_confidence, 'medium', 'socye-2 persists it');
+  assert.ok(!('intent_label' in mapped.analysisFields), 'socye-2 does not persist intent_label');
 });
