@@ -6,6 +6,7 @@
 const { v4: uuidv4 } = require('uuid');
 const Content = require('../../models/Content');
 const Comment = require('../../models/Comment');
+const Grievance = require('../../models/Grievance');
 const Analysis = require('../../models/Analysis');
 const store = require('./sentiment.store');
 const { raiseContentAlert } = require('./sentiment.alerts');
@@ -106,7 +107,74 @@ const comment = {
   },
 };
 
-// Order matters: monitored content first, then comments.
-const TARGETS = [content, comment];
+// Facebook stores text-less posts under a placeholder; there is nothing to analyse.
+const PLACEHOLDER_TEXT_RE = /^\[(facebook (post|comment) without text|media attachment)\]$/i;
 
-module.exports = { TARGETS, content, comment, mapLimit };
+/** Append the quoted / replied-to / thread text, labelled, after the grievance's own text. */
+const withContext = (own, parts) => [
+  String(own || '').trim(),
+  ...parts
+    .filter((p) => p.text && String(p.text).trim())
+    .map((p) => `[${p.label}]:\n${String(p.text).trim()}`),
+].filter(Boolean).join('\n\n');
+
+const grievance = {
+  name: 'grievance',
+  Model: Grievance,
+  select: 'id tenant_id content context districts platform created_at analysis_attempts analysis_retries',
+  claimFilter: { is_active: true },
+
+  // A grievance often only tags the police account: the complaint itself is in
+  // the post it replies to or quotes, so that text is analysed with it.
+  prepare(docs) {
+    const postText = (p) => p?.content?.full_text || p?.content?.text || '';
+    return docs.map((doc) => {
+      const own = String(doc.content?.full_text || doc.content?.text || '').trim();
+      const ctx = doc.context || {};
+      const chain = Array.isArray(ctx.thread_chain) ? ctx.thread_chain.slice(-2) : [];
+      const text = PLACEHOLDER_TEXT_RE.test(own)
+        ? ''                       // nothing to analyse -> pipeline marks it skipped
+        : withContext(own, [
+          { label: 'REPLYING TO', text: postText(ctx.in_reply_to) },
+          { label: 'QUOTED POST', text: postText(ctx.quoted) },
+          { label: 'THREAD PARENT', text: postText(ctx.thread_parent) },
+          ...chain.map((p) => ({ label: 'THREAD', text: postText(p) })),
+        ]);
+      return { ref: doc.id, text, districts: districtsOf(doc), platform: doc.platform || 'x' };
+    });
+  },
+
+  /**
+   * Stored inline on the grievance, with the SAME mapped block the content
+   * pipeline writes to its Analysis document — same fields, same policy
+   * mapping, same thresholds. Two deliberate differences:
+   *   - no Analysis row: Command Center and analytics aggregate that collection
+   *     bare, so a grievance there would be counted as a monitored post;
+   *   - no alert: a complaint to the police is not an alert about the public.
+   */
+  async persist(doc, token, mapped) {
+    // Everything the content pipeline stores, written under analysis.* rather
+    // than into its own document. Dot-notation so a re-analysis replaces field
+    // by field instead of dropping keys a previous run wrote.
+    const fields = {};
+    for (const [key, value] of Object.entries(mapped.analysisFields)) {
+      fields[`analysis.${key}`] = value;
+    }
+
+    // Names only grievance readers use (list filters, intelligence dashboard,
+    // campaign suggestions). urgency mirrors the risk level because the service
+    // has no urgency axis; summary falls back so the card is never blank.
+    fields['analysis.urgency'] = mapped.risk_level;
+    fields['analysis.keywords'] = mapped.highlights;
+    fields['analysis.reasoning'] = mapped.explanation;
+    fields['analysis.summary'] = mapped.llm_analysis.summary || mapped.explanation;
+
+    const stored = await store.markDone(Grievance, doc.tenant_id, token, doc.id, fields);
+    return { stored };
+  },
+};
+
+// Order matters: monitored content first, then grievances, then comments.
+const TARGETS = [content, grievance, comment];
+
+module.exports = { TARGETS, content, grievance, comment, mapLimit };

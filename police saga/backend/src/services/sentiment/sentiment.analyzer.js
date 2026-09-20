@@ -20,6 +20,13 @@ const { mapResult } = require('./sentiment.mapper');
 
 const MIN_TEXT_CHARS = 3;
 
+// Links carry no language to analyse, and a post can be mostly links: grievances
+// forwarded to a police page routinely open with 1-2 KB of share URLs before the
+// complaint itself. Sent as-is they crowd out the text and the service fails on
+// them, so they are dropped before the text is measured and sent.
+const URL_RE = /https?:\/\/\S+|\bwww\.\S+/gi;
+const stripUrls = (text) => String(text || '').replace(URL_RE, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+
 // Matched keywords sent per post for the model's in-context judgement. Keep low while the
 // service's VLLM_MAX_TOKENS is small (256 cuts the answer off at 2+ keywords).
 const maxMatchedKeywords = () => {
@@ -61,9 +68,9 @@ const analyzeItems = async (items, opts) => {
   const outcomes = new Map();
 
   const analyzeOne = async (item) => {
-    const text = String(item.text || '').trim();
+    const text = stripUrls(item.text);
     if (text.length < MIN_TEXT_CHARS) {
-      outcomes.set(item.ref, { status: 'skipped', reason: 'text too short or empty' });
+      outcomes.set(item.ref, { status: 'skipped', reason: 'text too short or empty (links only)' });
       return;
     }
     const districts = Array.isArray(item.districts) ? item.districts.filter(Boolean) : [];
@@ -110,4 +117,4 @@ const analyzeItems = async (items, opts) => {
   return outcomes;
 };
 
-module.exports = { analyzeItems, MIN_TEXT_CHARS };
+module.exports = { analyzeItems, stripUrls, MIN_TEXT_CHARS };

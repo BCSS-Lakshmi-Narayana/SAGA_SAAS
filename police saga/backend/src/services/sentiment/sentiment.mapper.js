@@ -7,6 +7,9 @@ const mappingService = require('../mappingService');
 
 const DEFAULT_THRESHOLDS = { high: 70, medium: 40 };
 
+// Every platform whose rules are checked for a post, whichever one it came from.
+const POLICY_PLATFORMS = ['x', 'youtube', 'facebook', 'instagram'];
+
 /** Thresholds from a settings doc; both legacy field pairs are honoured. */
 const thresholdsFrom = (settings) => ({
   high: Number(settings?.high_risk_threshold ?? settings?.risk_threshold_high ?? DEFAULT_THRESHOLDS.high),
@@ -48,10 +51,21 @@ const mapResult = (value, ctx) => {
   const riskScore = Math.max(0, Math.min(100, Number(value.risk_score) || 0));
   const riskLevel = riskLevelFor(riskScore, thresholds);
 
-  // Policy Manager legal + platform rules (category inferred from policy keywords if the service said Normal)
+  // Policy Manager legal + platform rules (category inferred from policy keywords
+  // if the service said Normal).
+  //
+  // Policies are resolved for EVERY platform, not just the one the post is on:
+  // the same content usually breaches several platforms' rules at once, and
+  // ReasonModal renders them grouped under X / YouTube / Meta. Resolving only
+  // the post's own platform left two of those groups permanently empty.
   let mapping = { category_id: null, legal_sections: [], platform_policies: [], triggered_keywords: [] };
   try {
     mapping = mappingService.resolveForAnalysis({ category: value.category, text, platform, country: 'IN', tenantId, districts });
+    for (const other of POLICY_PLATFORMS) {
+      if (other === platform) continue;
+      const m = mappingService.resolveMapping(mapping.category_id || value.category, text, other, 'IN', tenantId, districts);
+      if (m.platform_policies?.length) mapping.platform_policies.push(...m.platform_policies);
+    }
   } catch (err) {
     console.error(`[Sentiment] policy mapping failed: ${err.message}`);
   }
@@ -62,9 +76,13 @@ const mapResult = (value, ctx) => {
   const legalSections = mapping.legal_sections || [];
   const violatedPolicies = mapping.platform_policies || [];
 
+  // Reads as a short evidence list under "Analysis" on the alert and in
+  // ReasonModal: why it scored, then what it breaches.
   const reasons = [
     value.reasoning,
-    value.summary,
+    `Risk Score: ${riskScore}%`,
+    ...violatedPolicies.map((p) => `Policy: ${p.policy_name}`),
+    ...legalSections.map((l) => `Legal: ${l.act} ${l.section}`),
     ...matched.map((m) => `Keyword match: ${m.keyword} (weight ${m.weight})`),
   ].filter(Boolean);
 
@@ -75,6 +93,9 @@ const mapResult = (value, ctx) => {
     reasoning: value.reasoning || '',
     score: riskScore,
     summary: value.summary || '',
+    recommended_action: value.recommended_action || '',
+    evidence_confidence: value.evidence_confidence || null,
+    signals: Array.isArray(value.signals) ? value.signals : [],
     platform_policies_violated: violatedPolicies,
     bns_sections_violated: legalSections,
   };
@@ -106,6 +127,9 @@ const mapResult = (value, ctx) => {
       summary: value.summary || '',
       recommended_action: value.recommended_action || null,
       signals: value.signals || [],
+      // The model's confidence in its own judgement, distinct from `confidence`
+      // (the classifier's sentiment score).
+      evidence_confidence: value.evidence_confidence || null,
       keyword_context: value.keyword_context || [],
       stance: value.stance,
       stance_confidence: value.stance_confidence,
@@ -120,6 +144,10 @@ const mapResult = (value, ctx) => {
       english_text: value.english_text,
       was_translated: value.was_translated,
       analysis_source: 'sentiment-service',
+      // Which provider answered, and through which endpoint — the two fields
+      // soceye records so a result can be traced back to how it was produced.
+      source: value.source || null,
+      analyzed_via: 'analyze/intelligence',
       model: value.model || null,
       thresholds,
       ...subScores(category, riskScore),

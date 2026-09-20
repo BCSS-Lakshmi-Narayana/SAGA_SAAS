@@ -125,6 +125,11 @@ const analysisSchema = new mongoose.Schema({
   policy_triggered_keywords: [{ type: String }],
   english_text: { type: String },
   was_translated: { type: Boolean },
+  evidence_confidence: { type: String },
+  // Provenance, as soceye records it: which provider answered and
+  // through which endpoint.
+  source: { type: String },
+  analyzed_via: { type: String },
   analysis_source: { type: String },
   model: { type: String },
   thresholds: { type: mongoose.Schema.Types.Mixed },

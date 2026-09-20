@@ -5,6 +5,7 @@ const Analysis = require('../models/Analysis');
 const Report = require('../models/Report');
 const Keyword = require('../models/Keyword');
 const Grievance = require('../models/Grievance');
+const GrievanceSource = require('../models/GrievanceSource');
 const GrievanceWorkflowReport = require('../models/GrievanceWorkflowReport');
 const SuggestionReport = require('../models/SuggestionReport');
 const CriticismReport = require('../models/CriticismReport');
@@ -471,6 +472,67 @@ const getGrievancesIntelligence = async (req, res) => {
       { $group: { _id: '$analysis.urgency', count: { $sum: 1 } } }
     ]);
 
+    // ── Sentiment per monitored account, and per complainant ──
+    // Both drive the dashboard's drill-down tables: a row links to the
+    // grievances list filtered by that account/poster and sentiment.
+    const sentimentSplit = () => ({ positive: 0, neutral: 0, negative: 0, total: 0 });
+    const foldSentiment = (rows, keyOf) => {
+      const map = new Map();
+      for (const row of rows) {
+        const key = keyOf(row);
+        if (!key) continue;
+        const entry = map.get(key) || { key, platform: row._id.platform || 'x', ...sentimentSplit() };
+        const sentiment = String(row._id.sentiment || '').toLowerCase();
+        if (sentiment in entry) entry[sentiment] += row.count;
+        entry.total += row.count;
+        map.set(key, entry);
+      }
+      // Most negative first: that is what an officer needs to look at.
+      return [...map.values()].sort((a, b) => b.negative - a.negative || b.total - a.total);
+    };
+
+    const [sentimentByAccountRaw, sentimentByPosterRaw] = await Promise.all([
+      Grievance.aggregate([
+        { $match: grievanceQuery({ is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch }) },
+        { $group: { _id: { account: '$tagged_account_normalized', platform: '$platform', sentiment: '$analysis.sentiment' }, count: { $sum: 1 } } }
+      ]),
+      Grievance.aggregate([
+        { $match: grievanceQuery({ is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch }) },
+        { $group: { _id: { poster: '$posted_by.handle', platform: '$platform', sentiment: '$analysis.sentiment' }, count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const byAccount = foldSentiment(sentimentByAccountRaw, (r) => r._id.account).slice(0, 200);
+    const byPoster = foldSentiment(sentimentByPosterRaw, (r) => r._id.poster).slice(0, 300);
+
+    // Display name and avatar come from the monitored source, when it still exists.
+    const sources = byAccount.length
+      ? await GrievanceSource.find(withTenant(req, {})).select('handle display_name profile_image_url department platform').lean()
+      : [];
+    const sourceByHandle = new Map(sources.map((src) => [String(src.handle || '').replace(/^@/, '').toLowerCase(), src]));
+    const sentimentByProfile = byAccount.map((row) => {
+      const src = sourceByHandle.get(row.key) || {};
+      return {
+        account: row.key,
+        display_name: src.display_name || row.key,
+        profile_image_url: src.profile_image_url || '',
+        department: src.department || '',
+        platform: row.platform,
+        positive: row.positive,
+        neutral: row.neutral,
+        negative: row.negative,
+        total: row.total
+      };
+    });
+    const postersBySentiment = byPoster.map((row) => ({
+      poster: row.key,
+      platform: row.platform,
+      positive: row.positive,
+      neutral: row.neutral,
+      negative: row.negative,
+      total: row.total
+    }));
+
     // ── Reports shared (grievance workflow shared_at exists) ──
     const [gwrTotal, gwrShared, gwrPending, gwrEscalated, gwrClosed] = await Promise.all([
       GrievanceWorkflowReport.countDocuments(reportSubQuery()),
@@ -536,6 +598,8 @@ const getGrievancesIntelligence = async (req, res) => {
       engagement: engagementAgg[0] || {},
       sentiment: sentimentDist.map(r => ({ sentiment: r._id, count: r.count })),
       urgency: urgencyDist.map(r => ({ level: r._id, count: r.count })),
+      sentimentByProfile,
+      postersBySentiment,
       comparison: {
         current: currentCount,
         previous: prevCount,

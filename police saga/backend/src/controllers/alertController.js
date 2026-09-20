@@ -67,13 +67,7 @@ const getCacheKey = (prefix, params) => {
 
 const readCache = async (key) => cacheService.get(key);
 const writeCache = async (key, value, ttl = 20) => cacheService.set(key, value, ttl);
-const clearAlertCache = async () => {
-  await cacheService.invalidatePrefix('alerts:list:v2');
-  await cacheService.invalidatePrefix('alerts:stats:v2');
-  await cacheService.invalidatePrefix('dashboard:v2');
-  await cacheService.invalidatePrefix('alert_summary');
-  await cacheService.invalidatePrefix('unread_count');
-};
+const { clearAlertCache } = require('../services/alertCache');
 
 const applySearchCondition = (query, searchTerm) => {
   if (!searchTerm || !String(searchTerm).trim()) return query;

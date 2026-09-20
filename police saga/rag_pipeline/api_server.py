@@ -742,13 +742,15 @@ def _fmt_grievance(d: dict, idx: int) -> str:
 _CATEGORY_HINTS = [
     (re.compile(r"\bcommunal\b", re.I),          {"source_category": "communal"}),
     (re.compile(r"\bhate.speech\b", re.I),        {"alert_type": {"$regex": "hate", "$options": "i"}}),
-    (re.compile(r"\bviral\b", re.I),              {"risk_level": "high"}),
+    # Virality and risk are separate: viral = velocity alert; risk = risk_level.
+    (re.compile(r"\bviral\b", re.I),              {"alert_type": "velocity"}),
     (re.compile(r"\bviolence\b", re.I),           {"source_category": {"$regex": "violen", "$options": "i"}}),
     (re.compile(r"\bfake.news|misinform\b", re.I),{"alert_type": {"$regex": "fake|misinfo", "$options": "i"}}),
     (re.compile(r"\bfir\b|\blegal\b|\bbnS\b", re.I), {"legal_sections": {"$ne": []}}),
     (re.compile(r"\bopen|pending\b", re.I),       {"status": {"$in": ["open", "pending"]}}),
-    (re.compile(r"\bhigh.?risk|urgent|critical\b", re.I), {"priority": "HIGH"}),
-    (re.compile(r"\bmedium\b", re.I),             {"priority": "MEDIUM"}),
+    # `priority` holds viral priority, not risk — filter risk on risk_level.
+    (re.compile(r"\bhigh.?risk|urgent|critical\b", re.I), {"risk_level": "high"}),
+    (re.compile(r"\bmedium\b", re.I),             {"risk_level": "medium"}),
 ]
 
 # ---------------------------------------------------------------------------

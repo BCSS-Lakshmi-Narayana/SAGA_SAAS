@@ -9,6 +9,8 @@
 
 const SENTIMENTS = ['positive', 'neutral', 'negative'];
 const STANCES = ['Support', 'Oppose', 'Neutral', 'Unclear'];
+// The service's schema requires evidence_confidence on every record.
+const EVIDENCE = ['high', 'medium', 'low'];
 const MAX_LABEL_CHARS = 200; // service limit for tenant_name / tenant_key
 
 const maxTextChars = () => Math.max(800, Number(process.env.SENTIMENT_MAX_TEXT_CHARS) || 4500);
@@ -79,6 +81,7 @@ const normalizeItem = (item) => {
   if (riskScore > 100) riskScore = 100;
   const category = str(intel.category) || 'Normal';
   const stanceConfidence = Number(intel.stance_confidence);
+  const evidence = str(intel.evidence_confidence).toLowerCase();
 
   return {
     ok: true,
@@ -94,12 +97,18 @@ const normalizeItem = (item) => {
       keyword_context: Array.isArray(intel.keyword_context) ? intel.keyword_context : [],
       stance: STANCES.includes(str(intel.stance)) ? str(intel.stance) : 'Unclear',
       stance_confidence: Number.isFinite(stanceConfidence) ? Math.max(0, Math.min(1, stanceConfidence)) : 0,
+      // The model's own confidence in its judgement, distinct from the
+      // classifier's sentiment confidence. Required by the service schema.
+      evidence_confidence: EVIDENCE.includes(evidence) ? evidence : 'low',
+      // Only returned in enum intent mode; empty in free mode.
+      intent_label: str(intel.intent_label),
       source: str(intel.source) || 'provider',
       model: str(intel.model),
       sentiment_confidence: typeof item.confidence === 'number' ? item.confidence : null,
       language: item.language || null,
       english_text: item.english_text || null,
       was_translated: Boolean(item.was_translated),
+      was_transliterated: Boolean(item.was_transliterated),
     },
   };
 };

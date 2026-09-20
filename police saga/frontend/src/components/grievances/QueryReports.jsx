@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../../lib/api';
+import { resolveFileUrl } from '../../utils/fileUrl';
 import { toast } from 'sonner';
 import {
     Download, Loader2, ExternalLink, RefreshCw, ChevronDown,
@@ -345,7 +346,7 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
             ? `https://quickchart.io/qr?size=180&margin=1&text=${encodeURIComponent(r.post_link)}`
             : '';
         const pdfQr = r.report_pdf_url
-            ? `https://quickchart.io/qr?size=180&margin=1&text=${encodeURIComponent(r.report_pdf_url)}`
+            ? `https://quickchart.io/qr?size=180&margin=1&text=${encodeURIComponent(resolveFileUrl(r.report_pdf_url))}`
             : '';
         const doc = window.open('', '_blank', 'width=900,height=700');
         if (!doc) return;
@@ -1111,7 +1112,7 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
                                             <div className="flex items-center gap-2 mr-4 bg-slate-50 px-2 py-1 rounded-lg border border-slate-100">
                                                 <div className="bg-white p-0.5 rounded shadow-sm">
                                                     <QRCodeSVG
-                                                        value={selectedReport.report_pdf_url}
+                                                        value={resolveFileUrl(selectedReport.report_pdf_url)}
                                                         size={32}
                                                         level="M"
                                                     />
@@ -1615,7 +1616,7 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
                                                 asChild
                                                 className="gap-2 text-sm border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
                                             >
-                                                <a href={selectedReport.report_pdf_url} target="_blank" rel="noopener noreferrer">
+                                                <a href={resolveFileUrl(selectedReport.report_pdf_url)} target="_blank" rel="noopener noreferrer">
                                                     <Download className="h-4 w-4" />
                                                     Download PDF
                                                 </a>

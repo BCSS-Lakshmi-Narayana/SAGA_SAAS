@@ -211,7 +211,7 @@ const KpiCard = ({ label, value, icon: Icon, color, subtitle, growth, onClick, o
   );
 };
 
-const ChartCard = React.forwardRef(({ title, subtitle, icon: Icon, iconColor, children, className }, ref) => (
+const ChartCard = React.forwardRef(({ title, subtitle, icon: Icon, iconColor, children, className, action = null }, ref) => (
   <div ref={ref} className={cn('rounded-2xl border border-slate-200 bg-white p-5 shadow-sm', className)}>
     <div className="mb-4 flex items-center justify-between">
       <div>
@@ -221,7 +221,10 @@ const ChartCard = React.forwardRef(({ title, subtitle, icon: Icon, iconColor, ch
         </h3>
         {subtitle && <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>}
       </div>
-      {ref && <ExportButton chartRef={ref} title={title} />}
+      <div className="flex items-center gap-2">
+        {action}
+        {ref && <ExportButton chartRef={ref} title={title} />}
+      </div>
     </div>
     {children}
   </div>
@@ -1657,6 +1660,8 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDis
   const [reportTypeFilter, setReportTypeFilter] = useState('all');
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
   const [reportsModalType, setReportsModalType] = useState('all');
+  const [profilePlatform, setProfilePlatform] = useState('all');
+  const [posterPlatform, setPosterPlatform] = useState('all');
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -1757,6 +1762,47 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDis
     value: r.count,
     color: r.sentiment === 'positive' ? '#22c55e' : r.sentiment === 'negative' ? '#ef4444' : '#94a3b8'
   }));
+
+  // Sentiment comes from the sentiment service (services/sentiment grievance target).
+  const sentimentTotals = (data.sentiment || []).reduce((acc, r) => ({
+    ...acc,
+    [r.sentiment]: r.count,
+    total: (acc.total || 0) + r.count,
+  }), { positive: 0, neutral: 0, negative: 0, total: 0 });
+
+  const sentimentByProfile = data.sentimentByProfile || [];
+  const postersBySentiment = data.postersBySentiment || [];
+  const profilePlatforms = [...new Set(sentimentByProfile.map(r => r.platform).filter(Boolean))].sort();
+  const posterPlatforms = [...new Set(postersBySentiment.map(r => r.platform).filter(Boolean))].sort();
+  const visibleProfiles = sentimentByProfile.filter(r => profilePlatform === 'all' || r.platform === profilePlatform).slice(0, 25);
+  const visiblePosters = postersBySentiment.filter(r => posterPlatform === 'all' || r.platform === posterPlatform).slice(0, 25);
+
+  // Every count is a link into the grievances list, filtered the same way.
+  const openGrievances = ({ handle, poster, platform, sentiment }) => {
+    const params = new URLSearchParams();
+    if (handle) params.set('handle', handle);
+    if (poster) params.set('poster', poster);
+    if (platform) params.set('platform', platform);
+    if (sentiment) params.set('sentiment', sentiment);
+    if (dateFrom) params.set('from', dateFrom);
+    if (dateTo) params.set('to', dateTo);
+    navigate(`/grievances?${params.toString()}`);
+  };
+
+  const SentimentCount = ({ value, tone, onClick }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!value}
+      className={cn(
+        'w-12 rounded-md py-0.5 text-xs font-semibold tabular-nums transition-colors',
+        value ? 'hover:underline cursor-pointer' : 'cursor-default opacity-40',
+        tone === 'positive' ? 'text-emerald-700' : tone === 'negative' ? 'text-red-700' : 'text-slate-600'
+      )}
+    >
+      {value || 0}
+    </button>
+  );
 
 
 
@@ -2055,6 +2101,152 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo, districtFilter, setDis
           <KpiCard label="Criticism" value={data.criticism?.total} icon={Zap} color="#ec4899" subtitle={`${data.criticism?.shared || 0} shared`} onClick={() => openReportsModal('criticism')} />
         </motion.div>
       </div>
+
+      {/* ─── Grievance sentiment (sentiment service) ─── */}
+      <motion.div variants={stagger} className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <ChartCard ref={refs.sentiment} title="Sentiment of Grievances" subtitle="From the sentiment service" icon={PieChartIcon} iconColor="#8b5cf6">
+          {sentimentTotals.total > 0 ? (
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { key: 'negative', label: 'Negative', value: sentimentTotals.negative, cls: 'border-red-200 bg-red-50 text-red-800' },
+                  { key: 'neutral', label: 'Neutral', value: sentimentTotals.neutral, cls: 'border-slate-200 bg-slate-50 text-slate-700' },
+                  { key: 'positive', label: 'Positive', value: sentimentTotals.positive, cls: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
+                ].map(tile => (
+                  <button
+                    key={tile.key}
+                    type="button"
+                    onClick={() => openGrievances({ sentiment: tile.key })}
+                    className={cn('rounded-lg border px-3 py-2 text-left transition-transform hover:scale-[1.02]', tile.cls)}
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">{tile.label}</p>
+                    <p className="mt-0.5 text-2xl font-black">{(tile.value || 0).toLocaleString()}</p>
+                  </button>
+                ))}
+              </div>
+              <div className="h-[180px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={sentimentData} dataKey="value" nameKey="name" innerRadius={44} outerRadius={70} paddingAngle={3} cornerRadius={4}>
+                      {sentimentData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          ) : <EmptyState message="No grievance has been analysed yet" />}
+        </ChartCard>
+
+        <ChartCard
+          title="Sentiment by Tagged Account"
+          subtitle="Which monitored accounts attract complaints"
+          icon={Users}
+          iconColor="#f59e0b"
+          action={profilePlatforms.length > 1 ? (
+            <select
+              value={profilePlatform}
+              onChange={(e) => setProfilePlatform(e.target.value)}
+              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600"
+            >
+              <option value="all">All platforms</option>
+              {profilePlatforms.map(pf => <option key={pf} value={pf}>{prettify(pf)}</option>)}
+            </select>
+          ) : null}
+        >
+          {visibleProfiles.length ? (
+            <div className="max-h-[320px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-white">
+                  <tr className="text-[11px] uppercase tracking-wide text-slate-400">
+                    <th className="py-1.5 text-left font-semibold">Account</th>
+                    <th className="py-1.5 text-center font-semibold text-red-600">Neg</th>
+                    <th className="py-1.5 text-center font-semibold">Neu</th>
+                    <th className="py-1.5 text-center font-semibold text-emerald-600">Pos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleProfiles.map(row => (
+                    <tr key={`${row.platform}-${row.account}`} className="border-t border-slate-100">
+                      <td className="py-1.5 pr-2">
+                        <button
+                          type="button"
+                          onClick={() => openGrievances({ handle: row.account, platform: row.platform })}
+                          className="block max-w-[220px] truncate text-left font-semibold text-slate-700 hover:text-amber-700 hover:underline"
+                          title={`All grievances tagging ${row.account}`}
+                        >
+                          {row.display_name || row.account}
+                        </button>
+                        <span className="text-[10px] text-slate-400">{prettify(row.platform)}{row.department ? ` · ${row.department}` : ''}</span>
+                      </td>
+                      <td className="text-center"><SentimentCount value={row.negative} tone="negative" onClick={() => openGrievances({ handle: row.account, platform: row.platform, sentiment: 'negative' })} /></td>
+                      <td className="text-center"><SentimentCount value={row.neutral} tone="neutral" onClick={() => openGrievances({ handle: row.account, platform: row.platform, sentiment: 'neutral' })} /></td>
+                      <td className="text-center"><SentimentCount value={row.positive} tone="positive" onClick={() => openGrievances({ handle: row.account, platform: row.platform, sentiment: 'positive' })} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <EmptyState message="No analysed grievances for these accounts yet" />}
+        </ChartCard>
+      </motion.div>
+
+      {/* ─── Who is complaining ─── */}
+      <motion.div variants={stagger} className="mt-4">
+        <ChartCard
+          title="Complainants by Sentiment"
+          subtitle="Accounts raising the most negative grievances"
+          icon={Users}
+          iconColor="#ef4444"
+          action={posterPlatforms.length > 1 ? (
+            <select
+              value={posterPlatform}
+              onChange={(e) => setPosterPlatform(e.target.value)}
+              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600"
+            >
+              <option value="all">All platforms</option>
+              {posterPlatforms.map(pf => <option key={pf} value={pf}>{prettify(pf)}</option>)}
+            </select>
+          ) : null}
+        >
+          {visiblePosters.length ? (
+            <div className="max-h-[320px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-white">
+                  <tr className="text-[11px] uppercase tracking-wide text-slate-400">
+                    <th className="py-1.5 text-left font-semibold">Complainant</th>
+                    <th className="py-1.5 text-center font-semibold text-red-600">Neg</th>
+                    <th className="py-1.5 text-center font-semibold">Neu</th>
+                    <th className="py-1.5 text-center font-semibold text-emerald-600">Pos</th>
+                    <th className="py-1.5 text-center font-semibold">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visiblePosters.map(row => (
+                    <tr key={`${row.platform}-${row.poster}`} className="border-t border-slate-100">
+                      <td className="py-1.5 pr-2">
+                        <button
+                          type="button"
+                          onClick={() => openGrievances({ poster: row.poster, platform: row.platform })}
+                          className="block max-w-[220px] truncate text-left font-semibold text-slate-700 hover:text-amber-700 hover:underline"
+                          title={`All grievances from ${row.poster}`}
+                        >
+                          @{row.poster}
+                        </button>
+                        <span className="text-[10px] text-slate-400">{prettify(row.platform)}</span>
+                      </td>
+                      <td className="text-center"><SentimentCount value={row.negative} tone="negative" onClick={() => openGrievances({ poster: row.poster, platform: row.platform, sentiment: 'negative' })} /></td>
+                      <td className="text-center"><SentimentCount value={row.neutral} tone="neutral" onClick={() => openGrievances({ poster: row.poster, platform: row.platform, sentiment: 'neutral' })} /></td>
+                      <td className="text-center"><SentimentCount value={row.positive} tone="positive" onClick={() => openGrievances({ poster: row.poster, platform: row.platform, sentiment: 'positive' })} /></td>
+                      <td className="text-center text-xs font-semibold tabular-nums text-slate-500">{row.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <EmptyState message="No analysed grievances yet" />}
+        </ChartCard>
+      </motion.div>
 
       <Dialog open={reportsModalOpen} onOpenChange={setReportsModalOpen}>
         <DialogContent className="w-[96vw] max-w-5xl max-h-[90vh] overflow-hidden p-0">
