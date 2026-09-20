@@ -93,3 +93,13 @@ superadmin/frontend/.env
 political saga/shrug-con-keys-csv/
 political saga/shrug-shrid-keys-csv/
 political saga/shrug-pc-keys-csv/
+
+# Reference copies of sibling apps, kept locally for comparison only.
+police saga/tscan_v1
+police saga/soceye
+police saga/socye-2
+
+# The sentiment service, deployed separately. The directory name is
+# "multitennacy" (sic) — the earlier entry spelled it "multitenancy" and
+# therefore matched nothing, leaving its .env (live HF token) exposed.
+police saga/social_media_sentiment_analysis-multitennacy

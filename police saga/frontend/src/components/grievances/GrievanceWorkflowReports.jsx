@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api from '../../lib/api';
+import { resolveFileUrl } from '../../utils/fileUrl';
 import { toast } from 'sonner';
 import {
     Download, Loader2, ExternalLink, RefreshCw, ChevronDown,
@@ -238,6 +239,12 @@ const GrievanceReportDetailView = ({ report, onClose, onPrint, isVideoUrl: isVid
     };
 
     const r = report || {};
+    // The stored URL carries whichever host generated the PDF; re-point it at
+    // this build's backend so the QR and the anchor work off-box too.
+    const resolvedPdfUrl = useMemo(
+        () => resolveFileUrl(pdfUrl || r.report_pdf_url),
+        [pdfUrl, r.report_pdf_url]
+    );
     const status = statusConfig[r.status] || statusConfig.PENDING;
     const StatusIcon = status.icon;
     const mediaUrls = (Array.isArray(r.media_s3_urls) && r.media_s3_urls.length > 0 ? r.media_s3_urls : r.media_urls || []);
@@ -366,11 +373,11 @@ const GrievanceReportDetailView = ({ report, onClose, onPrint, isVideoUrl: isVid
                             <div style={{ fontSize: '18pt', fontWeight: 900, letterSpacing: '0.05em', fontFamily: 'monospace', color: '#fbbf24' }}>{r.unique_code || '—'}</div>
                             <div style={{ fontSize: '7pt', opacity: 0.7, marginTop: 2 }}>UNIQUE REPORT ID</div>
                         </div>
-                        {(pdfUrl || r.report_pdf_url) ? (
+                        {(resolvedPdfUrl) ? (
                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
                                 <div style={{ background: '#ffffff', padding: '4px', border: '1px solid #e2e8f0', borderRadius: '4px' }}>
                                     <QRCodeSVG
-                                        value={pdfUrl || r.report_pdf_url}
+                                        value={resolvedPdfUrl}
                                         size={72}
                                         level="M"
                                         includeMargin={false}
@@ -417,11 +424,11 @@ const GrievanceReportDetailView = ({ report, onClose, onPrint, isVideoUrl: isVid
                         <p className="text-xs text-slate-400 uppercase tracking-wider font-medium">Grievance Unique ID</p>
                         <p className="text-lg font-bold font-mono tracking-wide text-amber-400">{r.unique_code || '—'}</p>
                     </div>
-                    {(pdfUrl || r.report_pdf_url) ? (
+                    {(resolvedPdfUrl) ? (
                         <div className="flex flex-col items-center gap-1 ml-2">
                             <div className="bg-white p-1.5 rounded-lg shadow-sm">
                                 <QRCodeSVG
-                                    value={pdfUrl || r.report_pdf_url}
+                                    value={resolvedPdfUrl}
                                     size={52}
                                     level="M"
                                     includeMargin={false}
@@ -449,9 +456,9 @@ const GrievanceReportDetailView = ({ report, onClose, onPrint, isVideoUrl: isVid
                     </Badge>
                     {/* Generate / Download PDF */}
                     <span className="gwr-no-print flex items-center gap-3">
-                    {(pdfUrl || r.report_pdf_url) ? (
+                    {(resolvedPdfUrl) ? (
                         <a
-                            href={pdfUrl || r.report_pdf_url}
+                            href={resolvedPdfUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition-colors"
@@ -468,7 +475,7 @@ const GrievanceReportDetailView = ({ report, onClose, onPrint, isVideoUrl: isVid
                         {pdfGenerating ? (
                             <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating…</>
                         ) : (
-                            <><FileText className="h-3.5 w-3.5" /> {(pdfUrl || r.report_pdf_url) ? 'Regenerate PDF' : 'Generate PDF'}</>
+                            <><FileText className="h-3.5 w-3.5" /> {(resolvedPdfUrl) ? 'Regenerate PDF' : 'Generate PDF'}</>
                         )}
                     </button>
                     </span>

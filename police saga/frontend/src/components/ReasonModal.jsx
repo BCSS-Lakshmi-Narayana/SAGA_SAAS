@@ -5,7 +5,9 @@ import { Button } from './ui/button';
 import { ExternalLink } from 'lucide-react';
 
 // Reusable Reason Modal Component - Clean Table Design
-const ReasonModal = ({ open, onClose, alert, content, analysis }) => {
+// `title`/`notice` let non-alert surfaces (grievances) reuse this modal:
+// `notice` renders a banner for states like "analysis still pending".
+const ReasonModal = ({ open, onClose, alert, content, analysis, title = 'Alert Analysis Details', notice = null }) => {
     const [isContentExpanded, setIsContentExpanded] = useState(false);
 
     // --- DATA EXTRACTION (Priority: LLM -> Manual/Root -> Fallback) ---
@@ -40,9 +42,15 @@ const ReasonModal = ({ open, onClose, alert, content, analysis }) => {
             <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle className="text-lg font-semibold border-b pb-3">
-                        Alert Analysis Details
+                        {title}
                     </DialogTitle>
                 </DialogHeader>
+
+                {notice && (
+                    <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-300">
+                        {notice}
+                    </div>
+                )}
 
                 <div className="mt-4">
                     {/* MAIN TABLE */}

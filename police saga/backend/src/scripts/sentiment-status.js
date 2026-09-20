@@ -23,6 +23,7 @@ const Tenant = require('../models/Tenant');
 const Analysis = require('../models/Analysis');
 const Content = require('../models/Content');
 const Comment = require('../models/Comment');
+const Grievance = require('../models/Grievance');
 const http = require('../services/sentiment/sentiment.http');
 
 const tenantArg = (() => {
@@ -60,6 +61,7 @@ const main = async () => {
     try {
       await runWithTenant({ tenant: t, tenantId: t.id, connection: forTenant(t) }, async () => {
         console.log(`  content     ${fmt(await statusCounts(Content, t.id))}`);
+        console.log(`  grievances  ${fmt(await statusCounts(Grievance, t.id))}`);
         console.log(`  comments    ${fmt(await statusCounts(Comment, t.id))}`);
 
         const dup = await Analysis.aggregate([

@@ -3,6 +3,8 @@ const router = express.Router();
 const {
     getSources,
     addSource,
+    discoverFacebookSources,
+    confirmFacebookSources,
     updateSource,
     deleteSource,
     fetchSourceGrievances,
@@ -63,6 +65,11 @@ router.route('/settings')
 router.route('/sources')
     .get(getSources)
     .post(addSource);
+
+// Facebook page discovery — registered before '/sources/:id' so the words
+// 'discover-facebook' / 'confirm-facebook' are not read as a source id.
+router.post('/sources/discover-facebook', discoverFacebookSources);
+router.post('/sources/confirm-facebook', confirmFacebookSources);
 
 router.route('/sources/:id')
     .put(updateSource)

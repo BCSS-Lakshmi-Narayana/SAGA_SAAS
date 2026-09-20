@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api, { BACKEND_URL } from '../../lib/api';
+import { resolveFileUrl } from '../../utils/fileUrl';
 import { toast } from 'sonner';
 import {
     Download, Loader2, ExternalLink, RefreshCw, ChevronDown, ChevronUp,
@@ -233,11 +234,11 @@ const CriticismReportDetailView = ({ report: r, onClose, onPrint, onUpdate }) =>
                             <div style={{ fontSize: '18pt', fontWeight: 900, letterSpacing: '0.05em', fontFamily: 'monospace', color: '#f59e0b' }}>{r.unique_code || '—'}</div>
                             <div style={{ fontSize: '7pt', opacity: 0.7, marginTop: 2 }}>UNIQUE REPORT ID</div>
                         </div>
-                        {(pdfUrl || r.report_pdf_url) ? (
+                        {(resolveFileUrl(pdfUrl || r.report_pdf_url)) ? (
                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
                                 <div style={{ background: '#ffffff', padding: '4px', border: '1px solid #e2e8f0', borderRadius: '4px' }}>
                                     <QRCodeSVG
-                                        value={pdfUrl || r.report_pdf_url}
+                                        value={resolveFileUrl(pdfUrl || r.report_pdf_url)}
                                         size={72}
                                         level="M"
                                         includeMargin={false}
@@ -288,11 +289,11 @@ const CriticismReportDetailView = ({ report: r, onClose, onPrint, onUpdate }) =>
                         <p className="text-xs text-slate-400 uppercase tracking-wider font-medium">Criticism Unique ID</p>
                         <p className="text-lg font-bold font-mono tracking-wide text-amber-400">{r.unique_code || '—'}</p>
                     </div>
-                    {(pdfUrl || r.report_pdf_url) ? (
+                    {(resolveFileUrl(pdfUrl || r.report_pdf_url)) ? (
                         <div className="flex flex-col items-center gap-1 ml-2">
                             <div className="bg-white p-1.5 rounded-lg shadow-sm">
                                 <QRCodeSVG
-                                    value={pdfUrl || r.report_pdf_url}
+                                    value={resolveFileUrl(pdfUrl || r.report_pdf_url)}
                                     size={52}
                                     level="M"
                                     includeMargin={false}
@@ -314,9 +315,9 @@ const CriticismReportDetailView = ({ report: r, onClose, onPrint, onUpdate }) =>
                     <Badge className="bg-white/10 text-white/70 border-white/20 text-[10px]">
                         Created {new Date(r.created_at).toLocaleString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}
                     </Badge>
-                    {(pdfUrl || r.report_pdf_url) ? (
+                    {(resolveFileUrl(pdfUrl || r.report_pdf_url)) ? (
                         <a
-                            href={pdfUrl || r.report_pdf_url}
+                            href={resolveFileUrl(pdfUrl || r.report_pdf_url)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-semibold transition-colors"
@@ -333,7 +334,7 @@ const CriticismReportDetailView = ({ report: r, onClose, onPrint, onUpdate }) =>
                         {pdfGenerating ? (
                             <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Generating…</>
                         ) : (
-                            <><FileText className="h-3.5 w-3.5" /> {(pdfUrl || r.report_pdf_url) ? 'Regenerate PDF' : 'Generate PDF'}</>
+                            <><FileText className="h-3.5 w-3.5" /> {(resolveFileUrl(pdfUrl || r.report_pdf_url)) ? 'Regenerate PDF' : 'Generate PDF'}</>
                         )}
                     </button>
                 </div>
@@ -1567,7 +1568,7 @@ export const CriticismReports = ({ openReportCode = '', onReportCodeHandled }) =
                                             <div className="flex flex-col items-center gap-1 mr-4">
                                                 <div className="bg-white p-1 rounded-lg border border-slate-200 shadow-sm">
                                                     <QRCodeSVG
-                                                        value={selectedReport.report_pdf_url}
+                                                        value={resolveFileUrl(selectedReport.report_pdf_url)}
                                                         size={48}
                                                         level="M"
                                                         includeMargin={false}

@@ -2,16 +2,146 @@ import React, { useEffect, useRef, useState } from 'react';
 import { format, formatDistanceToNowStrict } from 'date-fns';
 import {
     Heart, MessageCircle, Repeat2, BarChart3, Bookmark,
-    BadgeCheck, Download, Loader2
+    BadgeCheck, Download, Loader2, Eye, Radar, Check
 } from 'lucide-react';
 import { Card, CardContent } from '../ui/card';
 import { Button } from '../ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { normalizeMediaList } from '../AlertCards';
+import ReasonModal from '../ReasonModal';
 import { cn } from '../../lib/utils';
 import { decodeHtmlEntities } from '../../utils/decodeHtml';
 
 let activeInlineVideoElement = null;
+
+/* ═══════════════════════════════════════════════════════════════ */
+/*        SENTIMENT ANALYSIS (services/sentiment grievance)       */
+/* ═══════════════════════════════════════════════════════════════ */
+
+const SENTIMENT_BADGE = {
+    negative: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-400',
+    positive: 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-400',
+    neutral: 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-400',
+};
+const SENTIMENT_DOT = { positive: 'bg-emerald-500', neutral: 'bg-amber-500', negative: 'bg-red-500' };
+const SENTIMENT_LABEL = { positive: 'Positive', neutral: 'Neutral', negative: 'Negative' };
+
+// Waiting/failed states, so an officer can tell "not analysed yet" from "nothing found".
+const ANALYSIS_NOTICE = {
+    pending: 'Analysis is queued and will appear here shortly.',
+    processing: 'Analysis is running now.',
+    failed: 'Analysis could not be completed for this grievance.',
+    skipped: 'No text to analyse in this grievance.',
+};
+
+/** Banner text while the pipeline has not produced a result yet. */
+const getAnalysisNotice = (grievance) => {
+    if (grievance?.analysis?.sentiment) return null;
+    return ANALYSIS_NOTICE[grievance?.analysis_status] || ANALYSIS_NOTICE.pending;
+};
+
+/**
+ * The shape ReasonModal reads. Built to match what alertController sends the
+ * same modal for a monitored post, so a grievance and an alert render alike.
+ * Each field falls back for grievances analysed before the pipeline stored the
+ * full block.
+ */
+const buildAnalysisAlert = (grievance) => {
+    const analysis = grievance?.analysis || {};
+    const llm = analysis.llm_analysis || null;
+    const keywords = (analysis.triggered_keywords?.length ? analysis.triggered_keywords : analysis.keywords) || [];
+    const highlights = analysis.highlights?.length ? analysis.highlights : keywords;
+    const riskScore = analysis.risk_score ?? llm?.score ?? 0;
+    const reasoning = analysis.explanation || analysis.reasoning || llm?.reasoning || '';
+    const reasons = analysis.reasons?.length ? analysis.reasons : (reasoning ? [reasoning] : []);
+    return {
+        llm_analysis: llm,
+        risk_level: analysis.risk_level || 'low',
+        risk_score: riskScore,
+        threat_details: {
+            intent: analysis.intent || llm?.intent || '',
+            reasons,
+            highlights,
+            risk_score: riskScore,
+        },
+        violated_policies: analysis.violated_policies || [],
+        legal_sections: analysis.legal_sections || [],
+        matched_keywords_normalized: keywords,
+        triggered_keywords: keywords,
+        classification_explanation: reasoning,
+        stance: analysis.stance || null,
+        signals: analysis.signals || [],
+        description: decodeHtmlEntities(grievance?.content?.full_text || grievance?.content?.text || ''),
+        platform: grievance?.platform || 'x',
+        content_url: grievance?.tweet_url || null,
+    };
+};
+
+const SentimentBadge = ({ grievance, onOpen }) => {
+    const sentiment = grievance?.analysis?.sentiment;
+    const status = grievance?.analysis_status;
+    if (!sentiment || !SENTIMENT_LABEL[sentiment]) {
+        const notice = ANALYSIS_NOTICE[status];
+        if (!notice) return null;
+        return <span className="text-[11px] text-slate-400 dark:text-slate-500" title={notice}>Analysis {status}</span>;
+    }
+    const level = grievance?.analysis?.risk_level;
+    const score = grievance?.analysis?.risk_score;
+    return (
+        <button
+            type="button"
+            onClick={onOpen}
+            title={`View AI analysis${level ? ` · ${level} risk${typeof score === 'number' ? ` (${score})` : ''}` : ''}`}
+            className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-all active:scale-95',
+                SENTIMENT_BADGE[sentiment]
+            )}
+        >
+            <span className={cn('h-1.5 w-1.5 rounded-full', SENTIMENT_DOT[sentiment])} />
+            {SENTIMENT_LABEL[sentiment]}
+        </button>
+    );
+};
+
+const XBrandMark = ({ className }) => (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor">
+        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+    </svg>
+);
+const FacebookBrandMark = ({ className }) => (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor">
+        <path d="M22 12.06C22 6.505 17.523 2 12 2S2 6.505 2 12.06c0 5.02 3.657 9.184 8.438 9.94v-7.03H7.898v-2.91h2.54V9.845c0-2.507 1.492-3.89 3.777-3.89 1.094 0 2.238.196 2.238.196v2.459h-1.26c-1.243 0-1.63.771-1.63 1.562v1.878h2.773l-.443 2.91h-2.33V22c4.78-.756 8.437-4.92 8.437-9.94z" />
+    </svg>
+);
+const WhatsAppBrandMark = ({ className }) => (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor">
+        <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.46 1.32 4.96L2.05 22l5.25-1.38a9.85 9.85 0 0 0 4.74 1.21h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.85 9.85 0 0 0 12.04 2z" />
+    </svg>
+);
+
+const PLATFORM_BADGE_STYLE = {
+    x: { bg: 'bg-black dark:bg-white', icon: 'text-white dark:text-black', Icon: XBrandMark },
+    facebook: { bg: 'bg-[#1877F2]', icon: 'text-white', Icon: FacebookBrandMark },
+    whatsapp: { bg: 'bg-[#25D366]', icon: 'text-white', Icon: WhatsAppBrandMark },
+};
+
+// Small circular platform mark, pinned to an avatar's corner — the primary
+// "which platform is this" signal now that the All tab mixes X, Facebook and
+// WhatsApp cards, which can otherwise look alike at a glance.
+const PlatformCornerBadge = ({ platform, className = '' }) => {
+    const key = String(platform || '').toLowerCase();
+    const style = PLATFORM_BADGE_STYLE[key];
+    if (!style) return null;
+    const { Icon } = style;
+    return (
+        <span
+            className={cn('flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full ring-2 ring-white dark:ring-slate-900', style.bg, className)}
+            title={key === 'x' ? 'X (Twitter)' : key === 'facebook' ? 'Facebook' : 'WhatsApp'}
+        >
+            <Icon className={cn('h-2.5 w-2.5', style.icon)} />
+        </span>
+    );
+};
 
 const GlobeIcon = ({ className }) => (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className={className}>
@@ -292,9 +422,76 @@ const InlineMediaTile = ({ item, getProxiedMediaUrl, className = '', objectFit =
     );
 };
 
+// Platforms this backend can actually monitor as a Source.
+const MONITORABLE_PLATFORMS = ['x', 'facebook', 'youtube', 'instagram'];
+
 const ActionButtons = ({ grievance, onAction, isDownloading = false, showDownload = true }) => {
+    const [showAnalysis, setShowAnalysis] = useState(false);
+    const [addingSource, setAddingSource] = useState(false);
+    const [addedSource, setAddedSource] = useState(false);
+
+    const platform = (grievance?.platform || 'x').toLowerCase();
+    const handle = grievance?.posted_by?.handle || '';
+    const canMonitor = MONITORABLE_PLATFORMS.includes(platform) && !!handle;
+
+    const handleAddToSources = async (e) => {
+        e.stopPropagation();
+        if (!canMonitor || addingSource || addedSource) return;
+        setAddingSource(true);
+        const result = await onAction?.('add_to_sources', { grievance });
+        setAddingSource(false);
+        // Anything but an explicit false counts as success: most onAction wiring
+        // returns nothing, and a silent no-op should not look like a failure.
+        if (result !== false) setAddedSource(true);
+    };
     return (
         <div className="flex items-center gap-1 shrink-0">
+            <ReasonModal
+                open={showAnalysis}
+                onClose={() => setShowAnalysis(false)}
+                alert={buildAnalysisAlert(grievance)}
+                content={{ text: decodeHtmlEntities(grievance?.content?.full_text || grievance?.content?.text || '') }}
+                analysis={grievance?.analysis || null}
+                title="Grievance Analysis Details"
+                notice={getAnalysisNotice(grievance)}
+            />
+            <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-slate-700 bg-slate-100 hover:bg-slate-200 ring-1 ring-slate-200 transition-all duration-150 active:scale-95 active:translate-y-[1px]"
+                title="View AI Analysis"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    setShowAnalysis(true);
+                }}
+            >
+                <Eye className="h-4 w-4" />
+            </Button>
+            <Button
+                variant="ghost"
+                size="icon"
+                disabled={!canMonitor || addingSource || addedSource}
+                className={cn(
+                    'h-7 w-7 ring-1 transition-all duration-150 active:scale-95 active:translate-y-[1px] disabled:opacity-50',
+                    addedSource
+                        ? 'text-emerald-700 bg-emerald-100 ring-emerald-200'
+                        : 'text-teal-800 bg-teal-100 hover:bg-teal-200 ring-teal-200'
+                )}
+                title={
+                    !canMonitor
+                        ? 'Monitoring is not available for this post'
+                        : addedSource
+                            ? `@${String(handle).replace(/^@/, '')} added to monitoring sources`
+                            : `Add @${String(handle).replace(/^@/, '')} to monitoring sources`
+                }
+                onClick={handleAddToSources}
+            >
+                {addingSource
+                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                    : addedSource
+                        ? <Check className="h-4 w-4" />
+                        : <Radar className="h-4 w-4" />}
+            </Button>
             {showDownload && (
                 <Button
                     variant="ghost"
@@ -721,11 +918,12 @@ const XLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState = {}, 
 
             {/* MAIN TWEET */}
             <div className="flex gap-3">
-                <div className="shrink-0 pt-0.5 z-10">
+                <div className="relative shrink-0 pt-0.5 z-10">
                     <Avatar className="h-10 w-10 ring-4 ring-white">
                         <AvatarImage src={user.profile_image_url} />
                         <AvatarFallback className="text-sm bg-[#1d9bf0] text-white">{(user.display_name || handle || '?')[0]?.toUpperCase()}</AvatarFallback>
                     </Avatar>
+                    <PlatformCornerBadge platform={grievance.platform || 'x'} className="absolute -bottom-0.5 -right-0.5" />
                 </div>
                 <div className="flex-1 min-w-0">
                     {ctx.reposted_from?.tweet_id && (
@@ -866,10 +1064,13 @@ const FacebookLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState
             <div className={cn(hasParentPost ? "pl-4" : "")}> 
                 <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                        <Avatar className="h-10 w-10 ring-1 ring-slate-200">
-                            <AvatarImage src={user.profile_image_url} />
-                            <AvatarFallback className="text-sm bg-[#1877F2] text-white">{(user.display_name || '?')[0]?.toUpperCase()}</AvatarFallback>
-                        </Avatar>
+                        <div className="relative shrink-0">
+                            <Avatar className="h-10 w-10 ring-1 ring-slate-200">
+                                <AvatarImage src={user.profile_image_url} />
+                                <AvatarFallback className="text-sm bg-[#1877F2] text-white">{(user.display_name || '?')[0]?.toUpperCase()}</AvatarFallback>
+                            </Avatar>
+                            <PlatformCornerBadge platform={grievance.platform || 'facebook'} className="absolute -bottom-0.5 -right-0.5" />
+                        </div>
                         <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1.5">
                                 <span className="font-semibold text-[15px] text-[#050505]">{user.display_name || user.handle}</span>
@@ -934,7 +1135,10 @@ const WhatsAppLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState
         }}>
             <div className="flex items-start justify-between gap-2 mb-2">
                 <div className="min-w-0">
-                    <p className="text-[12.5px] font-semibold text-[#0f172a] truncate">{displayName}</p>
+                    <div className="flex items-center gap-1.5">
+                        <PlatformCornerBadge platform="whatsapp" />
+                        <p className="truncate text-[12.5px] font-semibold text-[#0f172a]">{displayName}</p>
+                    </div>
                     <WorkflowMeta grievance={grievance} onAction={onAction} />
                 </div>
                 <ActionButtons grievance={grievance} onAction={onAction} isDownloading={!!downloadState?.downloading} />
@@ -983,6 +1187,7 @@ const WhatsAppLayout = ({ grievance, getProxiedMediaUrl, onAction, downloadState
 /*                 MAIN GRIEVANCE CARD                     */
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 export const GrievanceCard = ({ grievance, onAction, getProxiedMediaUrl, downloadState = {}, isActioned = false, isSelected = false, compact = false }) => {
+    const [showAnalysis, setShowAnalysis] = useState(false);
     const platform = (grievance.platform || 'x').toLowerCase();
     const isX = platform === 'x' || platform === 'twitter';
     const isFB = platform === 'facebook';
@@ -1024,11 +1229,24 @@ export const GrievanceCard = ({ grievance, onAction, getProxiedMediaUrl, downloa
 
             {/* Footer */}
             <div className="bg-slate-50/80 dark:bg-slate-800/80 border-t border-slate-100 dark:border-slate-700 px-4 py-1.5 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
-                <span>Detected {timeAgo(grievance.detected_date || grievance.created_at)} ago</span>
+                <div className="flex items-center gap-2">
+                    <span>Detected {timeAgo(grievance.detected_date || grievance.created_at)} ago</span>
+                    <SentimentBadge grievance={grievance} onOpen={() => setShowAnalysis(true)} />
+                </div>
                 <button type="button" className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 flex items-center gap-1 transition-all duration-150 active:scale-95 active:translate-y-[1px]" onClick={() => onAction?.('view', { grievance })}>
                     Details <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3"><path d="m9 18 6-6-6-6" /></svg>
                 </button>
             </div>
+
+            <ReasonModal
+                open={showAnalysis}
+                onClose={() => setShowAnalysis(false)}
+                alert={buildAnalysisAlert(grievance)}
+                content={{ text: decodeHtmlEntities(grievance?.content?.full_text || grievance?.content?.text || '') }}
+                analysis={grievance?.analysis || null}
+                title="Grievance Analysis Details"
+                notice={getAnalysisNotice(grievance)}
+            />
         </Card>
     );
 };

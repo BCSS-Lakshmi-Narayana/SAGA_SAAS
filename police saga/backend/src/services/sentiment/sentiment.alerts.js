@@ -11,6 +11,7 @@ const Alert = require('../../models/Alert');
 const Source = require('../../models/Source');
 const { checkVelocity, updateEngagementHistory } = require('../velocityAlertService');
 const { sendAlertEmail } = require('../emailService');
+const { clearAlertCache } = require('../alertCache');
 
 const QUIET_INTENTS = ['Neutral', 'Unknown', 'Normal', 'Monitor'];
 
@@ -57,6 +58,9 @@ const raiseContentAlert = async (content, mapped, { analysisId, settings }) => {
       { tenant_id: content.tenant_id, id: existing.id },
       { $set: { ...analysisData, alert_type: existing.alert_type === 'velocity' ? 'velocity' : baseType } },
     );
+    // The list is cached for 20s; without this the refreshed risk sits behind
+    // a stale read and the alert looks unchanged.
+    await clearAlertCache();
     return { created: false, updated: true, alertId: existing.id };
   }
 
@@ -88,6 +92,9 @@ const raiseContentAlert = async (content, mapped, { analysisId, settings }) => {
     author,
     author_handle: content.author_handle,
   });
+
+  // Before the email, so the alert is visible the moment anyone looks.
+  await clearAlertCache();
 
   if (settings?.enable_email_alerts && settings.alert_emails?.length) {
     sendAlertEmail(settings.smtp_config, settings.alert_emails, {

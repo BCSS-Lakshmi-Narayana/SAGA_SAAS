@@ -2,6 +2,7 @@
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
+const { analysisStatusFields, applyAnalysisStatusIndexes } = require('./analysisStatusFields');
 const createGrievanceMediaItemDefinition = () => ({
   type: { type: String, enum: ['photo', 'video', 'animated_gif'] },
   url: { type: String },
@@ -291,13 +292,57 @@ const grievanceSchema = new mongoose.Schema({
       department: { type: String }
     }
   },
-  // AI Analysis (if available)
+  // AI analysis, written by services/sentiment (grievance target) from the
+  // sentiment service result. `urgency` mirrors risk_level so existing readers
+  // (intelligence dashboard, campaign suggestions) keep working.
   analysis: {
     sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
+    sentiment_confidence: { type: Number },
     urgency: { type: String, enum: ['low', 'medium', 'high', 'critical'] },
     keywords: [{ type: String }],
-    summary: { type: String }
+    summary: { type: String },
+    category: { type: String },
+    intent: { type: String },
+    risk_score: { type: Number },
+    risk_level: { type: String, enum: ['low', 'medium', 'high'] },
+    reasoning: { type: String },
+    recommended_action: { type: String },
+    stance: { type: String },
+    language: { type: String },
+    english_text: { type: String },
+    triggered_keywords: [{ type: String }],
+    violated_policies: { type: mongoose.Schema.Types.Mixed, default: [] },
+    legal_sections: { type: mongoose.Schema.Types.Mixed, default: [] },
+    llm_analysis: { type: mongoose.Schema.Types.Mixed, default: null },
+    model: { type: String },
+    analysis_source: { type: String },
+    // Parity with the Analysis document the content pipeline writes: a grievance
+    // stores the same block inline (it gets no Analysis row, because Command
+    // Center aggregates that collection bare and would count grievances as
+    // monitored posts). Keep these in step with models/Analysis.js.
+    explanation: { type: String },
+    confidence: { type: Number },
+    stance_confidence: { type: Number },
+    signals: [{ type: String }],
+    keyword_context: { type: mongoose.Schema.Types.Mixed, default: [] },
+    matched_keywords: { type: mongoose.Schema.Types.Mixed, default: [] },
+    policy_triggered_keywords: [{ type: String }],
+    reasons: [{ type: String }],
+    highlights: [{ type: String }],
+    evidence_confidence: { type: String },
+    // Provenance, as soceye records it: which provider answered and
+    // through which endpoint.
+    source: { type: String },
+    analyzed_via: { type: String },
+    was_translated: { type: Boolean },
+    thresholds: { type: mongoose.Schema.Types.Mixed },
+    violence_score: { type: Number },
+    threat_score: { type: Number },
+    hate_score: { type: Number },
+    analyzed_at: { type: Date }
   },
+  // Sentiment-pipeline work tracking (claim, retry, recovery) — same fields as Content/Comment.
+  ...analysisStatusFields,
   // Is this grievance currently visible/active
   is_active: {
     type: Boolean,
@@ -352,6 +397,10 @@ grievanceSchema.index({ 'query_workflow.status': 1, post_date: -1 });
 grievanceSchema.index({ 'suggestion.unique_code': 1 }, { sparse: true });
 // District-scoped officer list: { tenant_id, districts: { $in }, ... } sorted by post_date desc, id desc
 grievanceSchema.index({ tenant_id: 1, districts: 1, post_date: -1, id: -1 });
+applyAnalysisStatusIndexes(grievanceSchema);
+// Grievance list/dashboard filters on the analysis result.
+grievanceSchema.index({ tenant_id: 1, 'analysis.sentiment': 1, post_date: -1 });
+grievanceSchema.index({ tenant_id: 1, 'analysis.risk_level': 1, post_date: -1 });
 
 // Virtual for generating report number
 grievanceSchema.methods.generateReportNumber = async function () {

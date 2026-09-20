@@ -20,7 +20,9 @@ const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
 const crypto = require('crypto');
 
-const MAX_SOURCES_PER_PLATFORM = 5;
+// Per-tenant cap, per platform. Telangana runs ~46 Facebook pages and ~33 X handles,
+// so this is configurable rather than fixed at the original 5.
+const MAX_SOURCES_PER_PLATFORM = Math.max(1, Number(process.env.GRIEVANCE_MAX_SOURCES_PER_PLATFORM) || 5);
 const TWILIO_ACK_XML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
 
 const invalidateGrievanceCaches = async () => {
@@ -136,7 +138,10 @@ const buildListQuery = (params = {}, options = {}) => {
         from,
         to,
         source_id,
-        category
+        category,
+        sentiment,
+        risk_level,
+        poster_handle
     } = params;
 
     const { includeTab = true } = options;
@@ -158,6 +163,10 @@ const buildListQuery = (params = {}, options = {}) => {
     }
     if (source_id && source_id !== 'all') query.grievance_source_id = source_id;
 
+    // Who complained (drill-down from the intelligence dashboard).
+    const normalizedPoster = String(poster_handle || '').trim().replace(/^@/, '');
+    if (normalizedPoster) query['posted_by.handle'] = normalizedPoster;
+
     if (platform && platform !== 'all') {
         query.platform = platform;
     }
@@ -168,6 +177,16 @@ const buildListQuery = (params = {}, options = {}) => {
             { 'criticism.category': category },
             { 'suggestion.category': category }
         ];
+    }
+
+    // Sentiment-service results (services/sentiment grievance target).
+    const normalizedSentiment = String(sentiment || '').trim().toLowerCase();
+    if (['positive', 'neutral', 'negative'].includes(normalizedSentiment)) {
+        query['analysis.sentiment'] = normalizedSentiment;
+    }
+    const normalizedRiskLevel = String(risk_level || '').trim().toLowerCase();
+    if (['low', 'medium', 'high'].includes(normalizedRiskLevel)) {
+        query['analysis.risk_level'] = normalizedRiskLevel;
     }
 
     if (includeTab) {
@@ -421,6 +440,134 @@ const addSource = async (req, res) => {
 };
 
 /**
+ * @desc    Search Facebook pages to add as grievance sources
+ * @route   POST /api/grievances/sources/discover-facebook
+ * @access  Private
+ *
+ * Facebook has no @handle lookup, so pages are found by name. Each search term
+ * is one provider call; results are merged, deduped and marked with whether the
+ * tenant already monitors them. Nothing is saved here.
+ */
+const discoverFacebookSources = async (req, res) => {
+    try {
+        const terms = Array.isArray(req.body?.queries) ? req.body.queries : [req.body?.query];
+        const cleanTerms = [...new Set(terms.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 10);
+        if (!cleanTerms.length) {
+            return res.status(400).json({ message: 'At least one search term is required' });
+        }
+
+        const existing = await GrievanceSource.find(withTenant(req, { platform: 'facebook' })).select('handle').lean();
+        const existingHandles = new Set(existing.map((s) => String(s.handle).toLowerCase()));
+
+        const byId = new Map();
+        let failed = 0;
+        for (const term of cleanTerms) {
+            try {
+                const pages = await rapidApiFacebookService.searchPages(term, { limit: 5 });
+                for (const page of pages || []) {
+                    const id = String(page?.id || '').trim();
+                    if (!id) continue;
+                    const hit = byId.get(id) || {
+                        id,
+                        name: page.name || page.title || id,
+                        url: page.url || `https://facebook.com/${id}`,
+                        profile_image_url: page.image || page.profileImageUrl || '',
+                        verified: Boolean(page.is_verified || page.isVerified),
+                        followers: Number(page.followers || page.follower_count || 0),
+                        already_added: existingHandles.has(id.toLowerCase()),
+                        matched_queries: [],
+                    };
+                    if (!hit.matched_queries.includes(term)) hit.matched_queries.push(term);
+                    byId.set(id, hit);
+                }
+            } catch (err) {
+                failed += 1;
+                console.warn(`[GrievanceDiscovery] "${term}" failed: ${err.message}`);
+            }
+        }
+
+        // Verified pages first, then by reach: official handles outrank parody pages.
+        const candidates = [...byId.values()].sort((a, b) => (Number(b.verified) - Number(a.verified)) || (b.followers - a.followers));
+        res.status(200).json({ candidates, searched: cleanTerms, partial: failed > 0 });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+/**
+ * @desc    Add discovered Facebook pages as grievance sources
+ * @route   POST /api/grievances/sources/confirm-facebook
+ * @access  Private
+ *
+ * Takes the pages the officer ticked, with the ids discovery already resolved,
+ * so confirming costs no further provider calls.
+ */
+const confirmFacebookSources = async (req, res) => {
+    try {
+        const pages = Array.isArray(req.body?.pages) ? req.body.pages : [];
+        if (!pages.length) {
+            return res.status(400).json({ message: 'No pages selected' });
+        }
+
+        const districtCheck = validateScopedDistricts(req, req.body?.districts);
+        if (!districtCheck.ok) {
+            return res.status(400).json({ message: districtErrorMessage(districtCheck) });
+        }
+
+        const added = [];
+        const skipped = [];
+        for (const page of pages) {
+            const handle = String(page?.id || '').trim();
+            if (!handle) {
+                skipped.push({ page, reason: 'missing page id' });
+                continue;
+            }
+
+            const count = await GrievanceSource.countDocuments(withTenant(req, { platform: 'facebook' }));
+            if (count >= MAX_SOURCES_PER_PLATFORM) {
+                skipped.push({ page, reason: `maximum of ${MAX_SOURCES_PER_PLATFORM} facebook accounts reached` });
+                continue;
+            }
+
+            const exists = await GrievanceSource.findOne(withTenant(req, {
+                platform: 'facebook',
+                handle: { $regex: new RegExp(`^${escapeRegex(handle)}$`, 'i') },
+            }));
+            if (exists) {
+                skipped.push({ page, reason: 'already added' });
+                continue;
+            }
+
+            const source = new GrievanceSource({
+                tenant_id: req.tenantId,
+                handle,
+                display_name: page.name || handle,
+                profile_image_url: page.profile_image_url || '',
+                is_verified: Boolean(page.verified),
+                department: page.department || 'Government',
+                platform: 'facebook',
+                state: req.body?.state || '',
+                districts: districtCheck.districts,
+                created_by: req.user?.id || 'system',
+            });
+            await source.save();
+            added.push(source);
+
+            await logAudit(req, 'CREATE', 'GRIEVANCE_SOURCE', source.id, `Added Facebook grievance source: ${source.display_name} (${handle})`);
+            logHistory(req, {
+                module: 'grievances', action: 'create', recordId: source.id,
+                recordLabel: `${source.display_name} (facebook)`, state: source.state, districts: source.districts,
+                changes: { handle, platform: 'facebook', districts: districtCheck.districts },
+            });
+        }
+
+        res.status(201).json({ added, skipped, addedCount: added.length });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+/**
  * @desc    Update a grievance source
  * @route   PUT /api/grievances/sources/:id
  * @access  Private
@@ -522,7 +669,8 @@ const fetchAllGrievances = async (req, res) => {
     try {
         const { start_date, end_date } = req.body;
 
-        const result = await grievanceService.fetchAllGrievances(start_date, end_date);
+        // Tenant-scoped: without it this sweeps every tenant's sources.
+        const result = await grievanceService.fetchAllGrievances(start_date, end_date, req.tenantId);
         await invalidateGrievanceCaches();
 
         await logAudit(
@@ -1004,6 +1152,8 @@ const ingestWhatsAppWebhook = async (req, res) => {
 
         try {
             await grievance.save();
+            // Created pending; start this tenant's analysis run now.
+            require('../services/sentiment').kick();
             await invalidateGrievanceCaches();
         } catch (saveError) {
             // Dedupe on concurrent webhook retries.
@@ -1480,6 +1630,8 @@ const enrichGrievanceContext = async (req, res) => {
 module.exports = {
     getSources,
     addSource,
+    discoverFacebookSources,
+    confirmFacebookSources,
     updateSource,
     deleteSource,
     fetchSourceGrievances,

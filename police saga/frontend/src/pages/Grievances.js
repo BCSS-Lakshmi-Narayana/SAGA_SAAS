@@ -153,6 +153,15 @@ const DetailPopupMediaTile = ({ media, getProxiedMediaUrl, activeVideoRef, class
 /* ═══════════════════════════════════════════════════════════════ */
 /*                       MAIN COMPONENT                          */
 /* ═══════════════════════════════════════════════════════════════ */
+// Follower counts run into the millions; the dialog row has no space for them.
+const formatFollowerCount = (value) => {
+    const n = Number(value) || 0;
+    if (n >= 10000000) return `${(n / 10000000).toFixed(1).replace(/\.0$/, '')}Cr`;
+    if (n >= 100000) return `${(n / 100000).toFixed(1).replace(/\.0$/, '')}L`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+    return String(n);
+};
+
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
 
@@ -443,6 +452,7 @@ const Grievances = () => {
     const [sources, setSources] = useState([]);
     const [sourcesLoading, setSourcesLoading] = useState(false);
     const [showAddSource, setShowAddSource] = useState(false);
+    const [addSourcePlatform, setAddSourcePlatform] = useState('x');
     const [addSourceHandle, setAddSourceHandle] = useState('');
     const [addSourceDept, setAddSourceDept] = useState('');
     const [addSourceDistricts, setAddSourceDistricts] = useState([]);
@@ -497,6 +507,14 @@ const Grievances = () => {
 
     // Top Navbar Filters
     const [navbarPlatform, setNavbarPlatform] = useState('all');
+    const [sentimentFilter, setSentimentFilter] = useState('all');
+    const [posterHandle, setPosterHandle] = useState(null);
+    const statsRequestSeqRef = useRef(0);
+    const [discoverOpen, setDiscoverOpen] = useState(false);
+    const [discoverQuery, setDiscoverQuery] = useState('');
+    const [discovering, setDiscovering] = useState(false);
+    const [discoverResults, setDiscoverResults] = useState([]);
+    const [discoverSelected, setDiscoverSelected] = useState([]);
     const [navbarStatus, setNavbarStatus] = useState('total');
 
     const grievanceStatusFeatureMap = useMemo(() => ({
@@ -553,8 +571,8 @@ const Grievances = () => {
             setActiveTab('all');
         }
 
-        const normalizedPlatform = rawPlatform === 'twitter' ? 'x' : rawPlatform;
-        const validPlatforms = ['all', 'x'];
+        const normalizedPlatform = rawPlatform === 'twitter' ? 'x' : (rawPlatform === 'fb' ? 'facebook' : rawPlatform);
+        const validPlatforms = ['all', 'x', 'facebook', 'whatsapp'];
         if (normalizedPlatform && validPlatforms.includes(normalizedPlatform)) {
             setNavbarPlatform(normalizedPlatform);
             setPlatformFilter(normalizedPlatform);
@@ -565,6 +583,24 @@ const Grievances = () => {
             setNavbarPlatform('all');
             setPlatformFilter('all');
         }
+        // Intelligence dashboard drill-downs: ?sentiment=&handle=&poster=&from=&to=
+        const rawSentiment = (searchParams.get('sentiment') || '').toLowerCase();
+        setSentimentFilter(['positive', 'neutral', 'negative'].includes(rawSentiment) ? rawSentiment : 'all');
+
+        const rawHandle = (searchParams.get('handle') || '').trim();
+        if (rawHandle) setSelectedHandle(rawHandle);
+
+        const rawPoster = (searchParams.get('poster') || '').trim();
+        setPosterHandle(rawPoster || null);
+
+        const parseUrlDate = (value) => {
+            if (!value) return null;
+            const parsed = new Date(value);
+            return isNaN(parsed.getTime()) ? null : parsed;
+        };
+        const fromDate = parseUrlDate(searchParams.get('from'));
+        const toDate = parseUrlDate(searchParams.get('to'));
+        if (fromDate || toDate) setDateRange({ from: fromDate, to: toDate });
     }, [searchParams]);
 
     // Keep tab and top navbar status aligned so payload filters match what user selected.
@@ -981,14 +1017,14 @@ const Grievances = () => {
         if (!allowedNavbarStatuses.includes(navbarStatus)) return;
         fetchDashboardStats();
         fetchGrievances();
-    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, allowedNavbarStatuses]);
+    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, posterHandle, allowedNavbarStatuses]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
         try {
             const res = await api.get('/grievances/sources');
             const rows = Array.isArray(res.data) ? res.data : [];
-            setSources(rows.filter((source) => String(source?.platform || '').toLowerCase() === 'x'));
+            setSources(rows);
         } catch (error) {
             console.error('Failed to fetch sources', error);
         } finally {
@@ -1000,10 +1036,20 @@ const Grievances = () => {
         try {
             const effectivePlatform = navbarPlatform && navbarPlatform !== 'all'
                 ? navbarPlatform
-                : (platformFilter && platformFilter !== 'all' ? platformFilter : 'x');
+                : (platformFilter && platformFilter !== 'all' ? platformFilter : 'all');
             const platformParam = { platform: effectivePlatform };
+            // The pills must count what the list shows, so every active filter goes too.
+            const statsParams = { ...platformParam };
+            if (selectedHandle) statsParams.handle = selectedHandle;
+            if (posterHandle) statsParams.poster_handle = posterHandle;
+            if (sentimentFilter !== 'all') statsParams.sentiment = sentimentFilter;
+            if (debouncedSearch) statsParams.search = debouncedSearch;
+            if (dateRange.from) statsParams.from = dateRange.from.toISOString();
+            if (dateRange.to) statsParams.to = dateRange.to.toISOString();
+            const listFiltered = Object.keys(statsParams).length > 1;
 
-            const requests = [api.get('/grievances/stats', { params: platformParam })];
+            const seq = ++statsRequestSeqRef.current;
+            const requests = [api.get('/grievances/stats', { params: statsParams })];
             if (canAccessGrievanceReports) {
                 requests.push(api.get('/grievance-workflow/reports', {
                     params: {
@@ -1015,8 +1061,22 @@ const Grievances = () => {
             }
 
             const [statsRes, wfRes] = await Promise.all(requests);
+            // A slower unfiltered response must not overwrite a newer filtered one.
+            if (seq !== statsRequestSeqRef.current) return;
             if (statsRes.data) setStats(statsRes.data);
-            if (wfRes?.data?.stats) {
+
+            // With filters on, the workflow-report endpoint counts the whole
+            // platform, so the filtered grievance stats are the honest source.
+            const filteredCounts = statsRes.data;
+            if (listFiltered && filteredCounts) {
+                setWorkflowStats({
+                    total: filteredCounts.total ?? 0,
+                    pending: filteredCounts.pending ?? 0,
+                    escalated: filteredCounts.escalated ?? 0,
+                    closed: filteredCounts.closed ?? 0,
+                    fir: filteredCounts.converted_to_fir ?? 0
+                });
+            } else if (wfRes?.data?.stats) {
                 setWorkflowStats(wfRes.data.stats);
             } else if (!canAccessGrievanceReports) {
                 setWorkflowStats({ total: 0, pending: 0, escalated: 0, closed: 0, fir: 0 });
@@ -1068,7 +1128,9 @@ const Grievances = () => {
             // Apply navbar platform filter (takes precedence)
             params.platform = navbarPlatform && navbarPlatform !== 'all'
                 ? navbarPlatform
-                : (platformFilter && platformFilter !== 'all' ? platformFilter : 'x');
+                : (platformFilter && platformFilter !== 'all' ? platformFilter : 'all');
+            if (sentimentFilter !== 'all') params.sentiment = sentimentFilter;
+            if (posterHandle) params.poster_handle = posterHandle;
 
             // Apply handle filter
             if (selectedHandle) {
@@ -1091,11 +1153,12 @@ const Grievances = () => {
             } else {
                 setGrievances(rows);
             }
-            setPagination({
+            setPagination(prev => ({
                 hasMore: data.pagination?.hasMore || false,
                 nextCursor: data.pagination?.nextCursor || null,
-                total: data.pagination?.total ?? 0
-            });
+                // Cursor pages don't repeat the total; keep the one from page 1.
+                total: data.pagination?.total ?? (cursor ? prev.total : 0)
+            }));
 
             // Background enrichment: silently fetch missing parent/quoted tweet content
             const needsEnrich = (node) =>
@@ -1147,6 +1210,63 @@ const Grievances = () => {
     };
 
     /* ─── Source Management ─── */
+    // Facebook has no @handle lookup, so pages are found by name and confirmed.
+    const handleDiscoverFacebook = async () => {
+        const query = discoverQuery.trim();
+        if (!query) {
+            toast.error('Enter a page name to search');
+            return;
+        }
+        setDiscovering(true);
+        try {
+            const res = await api.post('/grievances/sources/discover-facebook', {
+                queries: query.split(',').map((q) => q.trim()).filter(Boolean),
+            });
+            const candidates = Array.isArray(res.data?.candidates) ? res.data.candidates : [];
+            setDiscoverResults(candidates);
+            setDiscoverSelected(candidates.filter((c) => c.verified && !c.already_added).map((c) => c.id));
+            if (!candidates.length) toast.info('No Facebook pages matched that search');
+            else if (res.data?.partial) toast.warning('Some searches failed; showing partial results');
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Facebook page search failed');
+        } finally {
+            setDiscovering(false);
+        }
+    };
+
+    const handleConfirmDiscovered = async () => {
+        const pages = discoverResults.filter((c) => discoverSelected.includes(c.id));
+        if (!pages.length) {
+            toast.error('Select at least one page');
+            return;
+        }
+        if (!hasValidDistrictSelection(addSourceDistricts)) {
+            toast.error('Please select at least one district');
+            return;
+        }
+        setAddingSource(true);
+        try {
+            const res = await api.post('/grievances/sources/confirm-facebook', {
+                pages,
+                state: scopedState || '',
+                districts: addSourceDistricts,
+            });
+            const added = Array.isArray(res.data?.added) ? res.data.added : [];
+            if (added.length) setSources((prev) => [...added, ...prev]);
+            toast.success('Added ' + added.length + ' Facebook page(s)');
+            (res.data?.skipped || []).forEach((item) => toast.info('Skipped ' + (item.page?.name || item.page?.id) + ': ' + item.reason));
+            setDiscoverOpen(false);
+            setDiscoverResults([]);
+            setDiscoverSelected([]);
+            setDiscoverQuery('');
+            setAddSourceDistricts([]);
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to add pages');
+        } finally {
+            setAddingSource(false);
+        }
+    };
+
     const handleAddSource = async () => {
         if (!addSourceHandle.trim()) {
             toast.error('Please enter an account handle or ID');
@@ -1160,15 +1280,13 @@ const Grievances = () => {
         try {
             const res = await api.post('/grievances/sources', {
                 handle: addSourceHandle.trim(),
-                platform: 'x',
+                platform: addSourcePlatform,
                 department: addSourceDept || undefined,
                 state: scopedState || '',
                 districts: addSourceDistricts,
             });
             toast.success(`Source "${res.data.display_name || addSourceHandle}" added successfully`);
-            if (String(res.data?.platform || '').toLowerCase() === 'x') {
-                setSources(prev => [res.data, ...prev]);
-            }
+            setSources(prev => [res.data, ...prev]);
             setShowAddSource(false);
             setAddSourceHandle('');
             setAddSourceDept('');
@@ -1487,10 +1605,68 @@ const Grievances = () => {
         fetchDashboardStats();
     };
 
+    // ?handle=TelanganaDGP should select the stored source (@TelanganaDGP).
+    useEffect(() => {
+        if (!selectedHandle || sources.length === 0) return;
+        const norm = (h) => String(h || '').trim().replace(/^@/, '').toLowerCase();
+        const match = sources.find((item) => norm(item.handle) === norm(selectedHandle));
+        if (match && match.handle !== selectedHandle) setSelectedHandle(match.handle);
+    }, [sources, selectedHandle]);
+
+    // Monitor the complainant: creates a Source in this tenant, scoped to the
+    // grievance's own districts so it stays visible to the same officers.
+    const addGrievanceHandleToSources = async (grievance) => {
+        const platform = (grievance?.platform || 'x').toLowerCase();
+        const identifier = grievance?.posted_by?.handle;
+
+        if (!identifier) {
+            toast.error('No handle found on this post to monitor');
+            return false;
+        }
+        if (!['x', 'facebook', 'youtube', 'instagram'].includes(platform)) {
+            toast.error(`Monitoring is not supported for ${platform}`);
+            return false;
+        }
+
+        const districts = (grievance?.districts || []).filter(Boolean);
+        if (!hasValidDistrictSelection(districts)) {
+            toast.error('This grievance has no district, so it cannot be added to monitoring');
+            return false;
+        }
+
+        try {
+            await api.post('/sources', {
+                platform,
+                identifier,
+                display_name: grievance?.posted_by?.display_name || identifier,
+                category: 'grievance',
+                priority: 'medium',
+                state: grievance?.state || scopedState || '',
+                districts,
+            });
+            toast.success(`@${String(identifier).replace(/^@/, '')} added to monitoring sources`);
+            return true;
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to add to monitoring sources');
+            return false;
+        }
+    };
+
+    // A handle belongs to one platform: drop it when the tab moves elsewhere,
+    // otherwise the list filters on an account that platform cannot have.
+    const handleNavbarPlatformChange = (platform) => {
+        setNavbarPlatform(platform);
+        if (!selectedHandle || platform === 'all') return;
+        const source = sources.find((item) => item.handle === selectedHandle);
+        if (source && String(source.platform || '').toLowerCase() !== platform) setSelectedHandle(null);
+    };
+
     /* ─── Card Actions ─── */
     const handleAction = (action, { grievance, media, status }) => {
         setSelectedGrievance(grievance);
-        if (action === 'view') {
+        if (action === 'add_to_sources') {
+            return addGrievanceHandleToSources(grievance);
+        } else if (action === 'view') {
             setIsDetailOpen(true);
         } else if (action === 'update_status') {
             setNewStatus(grievance.workflow_status || 'received');
@@ -1653,6 +1829,8 @@ const Grievances = () => {
 
     const clearFilters = () => {
         setSearchQuery('');
+        setSentimentFilter('all');
+        setPosterHandle(null);
         setPlatformFilter('all');
         setDateRange({ from: null, to: null });
         setNavbarPlatform('all');
@@ -1661,7 +1839,17 @@ const Grievances = () => {
         setSelectedHandle(null);
     };
 
-    const hasActiveFilters = platformFilter !== 'all' || dateRange.from || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle;
+    // Removable chips for filters that arrive by URL rather than a visible control.
+    const drillDownChips = [
+        posterHandle && {
+            key: 'poster',
+            label: `Posted by: @${String(posterHandle).replace(/^@/, '')}`,
+            className: 'border-indigo-200 bg-indigo-50 text-indigo-700',
+            onRemove: () => setPosterHandle(null),
+        },
+    ].filter(Boolean);
+
+    const hasActiveFilters = platformFilter !== 'all' || dateRange.from || dateRange.to || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle || sentimentFilter !== 'all' || posterHandle;
     const isReportsTab = navbarStatus === 'reports';
 
     /* ═══════════════════════════════════════════════════════════════ */
@@ -1681,7 +1869,12 @@ const Grievances = () => {
             {/* ─── Top Navigation Bar with Filters ─── */}
             <GrievanceTopNavbar
                 activePlatform={navbarPlatform}
-                onPlatformChange={setNavbarPlatform}
+                onPlatformChange={handleNavbarPlatformChange}
+                dateRange={dateRange}
+                onDateRangeChange={setDateRange}
+                activeSentiment={sentimentFilter}
+                onSentimentChange={setSentimentFilter}
+                onDiscoverFacebook={() => setDiscoverOpen(true)}
                 activeStatus={navbarStatus}
                 onStatusChange={setNavbarStatus}
                 selectedHandle={selectedHandle}
@@ -1691,10 +1884,30 @@ const Grievances = () => {
                 grievances={grievances}
                 sources={sources}
                 allowedStatuses={allowedNavbarStatuses}
-                onAddSource={() => setShowAddSource(true)}
+                onAddSource={() => { setAddSourcePlatform(navbarPlatform === 'facebook' ? 'facebook' : 'x'); setShowAddSource(true); }}
                 onRemoveSource={(source) => setDeleteConfirmSource(source)}
                 onFetchSourceHistory={(source) => setFetchDateDialog(source)}
             />
+
+            {/* ─── Drill-down filters (from the intelligence dashboard) ─── */}
+            {!isReportsTab && drillDownChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 px-2 pt-3">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                        <Filter className="h-3.5 w-3.5" /> Filtered by:
+                    </span>
+                    {drillDownChips.map((chip) => (
+                        <span key={chip.key} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${chip.className}`}>
+                            {chip.label}
+                            <button type="button" onClick={chip.onRemove} className="rounded-full p-0.5 hover:bg-black/10" title="Remove filter">
+                                <X className="h-3 w-3" />
+                            </button>
+                        </span>
+                    ))}
+                    {!loading && pagination.total > 0 && (
+                        <span className="text-xs text-slate-400">{pagination.total} result{pagination.total !== 1 ? 's' : ''}</span>
+                    )}
+                </div>
+            )}
 
             {/* ─── Reports Tab Content ─── */}
             {isReportsTab && (
@@ -1926,6 +2139,114 @@ const Grievances = () => {
             />
 
             {/* Add Source Dialog */}
+            <Dialog open={discoverOpen} onOpenChange={setDiscoverOpen}>
+                <DialogContent className="sm:max-w-xl">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <Search className="h-5 w-5" /> Find Facebook Pages
+                        </DialogTitle>
+                        <DialogDescription>
+                            Search official pages by name, then add the ones to monitor for tagged grievances.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-4 py-2">
+                        <div className="flex gap-2">
+                            <Input
+                                placeholder="e.g., Cyberabad Police, Hyderabad Traffic Police"
+                                value={discoverQuery}
+                                onChange={(e) => setDiscoverQuery(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') handleDiscoverFacebook(); }}
+                            />
+                            <Button onClick={handleDiscoverFacebook} disabled={discovering}>
+                                {discovering ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Searching</> : 'Search'}
+                            </Button>
+                        </div>
+                        <p className="text-xs text-muted-foreground">Separate several searches with commas.</p>
+
+                        {discoverResults.length > 0 && (
+                            <div className="max-h-64 space-y-2 overflow-y-auto rounded-md border p-2">
+                                {discoverResults.map((page) => (
+                                    <div
+                                        key={page.id}
+                                        className={cn(
+                                            'flex items-center gap-2 rounded-md p-2',
+                                            page.already_added ? 'opacity-60' : 'hover:bg-muted'
+                                        )}
+                                    >
+                                        {/* Label wraps only the row body: the View link sits outside it,
+                                            so opening Facebook does not toggle the checkbox. */}
+                                        <label
+                                            className={cn(
+                                                'flex min-w-0 flex-1 items-center gap-3',
+                                                !page.already_added && 'cursor-pointer'
+                                            )}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                disabled={page.already_added}
+                                                checked={discoverSelected.includes(page.id)}
+                                                onChange={(e) => setDiscoverSelected((prev) => (
+                                                    e.target.checked ? [...prev, page.id] : prev.filter((id) => id !== page.id)
+                                                ))}
+                                            />
+                                            {page.profile_image_url
+                                                ? <img src={page.profile_image_url} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" />
+                                                : <div className="h-8 w-8 shrink-0 rounded-full bg-[#1877F2]/10" />}
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-1.5 text-sm font-medium">
+                                                    <span className="truncate">{page.name}</span>
+                                                    {page.verified && <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#1877F2]" />}
+                                                    {page.already_added && (
+                                                        <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px] font-medium">
+                                                            Already added
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                                                    {page.followers > 0 && (
+                                                        <span className="inline-flex shrink-0 items-center gap-1" title={`${page.followers.toLocaleString('en-IN')} followers`}>
+                                                            <Users className="h-3 w-3" />
+                                                            {formatFollowerCount(page.followers)}
+                                                        </span>
+                                                    )}
+                                                    <span className="truncate">{page.url}</span>
+                                                </div>
+                                            </div>
+                                        </label>
+                                        {page.url && (
+                                            <a
+                                                href={page.url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                title="Open on Facebook"
+                                                className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                                            >
+                                                View <ExternalLink className="h-3 w-3" />
+                                            </a>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {discoverResults.length > 0 && (
+                            <div className="space-y-2">
+                                <Label>Districts *</Label>
+                                <DistrictField value={addSourceDistricts} onChange={setAddSourceDistricts} />
+                            </div>
+                        )}
+                    </div>
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setDiscoverOpen(false)}>Cancel</Button>
+                        <Button onClick={handleConfirmDiscovered} disabled={addingSource || !discoverSelected.length}>
+                            {addingSource
+                                ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Adding...</>
+                                : 'Add ' + (discoverSelected.length || '') + ' page(s)'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
             <Dialog open={showAddSource} onOpenChange={setShowAddSource}>
                 <DialogContent className="sm:max-w-md">
                     <DialogHeader>
@@ -1933,20 +2254,43 @@ const Grievances = () => {
                             <Plus className="h-5 w-5" /> Add Government Account
                         </DialogTitle>
                         <DialogDescription>
-                            Add an X (Twitter) government account to monitor for tagged grievances.
+                            Add a government account to monitor for tagged grievances.
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4 py-2">
                         <div className="space-y-2">
-                            <Label>Twitter Handle</Label>
+                            <Label>Platform</Label>
+                            <div className="flex gap-2">
+                                {[{ id: 'x', label: 'X (Twitter)' }, { id: 'facebook', label: 'Facebook' }].map((option) => (
+                                    <Button
+                                        key={option.id}
+                                        type="button"
+                                        size="sm"
+                                        variant={addSourcePlatform === option.id ? 'default' : 'outline'}
+                                        onClick={() => setAddSourcePlatform(option.id)}
+                                    >
+                                        {option.label}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="space-y-2">
+                            <Label>{addSourcePlatform === 'facebook' ? 'Facebook Page URL or ID' : 'Twitter Handle'}</Label>
                             <Input
-                                placeholder="@government_handle"
+                                placeholder={addSourcePlatform === 'facebook' ? 'https://facebook.com/government_page' : '@government_handle'}
                                 value={addSourceHandle}
                                 onChange={(e) => setAddSourceHandle(e.target.value)}
                             />
                             <p className="text-xs text-muted-foreground">
-                                Enter the X handle without @ symbol
+                                {addSourcePlatform === 'facebook'
+                                    ? 'Paste the page link; its numeric id is resolved automatically'
+                                    : 'Enter the X handle without @ symbol'}
                             </p>
+                            {addSourcePlatform === 'facebook' && (
+                                <Button type="button" variant="link" className="h-auto p-0 text-xs" onClick={() => { setShowAddSource(false); setDiscoverOpen(true); }}>
+                                    Search Facebook pages instead
+                                </Button>
+                            )}
                         </div>
                         <div className="space-y-2">
                             <Label>Department <span className="text-muted-foreground">(optional)</span></Label>

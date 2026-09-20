@@ -825,10 +825,130 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
     return { newCount, totalFetched };
 };
 
+/**
+ * Facebook has no "@mention" search, so complaints that tag a page in plain text
+ * are found with a free-text search for the page's name. That search is fuzzy —
+ * "Traffic" matches traffic pages anywhere — so a post is kept only when it
+ * actually names this page (or its state), never on the search engine's word.
+ */
+const mentionNamesSource = (text, source) => {
+    const hay = String(text || '').toLowerCase();
+    if (!hay.trim()) return false;
+
+    const name = String(source.display_name || '').trim().toLowerCase();
+    const words = name.split(/\s+/).filter((w) => w.length >= 4);
+    // "Cyberabad Police" also matches "Cyberabad police commissioner".
+    const namesPage = Boolean(name) && (hay.includes(name) || (words.length >= 2 && words.every((w) => hay.includes(w))));
+
+    if (namesPage) {
+        // A one-word page name ("Traffic") is too common to stand alone: back it
+        // with the tenant's own state or district before accepting the post.
+        if (words.length >= 2) return true;
+        const places = [source.state, ...(Array.isArray(source.districts) ? source.districts : [])]
+            .map((p) => String(p || '').trim().toLowerCase())
+            .filter(Boolean);
+        return places.some((p) => hay.includes(p));
+    }
+
+    const handle = String(source.handle || '').trim().toLowerCase();
+    return Boolean(handle) && !/^\d+$/.test(handle) && hay.includes(handle);
+};
+
+/**
+ * Posts by OTHER accounts that name this page. The page's own timeline is
+ * handled by upsertFacebookGrievancesForSource; anything already stored from
+ * there is skipped so one post never becomes two grievances.
+ */
+const upsertFacebookMentionsForSource = async (source, startDate = null, endDate = null) => {
+    const searchTerm = String(source.display_name || source.handle || '').trim();
+    if (!searchTerm) return { newCount: 0, totalFetched: 0 };
+
+    const posts = await rapidApiFacebookService.searchPosts(searchTerm, 40);
+    const sourceHandle = toSafeHandle(source.handle);
+    let newCount = 0;
+    let totalFetched = 0;
+
+    for (const post of posts) {
+        const postId = String(post?.id || '').trim();
+        if (!postId) continue;
+
+        const postDate = toSafeDate(post.created_at);
+        if ((startDate || endDate) && !isWithinDateRange(postDate, startDate, endDate)) continue;
+
+        const authorHandle = toSafeHandle(post.author_handle || post.author);
+        if (sourceHandle && authorHandle === sourceHandle) continue; // the page's own post
+
+        const postText = String(post.text || '').trim();
+        if (!mentionNamesSource(postText, source)) continue;
+
+        totalFetched += 1;
+
+        const canonicalMentionId = `facebook:mention:${postId}`;
+        const existing = await Grievance.findOne({
+            tenant_id: source.tenant_id,
+            tweet_id: { $in: [canonicalMentionId, `facebook:post:${postId}`] },
+        });
+        if (existing) continue;
+
+        const grievance = new Grievance({
+            complaint_code: await generateComplaintCode(),
+            tweet_id: canonicalMentionId,
+            tagged_account: source.handle,
+            grievance_source_id: source.id,
+            tenant_id: source.tenant_id,
+            state: source.state || '',
+            districts: source.districts || [],
+            platform: 'facebook',
+            posted_by: {
+                handle: authorHandle,
+                display_name: post.author || 'Facebook User',
+                profile_image_url: post.author_avatar || '',
+                is_verified: false,
+                follower_count: 0,
+            },
+            content: {
+                text: postText || '[Facebook post without text]',
+                full_text: postText || '[Facebook post without text]',
+                media: normalizeFacebookMedia(post.media),
+            },
+            tweet_url: post.url || `https://facebook.com/${postId}`,
+            engagement: {
+                likes: post.metrics?.likes || 0,
+                retweets: post.metrics?.shares || 0,
+                replies: post.metrics?.comments || 0,
+                views: post.metrics?.views || 0,
+                quotes: 0,
+            },
+            post_date: postDate,
+            detected_date: new Date(),
+            workflow_status: 'received',
+            workflow_timestamps: { received_at: new Date() },
+            escalation_count: 0,
+        });
+
+        syncLegacyFieldsFromWorkflow(grievance, 'received');
+        await grievance.save();
+        newCount += 1;
+    }
+
+    return { newCount, totalFetched };
+};
+
 const upsertGrievancesForSource = async (source, startDate = null, endDate = null) => {
     const platform = (source.platform || 'x').toLowerCase();
     if (platform === 'facebook') {
-        return upsertFacebookGrievancesForSource(source, startDate, endDate);
+        // Sequential: the mentions pass skips posts the timeline pass already stored.
+        const own = await upsertFacebookGrievancesForSource(source, startDate, endDate);
+        let mentions = { newCount: 0, totalFetched: 0 };
+        try {
+            mentions = await upsertFacebookMentionsForSource(source, startDate, endDate);
+        } catch (error) {
+            console.warn(`[Grievance] Facebook mention search failed for ${source.handle}: ${error.message}`);
+        }
+        return {
+            newCount: own.newCount + mentions.newCount,
+            totalFetched: own.totalFetched + mentions.totalFetched,
+        };
     }
     return upsertXGrievancesForSource(source, startDate, endDate);
 };
@@ -856,6 +976,8 @@ const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = n
             );
         }
 
+        // New grievances are created pending; analyse them now rather than on the next tick.
+        if (totalNew > 0) require('./sentiment').kick();
         return { newGrievances: totalNew };
     } catch (error) {
         throw error;
@@ -884,6 +1006,7 @@ const fetchGrievancesForSource = async (sourceId, startDate = null, endDate = nu
             }
         );
 
+        if (result.newCount > 0) require('./sentiment').kick();
         return { newGrievances: result.newCount, total: result.totalFetched };
     } catch (error) {
         throw error;
@@ -1134,6 +1257,8 @@ module.exports = {
     extractTweetSnapshot,
     buildReplyThreadChain,
     __private: {
-        upsertXGrievancesForSource
+        upsertXGrievancesForSource,
+        upsertFacebookMentionsForSource,
+        mentionNamesSource
     }
 };
