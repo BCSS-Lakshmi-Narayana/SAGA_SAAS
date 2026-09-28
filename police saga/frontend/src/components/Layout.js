@@ -222,6 +222,10 @@ const Layout = () => {
     location.pathname === '/sources' ||
     // The command centre paints its own background and spacing edge-to-edge.
     location.pathname === '/dashboard' ||
+    // The assistant is a workspace, not a document: it owns the whole area,
+    // scrolls its own conversation, and docks its composer to the bottom.
+    // Framing it in the usual page padding drew a second page inside this one.
+    location.pathname === '/ai-assistant' ||
     location.pathname === '/settings';
 
   return (

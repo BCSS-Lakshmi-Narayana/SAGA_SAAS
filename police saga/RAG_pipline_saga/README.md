@@ -1,6 +1,6 @@
-# SOC-EYE RAG Pipeline
+# AI Assistant RAG Pipeline
 
-Retrieval-augmented question answering over the SOC-EYE MongoDB corpus.
+Retrieval-augmented question answering over the MongoDB corpus.
 
 ```
 MongoDB  ──►  Nomic Embed Text v1.5  ──►  vector collections
@@ -169,10 +169,14 @@ On Windows `run.ps1` does the same with a preflight first.
 
 ```ini
 [Unit]
-Description=SOC-EYE RAG API
+Description=AI Assistant RAG API
 After=network-online.target
 
 [Service]
+# The names below are DEPLOYMENT identifiers on the live host — the
+# systemd unit, the service user and the install path. They are not the
+# product name, and renaming them here would make this file disagree
+# with the running server.
 User=soceye
 WorkingDirectory=/opt/soceye-rag
 EnvironmentFile=/opt/soceye-rag/.env

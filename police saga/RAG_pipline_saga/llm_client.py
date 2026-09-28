@@ -1,9 +1,11 @@
 """
 llm_client.py — text generation against the OpenAI-compatible LLM endpoint.
 
-Chat runs on our self-hosted vLLM server via /v1/chat/completions. Embeddings
-run on a separate self-hosted vLLM embedding server (see embedder.py). No
-external API and no Ollama is used anywhere in this project.
+Chat runs against an OpenAI-compatible /v1/chat/completions endpoint. The
+deployment this is configured for serves that from Ollama; the payload and
+response handling are the OpenAI shapes either way, so the server is a
+configuration detail, not an assumption in this module. Embeddings run
+separately (see embedder.py).
 
 Configured entirely from .env, which previously defined these but was never
 read by any code:
@@ -37,6 +39,20 @@ LLM_TIMEOUT = int(os.getenv("LLM_TIMEOUT", "420"))
 LLM_ENABLE_THINKING = os.getenv("LLM_ENABLE_THINKING", "false").lower() in (
     "1", "true", "yes", "on",
 )
+
+# One pooled session for every call this process makes.
+#
+# A fresh connection per request cost ~2.06s here: Windows resolves "localhost"
+# to ::1 first, the server listens on IPv4 only, and each connect waited out
+# the OS timeout before falling back to 127.0.0.1. Pooling pays that at most
+# once; pointing LLM_BASE_URL at 127.0.0.1 avoids it entirely. Both are worth
+# having -- the pool also removes the ordinary handshake on every later call,
+# for synthesis, the judge, the expander and scans alike.
+_SESSION = requests.Session()
+_SESSION.mount("http://", requests.adapters.HTTPAdapter(
+    pool_connections=4, pool_maxsize=16, max_retries=0))
+_SESSION.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=4, pool_maxsize=16, max_retries=0))
 
 # Leave headroom for the chat template's own tokens.
 _CTX_MARGIN = 512
@@ -182,7 +198,7 @@ def generate(
 
         try:
             meta["attempts"] = i + 1
-            resp = requests.post(url, headers=_HEADERS, json=payload, timeout=timeout)
+            resp = _SESSION.post(url, headers=_HEADERS, json=payload, timeout=timeout)
             meta["status"] = resp.status_code
 
             if resp.status_code in (500, 502, 503, 504):
@@ -241,7 +257,7 @@ def generate(
 def check_health() -> bool:
     """True if the endpoint is reachable and LLM_MODEL is loaded."""
     try:
-        resp = requests.get(f"{LLM_BASE_URL}/models", headers=_HEADERS, timeout=15)
+        resp = _SESSION.get(f"{LLM_BASE_URL}/models", headers=_HEADERS, timeout=15)
         resp.raise_for_status()
         ids = [m.get("id") for m in resp.json().get("data", [])]
         if LLM_MODEL in ids:

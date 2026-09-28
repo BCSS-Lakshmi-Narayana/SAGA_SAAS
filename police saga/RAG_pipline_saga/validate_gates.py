@@ -35,8 +35,25 @@ logging.basicConfig(level=logging.WARNING,
                     format="%(levelname)s %(message)s")
 
 MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://127.0.0.1:27017")
-DB_NAME = os.getenv("DB_NAME", "test")
 PILOT_COLLECTION = os.getenv("GATE_PILOT_COLLECTION", "alerts")
+
+
+def _pilot_db() -> str:
+    """Which database the data gates read.
+
+    Tenant data lives in per-tenant databases now, so DB_NAME points at the
+    control plane and holds no alerts. Set GATE_TENANT_ID to the tenant whose
+    corpus should be sampled; without it these gates cannot run and say so
+    rather than reporting an empty collection as a failure.
+    """
+    tenant_id = os.getenv("GATE_TENANT_ID", "").strip()
+    if tenant_id:
+        import tenants
+        return tenants.resolve_db_name(tenant_id)
+    return os.getenv("DB_NAME", "test")
+
+
+DB_NAME = _pilot_db()
 PILOT_DOCS = int(os.getenv("GATE_PILOT_DOCS", "150"))
 
 PROBES = [
@@ -155,8 +172,10 @@ def main() -> int:
         client.close()
 
         if not texts:
+            hint = ("" if os.getenv("GATE_TENANT_ID", "").strip()
+                    else " - set GATE_TENANT_ID to sample a tenant's data")
             gate(6, "semantic retrieval", False,
-                 f"no readable text in {PILOT_COLLECTION}")
+                 f"no readable text in {DB_NAME}.{PILOT_COLLECTION}{hint}")
         else:
             t0 = time.time()
             dvecs = emb.embed_documents(texts)

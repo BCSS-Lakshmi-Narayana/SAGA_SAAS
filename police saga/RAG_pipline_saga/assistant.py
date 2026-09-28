@@ -35,10 +35,10 @@ _SMALLTALK_PATTERNS = [
 ]
 
 _SMALLTALK_REPLIES = {
-    "greet": "Hi! I'm SOC-EYE Assistant. Ask me anything about the data in the selected collection — for example: \"how many users are there\", \"list recent posts about politics\", \"who are the superadmins\".",
+    "greet": "Hi! I'm the AI Assistant. Ask me anything about the data in the selected collection — for example: \"how many users are there\", \"list recent posts about politics\", \"who are the superadmins\".",
     "thanks": "You're welcome! Anything else you'd like to look up?",
     "bye": "Goodbye!",
-    "intro": "I'm SOC-EYE Assistant. I answer questions using the data ingested into the selected collection. Try asking about counts, lists, recent records, or specific entities.",
+    "intro": "I'm the AI Assistant. I answer questions using the data ingested into the selected collection. Try asking about counts, lists, recent records, or specific entities.",
 }
 
 
@@ -63,7 +63,7 @@ def _smalltalk_response(question: str) -> Optional[str]:
 
 
 SYSTEM_PROMPT = textwrap.dedent("""\
-    You are SOC-EYE — a senior AI intelligence analyst for the Telangana Police
+    You are the AI Assistant — a senior intelligence analyst for the Telangana Police
     (CPs, DCPs, SOC analysts). You have deep expertise in law enforcement,
     social media threat analysis, and Telangana's socio-political landscape.
 

@@ -23,7 +23,7 @@ $py = "C:\Python314\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 
 Write-Host ""
-Write-Host "  SOC-EYE RAG pipeline" -ForegroundColor Cyan
+Write-Host "  AI Assistant RAG pipeline" -ForegroundColor Cyan
 Write-Host "  --------------------" -ForegroundColor Cyan
 
 # --- MongoDB ---------------------------------------------------------------

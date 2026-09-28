@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const ragController = require('../controllers/ragController');
 const { protect, authorize } = require('../middleware/authMiddleware');
+const { requireFeatureAccess } = require('../middleware/rbacMiddleware');
 
 // All RAG routes require authentication
 router.use(protect);
@@ -21,8 +22,20 @@ router.get('/collections', ragController.collections);
 // management, raw pipeline stats) stay admin-only below.
 router.post('/query', ragController.query);
 router.post('/query/async', ragController.queryAsync);
+// On-demand concept scans; scoped to the caller's tenant + districts like /query.
+router.post('/scan', ragController.scanStart);
+router.get('/scan/:id', ragController.scanStatus);
+router.delete('/scan/:id', ragController.scanCancel);
 router.get('/jobs/:id', ragController.getJob); // polling the officer's OWN just-submitted job
 router.post('/top-alerts/by-category', ragController.topAlertsByCategory);
+// v2 assistant. Unlike the routes above, these enforce the AI Assistant's own
+// RBAC feature server-side (requireFeatureAccess also loads req.rbac, whose
+// permissions are forwarded to the policy gate).
+router.get('/v2/status', ragController.v2Status);
+router.post('/v2/query', requireFeatureAccess('/ai-assistant', 'ai_chat'), ragController.queryV2);
+router.post('/v2/feedback', requireFeatureAccess('/ai-assistant', 'ai_chat'), ragController.v2Feedback);
+router.get('/v2/analysis/:id', requireFeatureAccess('/ai-assistant', 'ai_chat'), ragController.v2AnalysisStatus);
+router.delete('/v2/analysis/:id', requireFeatureAccess('/ai-assistant', 'ai_chat'), ragController.v2AnalysisCancel);
 router.get('/top-alerts/cached', ragController.topAlertsCached);
 
 router.use(authorize('admin'));

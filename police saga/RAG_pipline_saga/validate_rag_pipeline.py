@@ -16,7 +16,7 @@ Runs, in order:
     H  retrieval -> Qwen3-14B generation
     I  complete RAG answer via the API
 
-Probe questions span the SOC-EYE categories: accidents, grievances,
+Probe questions span the corpus categories: accidents, grievances,
 political/social, traffic, and crime / law-and-order.
 
 Read-only with respect to MongoDB — it never writes or deletes.
@@ -73,7 +73,7 @@ def fingerprint(vec: List[float]) -> str:
 
 def main() -> int:
     print("=" * 78)
-    print("SOC-EYE RAG PIPELINE VALIDATION  (self-hosted vLLM only)")
+    print("AI ASSISTANT RAG PIPELINE VALIDATION  (self-hosted vLLM only)")
     print("=" * 78)
     hw = detect_hardware()
     print(f"  embedding model    : {os.getenv('EMBED_MODEL', '<unset>')}  (local, in-process)")
