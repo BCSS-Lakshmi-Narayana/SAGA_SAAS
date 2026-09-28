@@ -9,12 +9,17 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 
 import numpy as np
 from pymongo import MongoClient, UpdateOne, ASCENDING
 from pymongo.collection import Collection
+from pymongo.errors import OperationFailure
+
+import mongo_pool
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,55 @@ _UNSAFE_DIR = re.compile(r"[^A-Za-z0-9._-]")
 
 def _safe_dir(name: str) -> str:
     return _UNSAFE_DIR.sub("_", str(name or "_shared"))[:80] or "_shared"
+
+
+# Which retrieval strategy actually served the last searches, per process.
+# Exposed because "semantic search" silently meaning "local cosine over recent
+# chunks" is exactly the kind of degradation that should never be invisible.
+SEARCH_STRATEGY_COUNTS: Dict[str, int] = {}
+
+#: The same counts per collection. The total says retrieval is degrading; only
+#: this says WHICH collection has no index, which is the thing an operator can
+#: act on.
+SEARCH_STRATEGY_BY_COLLECTION: Dict[str, Dict[str, int]] = {}
+
+#: Strategies that are the real thing. Anything else is degraded operation.
+HEALTHY_STRATEGIES = frozenset({"atlas_vector_search", "atlas_vector_search_empty"})
+
+_STRATEGY_LOCK = threading.Lock()
+
+
+def _note_strategy(name: str, collection: Optional[str] = None) -> None:
+    with _STRATEGY_LOCK:
+        SEARCH_STRATEGY_COUNTS[name] = SEARCH_STRATEGY_COUNTS.get(name, 0) + 1
+        if collection:
+            per = SEARCH_STRATEGY_BY_COLLECTION.setdefault(collection, {})
+            per[name] = per.get(name, 0) + 1
+
+
+def search_strategy_report() -> Dict[str, int]:
+    """A copy of the counts, for the metrics endpoint and for tests."""
+    with _STRATEGY_LOCK:
+        return dict(SEARCH_STRATEGY_COUNTS)
+
+
+def search_strategy_by_collection() -> Dict[str, Dict[str, int]]:
+    """Per collection, so a degraded one can be named rather than guessed at."""
+    with _STRATEGY_LOCK:
+        return {col: dict(counts)
+                for col, counts in SEARCH_STRATEGY_BY_COLLECTION.items()}
+
+
+def degraded_collections() -> List[str]:
+    """Collections that have served a search by anything but the real path."""
+    return sorted(col for col, counts in search_strategy_by_collection().items()
+                  if any(name not in HEALTHY_STRATEGIES for name in counts))
+
+
+def reset_search_strategy_counts() -> None:
+    with _STRATEGY_LOCK:
+        SEARCH_STRATEGY_COUNTS.clear()
+        SEARCH_STRATEGY_BY_COLLECTION.clear()
 
 
 class VectorStore:
@@ -64,20 +118,54 @@ class VectorStore:
     def connect(self) -> Collection:
         if self._collection is not None:
             return self._collection
-        self._client = MongoClient(self.uri)
+        # The process's client, not this store's own. A MongoClient is a pool
+        # with its own monitoring threads and TLS handshakes; building one per
+        # store cost 829 ms before the first 27 ms query, and the seven stores
+        # one scope needs cost 3.7 s between them.
+        self._client = mongo_pool.client(self.uri)
         db = self._client[self.db_name]
         self._collection = db[self.collection_name]
         self._ensure_indexes()
         return self._collection
 
     def close(self):
-        if self._client:
-            self._client.close()
-            self._client = None
-            self._collection = None
+        """Release this store's handles and its warm vectors.
+
+        It does NOT close the client: the client is shared with every other
+        store in the process, and closing it here would break a request that is
+        still running. Process shutdown calls mongo_pool.close_all().
+        """
+        self._client = None
+        self._collection = None
+        self._cache_loaded = False
+        self._embeddings = None
+        self._texts = []
+        self._metas = []
+
+    #: (database, collection) pairs whose indexes this process has already
+    #: ensured. create_index is idempotent but not free: two round trips on
+    #: every reconnect, and a store is reconnected every time the warm-store
+    #: cache evicts it.
+    _INDEXED: set = set()
+    _INDEX_LOCK = threading.Lock()
 
     def _ensure_indexes(self):
         """Create indexes for upsert deduplication and text search."""
+        key = (self.db_name, self.collection_name)
+        with VectorStore._INDEX_LOCK:
+            if key in VectorStore._INDEXED:
+                return
+            VectorStore._INDEXED.add(key)
+        try:
+            self._create_indexes()
+        except Exception:
+            # Not marked as done, so the next connect tries again: a transient
+            # failure must not leave the collection permanently unindexed.
+            with VectorStore._INDEX_LOCK:
+                VectorStore._INDEXED.discard(key)
+            raise
+
+    def _create_indexes(self):
         col = self._collection
         col.create_index(
             [("metadata.document_id", 1), ("metadata.chunk_index", 1)],
@@ -98,7 +186,42 @@ class VectorStore:
                 logger.info("Created text index on '%s.text'.", self.collection_name)
             except Exception as exc:
                 logger.warning("Could not create text index (may already exist): %s", exc)
-        logger.debug("Ensured indexes on (document_id, chunk_index) and text.")
+
+        # Facet indexes for structured retrieval. Every query starts from the
+        # tenant, so it leads each one; a scan here is a scan of the whole
+        # corpus on every question.
+        #
+        # MongoDB allows at most ONE array field per compound index, so
+        # topics, targets and districts each get their own rather than being
+        # combined -- a compound index over two of them is rejected outright.
+        facet_indexes = [
+            ([("metadata.tenant_id", 1), ("metadata.published_at", -1)], "facet_recency_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.risk_score", -1)], "facet_risk_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.sentiment", 1),
+              ("metadata.published_at", -1)], "facet_sentiment_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.risk_level", 1),
+              ("metadata.published_at", -1)], "facet_risk_level_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.topics", 1),
+              ("metadata.published_at", -1)], "facet_topics_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.targets", 1),
+              ("metadata.published_at", -1)], "facet_targets_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.districts", 1)], "facet_districts_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.handle", 1),
+              ("metadata.published_at", -1)], "facet_handle_idx"),
+            ([("metadata.tenant_id", 1), ("metadata.tagged", 1),
+              ("metadata.published_at", -1)], "facet_tagged_idx"),
+            # On-demand scans score a selected window by chunk id.
+            ([("metadata.chunk_id", 1)], "chunk_id_idx"),
+        ]
+        for keys, name in facet_indexes:
+            if name in existing:
+                continue
+            try:
+                col.create_index(keys, name=name, background=True)
+            except Exception as exc:
+                logger.warning("Could not create %s: %s", name, exc)
+
+        logger.debug("Ensured dedup, text and facet indexes on '%s'.", self.collection_name)
 
     # -- write ---------------------------------------------------------------
 
@@ -140,6 +263,48 @@ class VectorStore:
         written = result.upserted_count + result.modified_count
         logger.debug("Upserted %d chunks.", written)
         return written
+
+    def prune_orphan_chunks(self, document_id: str, keep_from: int,
+                            tenant_id: Optional[str] = None) -> int:
+        """Delete this document's chunks at index *keep_from* and above.
+
+        A re-render that produces fewer chunks than last time leaves the tail
+        behind: ``upsert_chunks`` writes by ``(document_id, chunk_index)``, so
+        it replaces 0..n-1 and never touches n..old_max. Those survivors keep
+        their old text and their old (or missing) facets, and retrieval has no
+        way to tell them from current ones.
+
+        Called AFTER the new chunks are written, never before. If embedding or
+        the write fails, nothing is pruned and the previous representation
+        survives intact -- a stale document is recoverable, a document with no
+        vectors at all is invisible until someone notices.
+
+        ``keep_from=0`` removes every chunk, which is what a document that now
+        renders to nothing should leave behind.
+
+        The store is already bound to one tenant's database, so cross-tenant
+        deletion is not expressible here; *tenant_id* is still applied when
+        given, because a delete is the one operation where belt and braces cost
+        nothing.
+        """
+        if not document_id or keep_from < 0:
+            return 0
+        query: Dict[str, Any] = {
+            "metadata.document_id": document_id,
+            "metadata.chunk_index": {"$gte": keep_from},
+        }
+        if tenant_id:
+            query["metadata.tenant_id"] = tenant_id
+        try:
+            result = self.connect().delete_many(query)
+            removed = result.deleted_count or 0
+            if removed:
+                logger.info("Pruned %d orphan chunk(s) from %s for document %s",
+                            removed, self.collection_name, document_id)
+            return removed
+        except Exception as exc:
+            logger.warning("Could not prune orphan chunks for %s: %s", document_id, exc)
+            return 0
 
     # -- read / search -------------------------------------------------------
 
@@ -215,6 +380,63 @@ class VectorStore:
             query_vector, top_k, query_text=query_text, source_collection=source_collection,
             tenant_id=tenant_id, districts=districts,
         )
+
+    def similarity(self, query_vector: List[float], chunk_ids: List[str],
+                   fetch_limit: int = 5000) -> Dict[str, float]:
+        """Cosine of *query_vector* against exactly these chunks.
+
+        For scoring a window the database already selected ("last 7 days"),
+        where a global top-k would mostly return chunks outside it. The ids
+        come from a tenant- and district-filtered query, so this adds no
+        boundary of its own and needs none.
+
+        Uses the warm numpy cache when present; otherwise reads just these
+        chunks' embeddings, bounded by *fetch_limit*.
+        """
+        if not chunk_ids:
+            return {}
+        q = np.array(query_vector, dtype=np.float32)
+        qn = np.linalg.norm(q)
+        if qn == 0:
+            return {}
+        q = q / qn
+        wanted = set(chunk_ids)
+
+        if self._cache_loaded or self._cache_exists_on_disk():
+            try:
+                self._ensure_cache()
+                if self._embeddings is not None and len(self._metas):
+                    idx = [i for i, m in enumerate(self._metas) if m.get("chunk_id") in wanted]
+                    if idx:
+                        scores = self._embeddings[idx] @ q
+                        out = {self._metas[i]["chunk_id"]: float(s) for i, s in zip(idx, scores)}
+                        # Chunks newer than the cache are scored from Mongo below.
+                        wanted -= set(out)
+                        if not wanted:
+                            return out
+                    else:
+                        out = {}
+                else:
+                    out = {}
+            except Exception as exc:
+                logger.debug("cache similarity failed, reading from Mongo: %s", exc)
+                out = {}
+        else:
+            out = {}
+
+        ids = list(wanted)[:fetch_limit]
+        col = self.connect()
+        for i in range(0, len(ids), 500):
+            for d in col.find({"metadata.chunk_id": {"$in": ids[i:i + 500]}},
+                              {"embedding": 1, "metadata.chunk_id": 1, "_id": 0}):
+                emb = d.get("embedding")
+                if not emb:
+                    continue
+                v = np.array(emb, dtype=np.float32)
+                n = np.linalg.norm(v)
+                if n:
+                    out[d["metadata"]["chunk_id"]] = float((v / n) @ q)
+        return out
 
     @staticmethod
     def _district_mongo_filter(districts: Optional[List[str]]) -> Dict[str, Any]:
@@ -332,6 +554,33 @@ class VectorStore:
             return []
         q_normalized = q / q_norm
 
+        # Strategy 0: the real thing — Atlas Vector Search, server-side ANN.
+        #
+        # This was never reached before: no vector index existed on any
+        # collection, so every semantic query silently fell through to a
+        # local cosine over recently-fetched chunks and called that "semantic
+        # search". The index is the production path; everything below it is
+        # degraded operation and now says so in telemetry.
+        if self._vector_index_name:
+            try:
+                results = self._atlas_vector_search(
+                    col, q_normalized.tolist(), top_k, source_collection=source_collection,
+                    tenant_id=tenant_id, districts=districts,
+                )
+                if results:
+                    _note_strategy("atlas_vector_search", col.name)
+                    return results
+                _note_strategy("atlas_vector_search_empty", col.name)
+            except OperationFailure as exc:
+                # An absent or still-building index is not an error worth
+                # failing the query over; it is a reason to degrade.
+                logger.info("vector search unavailable on %s (%s) — degrading",
+                            col.name, str(exc)[:120])
+                _note_strategy("atlas_unavailable", col.name)
+            except Exception as exc:
+                logger.warning("vector search failed on %s: %s", col.name, exc)
+                _note_strategy("atlas_error", col.name)
+
         # Strategy 1: text pre-filter (if query text available and text index exists)
         if query_text.strip():
             try:
@@ -340,25 +589,217 @@ class VectorStore:
                     tenant_id=tenant_id, districts=districts,
                 )
                 if results:
+                    _note_strategy("text_prefilter", col.name)
                     return results
             except Exception as exc:
                 logger.warning("Text pre-filter search failed: %s — falling back to sampled", exc)
 
-        # Strategy 2: $sample + $function
-        logger.info("Using sampled search (2K random chunks)...")
-        results = self._sampled_search(
-            col, q_normalized.tolist(), top_k, source_collection=source_collection,
-            tenant_id=tenant_id, districts=districts,
-        )
-        if results:
-            return results
+        # Strategy 2: $sample + $function.
+        #
+        # This tier refuses $function outright, so on this deployment every
+        # call here is a round trip that can only fail — 36 of them in one
+        # validation run, each logged as an error. Once the server has said so,
+        # stop asking and degrade straight to the path that works.
+        if not VectorStore._FUNCTION_BLOCKED:
+            logger.info("Using sampled search (2K random chunks)...")
+            results = self._sampled_search(
+                col, q_normalized.tolist(), top_k, source_collection=source_collection,
+                tenant_id=tenant_id, districts=districts,
+            )
+            if results:
+                _note_strategy("sampled", col.name)
+                return results
 
         # Strategy 3: brute-force fetch + local cosine (reliable fallback)
         logger.info("Sampled search returned nothing — fetching chunks for local cosine...")
+        _note_strategy("brute_force", col.name)
         return self._brute_force_search(
             col, q_normalized, top_k, source_collection=source_collection,
             tenant_id=tenant_id, districts=districts,
         )
+
+    #: The Atlas Vector Search index this store may use, or None when the
+    #: collection has none: {key: (name, probed_at)}. Cached because a per-query
+    #: probe is a round trip on the hot path.
+    _INDEX_PROBE_CACHE: Dict[str, Tuple[Optional[str], float]] = {}
+    _PROBE_LOCK = threading.Lock()
+
+    #: How long a probe answer is trusted. A POSITIVE answer barely changes, but
+    #: a NEGATIVE one does the moment someone builds the index — and caching
+    #: "no index" for the life of the process meant a new index only took effect
+    #: after a restart, while every query in between degraded silently. Short
+    #: enough to pick the index up on its own, long enough to stay off the hot
+    #: path: one probe per collection per interval.
+    INDEX_PROBE_TTL_S = float(os.getenv("AI_VECTOR_INDEX_PROBE_TTL_S", "300"))
+
+    #: Set once the cluster has refused $function. It is a property of the
+    #: tier, not of one query, so asking again only buys another round trip.
+    _FUNCTION_BLOCKED: bool = False
+
+    def _probe_index_name(self, col: Collection) -> Optional[str]:
+        """Name of a READY vectorSearch index on *col*, or None."""
+        try:
+            for idx in col.list_search_indexes():
+                if idx.get("type") != "vectorSearch":
+                    continue
+                # `queryable` is the field that says a search will actually
+                # work; an index can be READY while still building its first
+                # copy, and querying it then fails.
+                ready = idx.get("status") == "READY" or idx.get("queryable") is True
+                if ready:
+                    return idx.get("name")
+        except Exception as exc:                                  # noqa: BLE001
+            logger.debug("search index probe failed on %s.%s: %s",
+                         self.db_name, self.collection_name, exc)
+        return None
+
+    @property
+    def _vector_index_name(self) -> Optional[str]:
+        key = f"{self.db_name}.{self.collection_name}"
+        now = time.monotonic()
+        with VectorStore._PROBE_LOCK:
+            cached = VectorStore._INDEX_PROBE_CACHE.get(key)
+            if cached is not None:
+                name, probed_at = cached
+                # A positive answer is kept; only "no index" is re-checked, so
+                # the hot path never pays for a collection that has one.
+                if name is not None or now - probed_at < VectorStore.INDEX_PROBE_TTL_S:
+                    return name
+        name = self._probe_index_name(self.connect())
+        with VectorStore._PROBE_LOCK:
+            previous = VectorStore._INDEX_PROBE_CACHE.get(key)
+            VectorStore._INDEX_PROBE_CACHE[key] = (name, now)
+        if previous is None or previous[0] != name:
+            logger.info("vector index for %s: %s", key,
+                        name or "none — semantic search on this collection is degraded")
+        return name
+
+    @classmethod
+    def forget_index_probes(cls) -> None:
+        """Drop cached probe answers. For tests, and after creating an index."""
+        with cls._PROBE_LOCK:
+            cls._INDEX_PROBE_CACHE.clear()
+
+    # -- index configuration, verified rather than assumed -------------------
+
+    #: What the search code relies on. A filter path missing from the index
+    #: definition does not fail loudly — Atlas refuses the query, the store
+    #: degrades, and retrieval quietly gets worse. Verified explicitly instead.
+    REQUIRED_FILTER_PATHS = ("metadata.tenant_id", "metadata.districts",
+                             "metadata.source_collection")
+    EXPECTED_DIMENSIONS = 768
+    EXPECTED_SIMILARITY = "cosine"
+
+    def verify_index(self) -> Dict[str, Any]:
+        """Is this collection's vector index configured the way we query it?
+
+        Returns a report rather than raising: a collection with no index is a
+        normal, degraded state, and the caller decides whether that is a
+        problem. `ok` is True only when indexed ANN retrieval will actually run
+        with the scope filters pushed into it.
+        """
+        report: Dict[str, Any] = {
+            "collection": self.collection_name, "database": self.db_name,
+            "indexed": False, "ok": False, "name": None, "status": None,
+            "chunks": 0, "problems": [],
+        }
+        try:
+            col = self.connect()
+            report["chunks"] = col.estimated_document_count()
+            definition = None
+            for idx in col.list_search_indexes():
+                if idx.get("type") == "vectorSearch":
+                    report["indexed"] = True
+                    report["name"] = idx.get("name")
+                    report["status"] = idx.get("status")
+                    report["queryable"] = bool(idx.get("queryable"))
+                    definition = idx.get("latestDefinition") or {}
+                    break
+        except Exception as exc:                                  # noqa: BLE001
+            report["problems"].append(f"could not read index configuration: {exc}")
+            return report
+
+        if not report["indexed"]:
+            report["problems"].append(
+                "no vectorSearch index: semantic search on this collection "
+                "falls back to local cosine over a subset, which is slower and "
+                "recalls less")
+            return report
+
+        fields = (definition or {}).get("fields") or []
+        vector = next((f for f in fields if f.get("type") == "vector"), None)
+        if vector is None:
+            report["problems"].append("index defines no vector field")
+        else:
+            if vector.get("path") != "embedding":
+                report["problems"].append(
+                    f"vector path is {vector.get('path')!r}, queries use 'embedding'")
+            if vector.get("numDimensions") != self.EXPECTED_DIMENSIONS:
+                report["problems"].append(
+                    f"index is {vector.get('numDimensions')} dimensions, the "
+                    f"embedder produces {self.EXPECTED_DIMENSIONS}")
+            if vector.get("similarity") != self.EXPECTED_SIMILARITY:
+                report["problems"].append(
+                    f"similarity is {vector.get('similarity')!r}, scores are "
+                    f"interpreted as {self.EXPECTED_SIMILARITY}")
+
+        filters = {f.get("path") for f in fields if f.get("type") == "filter"}
+        for path in self.REQUIRED_FILTER_PATHS:
+            if path not in filters:
+                report["problems"].append(
+                    f"{path} is not a filter field, so a scoped query is refused "
+                    f"and retrieval degrades")
+        if not report.get("queryable") and report["status"] != "READY":
+            report["problems"].append(
+                f"index status is {report['status']!r}, not queryable yet")
+        report["ok"] = not report["problems"]
+        return report
+
+    def _atlas_vector_search(
+        self,
+        col: Collection,
+        query_vector: List[float],
+        top_k: int,
+        source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Server-side approximate nearest neighbour, scoped before it searches.
+
+        The scope filter is pushed INTO the index query rather than applied
+        afterwards, so a tenant's vectors are never ranked against another's
+        and the k records returned are k records this caller may actually see.
+        """
+        clauses: List[Dict[str, Any]] = []
+        if tenant_id:
+            clauses.append({"metadata.tenant_id": {"$eq": tenant_id}})
+        if source_collection:
+            clauses.append({"metadata.source_collection": {"$eq": source_collection}})
+        # districts=None means unrestricted (admin); [] means an officer with
+        # no scope at all, which must match nothing. Same convention as
+        # retriever.build_filter and _district_mongo_filter.
+        if districts is not None:
+            clauses.append({"metadata.districts": {"$in": list(districts)}})
+
+        stage: Dict[str, Any] = {
+            "index": self._vector_index_name,
+            "path": "embedding",
+            "queryVector": query_vector,
+            # Atlas guidance: oversample the candidate pool so the filter has
+            # something to survive on.
+            "numCandidates": max(top_k * 20, 150),
+            "limit": top_k,
+        }
+        if clauses:
+            stage["filter"] = clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+        cursor = col.aggregate([
+            {"$vectorSearch": stage},
+            {"$project": {"text": 1, "metadata": 1, "_id": 0,
+                          "score": {"$meta": "vectorSearchScore"}}},
+        ])
+        return [{"text": d.get("text", ""), "metadata": d.get("metadata", {}),
+                 "score": float(d.get("score", 0.0))} for d in cursor]
 
     def _text_prefilter_search(
         self,
@@ -477,8 +918,101 @@ class VectorStore:
                     "score": doc.get("score", 0.0),
                 })
         except Exception as exc:
-            logger.error("Sampled search failed: %s", exc)
+            if "$function not allowed" in str(exc):
+                # A capability of the cluster, not a fault of this query.
+                VectorStore._FUNCTION_BLOCKED = True
+                logger.info("$function is not available on this cluster — "
+                            "sampled search disabled for this process")
+            else:
+                logger.error("Sampled search failed: %s", exc)
         return results
+
+    def exhaustive_search(
+        self,
+        query_vector: List[float],
+        top_k: int = 5,
+        source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
+        limit: int = 20000,
+    ) -> List[Dict[str, Any]]:
+        """Ground truth: cosine over EVERY chunk in scope, no sampling.
+
+        Slow by design and never on the request path. It exists so a claim about
+        retrieval quality can be measured rather than asserted — an approximate
+        index that recalls two of five is worse than the path it replaced, and
+        nothing short of the exact answer can tell you which you have.
+        """
+        col = self.connect()
+        q = np.array(query_vector, dtype=np.float32)
+        norm = np.linalg.norm(q)
+        if norm == 0:
+            return []
+        q = q / norm
+
+        mongo_filter: Dict[str, Any] = {}
+        if source_collection:
+            mongo_filter["metadata.source_collection"] = source_collection
+        if tenant_id:
+            mongo_filter["metadata.tenant_id"] = tenant_id
+        mongo_filter.update(self._district_mongo_filter(districts))
+
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+        cursor = col.find(mongo_filter, {"text": 1, "embedding": 1, "metadata": 1}).limit(limit)
+        for doc in cursor:
+            vec = doc.get("embedding")
+            if not vec:
+                continue
+            v = np.array(vec, dtype=np.float32)
+            vn = np.linalg.norm(v)
+            if vn == 0:
+                continue
+            scored.append((float(q @ (v / vn)), doc))
+        scored.sort(key=lambda pair: -pair[0])
+        return [{"text": d.get("text", ""), "metadata": d.get("metadata", {}), "score": sc}
+                for sc, d in scored[:top_k]]
+
+    def verify_recall(
+        self,
+        query_vector: List[float],
+        top_k: int = 5,
+        source_collection: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        districts: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """recall@k of the live search path against exhaustive cosine.
+
+        Identity is the chunk's own id where it has one, falling back to the
+        text: comparing scores would compare two different scales, because
+        Atlas normalises cosine to (1 + cos) / 2.
+        """
+        def ids(rows):
+            out = []
+            for r in rows:
+                md = r.get("metadata") or {}
+                out.append(str(md.get("chunk_id") or md.get("url")
+                               or (r.get("text") or "")[:120]))
+            return out
+
+        truth = ids(self.exhaustive_search(
+            query_vector, top_k=top_k, source_collection=source_collection,
+            tenant_id=tenant_id, districts=districts))
+        before = search_strategy_report()
+        live = ids(self.cosine_search(
+            query_vector, top_k=top_k, query_text="", source_collection=source_collection,
+            tenant_id=tenant_id, districts=districts))
+        after = search_strategy_report()
+        used = [name for name, count in after.items() if count > before.get(name, 0)]
+        hits = len(set(truth) & set(live))
+        return {
+            "collection": self.collection_name,
+            "top_k": top_k,
+            "found": hits,
+            "of": len(truth),
+            "recall": round(hits / len(truth), 3) if truth else None,
+            "strategy": used,
+            "degraded": any(name not in HEALTHY_STRATEGIES for name in used),
+        }
 
     def _brute_force_search(
         self,

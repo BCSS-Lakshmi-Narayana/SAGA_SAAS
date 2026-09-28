@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-regenerate_embeddings.py — rebuild every SOC-EYE vector with the local
+regenerate_embeddings.py — rebuild every vector with the local
 nomic-ai/nomic-embed-text-v1.5 model.
 
 Source collections are never modified or deleted. Only generated vector

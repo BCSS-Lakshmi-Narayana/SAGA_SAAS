@@ -1,5 +1,6 @@
 import { useState, useEffect, createContext, useContext } from 'react';
 import api, { ALERTS_CACHE_KEY, AUTH_FLAG_KEY } from '../lib/api';
+import { clearAllAiChat, LEGACY_CHAT_KEY } from '../lib/aiChatStorage';
 import { toast } from 'sonner';
 
 const AuthContext = createContext(null);
@@ -66,6 +67,8 @@ export const AuthProvider = ({ children }) => {
       // clear it so the new session never renders another user's stale data
       // before its first API call lands.
       localStorage.removeItem(ALERTS_CACHE_KEY);
+      // The old AI chat key was shared by every officer on this browser.
+      localStorage.removeItem(LEGACY_CHAT_KEY);
 
       // No token is persisted — the server returned it as an httpOnly cookie,
       // which is the point of the migration.
@@ -108,6 +111,8 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem(AUTH_FLAG_KEY);
     localStorage.removeItem('token'); // any pre-cookie session
     localStorage.removeItem(ALERTS_CACHE_KEY);
+    // AI chat history and conversation ids for every officer on this browser.
+    clearAllAiChat();
     setAuthed(false);
     setUser(null);
 

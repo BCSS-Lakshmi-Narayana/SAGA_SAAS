@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { clearAllAiChat } from './aiChatStorage';
 
 // Port the backend listens on when it is reachable directly (localhost dev, or a
 // raw-IP deployment with no reverse proxy). Override per environment with
@@ -176,6 +177,7 @@ api.interceptors.response.use(
       localStorage.removeItem('token');
       localStorage.removeItem(AUTH_FLAG_KEY);
       localStorage.removeItem(ALERTS_CACHE_KEY);
+      clearAllAiChat();
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }

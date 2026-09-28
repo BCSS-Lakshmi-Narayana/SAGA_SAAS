@@ -51,9 +51,18 @@ const RISK_ORDER = ['critical', 'high', 'medium', 'low'];
 // correct one: a re-analysis supersedes the earlier attempt.
 // _id is the tie-breaker so the pick is deterministic when two rows share a
 // timestamp (bulk re-analysis writes can land in the same millisecond).
+//
+// $top picks the winner inside the group rather than sorting the whole
+// collection first. A leading $sort is a blocking stage that buffers every
+// matched document and dies at 32MB, and allowDiskUse cannot rescue it: this
+// Atlas tier refuses external sorting.
 const LATEST_PER_POST = [
-  { $sort: { analyzed_at: -1, _id: -1 } },
-  { $group: { _id: '$content_id', doc: { $first: '$$ROOT' } } },
+  {
+    $group: {
+      _id: '$content_id',
+      doc: { $top: { sortBy: { analyzed_at: -1, _id: -1 }, output: '$$ROOT' } }
+    }
+  },
   { $replaceRoot: { newRoot: '$doc' } }
 ];
 

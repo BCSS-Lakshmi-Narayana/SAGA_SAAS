@@ -154,3 +154,21 @@ curl -X POST localhost:8100/api/rag/ingest \
 
 `force` bypasses the content-hash skip so existing chunks are re-embedded and
 re-tagged in place.
+
+## On-demand concept scans
+
+Questions naming a concept no record is tagged with ("communal content last
+7 days", "which are international, national, local") run as a scan
+(`scan.py`): filter -> recall (expanded terms + vectors) -> rerank -> LLM
+judge -> cache. Two collections are written, both inside the tenant's own
+database, never a shared one:
+
+| Collection | Holds |
+|---|---|
+| `rag_verdicts` | one verdict per (concept, record, content hash), with the judge's reason |
+| `rag_concept_terms` | a concept's multilingual search terms, generated once |
+
+The window query goes through `retriever.build_filter`, so the tenant and
+district clauses apply exactly as in every other retriever. A scan job can be
+read only with the tenant AND district scope that started it. Jobs live in
+process memory: run the API as a single worker.

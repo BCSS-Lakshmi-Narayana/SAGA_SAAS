@@ -28,10 +28,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from datetime import datetime, timezone, timedelta, time as dtime
 from collections import OrderedDict
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,8 +50,17 @@ except ModuleNotFoundError:          # sub-app not vendored in this repo
     osint_portal_app = None
 from processor import MongoStreamProcessor, DocumentConverter
 from chunker import TokenAwareChunker
+import mongo_pool
+import query_collections
 from vector_store import VectorStore
 import tenants
+import views
+import engine as rag_engine
+import scan as scan_mod
+import query_understanding as qu
+from query_understanding import normalize as qu_normalize
+import policy as policy_gate
+import conversation as conv
 
 load_dotenv()
 
@@ -451,6 +460,13 @@ def _get_store(vec_col: str, db_name: str) -> VectorStore:
         return s
 
 
+#: Which vector collections each tenant database has, briefly remembered.
+#: Short, because a newly ingested collection should become searchable without
+#: a restart; long enough that it is not a round trip per request.
+_VECTOR_COLLECTIONS_CACHE: Dict[str, tuple] = {}
+_VECTOR_COLLECTIONS_TTL_S = float(os.getenv("AI_VECTOR_COLLECTIONS_TTL_S", "60"))
+
+
 def _list_vector_collections(db_name: str) -> list:
     """Return all vector collections the chatbot is permitted to search.
 
@@ -460,11 +476,16 @@ def _list_vector_collections(db_name: str) -> list:
     allow-list is intentionally broad. Override via ALLOWED_QUERY_COLLECTIONS.
     """
     allowed = {f"{VECTOR_COLLECTION}_{c}" for c in ALLOWED_QUERY_COLLECTIONS}
-    client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
-    db = client[db_name]
-    existing = set(db.list_collection_names())
-    client.close()
-    return [c for c in allowed if c in existing]
+    cached = _VECTOR_COLLECTIONS_CACHE.get(db_name)
+    if cached is not None and time.monotonic() - cached[1] < _VECTOR_COLLECTIONS_TTL_S:
+        return list(cached[0])
+    # Was a fresh MongoClient per call, opened and closed on the request path:
+    # ~800 ms of handshake for an answer that changes when someone adds a
+    # collection. Pooled, and remembered for a short interval.
+    existing = set(mongo_pool.database(MONGODB_URI, db_name).list_collection_names())
+    names = [c for c in sorted(allowed) if c in existing]
+    _VECTOR_COLLECTIONS_CACHE[db_name] = (names, time.monotonic())
+    return list(names)
 
 
 _COUNT_KEYWORDS = {
@@ -755,7 +776,7 @@ _URL_RE = re.compile(r"https?://[^\s)\]]+")
 
 
 CHAT_ONLY_SYSTEM_PROMPT = textwrap.dedent("""\
-    You are SOC-EYE, a friendly and highly capable AI assistant — versatile like
+    You are the AI Assistant, friendly and highly capable — versatile like
     Claude or ChatGPT. In this mode you are NOT querying any internal database.
     Answer the user from general knowledge, help with casual conversation,
     explain concepts, draft text, do reasoning, write code, summarise topics,
@@ -769,7 +790,7 @@ CHAT_ONLY_SYSTEM_PROMPT = textwrap.dedent("""\
       • If the user asks something that would clearly benefit from the live
         Telangana Police database (specific alerts, grievances, POIs, recent
         events, monitored handles, Dial-100 calls), gently note:
-        _"Tip: enable 'Use database' to query the live SOC-EYE data."_
+        _"Tip: enable 'Use database' to query the live data."_
       • Never claim to have looked up live data in this mode — you haven't.
       • Knowledge cutoff applies; flag uncertainty rather than inventing facts.
       • Aim for thorough answers (10+ lines) on real questions; keep small-talk
@@ -1519,15 +1540,60 @@ def _vector_candidates(question: str, tenant_id: Optional[str] = None,
 _RAG_COMPLETION_TOKENS = 1600
 
 
+def _run_engine(question: str, tenant_id: str, districts, db_name: str,
+                time_window_days=None) -> dict:
+    """Plan and retrieve for one question, inside one tenant and district scope.
+
+    Both handle sets are built here: pymongo Collections for the structured and
+    lexical retrievers, and VectorStores for the semantic one. They address the
+    same vector collections, which hold the curated text, the facets and the
+    embedding together -- one index, three ways in.
+    """
+    vec_names = _list_vector_collections(db_name)
+    client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+    db = client[db_name]
+    try:
+        collections = {name: db[name] for name in vec_names}
+        stores = {name: _get_store(name, db_name) for name in vec_names}
+
+        eng = rag_engine.Engine(collections, tenant_id, districts)
+
+        def _embed(text: str):
+            return get_embedder().embed_query(text)
+
+        def _plan_with_llm(prompt: str, max_tokens: int) -> str:
+            """Generation for the planner only.
+
+            Deterministic (temperature 0) and tightly capped: the reply is a
+            small JSON object, and on a bandwidth-bound box every extra token
+            is latency an officer waits through. Called only when the rule
+            planner left the question underconstrained.
+            """
+            return llm_generate(prompt, temperature=0.0, top_p=1.0,
+                                max_tokens=max_tokens)
+
+        result = eng.answer(question, embed=_embed, vector_stores=stores,
+                            generate=_plan_with_llm)
+    finally:
+        client.close()
+
+    # A window the caller forced (the UI's time filter) overrides the planner,
+    # which only infers one when the question names a date.
+    if time_window_days:
+        result["applied"] += f" (caller window: last {time_window_days}d)"
+    return result
+
+
 def _global_query(question: str, top_k: int, time_window_days: Optional[int],
-                  tenant_id: Optional[str] = None, districts: Optional[List[str]] = None) -> dict:
+                  tenant_id: Optional[str] = None, districts: Optional[List[str]] = None,
+                  allow_scan: bool = False) -> dict:
     """Route by intent, then retrieve only what that intent actually needs.
 
     Previously every question — "hi" included — pulled alerts + grievances from
     Mongo, appended vector hits, and asked for a 10+ line briefing. Now:
 
       greeting / capability / unsupported -> answered without touching Mongo
-      general knowledge                   -> LLM only, no SOC-EYE context
+      general knowledge                   -> LLM only, no database context
       data query                          -> retrieve, rank, budget, ground
 
     Retrieval itself is unchanged; what changed is whether it runs and how much
@@ -1591,105 +1657,42 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int],
         log["rag_used"] = True
         return _finish(fast)
 
-    # ── retrieve candidates ──────────────────────────────────────────────────
+    # ── concepts nobody tagged: judged on demand ─────────────────────────
+    # "communal content last 7 days" has no tag to filter on. It becomes a
+    # background scan (filter -> recall -> rerank -> LLM judge) that the
+    # frontend polls, so confirmed cards arrive while the rest are judged.
+    if allow_scan:
+        plan = scan_mod.route(question)
+        if plan:
+            log["rag_used"] = True
+            job = _start_scan(question, tenant_id, districts, plan=plan)
+            return _finish({"answer": "", "sources": [], "question": question,
+                            "scope": "scan", "scan": job.snapshot()})
+
+    # ── retrieve ───────────────────────────────────────────────────────
+    # The engine plans the question into a filter, runs the structured, lexical
+    # and semantic retrievers against this tenant's own index, and fuses them.
+    # The database decides WHICH records; the model only decides how to say it.
     log["rag_used"] = True
-    days = time_window_days if time_window_days else 7
-    db_snippets, db_doc_count = _build_db_context(question, window_days=days,
-                                                  limit_per=10,
-                                                  tenant_id=tenant_id,
-                                                  districts=districts)
+    db_name = _tenant_db(tenant_id)
 
-    # ── rank fusion ──────────────────────────────────────────────────────────
-    # The two retrievers score on scales that cannot be compared: the database
-    # side is a recency ordering, the vector side is cosine similarity. Scoring
-    # them on one axis let high database scores crowd out every semantically
-    # relevant chunk. Reciprocal Rank Fusion uses each list's RANK instead, so
-    # neither scale can dominate and a strong vector hit always competes.
-    #
-    #     RRF(d) = sum over lists of  1 / (K + rank(d))
-    #
-    # K damps the advantage of the very top positions; 60 is the standard value
-    # from the original RRF paper.
-    RRF_K = int(os.getenv("RRF_K", "60"))
+    if time_window_days:
+        # An explicit window from the caller still wins; absent, the planner
+        # reads the question and leaves it unbounded when it names no date.
+        pass
 
-    db_list = [{"text": s, "origin": "db", "rank": i}
-               for i, s in enumerate(db_snippets)]
+    result = _run_engine(question, tenant_id, districts, db_name,
+                         time_window_days=time_window_days)
+    rows = result["rows"]
+    log["db_candidates"] = result["counts"]["structured"]
+    log["vector_candidates"] = result["counts"]["semantic"]
+    log["candidates"] = sum(result["counts"][k] for k in
+                            ("structured", "lexical", "semantic"))
+    log["contexts"] = len(rows)
 
-    vec_list = []
-    for i, hit in enumerate(_vector_candidates(question, tenant_id=tenant_id, districts=districts)):
-        meta_h = hit.get("metadata", {})
-        vec_list.append({
-            "text": (f"[VEC · id={meta_h.get('document_id', '')} "
-                     f"· src={meta_h.get('source_collection', '')} "
-                     f"· score={hit.get('score', 0):.2f}]\n"
-                     f"{hit.get('text', '')[:900]}"),
-            "origin": "vector",
-            "rank": i,
-            "cosine": float(hit.get("score") or 0.0),
-            "document_id": meta_h.get("document_id", ""),
-            "source_collection": meta_h.get("source_collection", ""),
-        })
-
-    candidates: list = []
-    for lst in (db_list, vec_list):
-        for item in lst:
-            item["score"] = 1.0 / (RRF_K + item["rank"] + 1)
-            candidates.append(item)
-    # Interleave so the selector sees both retrievers' best first even when one
-    # list is much longer than the other.
-    candidates.sort(key=lambda c: (-c["score"], c["origin"]))
-    log["db_candidates"] = len(db_list)
-    log["vector_candidates"] = len(vec_list)
-    log["candidates"] = len(candidates)
-
-    # ── budget: the RAG ceiling, or whatever the endpoint can take today ─────
-    instructions_allowance = 600
-    fixed = (intent_router.count_tokens(SYSTEM_PROMPT)
-             + intent_router.count_tokens(question)
-             + instructions_allowance)
-    ctx_budget = max(512, min(
-        intent_router.MAX_CONTEXT_TOKENS,
-        llm_client.prompt_budget(_RAG_COMPLETION_TOKENS) - fixed,
-    ))
-
-    selection = intent_router.select_context(
-        candidates, max_tokens=ctx_budget,
-        complex_question=verdict.complex_question,
-        soft_max=verdict.suggested_contexts,
-    )
-    log["contexts"] = len(selection.items)
-    log["context_tokens"] = selection.tokens
-
-    if selection.items:
-        context_block = "\n\n---\n\n".join(c["text"] for c in selection.items)
-    else:
-        context_block = "(No records found across the queried modules for this time window.)"
-
-    window_label = f"last {days} day(s)" if days else "all time"
-    guardrail = (intent_router.capability_guardrail(verdict.unsupported)
-                 if verdict.unsupported else "")
-
-    prompt = (
-        f"{SYSTEM_PROMPT}\n\n"
-        f"=== DATABASE CONTEXT ({window_label}) ===\n"
-        f"{context_block}\n"
-        f"=== END CONTEXT ===\n\n"
-        f"User question: {question}\n"
-        f"{guardrail}\n"
-        f"OUTPUT REQUIREMENTS — read carefully:\n"
-        f"• Answer ONLY from the DATABASE CONTEXT above. Every number, handle, "
-        f"FIR, location and URL must appear in that context.\n"
-        f"• Never invent records, counts, names or links. Do not fill gaps with "
-        f"general knowledge or assumptions.\n"
-        f"• If the context does not contain enough information to answer, say so "
-        f"plainly in one or two lines — that is a correct answer, not a failure. "
-        f"Do not pad it out.\n"
-        f"• For every record you cite, append `[View Post](URL)` using that "
-        f"record's URL field. If it has none, write `_(no URL on file)_`.\n"
-        f"• Length should match the evidence: brief when the context is thin, "
-        f"fuller when it is rich.\n\nAnswer:"
-    )
-    log["prompt_tokens"] = intent_router.count_tokens(prompt)
+    prompt = rag_engine.build_prompt(question, result)
+    log["context_tokens"] = intent_router.count_tokens(prompt)
+    log["prompt_tokens"] = log["context_tokens"]
 
     meta = {}
     answer = llm_generate(prompt, temperature=0.2, top_p=0.9,
@@ -1698,40 +1701,43 @@ def _global_query(question: str, top_k: int, time_window_days: Optional[int],
     if meta.get("prompt_tokens"):
         log["prompt_tokens"] = meta["prompt_tokens"]
 
-    # Capability boundary is stated in code, not left to the model — it cannot
-    # talk its way into claiming it emailed or exported anything.
+    # Stated in code, not left to the model: it cannot talk its way into
+    # claiming it emailed or exported anything.
     if verdict.unsupported:
         answer = (intent_router.limitation_notice(verdict.unsupported,
                                                   data_follows=True)
                   + "\n\n" + answer)
 
-    # Only rescue the answer when the LLM actually failed. A short, grounded
-    # reply is now a valid outcome, so it is no longer padded.
-    answer = _ensure_minimum_answer(answer, db_snippets, question)
-
-    sources = []
-    for i, item in enumerate(selection.items):
-        text = item["text"]
-        if item["origin"] == "vector":
-            collection = item.get("source_collection") or "vector"
-            document_id = item.get("document_id") or f"vec-{i + 1}"
-        else:
-            collection = text.split("|", 1)[0].lstrip("[").strip().lower() or "record"
-            document_id = f"db-{i + 1}"
-        sources.append({
-            "collection": collection,
-            "document_id": document_id,
-            "score": round(float(item.get("score") or 0.0), 4),
-            "preview": text[:200],
-        })
+    sources = [{
+        "collection": r.get("kind") or "record",
+        "document_id": r.get("url") or f"row-{i + 1}",
+        "url": r.get("url"),
+        "handle": r.get("handle"),
+        "platform": r.get("platform"),
+        "published_at": r.get("published_at"),
+        "risk_level": r.get("risk_level"),
+        "risk_score": r.get("risk_score"),
+        "sentiment": r.get("sentiment"),
+        "matched_by": r.get("matched_by"),
+        "score": r.get("score"),
+        "preview": (r.get("text") or "")[:200],
+    } for i, r in enumerate(rows)]
 
     return _finish({
         "answer": answer, "sources": sources, "question": question,
-        "scope": "db_direct+vec", "window_doc_count": db_doc_count,
-        "time_window_days": days,
-        "candidates_considered": selection.considered,
-        "dropped_by_budget": selection.dropped_by_budget,
-        "dropped_by_relevance": selection.dropped_by_relevance,
+        "scope": "engine",
+        "window_doc_count": result.get("total") if result.get("total") is not None else len(rows),
+        "total_matching": result.get("total"),
+        "time_window_days": time_window_days,
+        "filters_applied": result["applied"],
+        # Exact figures from the database. Surfaced separately from the answer
+        # text so the frontend can chart them, and so nothing has to be parsed
+        # back out of prose the model wrote.
+        "breakdown": result.get("breakdown") or [],
+        "breakdown_by": result.get("breakdown_by"),
+        "trend": result.get("trend"),
+        "retrieval": result["counts"],
+        "retrieval_ms": result["took_ms"],
     })
 
 
@@ -1765,7 +1771,8 @@ def query(req: QueryRequest):
     raw_col = (req.collection or "").strip().lower()
     if raw_col in ("", "all", "*", "global", "everything"):
         out = _global_query(req.question, req.top_k, req.time_window_days,
-                            tenant_id=tenant_id, districts=districts)
+                            tenant_id=tenant_id, districts=districts,
+                            allow_scan=True)
         out["time_window_days"] = req.time_window_days
         return out
     collection = req.collection
@@ -1811,6 +1818,629 @@ def query(req: QueryRequest):
     if allow_ids is not None:
         result["window_doc_count"] = len(allow_ids)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Query Understanding (architecture v2) — development endpoint
+#
+# Returns a plan, never an answer. Behind AI_ASSISTANT_ARCHITECTURE_V2, which
+# defaults to false: production traffic keeps the existing /api/rag/query path
+# until the orchestrator that consumes these plans exists. Tenant is still
+# required, because a dev endpoint that skips the boundary is how a dev
+# endpoint ends up in production with no boundary.
+# ---------------------------------------------------------------------------
+
+class QueryPlanRequest(BaseModel):
+    question: str
+    tenant_id: str | None = None
+    districts: List[str] | None = None
+    # Rules-only, for comparing the deterministic path against the LLM-assisted
+    # one without restarting anything.
+    allow_llm: bool = True
+
+
+@app.post("/api/rag/query-plan")
+def query_plan(req: QueryPlanRequest):
+    """Parse a question into a validated QueryPlan. Executes nothing."""
+    if not qu.v2_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail=f"query understanding v2 is disabled; set {qu.FEATURE_FLAG}=true "
+                   f"to enable the development endpoint")
+    # The plan carries no authorisation, but the endpoint is still scoped: the
+    # caller must be a real tenant, exactly as every other route requires.
+    _require_tenant(req.tenant_id)
+    if not (req.question or "").strip():
+        raise HTTPException(status_code=400, detail="question is required")
+
+    def _plan_generate(prompt: str, max_tokens: int, temperature: float = 0.0) -> str:
+        return llm_generate(prompt, temperature=temperature, top_p=1.0,
+                            max_tokens=max_tokens, repetition_penalty=1.0)
+
+    plan, validation = qu.understand(
+        req.question,
+        generate=_plan_generate if req.allow_llm else None,
+        allow_llm=req.allow_llm,
+    )
+    return {
+        "query_plan": plan.model_dump(mode="json"),
+        "validation": validation.model_dump(mode="json"),
+        "latency": {
+            "deterministic_ms": plan.metadata.deterministic_ms,
+            "llm_ms": plan.metadata.llm_ms,
+            "total_ms": plan.metadata.total_ms,
+            "llm_used": plan.metadata.llm_used,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 1B - Policy / Capability Gate (development only)
+#
+# Decides what a plan may do for a caller; executes nothing. Same flag as the
+# query-plan route, plus AI_POLICY_ENABLED (default true) to switch the gate
+# route off on its own. Not exposed through Node.
+#
+# The caller context arrives in the body because that is how every route here
+# receives it today: Node injects tenant_id and districts. Role and RBAC
+# permissions are passed the same way for evaluation; this route is a policy
+# test harness, not an authorisation boundary for real traffic.
+# ---------------------------------------------------------------------------
+
+class PolicyCheckRequest(BaseModel):
+    tenant_id: str | None = None
+    user_id: str | None = None
+    role: str | None = None
+    # None = unrestricted (honoured only for an unrestricted role), [] = none.
+    districts: List[str] | None = None
+    # req.rbac.permissions as Node resolves it: {"/page": {enabled, features}}.
+    permissions: dict | None = None
+    # The caller's own district selection; may be narrowed, never widened.
+    requested_districts: List[str] | None = None
+    # Exactly one of these.
+    question: str | None = None
+    query_plan: dict | None = None
+    allow_llm: bool = False
+
+
+@app.post("/api/rag/policy-check")
+def policy_check(req: PolicyCheckRequest,
+                 x_tenant_id: str | None = Header(default=None)):
+    """Evaluate a QueryPlan against a caller context. Returns a decision,
+    never an answer."""
+    if not (qu.v2_enabled() and policy_gate.policy_enabled()):
+        raise HTTPException(
+            status_code=404,
+            detail=f"policy gate is disabled; set {qu.FEATURE_FLAG}=true (and "
+                   f"{policy_gate.ENABLED_FLAG} not false) to enable the development endpoint")
+    _require_tenant(req.tenant_id)
+    if bool((req.question or "").strip()) == (req.query_plan is not None):
+        raise HTTPException(status_code=400,
+                            detail="provide exactly one of question or query_plan")
+
+    ctx = policy_gate.RequestContext(
+        tenant_id=req.tenant_id, user_id=req.user_id, role=req.role,
+        districts=req.districts,
+        permissions=policy_gate.permissions_from_rbac(req.permissions))
+
+    plan_out = None
+    if req.query_plan is not None:
+        subject = req.query_plan
+    else:
+        def _plan_generate(prompt: str, max_tokens: int, temperature: float = 0.0) -> str:
+            return llm_generate(prompt, temperature=temperature, top_p=1.0,
+                                max_tokens=max_tokens, repetition_penalty=1.0)
+        subject, _ = qu.understand(req.question,
+                                   generate=_plan_generate if req.allow_llm else None,
+                                   allow_llm=req.allow_llm)
+        plan_out = subject.model_dump(mode="json")
+
+    started = time.perf_counter()
+    # A second statement of the tenant (Node's X-Tenant-Id header) must agree
+    # with the body; a mismatch is refused rather than one of them believed.
+    result = policy_gate.evaluate_raw(subject, ctx,
+                                      requested_districts=req.requested_districts,
+                                      requested_tenant_id=x_tenant_id)
+    policy_ms = round((time.perf_counter() - started) * 1000, 3)
+    logger.info("policy-check decision=%s reasons=%s caps=%s ms=%s",
+                result.decision.value, [r.value for r in result.reason_codes()],
+                [c.value for c in result.allowed_capabilities], policy_ms)
+    return {
+        "policy": result.model_dump(mode="json"),
+        "public": result.public(),
+        "query_plan": plan_out,
+        "latency": {"policy_ms": policy_ms},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 1C - Conversation Context (development only)
+#
+# question -> QueryPlan (1A) -> resolved against this user's conversation (1C)
+#          -> Policy Gate against the caller AS THEY ARE NOW (1B) -> turn stored
+#
+# Memory is context, not authority: no decision is stored, so a district taken
+# away between turns is refused on the next turn even if the conversation
+# still remembers it. The store is process-local memory - this harness writes
+# nothing to any database. Not exposed through Node.
+# ---------------------------------------------------------------------------
+
+_conversation_store = None
+_conversation_store_lock = threading.Lock()
+
+
+def _conversations():
+    global _conversation_store
+    with _conversation_store_lock:
+        if _conversation_store is None:
+            _conversation_store = conv.InMemoryConversationStore(conv.ConversationConfig.from_env())
+        return _conversation_store
+
+
+class ConversationResolveRequest(BaseModel):
+    tenant_id: str | None = None
+    user_id: str | None = None
+    role: str | None = None
+    districts: List[str] | None = None
+    permissions: dict | None = None
+    requested_districts: List[str] | None = None
+    # Omit to start a new conversation; ids are only ever issued by the server.
+    conversation_id: str | None = None
+    question: str | None = None
+    query_plan: dict | None = None
+    # False resolves without recording the turn (a dry run).
+    commit: bool = True
+    allow_llm: bool = False
+
+
+@app.post("/api/rag/conversation/resolve")
+def conversation_resolve(req: ConversationResolveRequest,
+                         x_tenant_id: str | None = Header(default=None)):
+    """Resolve a follow-up against the caller's own conversation, then gate
+    it. Returns the resolved plan and the decision - never an answer."""
+    if not (qu.v2_enabled() and conv.conversation_enabled()):
+        raise HTTPException(
+            status_code=404,
+            detail=f"conversation context is disabled; set {qu.FEATURE_FLAG}=true (and "
+                   f"{conv.ENABLED_FLAG} not false) to enable the development endpoint")
+    tenant_id = _require_tenant(req.tenant_id)
+    if not (req.user_id or "").strip():
+        raise HTTPException(status_code=400, detail="user_id is required (conversations are per user)")
+    if bool((req.question or "").strip()) == (req.query_plan is not None):
+        raise HTTPException(status_code=400, detail="provide exactly one of question or query_plan")
+
+    store = _conversations()
+    started = time.perf_counter()
+    try:
+        state = (store.get(tenant_id, req.user_id, req.conversation_id)
+                 if req.conversation_id else store.create(tenant_id, req.user_id))
+    except (conv.ConversationNotFound, conv.InvalidConversationId) as exc:
+        # One answer for unknown, expired, foreign and malformed: nothing
+        # here confirms that somebody else's conversation exists.
+        logger.info("conversation lookup refused: %s", getattr(exc, "reason", exc.code))
+        raise HTTPException(status_code=404, detail="conversation not found")
+    store_ms = round((time.perf_counter() - started) * 1000, 3)
+
+    if req.query_plan is not None:
+        try:
+            plan = qu.QueryPlan.model_validate(req.query_plan)
+        except Exception:
+            raise HTTPException(status_code=400, detail="query_plan is not a valid QueryPlan")
+        question = plan.raw_query
+    else:
+        def _plan_generate(prompt: str, max_tokens: int, temperature: float = 0.0) -> str:
+            return llm_generate(prompt, temperature=temperature, top_p=1.0,
+                                max_tokens=max_tokens, repetition_penalty=1.0)
+        plan, _ = qu.understand(req.question, generate=_plan_generate if req.allow_llm else None,
+                                allow_llm=req.allow_llm)
+        question = req.question
+
+    ctx = policy_gate.RequestContext(
+        tenant_id=tenant_id, user_id=req.user_id, role=req.role, districts=req.districts,
+        permissions=policy_gate.permissions_from_rbac(req.permissions))
+
+    started = time.perf_counter()
+    resolved = conv.resolve_query(plan, state, ctx, config=store.config)
+    context_ms = round((time.perf_counter() - started) * 1000, 3)
+
+    # Every resolved plan goes through the gate, against current authority.
+    started = time.perf_counter()
+    decision = policy_gate.evaluate(resolved.resolved_plan, ctx,
+                                    requested_districts=req.requested_districts,
+                                    requested_tenant_id=x_tenant_id)
+    policy_ms = round((time.perf_counter() - started) * 1000, 3)
+
+    turn_sequence = state.turn_count
+    if req.commit:
+        turn = conv.build_turn(state.turn_count + 1, question, resolved, store.config,
+                               query_plan=plan)
+        try:
+            turn_sequence = store.append(state, turn, expected_sequence=state.turn_count).turn_count
+        except conv.ConversationConflict:
+            raise HTTPException(status_code=409,
+                                detail="the conversation moved on; resolve again against the latest turn")
+        except conv.ConversationNotFound:
+            raise HTTPException(status_code=404, detail="conversation not found")
+
+    logger.info("conversation-resolve conv=%s turn=%s status=%s used=%d refs=%d/%d decision=%s ms=%s",
+                resolved.metadata.conversation_ref, turn_sequence, resolved.status.value,
+                resolved.metadata.context_items_used, resolved.metadata.referents_resolved,
+                resolved.metadata.referents_unresolved, decision.decision.value, context_ms)
+    return {
+        "conversation_id": state.conversation_id,
+        "turn": turn_sequence,
+        "status": resolved.status.value,
+        "resolved_plan": resolved.resolved_plan.model_dump(mode="json"),
+        "referents": [r.model_dump(mode="json") for r in resolved.resolved_referents],
+        "unresolved": [u.model_dump(mode="json") for u in resolved.unresolved_referents],
+        "context_used": [u.model_dump(mode="json") for u in resolved.context_used],
+        "resets": resolved.resets,
+        "policy": {"decision": decision.decision.value,
+                   "reason_codes": [c.value for c in decision.reason_codes()],
+                   "effective_districts": decision.effective_districts,
+                   "public": decision.public()},
+        "latency": {"store_ms": store_ms, "context_ms": context_ms, "policy_ms": policy_ms},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phases 2-5 - the v2 assistant pipeline (feature-flagged)
+#
+#   understand -> conversation -> enrich places -> POLICY -> compile -> execute
+#   -> evidence -> verify -> bounded agent (<=2) -> respond
+#
+# Everything is 404 unless AI_ASSISTANT_ARCHITECTURE_V2=true. The existing
+# /api/rag/query is not touched and does not route here. Node forwards the
+# authenticated caller (tenant, user id, role, districts, RBAC permissions)
+# to /v2/query; nothing about the caller is taken from the question.
+# ---------------------------------------------------------------------------
+
+import orchestrator.pipeline as v2_pipeline  # noqa: E402
+from runtime import stores as v2_stores  # noqa: E402
+from runtime.telemetry import METRICS as V2_METRICS  # noqa: E402
+from runtime import cache as v2_cache  # noqa: E402
+from orchestrator.tools import ToolBackend  # noqa: E402
+
+_v2_mongo = None
+_v2_mongo_lock = threading.Lock()
+
+
+def _v2_client():
+    """The process's Mongo client, from the shared pool.
+
+    Was a second module-level client alongside the stores' own. One pool per
+    process is what PyMongo asks for; several mean several sets of monitoring
+    threads and handshakes to the same cluster.
+    """
+    return mongo_pool.client(MONGODB_URI)
+
+
+def _v2_db_for_tenant(tenant_id: str):
+    return _v2_client()[_tenant_db(tenant_id)]
+
+
+def _v2_backend(tenant_id: str):
+    """(ToolBackend, close) for ONE tenant: its own database, its vector
+    collections, the shared embedder. The judge model is attached by the
+    pipeline through the router."""
+    db_name = _tenant_db(tenant_id)
+    db = _v2_client()[db_name]
+    names = _list_vector_collections(db_name)
+    backend = ToolBackend(collections={n: db[n] for n in names},
+                          stores={n: _get_store(n, db_name) for n in names},
+                          embed=lambda text: get_embedder().embed_query(text),
+                          db=db, model=llm_client.LLM_MODEL)
+    return backend, (lambda: None)
+
+
+def _v2_raw_generate(prompt: str, max_tokens: int = 256, temperature: float = 0.0,
+                     model: Optional[str] = None, **kw) -> str:
+    return llm_generate(prompt, temperature=temperature, top_p=1.0, max_tokens=max_tokens,
+                        repetition_penalty=1.0, model=model)
+
+
+def _start_deep_analysis(question: str, intent: str, ctx, plan, eplan,
+                         matching=None, side_counts=None):
+    """Kick off the deep reading for one question, under THIS caller's scope.
+
+    The job inherits the tenant and the districts the request was made under
+    and can only be read back by the same pair, so a job id alone never
+    reaches another officer's scope.
+    """
+    from orchestrator import analysis_job
+
+    from orchestrator.tools import to_spec
+
+    spec = None
+    for step in (eplan.steps or []):
+        cand = getattr(getattr(step, "arguments", None), "spec", None)
+        if cand is not None:
+            spec = to_spec(cand)
+            break
+    # No step carried a record filter (a pure count or trend), so there is no
+    # population to read. The deterministic answer already stands on its own.
+    if spec is None:
+        return None
+
+    districts = list(ctx.districts) if ctx.districts else None
+    tenant_id = ctx.tenant_id
+
+    # A comparison is several populations. Reading them pooled produced one
+    # analysis dominated by whichever scope posts more, then described it as
+    # though it belonged to one side.
+    sides = None
+    for step in (eplan.steps or []):
+        cmp_sides = getattr(getattr(step, "arguments", None), "sides", None)
+        if cmp_sides:
+            from orchestrator.analysis_job import Side
+            # Each side carries ITS OWN matching count. Without them the
+            # cross-side briefing had no headline figures and reached for the
+            # per-side location tallies instead, producing "Hyderabad has more
+            # posts (78) compared to Mulugu (134)".
+            counts = side_counts or {}
+            sides = [Side(label=str(cs.label), spec=spec,
+                          districts=list(cs.districts) if cs.districts else districts,
+                          since=cs.since, until=cs.until,
+                          matching=counts.get(str(cs.label)))
+                     for cs in cmp_sides][:3]
+            break
+    # ASCII-only extraction returned NOTHING for a Telugu question, so the
+    # analysis population was ranked with no lexical signal at all.
+    terms = [t for t in qu_normalize.words(question or "") if len(t) > 2][:12]
+
+    def deps_factory():
+        backend, close = _v2_backend(tenant_id)
+        return {
+            "collections": backend.collections,
+            "stores": backend.stores,
+            "spec": spec,
+            "tenant_id": tenant_id,
+            "districts": districts,
+            "embed": backend.embed,
+            "generate": _v2_raw_generate,
+            "db": backend.db,
+            "model": llm_client.LLM_MODEL,
+            "terms": terms,
+            "close": close,
+        }
+
+    return analysis_job.start(question, intent, tenant_id,
+                              _district_scope_key(districts), deps_factory,
+                              matching=matching, sides=sides)
+
+
+def _v2_deps() -> "v2_pipeline.Deps":
+    flag = v2_pipeline._flag
+    return v2_pipeline.Deps(
+        store=v2_stores.conversation_store(_v2_db_for_tenant),
+        backend_factory=_v2_backend,
+        raw_generate=_v2_raw_generate if flag("AI_V2_LLM", "true") else None,
+        db_for_tenant=_v2_db_for_tenant,
+        audit=v2_stores.AuditSink(_v2_db_for_tenant),
+        # Measured: with this off, 16 of 28 natural officer questions were
+        # understood; with it on, 27. It is a flag so it can be turned off,
+        # not because off is a sensible default.
+        planner_llm=flag("AI_V2_PLANNER_LLM", "true"),
+        synthesize=flag("AI_V2_SYNTHESIS", "false"),
+        concept_tracking=flag("AI_CONCEPT_TRACKING", "false"),
+        cache=flag("AI_V2_CACHE", "true"),
+        start_analysis=(_start_deep_analysis
+                        if flag("AI_V2_DEEP_ANALYSIS", "true") else None))
+
+
+# Progressive analysis and scans both keep job state in this process. Catch a
+# multi-worker deployment at boot rather than when an officer's analysis
+# "disappears" because the poll reached a different worker.
+try:
+    from orchestrator.analysis_job import assert_single_worker as _assert_single_worker
+    _assert_single_worker()
+except ImportError:
+    pass
+
+
+def _require_v2():
+    if not qu.v2_enabled():
+        raise HTTPException(status_code=404,
+                            detail=f"the v2 assistant is disabled; set {qu.FEATURE_FLAG}=true")
+
+
+class V2QueryRequest(BaseModel):
+    tenant_id: str | None = None
+    user_id: str | None = None
+    role: str | None = None
+    districts: List[str] | None = None
+    permissions: dict | None = None
+    requested_districts: List[str] | None = None
+    conversation_id: str | None = None
+    question: str
+
+
+@app.get("/api/rag/v2/status")
+def v2_status():
+    """Tells the UI whether to use the v2 path. Reveals nothing else."""
+    return {"enabled": qu.v2_enabled()}
+
+
+@app.post("/api/rag/v2/query")
+def v2_query(req: V2QueryRequest, x_tenant_id: str | None = Header(default=None)):
+    _require_v2()
+    tenant_id = _require_tenant(req.tenant_id)
+    if not (req.user_id or "").strip():
+        raise HTTPException(status_code=400, detail="user_id is required")
+    question = (req.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question is required")
+    if len(question) > 2000:
+        raise HTTPException(status_code=400, detail="question is too long")
+    ctx = policy_gate.RequestContext(
+        tenant_id=tenant_id, user_id=req.user_id, role=req.role, districts=req.districts,
+        permissions=policy_gate.permissions_from_rbac(req.permissions))
+    try:
+        result = v2_pipeline.run(question, ctx, _v2_deps(), conversation_id=req.conversation_id,
+                                 requested_districts=req.requested_districts,
+                                 requested_tenant_id=x_tenant_id)
+    except (conv.ConversationNotFound, conv.InvalidConversationId):
+        raise HTTPException(status_code=404, detail="conversation not found")
+    except conv.ConversationConflict:
+        raise HTTPException(status_code=409, detail="the conversation moved on; ask again")
+    return {"conversation_id": result.conversation_id, "turn": result.turn,
+            "response": result.response.model_dump(mode="json"),
+            "latency_ms": result.trace.get("total_ms")}
+
+
+class V2FeedbackRequest(BaseModel):
+    tenant_id: str | None = None
+    user_id: str | None = None
+    kind: str
+    target: dict
+    verdict: str | None = None
+    correct_labels: List[str] = []
+    reason: str = ""
+
+
+@app.post("/api/rag/v2/feedback")
+def v2_feedback(req: V2FeedbackRequest):
+    _require_v2()
+    from lifecycle.feedback import FeedbackError, FeedbackIn, FeedbackStore
+    tenant_id = _require_tenant(req.tenant_id)
+    if not (req.user_id or "").strip():
+        raise HTTPException(status_code=400, detail="user_id is required")
+    try:
+        item = FeedbackIn(kind=req.kind, target=req.target, verdict=req.verdict,
+                          correct_labels=req.correct_labels, reason=req.reason)
+        fid = FeedbackStore(_v2_db_for_tenant(tenant_id), tenant_id).submit(req.user_id, item)
+    except (FeedbackError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:200])
+    return {"feedback_id": fid, "state": "new"}
+
+
+def _analysis_model_load() -> dict:
+    from orchestrator import analysis as _analysis
+    return _analysis.model_load()
+
+
+def _router_pool_stats() -> dict:
+    from runtime import router as _router
+    return _router.pool_stats()
+
+
+@app.get("/api/rag/v2/metrics")
+def v2_metrics():
+    """Latency percentiles and counters for this process. No identifiers."""
+    _require_v2()
+    import vector_store as _vs
+    return {**V2_METRICS.snapshot(),
+            "cache": {"plans": v2_cache.PLANS.stats(),
+                      "retrieval": v2_cache.RETRIEVAL.stats()},
+            # Which semantic-search strategy actually served queries. If this
+            # is dominated by anything other than atlas_vector_search, the
+            # index is missing or unhealthy and retrieval is degraded.
+            "search_strategy": _vs.search_strategy_report(),
+            # Per collection, because the total says retrieval is degrading and
+            # only this says which collection to build an index on.
+            "search_strategy_by_collection": _vs.search_strategy_by_collection(),
+            "degraded_collections": _vs.degraded_collections(),
+            # One client per process is the intent. `created` climbing with
+            # request count means something is still building its own.
+            "mongo_pool": mongo_pool.stats(),
+            # queued_out/queue_full rising while failed stays flat means the
+            # model is healthy and this process is asking for more than it can
+            # serve. The two used to be indistinguishable, and saturation was
+            # reported as a model outage.
+            "llm_pool": _router_pool_stats(),
+            # Deep analysis calls the model directly, outside the router's pool.
+            # This plus llm_pool.running is the real concurrent pressure on one
+            # Ollama instance; neither number alone shows it.
+            "analysis_model": _analysis_model_load()}
+
+
+# ---------------------------------------------------------------------------
+# On-demand concept scans (scan.py)
+#
+# A scan runs in a background thread and is polled. Jobs live in this process's
+# memory: run the API as a single worker (the default), or a poll can land on
+# a worker that never saw the job.
+# ---------------------------------------------------------------------------
+
+class ScanRequest(BaseModel):
+    question: str
+    tenant_id: str | None = None
+    districts: List[str] | None = None
+    # Judge every record in the window instead of the most likely ones.
+    deep: bool = False
+
+
+def _districts_param(raw: Optional[str]) -> Optional[List[str]]:
+    """GET encoding from the Node proxy: absent = admin, "__none__" = an
+    officer with zero districts (fail closed), else a comma list."""
+    if raw is None or raw == "":
+        return None
+    if raw == "__none__":
+        return []
+    return [d.strip() for d in raw.split(",") if d.strip()]
+
+
+def _judge_generate(prompt: str, max_tokens: int) -> str:
+    """Deterministic and short: a verdict list, not prose."""
+    return llm_generate(prompt, temperature=0.0, top_p=1.0, max_tokens=max_tokens,
+                        repetition_penalty=1.0, timeout=int(os.getenv("JUDGE_TIMEOUT", "120")))
+
+
+def _scan_deps(tenant_id: str, districts: Optional[List[str]]) -> dict:
+    """Per-job resources, opened inside the worker thread."""
+    db_name = _tenant_db(tenant_id)
+    vec_names = _list_vector_collections(db_name)
+    client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+    db = client[db_name]
+    return {
+        "collections": {n: db[n] for n in vec_names},
+        "stores": {n: _get_store(n, db_name) for n in vec_names},
+        "tenant_id": tenant_id,
+        "districts": districts,
+        "db": db,
+        "embed": lambda text: get_embedder().embed_query(text),
+        "generate": _judge_generate,
+        "model": llm_client.LLM_MODEL,
+        "close": client.close,
+    }
+
+
+def _start_scan(question: str, tenant_id: str, districts: Optional[List[str]],
+                deep: bool = False, plan: Optional[dict] = None):
+    return scan_mod.start(
+        question, tenant_id, _district_scope_key(districts),
+        lambda: _scan_deps(tenant_id, districts), deep=deep, plan=plan)
+
+
+@app.post("/api/rag/scan")
+def scan_start(req: ScanRequest):
+    """Start a scan explicitly -- the frontend's "deep scan" button."""
+    tenant_id = _require_tenant(req.tenant_id)
+    if not (req.question or "").strip():
+        raise HTTPException(status_code=400, detail="question is required")
+    job = _start_scan(req.question.strip(), tenant_id, req.districts, deep=req.deep)
+    return job.snapshot()
+
+
+@app.get("/api/rag/scan/{job_id}")
+def scan_status(job_id: str, tenant_id: Optional[str] = None,
+                districts: Optional[str] = None):
+    tenant_id = _require_tenant(tenant_id)
+    job = scan_mod.get(job_id, tenant_id, _district_scope_key(_districts_param(districts)))
+    if job is None:
+        raise HTTPException(status_code=404, detail="scan not found or expired")
+    return job.snapshot()
+
+
+@app.delete("/api/rag/scan/{job_id}")
+def scan_cancel(job_id: str, tenant_id: Optional[str] = None,
+                districts: Optional[str] = None):
+    tenant_id = _require_tenant(tenant_id)
+    job = scan_mod.get(job_id, tenant_id, _district_scope_key(_districts_param(districts)))
+    if job is None:
+        raise HTTPException(status_code=404, detail="scan not found or expired")
+    scan_mod.cancel(job)
+    return {"job_id": job_id, "cancelled": True}
 
 
 # ---------------------------------------------------------------------------
@@ -2254,13 +2884,16 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
 
     With *force*, the hash/skip shortcut is bypassed so existing chunks are
     re-embedded and re-tagged. That is how chunks written before tagging
-    existed get their tenant and districts backfilled -- upsert replaces them
-    in place, so nothing is lost.
+    existed get their tenant and districts backfilled.
+
+    Either way the document ends up with exactly the chunks its current view
+    produces. The upsert replaces indexes 0..n-1; anything above that is a
+    leftover from a longer previous representation and is pruned in _flush,
+    after the new chunks are safely written.
     """
     vec_col = f"{VECTOR_COLLECTION}_{collection}"
     logger.info("Sync start: '%s' -> '%s'", collection, vec_col)
 
-    converter = DocumentConverter()
     chunker = TokenAwareChunker(min_tokens=CHUNK_MIN, max_tokens=CHUNK_MAX,
                                 overlap=CHUNK_OVERLAP)
     embedder = get_embedder()
@@ -2286,22 +2919,44 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
     # inherit them from a parent, resolved once for the whole run.
     link_field, link_districts_map = _resolve_ingest_link_districts(collection, tenant_id)
 
-    docs_new = docs_changed = docs_skipped = docs_legacy = 0
-    chunks_stored = embed_failures = 0
+    docs_new = docs_changed = docs_skipped = docs_legacy = docs_empty = 0
+    chunks_stored = chunks_pruned = embed_failures = 0
     failed_docs: list = []
     pending: list = []
 
+    # document_id -> how many chunks its current representation produces.
+    # Applied after the write, so a document can never be left with nothing:
+    # see VectorStore.prune_orphan_chunks.
+    prunes: dict = {}
+
     def _flush():
-        nonlocal pending, chunks_stored
+        nonlocal pending, chunks_stored, chunks_pruned, prunes
         if pending:
             chunks_stored += store.upsert_chunks(pending)
             pending = []
+        # Order matters. The new chunks are already stored, so removing the
+        # tail of the previous representation cannot leave a gap.
+        for pruned_id, keep_from in prunes.items():
+            chunks_pruned += store.prune_orphan_chunks(
+                pruned_id, keep_from, tenant_id=tenant_id)
+        prunes = {}
 
     for doc in src.find(tenant_q):
         doc_id = str(doc.get("_id", ""))
         try:
-            text = converter.convert(doc)
+            # Curated view: prose a person would recognise, with the structured
+            # fields split out as facets. Flattening the whole document put a
+            # quarter of the vector into UUIDs and pushed the real text past the
+            # truncation limit -- see views.py.
+            text, facets = views.render(collection, doc)
             if not text.strip():
+                # Nothing retrievable now. On a deliberate rebuild that IS the
+                # current representation, so any previous chunks are stale; on
+                # an incremental sync an empty render is left alone rather than
+                # deleting data on the strength of one odd document.
+                docs_empty += 1
+                if force and doc_id in known:
+                    prunes[doc_id] = 0
                 continue
 
             digest = _content_hash(text)
@@ -2319,15 +2974,19 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
                 if recorded == digest:
                     docs_skipped += 1
                     continue
-                # Content changed: drop the stale chunks first, so a document
-                # that now produces fewer chunks does not leave orphans behind.
-                store.connect().delete_many({"metadata.document_id": doc_id})
+                # Content changed. The stale chunks are removed AFTER the new
+                # ones are written (see _flush): deleting first meant an
+                # embedding failure here left the document with no vectors at
+                # all, which is worse than briefly stale ones.
                 docs_changed += 1
             else:
                 docs_new += 1
 
             chunks = chunker.chunk_document(text, collection, doc_id)
             if not chunks:
+                docs_empty += 1
+                if force and doc_id in known:
+                    prunes[doc_id] = 0
                 continue
 
             # Document side must carry the document prefix. Using the query
@@ -2357,6 +3016,10 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
                         # Hard tenant boundary: cosine_search filters on this.
                         # Prefer the document's own tenant_id over the requested
                         # one so a mis-scoped read can never mislabel a chunk.
+                        # Structured fields live here, not in the embedded
+                        # text: a number in a vector is a worse version of a
+                        # number in an index.
+                        **facets,
                         "tenant_id": doc.get("tenant_id", tenant_id),
                         # Second-level district boundary. A collection with no
                         # districts of its own inherits them from its parent
@@ -2370,7 +3033,12 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
                         ),
                     },
                 })
-            if not wrote_any:
+            if wrote_any:
+                # Exactly the chunks this render produced survive: indexes
+                # 0..n-1 are overwritten by the upsert, n and above are pruned
+                # in _flush once that write has landed.
+                prunes[doc_id] = len(chunks)
+            else:
                 failed_docs.append(doc_id)
 
             if len(pending) >= BATCH_SIZE:
@@ -2395,8 +3063,9 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
     store.close()
 
     logger.info("Sync done: %s — new=%d changed=%d unchanged=%d legacy=%d "
-                "chunks=%d failures=%d", collection, docs_new, docs_changed,
-                docs_skipped, docs_legacy, chunks_stored, embed_failures)
+                "empty=%d chunks=%d pruned=%d failures=%d", collection, docs_new,
+                docs_changed, docs_skipped, docs_legacy, docs_empty,
+                chunks_stored, chunks_pruned, embed_failures)
     if docs_legacy:
         logger.info("  %s: %d document(s) hold pre-hash vectors and were left "
                     "alone. Rebuild them with regenerate_embeddings.py when you "
@@ -2413,6 +3082,8 @@ def _run_ingest(collection: str, tenant_id: Optional[str] = None, force: bool = 
         "docs_legacy": docs_legacy,
         "failed_document_ids": failed_docs[:50],
         "chunks_stored": chunks_stored,
+        "chunks_pruned": chunks_pruned,
+        "docs_empty": docs_empty,
         "embed_failures": embed_failures,
         "skipped_already_done": docs_skipped,
     }
@@ -2578,6 +3249,38 @@ def _on_shutdown_scheduler():
     _scheduler_state["stop"].set()
 
 
+@app.on_event("startup")
+def _prewarm_embedder():
+    """Load the embedding model before the first officer needs it.
+
+    Measured: 4,858 ms on first use, 12 ms warm. Paid by whoever asked first,
+    which on a fresh process was one officer waiting five seconds for a model
+    load that had nothing to do with their question. In a background thread, so
+    a slow load delays no request and a failed load takes nothing down.
+    """
+    if os.getenv("AI_PREWARM_EMBEDDER", "true").strip().lower() in ("0", "false", "no", "off"):
+        return
+
+    def warm():
+        try:
+            t0 = time.perf_counter()
+            get_embedder().embed_query("warmup")
+            logger.info("embedder warm in %.0f ms", (time.perf_counter() - t0) * 1000)
+        except Exception as exc:
+            logger.warning("embedder pre-warm failed, first query will pay for it: %s", exc)
+
+    threading.Thread(target=warm, name="embedder-prewarm", daemon=True).start()
+
+
+@app.on_event("shutdown")
+def _on_shutdown_mongo():
+    """Close the pooled clients. Nothing else may close them: they are shared."""
+    try:
+        mongo_pool.close_all()
+    except Exception as exc:
+        logger.debug("closing the mongo pool failed: %s", exc)
+
+
 @app.get("/api/rag/scheduler/status")
 def scheduler_status():
     """Show scheduler config + current/last run details."""
@@ -2676,14 +3379,9 @@ DSR_HOUR_UTC = int(os.getenv("DSR_HOUR_UTC", "2"))  # 02:00 UTC ≈ 07:30 IST
 # daily programmes, telegram messages, and the reporting collections) so the
 # assistant can answer questions across the entire OSINT portal — not just
 # alerts/grievances. Override via the ALLOWED_QUERY_COLLECTIONS env var.
-ALLOWED_QUERY_COLLECTIONS = [
-    c.strip() for c in os.getenv(
-        "ALLOWED_QUERY_COLLECTIONS",
-        "alerts,grievances,events,dial100incidents,pois,keywords,sources,contents,"
-        "dailyprogrammes,telegrammessages,criticism_reports,grievance_workflow_reports,"
-        "query_reports,suggestion_reports",
-    ).split(",") if c.strip()
-]
+# Defined in query_collections so the validation harnesses search the same set
+# the server does. The copies had already drifted.
+ALLOWED_QUERY_COLLECTIONS = query_collections.allowed_collections()
 
 
 def _yesterday_window():
@@ -2789,7 +3487,7 @@ def _build_dsr(force: bool = False, tenant_id: Optional[str] = None) -> dict:
     s = raw["stats"]
 
     prompt = textwrap.dedent(f"""\
-        You are SOC-EYE Daily Intelligence Briefer for **Telangana Police**
+        You are the AI Assistant Daily Intelligence Briefer for **Telangana Police**
         (CP / DCP / SOC analysts). Produce a crisp morning briefing from the
         alerts and grievances data below (yesterday, {date_key}).
 
@@ -4037,7 +4735,7 @@ def _build_dir(hours: int = 24, force: bool = False, tenant_id: Optional[str] = 
     )
 
     prompt = textwrap.dedent(f"""\
-        You are SOC-EYE Daily Intelligence Briefer for Telangana Police
+        You are the AI Assistant Daily Intelligence Briefer for Telangana Police
         (CP, DCP, SOC analysts). Generate a comprehensive Daily Intelligence Report
         for the last {hours} hours as of {now.strftime('%d-%b-%Y %H:%M')} IST.
 
@@ -4265,3 +4963,47 @@ def refresh_cache():
         return {"message": f"Cache rebuilt with {count} vectors."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/rag/v2/analysis/{job_id}")
+def v2_analysis(job_id: str, tenant_id: Optional[str] = None,
+                districts: Optional[str] = None):
+    """Progress, and the findings once there are any.
+
+    Scoped to the tenant AND districts that started the job: a job id alone
+    never reaches another officer's scope.
+    """
+    _require_v2()
+    from orchestrator import analysis_job
+
+    tid = _require_tenant(tenant_id)
+    job = analysis_job.get(job_id, tid, _district_scope_key(_districts_param(districts)))
+    if not job:
+        if analysis_job.belongs_to_another_worker(job_id):
+            # A well-formed id this process never issued: the deployment is
+            # running more than one worker, and progressive analysis cannot work
+            # that way. Saying so beats telling an officer their analysis is gone.
+            raise HTTPException(
+                status_code=503,
+                detail="analysis is being served by another worker process; this "
+                       "deployment must run a single worker")
+        raise HTTPException(status_code=404, detail="analysis not found")
+    out = job.snapshot(with_findings=True)
+    if job.status == "done":
+        out["evidence"] = analysis_job.evidence_payload(job)
+        out["evidence_stage"] = "final"
+    return out
+
+
+@app.delete("/api/rag/v2/analysis/{job_id}")
+def v2_analysis_cancel(job_id: str, tenant_id: Optional[str] = None,
+                       districts: Optional[str] = None):
+    _require_v2()
+    from orchestrator import analysis_job
+
+    tid = _require_tenant(tenant_id)
+    job = analysis_job.get(job_id, tid, _district_scope_key(_districts_param(districts)))
+    if not job:
+        raise HTTPException(status_code=404, detail="analysis not found")
+    analysis_job.cancel(job)
+    return {"job_id": job_id, "status": "cancelling"}

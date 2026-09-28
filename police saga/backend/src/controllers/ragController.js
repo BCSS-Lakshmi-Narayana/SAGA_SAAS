@@ -84,6 +84,63 @@ exports.query = async (req, res) => {
   }
 };
 
+// POST /api/rag/scan  { question, deep }
+// On-demand concept scan (filter -> recall -> rerank -> LLM judge). /query
+// starts one itself when a question names an untagged concept; this is the
+// explicit entry, used by the "deep scan" button.
+exports.scanStart = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { question, deep } = req.body || {};
+    if (!question || !String(question).trim()) {
+      return res.status(400).json({ error: 'question is required' });
+    }
+    const { data } = await ragApi.post('/api/rag/scan', {
+      question: String(question).trim(),
+      deep: !!deep,
+      tenant_id: req.tenantId,
+      districts: districtsFor(req),
+    }, { ...tenantHeaders(req) });
+    res.json(data);
+  } catch (error) {
+    console.error('[RAG] Scan start failed:', error.message);
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'RAG scan failed' });
+  }
+};
+
+// GET /api/rag/scan/:id — the caller's tenant AND district scope must match
+// the scope the scan was started under, or the service answers 404.
+exports.scanStatus = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { data } = await ragApi.get(`/api/rag/scan/${encodeURIComponent(req.params.id)}`, {
+      params: { tenant_id: req.tenantId, districts: districtsQueryParam(req) },
+      ...tenantHeaders(req),
+      timeout: 15000,
+    });
+    res.json(data);
+  } catch (error) {
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'Failed to fetch scan' });
+  }
+};
+
+// DELETE /api/rag/scan/:id
+exports.scanCancel = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { data } = await ragApi.delete(`/api/rag/scan/${encodeURIComponent(req.params.id)}`, {
+      params: { tenant_id: req.tenantId, districts: districtsQueryParam(req) },
+      ...tenantHeaders(req),
+    });
+    res.json(data);
+  } catch (error) {
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'Failed to cancel scan' });
+  }
+};
+
 // POST /api/rag/query/async  { question, collection, top_k }
 exports.queryAsync = async (req, res) => {
   try {
@@ -216,5 +273,111 @@ exports.topAlertsCached = async (req, res) => {
     const status = error.response?.status || 500;
     const detail = error.response?.data?.detail || 'Failed to fetch cached top alerts';
     res.status(status).json({ error: detail });
+  }
+};
+
+// ---------------------------------------------------------------------------
+// v2 assistant (feature-flagged in the Python service; 404 there until enabled)
+//
+// The authenticated caller travels with every v2 request: tenant, user id,
+// role, district scope and the RBAC permissions req.rbac resolved. It is
+// spread LAST, so nothing in the request body can replace any of it.
+// ---------------------------------------------------------------------------
+const v2Caller = (req) => ({
+  tenant_id: req.tenantId,
+  user_id: req.user?.id,
+  role: req.user?.role,
+  districts: districtsFor(req),
+  permissions: req.rbac?.permissions || {},
+});
+exports.v2Caller = v2Caller;
+
+exports.v2QueryBody = (req) => {
+  const { question, conversation_id, requested_districts } = req.body || {};
+  return {
+    question: String(question || '').trim(),
+    conversation_id: conversation_id || null,
+    requested_districts: Array.isArray(requested_districts) ? requested_districts : null,
+    ...v2Caller(req),
+  };
+};
+
+// GET /api/rag/v2/status
+exports.v2Status = async (req, res) => {
+  try {
+    const { data } = await ragApi.get('/api/rag/v2/status', { ...tenantHeaders(req) });
+    res.json({ enabled: !!data?.enabled });
+  } catch (error) {
+    res.json({ enabled: false });
+  }
+};
+
+// POST /api/rag/v2/query  { question, conversation_id?, requested_districts? }
+exports.queryV2 = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    if (!req.user?.id) return res.status(401).json({ error: 'user context required' });
+    const body = exports.v2QueryBody(req);
+    if (!body.question) return res.status(400).json({ error: 'question is required' });
+    const { data } = await ragApi.post('/api/rag/v2/query', body, { ...tenantHeaders(req) });
+    res.json(data);
+  } catch (error) {
+    console.error('[RAG v2] Query failed:', error.message);
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'AI assistant query failed' });
+  }
+};
+
+// GET /api/rag/v2/analysis/:id — progress and findings for the deep reading
+// behind an answer. Scoped to the caller's tenant AND districts, exactly like
+// /scan/:id: the job id alone must never reach another officer's scope.
+exports.v2AnalysisStatus = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { data } = await ragApi.get(
+      `/api/rag/v2/analysis/${encodeURIComponent(req.params.id)}`, {
+        params: { tenant_id: req.tenantId, districts: districtsQueryParam(req) },
+        ...tenantHeaders(req),
+        timeout: 15000,
+      });
+    res.json(data);
+  } catch (error) {
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'Failed to fetch analysis' });
+  }
+};
+
+// DELETE /api/rag/v2/analysis/:id
+exports.v2AnalysisCancel = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { data } = await ragApi.delete(
+      `/api/rag/v2/analysis/${encodeURIComponent(req.params.id)}`, {
+        params: { tenant_id: req.tenantId, districts: districtsQueryParam(req) },
+        ...tenantHeaders(req),
+      });
+    res.json(data);
+  } catch (error) {
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'Failed to cancel analysis' });
+  }
+};
+
+// POST /api/rag/v2/feedback  { kind, target, verdict?, correct_labels?, reason? }
+exports.v2Feedback = async (req, res) => {
+  try {
+    if (!req.tenantId) return res.status(403).json({ error: 'tenant context required' });
+    const { kind, target, verdict, correct_labels, reason } = req.body || {};
+    const { data } = await ragApi.post('/api/rag/v2/feedback', {
+      kind, target, verdict: verdict || null,
+      correct_labels: Array.isArray(correct_labels) ? correct_labels : [],
+      reason: String(reason || '').slice(0, 1000),
+      tenant_id: req.tenantId,
+      user_id: req.user?.id,
+    }, { ...tenantHeaders(req) });
+    res.json(data);
+  } catch (error) {
+    const status = error.response?.status || 500;
+    res.status(status).json({ error: error.response?.data?.detail || 'feedback failed' });
   }
 };
