@@ -4,6 +4,11 @@ const { categorizeText } = require('./llmService');
 const mappingService = require('./mappingService');
 const { buildPoliticalContext } = require('./politicalContextService');
 const { analyzePoliticalSentiment } = require('./politicalSentimentService');
+const { getEngine } = require('./stance/tenantEngineContext');
+const { analyze: analyzeStance } = require('./stance/stancePipeline');
+const { resolveRiskThresholds, scoreToLevel } = require('../utils/riskThresholds');
+const { buildQualityGate } = require('./stance/qualityGate');
+const { getCachedAnalysis, setCachedAnalysis } = require('../utils/analysisCache');
 const LegalSection = require('../models/LegalSection');
 const PlatformPolicy = require('../models/PlatformPolicy');
 
@@ -90,9 +95,48 @@ const analyzeContent = async (text, options = {}) => {
       priority: options.priority,
     };
 
+    /**
+     * ── TEXT CACHE ─────────────────────────────────────────────────────────
+     * Reposts, retweets and the same article picked up by several keyword
+     * sweeps all arrive as identical text. Reusing the verdict saves two LLM
+     * calls on a shared GPU and, more importantly, keeps one post from showing
+     * two different verdicts because the model answered slightly differently
+     * the second time.
+     *
+     * The key is scoped to the TENANT and its roster stamp: the same sentence
+     * is `anti_client` for the tenant in office and `pro_client` for the tenant
+     * in opposition, so a text-only key would hand one tenant the other's
+     * conclusion. See utils/analysisCache. No tenant in scope ⇒ no caching,
+     * rather than a shared slot.
+     */
+    const cacheIdentity = sched.tenantId
+      ? {
+        text,
+        tenantId: sched.tenantId,
+        authorHandle: options.authorHandle || options.author_handle || '',
+        rosterAsOf: options.rosterAsOf || '',
+      }
+      : null;
+
+    if (cacheIdentity && !options.skipAnalysisCache) {
+      const cached = await getCachedAnalysis(cacheIdentity);
+      if (cached) {
+        log(`Cache hit (skipping Pass A + stance LLM calls) for: "${text.substring(0, 50)}..."`);
+        let cachedForensics = null;
+        if (!options.skipForensics && options.content && options.analysisId) {
+          cachedForensics = await triggerForensicAnalysis(options.content, options.analysisId);
+        }
+        return { ...cached, forensic_results: cachedForensics, from_text_cache: true };
+      }
+    }
+
     // --- PASS A: LLM INTENT ANALYSIS ---
     log("Running Pass A (Primary AI Content Understanding)...");
     let llmResult = await categorizeText(text, 1, options.tenantContext || null, sched);
+
+    // Tracked for the completeness check below: a defaulted category is not an
+    // answer, and a record built on one must not be saved as a finished verdict.
+    const passAFailed = !llmResult;
 
     if (!llmResult) {
       log("Pass A failed. Using fallback categorization (Normal).");
@@ -188,12 +232,42 @@ const analyzeContent = async (text, options = {}) => {
     // The old category-driven sentiment override is GONE. Sentiment is now
     // resolved RELATIVE TO the tenant's configured politician via the deterministic
     // politicalContextService + LLM politicalSentimentService.
+    /**
+     * The tenant's roster engine, if it has one.
+     *
+     * `getEngine()` THROWS outside a tenant context, deliberately: there is no global roster
+     * to fall back on, and inventing one is the bug this whole subsystem exists to prevent.
+     * Two states are normal and neither is an error:
+     *
+     *   • no tenant in scope (a script, a health check) → fall back to alias-list Stage 3
+     *   • a tenant mid-onboarding whose roster is still empty → same
+     *
+     * An empty engine is treated as no engine. Scoring against an empty roster would mark
+     * every post irrelevant while reporting full confidence, which is worse than the coarse
+     * read, because nothing in the output would say so.
+     */
+    let engine = null;
+    try {
+      engine = await getEngine();
+      if (!engine.stats || !engine.stats.entities) {
+        log(`Roster is EMPTY for tenant ${engine.tenantId} — falling back to alias-list `
+          + 'context and skipping the deterministic matrix. Seed it (onboarding step 4).');
+        engine = null;
+      } else {
+        log(`Roster engine: ${engine.stats.entities} entities, ${engine.stats.aliases} aliases, `
+          + `client_in_power=${engine.clientInPower}`);
+      }
+    } catch (err) {
+      log(`No roster engine (${err.message.split('.')[0]}) — using alias-list context.`);
+    }
+
     log("Running Stage 3 (Political Context Gate)...");
     const politicalCtx = buildPoliticalContext(text, {
       taggedKeyword: options.taggedKeyword || '',
       authorHandle: options.authorHandle || '',
       platform: options.platform || '',
       tenantContext: options.tenantContext || null,
+      engine,
     });
     log(`Political context: mode=${politicalCtx.mode} target=${politicalCtx.primary_target || 'none'} relevance=${politicalCtx.client_relevance.toFixed(2)}`);
 
@@ -201,16 +275,99 @@ const analyzeContent = async (text, options = {}) => {
     const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null, sched);
     log(`Stance=${political.stance} client_sentiment=${political.client_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
 
+    /**
+     * ── STAGE 5: THE DETERMINISTIC STANCE MATRIX ────────────────────────────────
+     *
+     * Stage 4 reads the text; this decides what the text MEANS FOR THIS CLIENT. The split
+     * matters because the mapping from "tone toward an actor" to "good or bad for us" is not
+     * a language judgement at all - it is a lookup against the tenant's camp table. Asking
+     * the model to do both is what let the same sentence score pro-client for one tenant and
+     * anti-client for another depending on prose.
+     *
+     * It runs BEFORE the risk elevation below and merges into `political`, so the stance, the
+     * risk level and the llm_analysis block cannot end up disagreeing with each other.
+     */
+    let stanceVerdict = null;
+    if (engine) {
+      log("Running Stage 5 (Deterministic Stance Matrix)...");
+      /**
+       * A reference to "the government" is not a roster entity, so it is not in
+       * mentioned_entities - but it IS something the resolver can place, via its generic
+       * government path (whoever holds office, which follows client_in_power). Feeding it is
+       * what makes "ఈ ప్రభుత్వం విఫలమైంది" score pro-client for an opposition-bench client
+       * instead of landing on `unrelated`.
+       */
+      const govMention = politicalCtx.generic_government_match || null;
+      const actors = (politicalCtx.mentioned_entities || []).map((e) => ({ text: e.canonical }));
+      if (govMention) actors.push({ text: govMention });
+
+      stanceVerdict = analyzeStance(engine, {
+        candidate_actors: actors,
+        sentiment_target: political.target_name
+          || politicalCtx.primary_target_canonical
+          || govMention
+          || '',
+        target_tone: political.target_tone,
+        generic_sentiment: political.generic_sentiment,
+        raw_sentiment: political.generic_sentiment,
+        emotion: political.emotion || '',
+        confidence: political.relevance_score,
+        candidate_subjects: [],
+      }, politicalCtx, { analyzedAt: new Date() });
+
+      const llmStance = political.stance;
+      const agrees = stanceVerdict.stance === llmStance;
+
+      if (political.target_tone) {
+        // The matrix had the input it needs, so it is authoritative.
+        Object.assign(political, {
+          stance: stanceVerdict.stance,
+          beneficiary: stanceVerdict.beneficiary,
+          client_sentiment: stanceVerdict.client_sentiment,
+          attack_target: stanceVerdict.attack_target,
+          target_entity: stanceVerdict.target_entity,
+          target_entity_canonical: stanceVerdict.target_entity_canonical,
+        });
+        if (!agrees) {
+          log(`Stage 5 overrode Stage 4: ${llmStance} -> ${stanceVerdict.stance} `
+            + `(${stanceVerdict.stance_rationale})`);
+        }
+      } else if (!agrees) {
+        /**
+         * No target_tone, so the matrix ran on a weaker input (a tenant with a custom prompt
+         * that never asks for it, or a model that dropped the field). Overriding a verdict on
+         * a guessed input would be worse than keeping the model's - but silently discarding
+         * the disagreement is how a systematic prompt regression stays invisible for months.
+         * Keep Stage 4's answer, and put the post in front of a human.
+         */
+        stanceVerdict.needs_review = true;
+        stanceVerdict.validation_status = 'needs_review';
+        stanceVerdict.review_reason = `Stage 4 said ${llmStance}, the roster matrix said `
+          + `${stanceVerdict.stance}, and no target_tone was returned to arbitrate`;
+        log(`Stage 5 DISAGREES (${llmStance} vs ${stanceVerdict.stance}) with no target_tone `
+          + '— keeping Stage 4 and flagging for review.');
+      }
+    }
+
     // ── Political-risk elevation (sync risk with stance/sentiment) ──
     // Pass A risk is moderation-only (hate/threats). Political damage
     // to the client (anti-client content) raises risk independently.
+    /**
+     * The floors come from the TENANT's thresholds, not from literals. This used to
+     * hardcode 75/55 while monitorService read the configured value (default 70), so a
+     * tenant that raised its high threshold to 80 still had posts filed `high` here at
+     * 75 — its setting silently did nothing, and the two paths disagreed on the same
+     * post. Callers pass `riskThresholds` (monitorService already loads Settings); the
+     * defaults match the previous monitorService behaviour. Tracker M1.16 / R8.
+     */
+    const thresholds = resolveRiskThresholds(options.riskThresholds || options.settings);
     if (political.stance === 'anti_client') {
-        finalRiskLevel = 'high';
-        finalRiskScore = Math.max(finalRiskScore, 75);
+        finalRiskScore = Math.max(finalRiskScore, thresholds.high);
+        finalRiskLevel = scoreToLevel(finalRiskScore, thresholds);
         log(`Political risk elevation: anti_client detected → ${finalRiskLevel} (${finalRiskScore})`);
     } else if (political.stance === 'anti_client_indirect') {
-        finalRiskLevel = 'medium';
-        finalRiskScore = Math.max(finalRiskScore, 55);
+        finalRiskScore = Math.max(finalRiskScore, thresholds.medium);
+        finalRiskLevel = scoreToLevel(finalRiskScore, thresholds);
         log(`Political risk elevation: anti_client_indirect detected → ${finalRiskLevel} (${finalRiskScore})`);
     }
 
@@ -260,6 +417,36 @@ const analyzeContent = async (text, options = {}) => {
       political_analysis: political.analysis,
       english_translation: political.english_translation,
       political_provider: political.provider,
+
+      // ── Stage 5: deterministic stance pipeline ───────────────────
+      // `stance_source` records which stage produced the stance above, so a verdict can
+      // always be traced back to the roster matrix or to the model.
+      ...(stanceVerdict ? {
+        target: stanceVerdict.target,
+        target_party: stanceVerdict.target_party,
+        target_tone: stanceVerdict.target_tone,
+        emotion: stanceVerdict.emotion,
+        confidence: stanceVerdict.confidence,
+        validation_status: stanceVerdict.validation_status,
+        needs_review: stanceVerdict.needs_review,
+        review_reason: stanceVerdict.review_reason,
+        relevance_label: stanceVerdict.relevance_label,
+        stance_rationale: stanceVerdict.stance_rationale,
+        roster_version: stanceVerdict.roster_version,
+        stance_source: political.target_tone ? 'roster_matrix' : 'llm_matrix_advisory',
+      } : { stance_source: 'llm' }),
+
+      /**
+       * What the signal layer noticed (T4.5): hashtags, the campaign tags this
+       * TENANT has flagged and which way they cut, the agenda themes matched,
+       * the issues they roll up into.
+       *
+       * ADVISORY. It never changes the stance above — a hashtag is a claim
+       * about a post, not a verdict on it. It is persisted because the layer
+       * ran anyway during Stage 3, and without storing it every card and report
+       * would have to re-derive it from text that may have been edited since.
+       */
+      signals: politicalCtx.signals || null,
       // ─────────────────────────────────────────────────────────────
       explanation: llmResult.reasoning || '',
       highlights: mappingResult.triggered_keywords || [],
@@ -293,6 +480,73 @@ const analyzeContent = async (text, options = {}) => {
       ...finalResult.legal_sections.map(l => `Legal: ${l.act} ${l.section}`)
     ].filter(Boolean);
 
+    /**
+     * ── QUALITY GATE ───────────────────────────────────────────────────────
+     * A second, independent question from the confidence gate: do Pass A and
+     * the deterministic matrix AGREE about whether this post helps or hurts the
+     * client? Two confident, contradictory client-relative verdicts mean one of
+     * them is wrong, and that is worth a human's time.
+     *
+     * The matrix's own fields win where it produced them, so the gate scores the
+     * verdict that is actually being saved.
+     *
+     * ONLY when the matrix actually ran. With no roster the stance comes from
+     * the model alone, so this would be comparing the model against itself —
+     * not an independent check, just noise that would push an un-rostered
+     * tenant's whole feed into the review queue for no information. A tenant
+     * without a roster gets the model's verdict untouched and no invented
+     * deterministic fields.
+     */
+    if (stanceVerdict) {
+      const quality = buildQualityGate({
+        llmResult,
+        political: { ...political, ...stanceVerdict },
+        finalSentiment,
+        reviewFloor: options.reviewConfidenceFloor,
+      });
+
+      /**
+       * MERGED, never overwritten. Stage 5 may already have flagged this record
+       * (for instance a matrix/Stage-4 disagreement with no target_tone to
+       * arbitrate). Assigning the gate's answer on top would clear that flag
+       * and the post would leave the review queue without anyone seeing it.
+       */
+      finalResult.confidence = { ...(finalResult.confidence || {}), ...quality.confidence };
+      finalResult.validation = quality.validation;
+      finalResult.needs_review = !!finalResult.needs_review || quality.needs_review;
+      finalResult.validation_status = finalResult.needs_review ? 'needs_review' : 'passed';
+      finalResult.review_reason = [
+        finalResult.review_reason,
+        ...quality.validation.reasons,
+      ].filter(Boolean).join(',') || undefined;
+    }
+
+    /**
+     * ── COMPLETENESS ───────────────────────────────────────────────────────
+     * One definition, used by every consumer (mentions, alerts, news). A result
+     * is complete only when Pass A answered, the stance did not come from the
+     * keyword fallback, and a stance exists. An incomplete result is still
+     * RETURNED, so the caller can see why, but it must not be stored as a
+     * finished verdict — the caller keeps the record pending and retries. It is
+     * never cached either, so a retry really re-analyses instead of being
+     * served the same failure for a week.
+     */
+    const incompleteReasons = [];
+    if (passAFailed) incompleteReasons.push('pass_a_failed');
+    if (political?.provider === 'fallback') incompleteReasons.push('stance_llm_fallback');
+    if (!finalResult.stance) incompleteReasons.push('no_stance');
+    finalResult.analysis_complete = incompleteReasons.length === 0;
+    finalResult.analysis_incomplete_reasons = incompleteReasons;
+    if (finalResult.llm_analysis) {
+      finalResult.llm_analysis.analysis_complete = finalResult.analysis_complete;
+    }
+
+    // Cache the text-derived verdict only. `forensic_results` is per-content
+    // media, not per-text, so it is attached after the cache and never stored.
+    if (cacheIdentity && finalResult.analysis_complete) {
+      await setCachedAnalysis(cacheIdentity, finalResult);
+    }
+
     // --- PASS D: STANDALONE FORENSICS (POST-SAVE TRIGGER) ---
     // If we have content metadata (from monitorService), trigger forensics
     let forensicResults = null;
@@ -318,6 +572,31 @@ const analyzeContent = async (text, options = {}) => {
   }
 };
 
+const VALID_SENTIMENTS = ['positive', 'negative', 'neutral'];
+const VALID_RISK_LEVELS = ['low', 'medium', 'high', 'critical'];
+
+/**
+ * True only for a finished, real analysis: every field shown as a verdict is
+ * present and came from the model.
+ *
+ * This is the ONE definition every writer should check before saving a verdict —
+ * mentions, alerts, news and the monitors. Without it, a record written during
+ * an Ollama outage looks exactly like a real one: `Normal` category, `neutral`
+ * sentiment, `unrelated` stance. Nothing marks it as "we never actually
+ * analysed this", so it is never retried and it quietly dilutes every
+ * percentage on the dashboards.
+ */
+const isAnalysisComplete = (r) => !!(
+  r
+  && r.analysis_complete === true
+  && r.stance
+  && VALID_SENTIMENTS.includes(r.sentiment)
+  && VALID_RISK_LEVELS.includes(r.risk_level)
+);
+
 module.exports = {
-  analyzeContent
+  analyzeContent,
+  isAnalysisComplete,
+  VALID_SENTIMENTS,
+  VALID_RISK_LEVELS
 };

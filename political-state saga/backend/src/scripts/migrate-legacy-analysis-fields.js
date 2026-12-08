@@ -6,10 +6,20 @@
  *   analysis.stance:  pro_bsk/anti_bsk(/_indirect) → pro_client/anti_client(/_indirect)
  *
  * Safe to run multiple times (idempotent). Touches all tenants' grievances.
- * Run:  node src/scripts/migrate-bsk-to-client-fields.js
+ * Run:  node src/scripts/migrate-legacy-analysis-fields.js
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
+const connectDB = require('../config/db');
+/**
+ * Connect through config/db, never mongoose.connect directly.
+ *
+ * DB_NAME names the database the Tenant registry lives in, and it is NOT in
+ * MONGODB_URI. A script that calls mongoose.connect(MONGODB_URI) on its own
+ * lands on the URI's default database, finds no tenants, and prints "no
+ * tenants" — which reads as "there is no data" rather than "I opened the wrong
+ * database". Six scripts had drifted that way.
+ */
 const Grievance = require('../models/Grievance');
 
 const STANCE_MAP = {
@@ -21,7 +31,7 @@ const STANCE_MAP = {
 
 (async () => {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI missing in .env');
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectDB();
   console.log('✓ Mongo connected');
 
   // 1. Rename the two analysis sub-fields (only where the old field still exists).

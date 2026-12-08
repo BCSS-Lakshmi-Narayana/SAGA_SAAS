@@ -15,13 +15,22 @@
  * `political.classifier_version < CLASSIFIER_VERSION` and re-read only stale records
  * instead of the whole collection.
  */
-const CLASSIFIER_VERSION = 1;
+// v2 adds the Stage 5 stance block (target_tone, needs_review, stance_source, ...).
+// Records at v1 carry a stance but no provenance, so the backfill can target
+// `political.classifier_version < 2` and fill them in without a full re-read.
+const CLASSIFIER_VERSION = 2;
 
 const STANCES = new Set([
   'pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect', 'neutral', 'unrelated',
 ]);
 const SENTIMENTS = new Set(['positive', 'negative', 'neutral']);
 const BENEFICIARIES = new Set(['client', 'opposition', 'none']);
+const TARGETS = new Set([
+  'client', 'client_party', 'ruling_party', 'opposition', 'institution', 'other',
+]);
+const VALIDATION_STATUSES = new Set(['passed', 'needs_review']);
+const RELEVANCE_LABELS = new Set(['relevant', 'not_relevant', 'uncertain']);
+const STANCE_SOURCES = new Set(['roster_matrix', 'llm_matrix_advisory', 'llm']);
 
 // An enum value the schema does not accept fails the whole write, taking the risk
 // scores down with it. The LLM occasionally returns a near-miss ("anti-client",
@@ -68,6 +77,29 @@ const buildPoliticalBlock = (analysisData = {}, now = new Date()) => ({
   relevance_score: unit(analysisData.relevance_score),
 
   provider: text(analysisData.political_provider, 40),
+
+  /* ── Stage 5: the deterministic stance pipeline ─────────────────────────────
+   * analyzeContent() has always returned these. They were missing here, so the
+   * Content/Alert path stored a stance with no provenance and no review flag -
+   * a `neutral` from an empty roster looked identical to one the matrix reasoned
+   * to, and the confidence gate's verdict was discarded on every post.
+   *
+   * `target_tone` is left undefined, never coerced to 'neutral': the matrix must
+   * distinguish "neutral tone" from "no tone extracted".
+   */
+  target: enumOr(TARGETS, analysisData.target),
+  target_party: text(analysisData.target_party, 120),
+  target_tone: enumOr(SENTIMENTS, analysisData.target_tone),
+  emotion: text(analysisData.emotion, 60),
+  validation_status: enumOr(VALIDATION_STATUSES, analysisData.validation_status) || 'passed',
+  needs_review: !!analysisData.needs_review,
+  review_reason: text(analysisData.review_reason, 500),
+  relevance_label: enumOr(RELEVANCE_LABELS, analysisData.relevance_label) || 'uncertain',
+  stance_rationale: text(analysisData.stance_rationale, 500),
+  roster_version: text(analysisData.roster_version, 120),
+  stance_source: enumOr(STANCE_SOURCES, analysisData.stance_source),
+  /* ─────────────────────────────────────────────────────────────────────────── */
+
   classified_at: now,
   classifier_version: CLASSIFIER_VERSION,
 });

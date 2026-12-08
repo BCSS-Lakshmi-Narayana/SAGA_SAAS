@@ -9,7 +9,11 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 
 async function run() {
-  const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/bsk-watch';
+  const mongoUri = process.env.MONGODB_URI;
+  if (!mongoUri) {
+    console.error('MONGODB_URI not set in environment.');
+    process.exit(1);
+  }
   await mongoose.connect(mongoUri);
   console.log('Connected to MongoDB');
 

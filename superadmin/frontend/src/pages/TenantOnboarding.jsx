@@ -4,9 +4,10 @@ import axios from 'axios';
 import Swal from 'sweetalert2';
 import {
   Landmark, ShieldCheck, CheckCircle2, Copy, ArrowLeft,
-  ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check
+  ArrowRight, Eye, EyeOff, User, Mail, Lock, Globe, Check, Users, Clock3
 } from 'lucide-react';
 import MapPicker from '../components/MapPicker';
+import RosterManager from '../components/RosterManager';
 import { SearchableSelect, DistrictMultiSelect } from '../components/StatePickers';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
@@ -17,6 +18,38 @@ const ORANGE = '#E05F27';
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` } });
 
 const STEPS = ['Product', 'Details', 'Config', 'Review'];
+
+// The roster IS a step as far as the user is concerned, but it can only happen after the
+// tenant exists — it needs the tenant's id and its ally/opposition lists to validate
+// anything. So it is shown in the progress bar while staying out of the wizard's own
+// step/validation flow (STEPS drives that, and must keep its 4 entries). Police has no
+// stance pipeline, so no roster step.
+const ROSTER_TYPES = ['political', 'state'];
+const displaySteps = (type) => (ROSTER_TYPES.includes(type) ? [...STEPS, 'Roster'] : STEPS);
+
+const Stepper = ({ steps, current }) => (
+  <div className="mb-8">
+    <div className="flex items-center gap-0">
+      {steps.map((s, i) => (
+        <React.Fragment key={s}>
+          <div className="flex flex-col items-center">
+            <div className={`h-9 w-9 rounded-full flex items-center justify-center text-[11px] font-black transition-all
+              ${i < current ? 'text-white' : i === current ? 'text-white ring-[3px] ring-offset-[3px]' : 'bg-gray-100 text-gray-300'}`}
+              style={i <= current ? { background: DEEP_BLUE, ringColor: `${DEEP_BLUE}30` } : {}}>
+              {i < current ? <Check className="h-4 w-4" /> : i + 1}
+            </div>
+            <p className={`text-[10px] mt-1.5 font-bold ${i === current ? 'text-gray-800' : 'text-gray-300'}`}>{s}</p>
+            {s === 'Roster' && <p className="text-[9px] font-bold text-gray-300 leading-none">optional</p>}
+          </div>
+          {i < steps.length - 1 && (
+            <div className={`flex-1 h-0.5 mb-5 mx-1.5 transition-all ${i < current ? '' : 'bg-gray-100'}`}
+              style={i < current ? { background: DEEP_BLUE } : {}} />
+          )}
+        </React.Fragment>
+      ))}
+    </div>
+  </div>
+);
 
 // Base domain each app's tenant subdomains live under. Configured per deployment;
 // falls back to saga.in so dev still renders something sensible.
@@ -32,6 +65,9 @@ const sanitizeSlug = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').
 const TenantOnboarding = () => {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
+  // The optional post-creation roster step: 'ask' | 'now' | 'later'. The roster needs the
+  // tenant's id and its camp lists, so it cannot be done before the tenant exists.
+  const [rosterStep, setRosterStep] = useState('ask');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
@@ -187,8 +223,13 @@ const TenantOnboarding = () => {
 
   if (result) {
     const c = result.admin_credentials || {};
+    const rosterTenantId = result.tenant?.id;
+    // Police has no stance pipeline, so there is no roster to offer there.
+    const canRoster = ['political', 'state'].includes(form.type) && !!rosterTenantId;
     return (
-      <div className="p-6 lg:p-8 max-w-2xl mx-auto">
+      <div className={`p-6 lg:p-8 mx-auto space-y-6 ${rosterStep === 'now' ? 'max-w-6xl' : 'max-w-2xl'}`}>
+        <Stepper steps={displaySteps(form.type)} current={4} />
+
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="px-8 py-6 border-b border-gray-50 flex items-center gap-4"
             style={{ background: '#e8f5e9' }}>
@@ -231,12 +272,96 @@ const TenantOnboarding = () => {
               Go to Tenants
             </button>
             <button
-              onClick={() => { setResult(null); setStep(0); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
+              onClick={() => { setResult(null); setStep(0); setRosterStep('ask'); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
               className="px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
               Create Another
             </button>
           </div>
         </div>
+
+        {/* Optional next step: the stance roster. Deliberately NOT a gate on finishing
+            onboarding — the tenant is already usable, and a roster is usually assembled
+            from an MLA list that nobody has to hand at this moment. */}
+        {canRoster && rosterStep === 'ask' && (
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div className="px-8 py-6 border-b border-gray-50 flex items-start gap-4">
+              <div className="h-12 w-12 rounded-2xl bg-gray-100 flex items-center justify-center flex-shrink-0">
+                <Users className="h-6 w-6 text-gray-500" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base font-black text-gray-800">Stance Roster</h2>
+                  <span className="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                    Optional
+                  </span>
+                </div>
+                <p className="text-sm text-gray-500 font-medium mt-0.5">
+                  The people, parties and institutions that sentiment analysis should recognise.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-8 py-5 text-xs text-gray-600 leading-relaxed space-y-2">
+              <p>
+                Until a roster is in place, this tenant still collects and stores posts, and
+                keyword and profile monitoring work as normal — but posts get <b>no stance
+                verdict</b>, so the &quot;good for us / bad for us&quot; analytics stay empty.
+              </p>
+              <p>
+                Most rosters are built from a constituency-wise MLA list, so it is normal to do
+                this later. You can set it up any time from
+                <b> Tenants &rarr; this tenant &rarr; Config &rarr; Stance Roster</b>.
+              </p>
+            </div>
+
+            <div className="px-8 py-5 bg-gray-50/50 border-t border-gray-50 flex flex-wrap gap-3">
+              <button onClick={() => setRosterStep('now')}
+                className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-xs text-white transition hover:opacity-90"
+                style={{ background: ORANGE }}>
+                <Users className="h-3.5 w-3.5" /> Set up roster now
+              </button>
+              <button onClick={() => setRosterStep('later')}
+                className="flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
+                <Clock3 className="h-3.5 w-3.5" /> Set up later
+              </button>
+            </div>
+          </div>
+        )}
+
+        {canRoster && rosterStep === 'later' && (
+          <div className="rounded-2xl border border-gray-200 bg-white px-8 py-5 flex items-start gap-3">
+            <Clock3 className="h-4 w-4 text-gray-400 mt-0.5 flex-shrink-0" />
+            <div className="text-xs text-gray-600 leading-relaxed">
+              <p className="font-bold text-gray-800">Roster skipped for now</p>
+              <p className="mt-0.5">
+                Stance analysis stays off for this tenant until a roster is added under
+                <b> Tenants &rarr; {result.tenant?.name} &rarr; Config &rarr; Stance Roster</b>.
+              </p>
+              <button onClick={() => setRosterStep('now')}
+                className="mt-2 text-xs font-bold text-[#033A66] hover:underline">
+                Set it up now instead
+              </button>
+            </div>
+          </div>
+        )}
+
+        {canRoster && rosterStep === 'now' && (
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 lg:p-8">
+            <div className="flex items-center justify-between gap-3 mb-5">
+              <div>
+                <h2 className="text-base font-black text-gray-800">Stance Roster</h2>
+                <p className="text-xs text-gray-500">
+                  Optional — you can leave this and finish it later from the tenant&apos;s Config tab.
+                </p>
+              </div>
+              <button onClick={() => setRosterStep('later')}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition flex-shrink-0">
+                <Clock3 className="h-3.5 w-3.5" /> Finish later
+              </button>
+            </div>
+            <RosterManager tenantId={rosterTenantId} type={form.type} tenant={result.tenant} />
+          </div>
+        )}
       </div>
     );
   }
@@ -250,26 +375,7 @@ const TenantOnboarding = () => {
       </button>
 
       {/* Step progress */}
-      <div className="mb-8">
-        <div className="flex items-center gap-0">
-          {STEPS.map((s, i) => (
-            <React.Fragment key={s}>
-              <div className="flex flex-col items-center">
-                <div className={`h-9 w-9 rounded-full flex items-center justify-center text-[11px] font-black transition-all
-                  ${i < step ? 'text-white' : i === step ? 'text-white ring-[3px] ring-offset-[3px]' : 'bg-gray-100 text-gray-300'}`}
-                  style={i <= step ? { background: DEEP_BLUE, ringColor: `${DEEP_BLUE}30` } : {}}>
-                  {i < step ? <Check className="h-4 w-4" /> : i + 1}
-                </div>
-                <p className={`text-[10px] mt-1.5 font-bold ${i === step ? 'text-gray-800' : 'text-gray-300'}`}>{s}</p>
-              </div>
-              {i < STEPS.length - 1 && (
-                <div className={`flex-1 h-0.5 mb-5 mx-1.5 transition-all ${i < step ? '' : 'bg-gray-100'}`}
-                  style={i < step ? { background: DEEP_BLUE } : {}} />
-              )}
-            </React.Fragment>
-          ))}
-        </div>
-      </div>
+      <Stepper steps={displaySteps(form.type)} current={step} />
 
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
         <div className="px-6 py-5 border-b border-gray-100" style={{ background: '#FFFAFA' }}>
@@ -278,7 +384,9 @@ const TenantOnboarding = () => {
             {step === 0 && 'Choose the product type for this client.'}
             {step === 1 && 'Set up the application name and admin account.'}
             {step === 2 && 'Configure domain-specific details.'}
-            {step === 3 && 'Review everything before creating the tenant.'}
+            {step === 3 && (ROSTER_TYPES.includes(form.type)
+              ? 'Review everything before creating the tenant. The optional Stance Roster step follows, once the tenant exists.'
+              : 'Review everything before creating the tenant.')}
           </p>
         </div>
 
@@ -343,7 +451,7 @@ const TenantOnboarding = () => {
             <div className="space-y-5">
               <Field label="Application Name" icon={Globe} required>
                 <input value={form.name} onChange={(e) => set('name', e.target.value)}
-                  placeholder="e.g. BSK Watch" className={inputCls} />
+                  placeholder="e.g. Acme Political Watch" className={inputCls} />
               </Field>
               <Field label="Subdomain" icon={Globe}>
                 <div className="flex items-stretch">
@@ -384,7 +492,7 @@ const TenantOnboarding = () => {
                 <>
                   <Field label="Politician Name" icon={User}>
                     <input value={form.politician_name} onChange={(e) => set('politician_name', e.target.value)}
-                      placeholder="e.g. Bandi Sanjay Kumar" className={inputCls} />
+                      placeholder="e.g. the leader you are tracking" className={inputCls} />
                   </Field>
                   <div className="grid grid-cols-2 gap-4">
                     <Field label="Party Name" icon={null}>
@@ -393,7 +501,7 @@ const TenantOnboarding = () => {
                     </Field>
                     <Field label="Constituency" icon={null}>
                       <input value={form.constituency} onChange={(e) => set('constituency', e.target.value)}
-                        placeholder="e.g. Karimnagar" className={inputCls} />
+                        placeholder="e.g. the seat they hold" className={inputCls} />
                     </Field>
                   </div>
                   <Field label="State" icon={null} required>

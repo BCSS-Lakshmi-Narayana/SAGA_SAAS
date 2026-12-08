@@ -20,7 +20,7 @@ const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate, leve
             location: constituencyName,
             from: fromDate,
             to: toDate,
-            bsk_only: 'false'
+            client_only: 'false'
           }
         });
         setDetails(res.data);

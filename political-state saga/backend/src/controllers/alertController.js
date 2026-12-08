@@ -6,6 +6,8 @@ const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { alertScopeFilter, scopeCacheKey } = require('../services/userScopeService');
 const { withTenant } = require('../utils/tenantFilter');
+const { buildStanceFilter } = require('../utils/stanceFilter');
+const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
 const YouTubeService = require('../services/youtube.service');
 const { fetchInstagramPostDetail } = require('../services/rapidApiInstagramService');
@@ -230,6 +232,14 @@ const getAlerts = async (req, res) => {
     Object.assign(query, await alertScopeFilter(req));
     console.log('[getAlerts] TenantId filtering:', { tenant_id: query.tenant_id, req_tenantId: req.tenantId });
 
+    /**
+     * Stance filters. Alerts keep their verdict under `political` (copied from the
+     * Content row when the alert is raised), so the prefix differs from a Grievance's
+     * `analysis` — hence the second argument. Returns {} when no stance params are
+     * present, so this is a no-op by default.
+     */
+    Object.assign(query, buildStanceFilter(req.query, 'political'));
+
     const allowedStatuses = getAllowedAlertStatuses(req);
 
     // Status Filter - only apply if a specific status is requested
@@ -331,7 +341,10 @@ const getAlerts = async (req, res) => {
       }
 
       // 2. Find content IDs belonging to those sources
-      const catContents = await Content.find({ source_id: { $in: catSourceIds } }).select('id').lean();
+      // Tenant-scoped: the source ids came from a scoped Source query, but the
+      // content lookup must be scoped on its own — an unscoped scan reads every
+      // tenant's content to build an id list.
+      const catContents = await Content.find(withTenant(req, { source_id: { $in: catSourceIds } })).select('id').lean();
       const catContentIds = catContents.map(c => c.id);
 
       // Also match alerts that have source_category directly
@@ -376,9 +389,9 @@ const getAlerts = async (req, res) => {
     // ---------- Pre-resolve keyword filter ----------
     if (hasKeyword) {
       const kw = String(keyword).trim().toLowerCase();
-      const kwContents = await Content.find({
+      const kwContents = await Content.find(withTenant(req, {
         'risk_factors.keyword': { $regex: `^${escapeRegex(kw)}`, $options: 'i' }
-      }).select('id').lean();
+      })).select('id').lean();
       const kwContentIds = kwContents.map(c => c.id);
 
       // Match alerts with keyword in normalized array OR content with keyword risk_factor
@@ -723,6 +736,17 @@ const deleteAlert = async (req, res) => {
 // @desc    Get alert stats
 // @route   GET /api/alerts/stats
 // @access  Private
+/**
+ * One shape for alert stats, so the early "no matching sources" return cannot
+ * hand back an object missing keys the caller reads.
+ */
+const emptyAlertStats = () => ({
+  active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, escalated_pending_report: 0,
+  stance: { total: 0, supportive: 0, opposing: 0, neutral: 0, unrelated: 0, unscored: 0 },
+  client_sentiment: { positive: 0, negative: 0, neutral: 0 },
+  stance_coverage: { from_client_sentiment: 0, from_legacy_sentiment: 0, unscored: 0, client_relative_pct: 0 },
+});
+
 const buildAlertStats = async (params = {}, options = {}) => {
   const { req, skipPendingCount = true } = { skipPendingCount: true, ...options };
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category, topic_classification } = params;
@@ -758,9 +782,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
   if (hasCategory) {
     const catSources = await Source.find(withTenant(req, { category })).select('id').lean();
     const catSourceIds = catSources.map(s => s.id);
-    if (catSourceIds.length === 0) {
-      return { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, escalated_pending_report: 0 };
-    }
+    if (catSourceIds.length === 0) return emptyAlertStats();
     const catContents = await Content.find(withTenant(req, { source_id: { $in: catSourceIds } })).select('id').lean();
     const catContentIds = catContents.map(c => c.id);
     if (catContentIds.length > 0) {
@@ -828,7 +850,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
     basePipeline.push({ $project: { content_data: 0 } });
   }
 
-  const stats = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, escalated_pending_report: 0 };
+  const stats = emptyAlertStats();
 
   const statusResult = await Alert.aggregate([
     ...basePipeline,
@@ -838,6 +860,28 @@ const buildAlertStats = async (params = {}, options = {}) => {
   statusResult.forEach((item) => {
     if (item._id && Object.prototype.hasOwnProperty.call(stats, item._id)) stats[item._id] = item.count;
   });
+
+  /**
+   * Stance facet, for the filter chips on the alerts screen.
+   *
+   * Counted over `basePipeline`, which carries every OTHER active filter but
+   * NOT the stance filter itself (buildAlertStats never reads the stance
+   * params) — so a user who has already picked "opposing" still sees how many
+   * alerts the other chips would return. Facet counts that moved with the
+   * facet's own filter would always read 0 for the unselected chips.
+   *
+   * Prefix is `political`: an Alert keeps its verdict there, not under
+   * `analysis`.
+   */
+  const [stanceRow] = await Alert.aggregate([
+    ...basePipeline,
+    { $group: { _id: null, ...sentimentAccumulators({ prefix: 'political', tone: false }) } }
+  ]).option({ allowDiskUse: true });
+
+  const bucket = readBucket(stanceRow || {});
+  stats.stance = { total: bucket.total, ...bucket.stance };
+  stats.client_sentiment = bucket.client;
+  stats.stance_coverage = bucket.coverage;
 
   if (!skipPendingCount) {
     const pendingResult = await Alert.aggregate([

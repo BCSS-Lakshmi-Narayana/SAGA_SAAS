@@ -63,6 +63,23 @@ const settingsSchema = new mongoose.Schema({
   rapidapi_instagram_host: { type: String },
   telegram_session: { type: String },
 
+  /**
+   * Which LLM backend this tenant's analysis runs on.
+   *
+   *   'ollama' — local model only; an error is an error
+   *   'github' — hosted model only; an error is an error
+   *   'auto'   — try the local model first, fall back to hosted on failure
+   *
+   * Null/unset means "follow the deployment default" (PRIMARY_LLM_PROVIDER, else
+   * 'auto'), so an existing tenant that has never been configured keeps the
+   * behaviour it has today. Resolved by services/llmProvider.
+   */
+  llm_provider: {
+    type: String,
+    enum: ['ollama', 'github', 'auto', null],
+    default: null
+  },
+
   // ─── API Configuration (per-module, per-platform intervals in minutes) ───
   api_config: {
     monitoring: {

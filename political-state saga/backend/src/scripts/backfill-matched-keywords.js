@@ -4,6 +4,16 @@
  */
 
 const mongoose = require('mongoose');
+const connectDB = require('../config/db');
+/**
+ * Connect through config/db, never mongoose.connect directly.
+ *
+ * DB_NAME names the database the Tenant registry lives in, and it is NOT in
+ * MONGODB_URI. A script that calls mongoose.connect(MONGODB_URI) on its own
+ * lands on the URI's default database, finds no tenants, and prints "no
+ * tenants" — which reads as "there is no data" rather than "I opened the wrong
+ * database". Six scripts had drifted that way.
+ */
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 
@@ -65,7 +75,7 @@ const matchConfiguredKeywords = async (contentText = '') => {
 async function backfillMatchedKeywords() {
   try {
     // Connect to MongoDB
-    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/blura_hub');
+    await connectDB();
     console.log('✓ Connected to MongoDB');
 
     // Find all alerts with empty matched_keywords

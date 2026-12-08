@@ -30,7 +30,7 @@ const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'http://localho
 //   Each tenant can define its own region (districts, assembly
 //   constituencies, city\u2192district map) via Tenant.location_config.
 //   When a tenant has not configured location data, we fall back to
-//   the default Telangana/Karimnagar config below so the original
+//   the default single-district config below so the original
 //   single-tenant behavior is preserved exactly.
 // \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
 const Tenant = require('../models/Tenant');
@@ -159,8 +159,9 @@ const invalidateTenantLocationCache = (tenantId) => {
 };
 
 // Build the AI/sentiment context for a tenant (politician name, party, region).
-// Returns null when the tenant has no political config, so the LLM service falls
-// back to its built-in default (Bandi Sanjay Kumar) wording for the BSK tenant.
+// Returns null when the tenant has no political config. There is no per-client fallback
+// wording any more — the prompt is built from the tenant's own config, so a tenant with
+// none simply gets the generic prompt rather than another client's framing.
 const _tenantAICache = new TtlLruCache(CONFIG_TTL_MS, CONFIG_CACHE_MAX);
 const buildTenantAIContext = async (tenantId) => {
     if (!tenantId) return null;
@@ -543,6 +544,42 @@ const buildAnalysisPayload = ({ analysisData, videoTranscript, sentiment }) => (
     'analysis.language_detected': analysisData.language_detected || '',
     'analysis.political_reasoning': analysisData.political_reasoning || '',
     'analysis.political_provider': analysisData.political_provider || '',
+
+    /**
+     * The signal layer's advisory read (T4.5). Null when no roster engine ran,
+     * so a card can tell "nothing matched" from "this never went through the
+     * layer" — the latter is what every pre-backfill record looks like.
+     */
+    'analysis.signals': analysisData.signals || null,
+
+    /* ── Stage 5: the deterministic stance pipeline ───────────────────────────
+     * analyzeContent() returns every field below on every call. They were absent
+     * from this builder, so all five write paths that share it computed the full
+     * verdict and then persisted only `stance`. The visible consequence was an
+     * empty review queue: `needs_review` was never written, so the confidence
+     * gate's output could never be acted on.
+     *
+     * Defaults are deliberate. `target_tone` stays null when absent rather than
+     * becoming 'neutral' - the matrix must tell "neutral tone" from "no tone
+     * extracted", and collapsing them is THE ONE RULE being broken by omission.
+     * `validation_status`/`needs_review` default to the passing value so a post
+     * the gate never flagged does not land in the queue.
+     */
+    'analysis.target': analysisData.target || null,
+    'analysis.target_party': analysisData.target_party || null,
+    'analysis.target_tone': analysisData.target_tone || null,
+    'analysis.emotion': analysisData.emotion || '',
+    'analysis.confidence': analysisData.confidence ?? null,
+    'analysis.validation': analysisData.validation ?? null,
+    'analysis.validation_status': analysisData.validation_status || 'passed',
+    'analysis.needs_review': !!analysisData.needs_review,
+    'analysis.review_reason': analysisData.review_reason || '',
+    'analysis.relevance_label': analysisData.relevance_label || 'uncertain',
+    'analysis.stance_rationale': analysisData.stance_rationale || '',
+    'analysis.roster_version': analysisData.roster_version || null,
+    'analysis.stance_source': analysisData.stance_source || null,
+    /* ───────────────────────────────────────────────────────────────────────── */
+
     'analysis.analyzed_at': new Date()
 });
 
@@ -564,11 +601,21 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
         });
         if (!result) return;
 
-        await Grievance.findOneAndUpdate(
-            { id: grievanceId },
+        /**
+         * `analysis.manual_override` guard: this is the one path that re-analyses an
+         * EXISTING grievance, so without the filter a re-run silently discards a
+         * reviewer's correction and the post reappears in the queue. Same contract
+         * services/stance/mirror.js already enforces.
+         */
+        const updated = await Grievance.findOneAndUpdate(
+            { id: grievanceId, 'analysis.manual_override': { $ne: true } },
             { $set: buildAnalysisPayload(result) }
         );
-        console.log(`[GrievanceAnalysis] Completed for ${grievanceId}: sentiment=${result.sentiment} stance=${result.analysisData.stance} target=${result.analysisData.target_entity} (${result.analysisData.risk_level || 'low'})`);
+        if (!updated) {
+            console.log(`[GrievanceAnalysis] Skipped ${grievanceId}: manually reviewed, not overwritten`);
+            return;
+        }
+        console.log(`[GrievanceAnalysis] Completed for ${grievanceId}: sentiment=${result.sentiment} stance=${result.analysisData.stance} source=${result.analysisData.stance_source} review=${!!result.analysisData.needs_review} target=${result.analysisData.target_entity} (${result.analysisData.risk_level || 'low'})`);
     } catch (err) {
         console.error(`[GrievanceAnalysis] Failed for ${grievanceId}: ${err.message}`);
     }
@@ -607,6 +654,124 @@ const textMatchesAnyKeyword = (text, keywords) => {
         if (!kw) return false;
         return normalizedText.includes(kw);
     });
+};
+
+/* ─── INGESTION RELEVANCE GATE (tracker M1.11 / T5.2) ────────────────────────
+ *
+ * A search API returns posts that RESEMBLE the query, not only posts containing
+ * it. That cuts both ways, and the plain substring check below handles neither
+ * side:
+ *
+ *   • it DROPS a post that is genuinely about the subject but was matched
+ *     loosely or in another script, so the literal phrase never appears;
+ *   • it KEEPS a post fetched by a generic keyword ("fertilizer shortage",
+ *     "electricity bill") that is about another state entirely.
+ *
+ * utils/keywordGate fixes both, using THIS tenant's roster and configured
+ * geography. See that file for the reasoning.
+ *
+ * ── WHY THIS IS OFF BY DEFAULT ───────────────────────────────────────────────
+ * Turning it on changes what the live monitors keep, for both live tenants, on
+ * the first scan after deploy. That is not a decision to make silently. So it
+ * ships in SHADOW MODE: the gate runs, its verdict is logged whenever it
+ * disagrees with the current behaviour, and the current behaviour is what
+ * actually applies. Set INGESTION_GATE_MODE=enforce once the shadow logs show
+ * what it would do.
+ *
+ *   unset / 'shadow'  — log disagreements, change nothing  (default)
+ *   'enforce'         — the gate decides
+ *   'off'             — no gate, no logging
+ */
+const INGESTION_GATE_MODE = String(process.env.INGESTION_GATE_MODE || 'shadow').toLowerCase();
+
+/**
+ * The tenant's roster engine + location config, resolved once per call and
+ * tolerant of a tenant that has neither (mid-onboarding). Never throws: a gate
+ * that crashes would stop ingestion outright, which is far worse than a gate
+ * that cannot judge.
+ */
+const resolveGateContext = async (tenantId) => {
+    if (!tenantId) return { engine: null, locationConfig: null };
+    let engine = null;
+    let locationConfig = null;
+    try {
+        const { getEngineFor } = require('./stance/tenantEngineContext');
+        engine = await getEngineFor(tenantId);
+    } catch (e) {
+        console.warn(`[IngestionGate] no stance engine for ${tenantId}: ${e.message}`);
+    }
+    try {
+        locationConfig = await buildTenantLocationConfig(tenantId);
+    } catch (e) {
+        console.warn(`[IngestionGate] no location config for ${tenantId}: ${e.message}`);
+    }
+    return { engine, locationConfig };
+};
+
+/**
+ * Decide whether to keep one fetched post.
+ *
+ * @returns {boolean} keep
+ */
+const applyIngestionGate = ({
+    text, handle = '', keywordPhrase, keywords, gateContext, platform = '', postId = '',
+}) => {
+    // The behaviour that is live today: does the returned text contain ANY of
+    // this tenant's keywords?
+    const legacyKeep = textMatchesAnyKeyword(text, keywords);
+
+    if (INGESTION_GATE_MODE === 'off') return legacyKeep;
+
+    const { evaluateKeywordGate } = require('../utils/keywordGate');
+    let verdict;
+    try {
+        /**
+         * Some callers know only "one of our keywords matched", not WHICH one.
+         * Judging the subject against an empty phrase would drop everything, so
+         * in that case the legacy answer stands as the subject test and the gate
+         * contributes only the place test — which is the part that needs the
+         * roster anyway.
+         */
+        const phrase = String(keywordPhrase || '').trim();
+        if (!phrase) {
+            if (!legacyKeep) return false;
+            const { hasStateSignal, hasStateSignalSources } = require('../utils/stateSignal');
+            const engine = gateContext?.engine || null;
+            const locationConfig = gateContext?.locationConfig || null;
+            if (!hasStateSignalSources(engine, locationConfig)) return true;
+            const local = hasStateSignal(`${text || ''} ${handle || ''}`, {
+                engine,
+                locationConfig,
+                entities: engine && typeof engine.aliasMatches === 'function'
+                    ? engine.aliasMatches(String(text || ''))
+                    : [],
+            });
+            verdict = local
+                ? { keep: true, reason: 'legacy_subject:post_is_local' }
+                : { keep: false, reason: 'legacy_subject:out_of_state' };
+        } else {
+            verdict = evaluateKeywordGate({
+                text,
+                handle,
+                keywordPhrase: phrase,
+                engine: gateContext?.engine || null,
+                locationConfig: gateContext?.locationConfig || null,
+            });
+        }
+    } catch (e) {
+        console.warn(`[IngestionGate] evaluation failed, keeping legacy decision: ${e.message}`);
+        return legacyKeep;
+    }
+
+    if (verdict.keep !== legacyKeep) {
+        const verb = verdict.keep ? 'would KEEP (legacy drops)' : 'would DROP (legacy keeps)';
+        console.log(
+            `[IngestionGate][${INGESTION_GATE_MODE}][${platform}] ${verb} ${postId || '(no id)'} `
+            + `kw="${keywordPhrase}" reason=${verdict.reason}`,
+        );
+    }
+
+    return INGESTION_GATE_MODE === 'enforce' ? verdict.keep : legacyKeep;
 };
 
 // Active keywords cache — PER TENANT. A global cache would let one tenant's
@@ -1364,6 +1529,14 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
             const existingComment = await Grievance.findOne({ tweet_id: canonicalCommentId, tenant_id: source.tenant_id });
             if (existingComment) continue;
 
+            /**
+             * NOT the ingestion gate, deliberately. These are comments on a page
+             * the operator chose to FOLLOW, so the subject is the source itself,
+             * not a search phrase — and place-filtering a followed page's own
+             * comments would drop content we explicitly asked to monitor. The
+             * gate is for keyword-fetched posts, which is where the off-topic
+             * volume comes from.
+             */
             if (!textMatchesAnyKeyword(commentText, keywords)) {
                 console.log(`[Grievance][FB] Skipping comment ${commentId}: no keyword match in "${commentText.substring(0, 80)}..."`);
                 continue;
@@ -1880,8 +2053,18 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
     // Skip keyword relevance gate when caller already validated via API keyword search.
     if (!trusted) {
         const keywords = await getActiveKeywordsCached(tenantId);
-        if (!textMatchesAnyKeyword(post.text, keywords)) {
-            console.log(`[createGrievanceFromPost] Skipping ${post.tweet_id}: no keyword match in "${String(post.text).substring(0, 80)}..."`);
+        const keep = applyIngestionGate({
+            text: post.text,
+            handle: post.author_handle || post.author || '',
+            // The keyword that fetched this post, where the caller knows it.
+            keywordPhrase: taggedKeyword || '',
+            keywords,
+            gateContext: await resolveGateContext(tenantId),
+            platform: String(platform || '').toUpperCase(),
+            postId: post.tweet_id,
+        });
+        if (!keep) {
+            console.log(`[createGrievanceFromPost] Skipping ${post.tweet_id}: failed the relevance gate ("${String(post.text).substring(0, 80)}...")`);
             return null;
         }
     }
@@ -2047,6 +2230,11 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
         // tagged before the next keyword started — so a tenant's later keywords were
         // never reached before the job's timeout, and produced nothing at all.
         // The batch size keeps the platform APIs from being hit too hard at once.
+        // Resolved ONCE per run, not per post: the engine build reads the whole
+        // roster, and doing it inside the per-post loop would rebuild it
+        // thousands of times a scan.
+        const gateContext = await resolveGateContext(tenantId);
+
         const KEYWORD_CONCURRENCY = Math.max(1, Number(process.env.GRIEVANCE_KEYWORD_CONCURRENCY) || 3);
 
         const runKeyword = async (kw) => {
@@ -2077,8 +2265,16 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
                                     if (seenTweetIds.has(canonicalId)) continue;
                                     seenTweetIds.add(canonicalId);
 
-                                    if (!textMatchesAnyKeyword(fbPost.text, keywords)) {
-                                        console.log(`[KeywordFetch][FB] Skipping post ${postId}: no keyword match in returned text`);
+                                    if (!applyIngestionGate({
+                                        text: fbPost.text,
+                                        handle: fbPost.author_handle || fbPost.author || '',
+                                        keywordPhrase: rawKeyword,
+                                        keywords,
+                                        gateContext,
+                                        platform: 'FB',
+                                        postId,
+                                    })) {
+                                        console.log(`[KeywordFetch][FB] Skipping post ${postId}: failed the relevance gate`);
                                         continue;
                                     }
 
@@ -2127,8 +2323,16 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
                                     if (seenTweetIds.has(canonicalId)) continue;
                                     seenTweetIds.add(canonicalId);
 
-                                    if (!textMatchesAnyKeyword(tweet.text, keywords)) {
-                                        console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: no keyword match in returned text`);
+                                    if (!applyIngestionGate({
+                                        text: tweet.text,
+                                        handle: tweet.author_handle || tweet.author || '',
+                                        keywordPhrase: rawKeyword,
+                                        keywords,
+                                        gateContext,
+                                        platform: 'X',
+                                        postId: tweet.id,
+                                    })) {
+                                        console.log(`[KeywordFetch][X] Skipping tweet ${tweet.id}: failed the relevance gate`);
                                         continue;
                                     }
 
@@ -2186,8 +2390,16 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
                                 if (seenTweetIds.has(canonicalId)) continue;
                                 seenTweetIds.add(canonicalId);
 
-                                if (!textMatchesAnyKeyword(igPost.text, keywords)) {
-                                    console.log(`[KeywordFetch][IG] Skipping post ${postId}: no keyword match in returned text`);
+                                if (!applyIngestionGate({
+                                    text: igPost.text,
+                                    handle: igPost.author_handle || igPost.author || '',
+                                    keywordPhrase: rawKeyword,
+                                    keywords,
+                                    gateContext,
+                                    platform: 'IG',
+                                    postId,
+                                })) {
+                                    console.log(`[KeywordFetch][IG] Skipping post ${postId}: failed the relevance gate`);
                                     continue;
                                 }
 
@@ -2231,8 +2443,16 @@ const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) =>
                                     seenTweetIds.add(canonicalId);
 
                                     const text = `${video.title || ''} \n\n${video.description || ''} `.trim();
-                                    if (!textMatchesAnyKeyword(text, keywords)) {
-                                        console.log(`[KeywordFetch][YT] Skipping video ${videoId}: no keyword match in title/description`);
+                                    if (!applyIngestionGate({
+                                        text,
+                                        handle: video.channel_title || video.channel_id || '',
+                                        keywordPhrase: rawKeyword,
+                                        keywords,
+                                        gateContext,
+                                        platform: 'YT',
+                                        postId: videoId,
+                                    })) {
+                                        console.log(`[KeywordFetch][YT] Skipping video ${videoId}: failed the relevance gate`);
                                         continue;
                                     }
 
@@ -2303,6 +2523,11 @@ module.exports = {
     fetchKeywordGrievances,
     createGrievanceFromPost,
     textMatchesAnyKeyword,
+    // Ingestion relevance gate (M1.11 / T5.2) — exported for the audit script
+    // and the tenancy verifier, which both need to run it without ingesting.
+    applyIngestionGate,
+    resolveGateContext,
+    INGESTION_GATE_MODE,
     getActiveKeywordsCached,
     __private: {
         archiveMentionMediaForStorage,

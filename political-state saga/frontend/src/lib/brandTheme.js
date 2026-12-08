@@ -127,9 +127,9 @@ export const buildLoginTheme = (primaryColor) => {
  * The headline shown on the login page.
  *
  * Super Admin's onboarding field is a free-text "Application Name", so it may
- * already read like a product ("BSK Watch") or be just the party ("YSRCP").
+ * already read like a product ("Acme Watch") or be just the party ("YSRCP").
  * Only append the suffix when the name doesn't already carry one, so we never
- * render "BSK Watch Political Watch".
+ * render "Acme Watch Political Watch".
  */
 export const buildAppTitle = (appName, fallback = 'Political Watch') => {
   const name = String(appName || '').trim();

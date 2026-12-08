@@ -8,7 +8,7 @@
  *   level 'ac'       → MLA seat: exactly one assembly segment, one district
  *   level 'state'    → whole state (state-party tenants — every AC is in scope)
  *   level 'district' → legacy tenants with no segments configured, whose
- *                      "constituency" actually names a district (e.g. Karimnagar)
+ *                      "constituency" actually names a district, not a segment
  *
  * Every map / dashboard / profile screen resolves membership and aggregates
  * through here so a PC tenant, an AC tenant and a district tenant all behave
