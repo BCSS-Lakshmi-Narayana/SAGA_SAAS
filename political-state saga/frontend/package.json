@@ -79,7 +79,8 @@
   "scripts": {
     "start": "craco start",
     "build": "craco build",
-    "test": "craco test"
+    "test": "craco test",
+    "test:labels": "node --test tests/sentimentLabels.test.js"
   },
   "browserslist": {
     "production": [

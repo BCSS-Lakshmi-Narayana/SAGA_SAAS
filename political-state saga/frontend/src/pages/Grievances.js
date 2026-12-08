@@ -624,6 +624,15 @@ const Grievances = () => {
     // Sentiment facet for news — same positive/negative/neutral buckets as the
     // mentions feed ('neutral' is labelled "Moderate" in the UI).
     const [rssSentiment, setRssSentiment] = useState('all');
+    /**
+     * Client-impact filter for web articles: 'all' | 'supportive' | 'opposing' |
+     * 'neutral' | 'unrelated' | 'unscored'. Sent as ?stance=<label>; the backend expands
+     * it to every stored value that displays as that label (utils/stanceFilter.js).
+     *
+     * Separate from rssSentiment above, which is the tone of the HEADLINE. "Rival
+     * charged with fraud" is negative tone and supportive for the client.
+     */
+    const [rssStance, setRssStance] = useState('all');
     // Filter options derived from THIS tenant's actual articles (locations the
     // pipeline detected in the content + categories they were classified into).
     // Never a hardcoded district/category list.
@@ -1110,7 +1119,7 @@ const Grievances = () => {
         activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus,
         selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter,
         searchParams.get('candidate_id'), canAccessGrievanceReports,
-        rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment
+        rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance
     ]);
 
     // ── RSS fetch ─────────────────────────────────────────────────
@@ -1127,6 +1136,7 @@ const Grievances = () => {
                     category:    rssCategory  !== 'all' ? rssCategory  : undefined,
                     source_type: rssSourceType !== 'all' ? rssSourceType : undefined,
                     sentiment:   rssSentiment  !== 'all' ? rssSentiment  : undefined,
+                    stance:      rssStance     !== 'all' ? rssStance     : undefined,
                 },
             });
             const { articles = [], pagination, can_delete } = res.data;
@@ -1140,7 +1150,7 @@ const Grievances = () => {
             setRssLoading(false);
             setRssLoadingMore(false);
         }
-    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
+    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance]);
 
     // Filter options come from the tenant's own articles, so they stay in step
     // with whatever the pipeline has actually detected/classified.
@@ -1161,7 +1171,7 @@ const Grievances = () => {
         setRssArticles([]);
         rssLatestIdRef.current = null;
         fetchNewsArticles(1, false);
-    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, fetchNewsArticles]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, fetchNewsArticles]);
 
     useEffect(() => {
         if (navbarPlatform === 'rss') fetchRssFacets();
@@ -1183,6 +1193,7 @@ const Grievances = () => {
                         category:    rssCategory    !== 'all' ? rssCategory    : undefined,
                         source_type: rssSourceType  !== 'all' ? rssSourceType  : undefined,
                         sentiment:   rssSentiment   !== 'all' ? rssSentiment   : undefined,
+                        stance:      rssStance      !== 'all' ? rssStance      : undefined,
                     },
                 });
                 const { articles = [], pagination, can_delete } = res.data;
@@ -1206,7 +1217,7 @@ const Grievances = () => {
             } catch (_) {}
         }, 30000); // poll every 30 seconds
         return () => clearInterval(rssPollTimer.current);
-    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -1348,7 +1359,14 @@ const Grievances = () => {
                 total: data.pagination?.total ?? prev.total ?? 0,
                 sentiment_counts:
                     data.pagination?.sentiment_counts
-                    || (cursor ? prev.sentiment_counts : undefined)
+                    || (cursor ? prev.sentiment_counts : undefined),
+                // Same carry-forward as above: the server sends these on page 1 only.
+                stance_counts:
+                    data.pagination?.stance_counts
+                    || (cursor ? prev.stance_counts : undefined),
+                stance_coverage:
+                    data.pagination?.stance_coverage
+                    || (cursor ? prev.stance_coverage : undefined)
             }));
 
             void enrichLocationsInBackground(rowsWithCachedLocations);
@@ -1986,10 +2004,31 @@ const Grievances = () => {
                             <option value="opposing">Opposing</option>
                             <option value="neutral">Neutral</option>
                             <option value="unrelated">Unrelated</option>
+                            {/* A coverage bucket, not a verdict: mentions the pipeline
+                                has not judged. Kept selectable because "what have we
+                                not looked at" is the actionable question while a
+                                re-analysis is outstanding. */}
+                            <option value="unscored">Not analysed</option>
                         </select>
                         <Shield className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-indigo-400 pointer-events-none" />
                         <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                     </div>
+
+                    {/* How much of this filtered set actually carries a client verdict.
+                        Shown only when it is low, because that is when the stance
+                        badges on the cards below are mostly falling back to text tone
+                        rather than a judgement the pipeline reached. Silence here would
+                        present provisional verdicts as settled ones. */}
+                    {pagination.stance_coverage
+                      && pagination.stance_coverage.total > 0
+                      && pagination.stance_coverage.client_relative_pct < 60 && (
+                      <span
+                        className="text-[10px] font-semibold text-amber-600 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 whitespace-nowrap"
+                        title={`${pagination.stance_coverage.from_client_sentiment} of ${pagination.stance_coverage.total} mentions carry a client-impact verdict. The rest show their text tone, which does not say whether a post helps or hurts you.`}
+                      >
+                        {pagination.stance_coverage.client_relative_pct}% analysed
+                      </span>
+                    )}
 
                     {/* ─── Confidence: surfaces the review queue inline ─── */}
                     <div className="relative">
@@ -2698,6 +2737,54 @@ const Grievances = () => {
                             })}
                         </div>
 
+                        {/* ── Client Impact ───────────────────────────────────────────
+                          * A different question from the tone pills to the left. Those
+                          * ask "is this headline positive or negative"; these ask "is
+                          * this good or bad for us". A rival's indictment is negative
+                          * tone and supportive impact, and only this row can say so.
+                          *
+                          * Counts come from pagination.stance_counts, computed with the
+                          * stance facet removed from the filter, so an active selection
+                          * does not zero out the other pills.
+                          */}
+                        {rssPagination.stance_counts?.total > 0 && (
+                            <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-0.5">
+                                    Impact
+                                </span>
+                                {[
+                                    { id: 'all',        label: 'All',          active: 'bg-slate-900 text-white border-slate-900',     idle: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50' },
+                                    { id: 'opposing',   label: 'Against you', active: 'bg-rose-600 text-white border-rose-600',       idle: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                                    { id: 'supportive', label: 'For you',     active: 'bg-emerald-600 text-white border-emerald-600', idle: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
+                                    { id: 'neutral',    label: 'Neutral',     active: 'bg-slate-500 text-white border-slate-500',     idle: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100' },
+                                    { id: 'unrelated',  label: 'Unrelated',   active: 'bg-slate-400 text-white border-slate-400',     idle: 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100' },
+                                    { id: 'unscored',   label: 'Not analysed', active: 'bg-amber-600 text-white border-amber-600',    idle: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100' },
+                                ].map((p) => {
+                                    const counts = rssPagination.stance_counts;
+                                    const n = p.id === 'all' ? counts.total : (counts[p.id] || 0);
+                                    const disabled = p.id !== 'all' && n === 0;
+                                    return (
+                                        <button
+                                            key={p.id}
+                                            type="button"
+                                            disabled={disabled}
+                                            onClick={() => setRssStance(rssStance === p.id ? 'all' : p.id)}
+                                            title={p.id === 'unscored'
+                                                ? 'Articles the political pipeline has not judged yet'
+                                                : undefined}
+                                            className={cn(
+                                                'text-[11px] font-semibold px-2.5 py-1 rounded-full border transition-colors',
+                                                rssStance === p.id ? p.active : p.idle,
+                                                disabled && 'opacity-40 cursor-not-allowed hover:bg-white',
+                                            )}
+                                        >
+                                            {p.label} {n}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
                         {/* Count + Actions */}
                         <div className="ml-auto flex items-center gap-2">
                             {!rssLoading && rssPagination.total > 0 && (
@@ -2753,13 +2840,13 @@ const Grievances = () => {
                             <Rss className="h-12 w-12 mx-auto text-slate-200 mb-3" />
                             <h3 className="text-sm font-semibold text-slate-700">No news articles found</h3>
                             <p className="text-xs text-slate-400 mt-1">
-                                {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch)
+                                {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssStance !== 'all' || rssSearch)
                                     ? 'Try clearing some filters.'
                                     : 'Start the Blura Engine to populate news. See Blura-Engine-master/telangana_main.py (entry script for Telangana data).'}
                             </p>
-                            {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssSearch) && (
+                            {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssStance !== 'all' || rssSearch) && (
                                 <Button variant="outline" size="sm" className="mt-3 text-xs"
-                                    onClick={() => { setRssSearch(''); setRssLocation('all'); setRssCategory('all'); setRssSourceType('all'); setRssSentiment('all'); }}>
+                                    onClick={() => { setRssSearch(''); setRssLocation('all'); setRssCategory('all'); setRssSourceType('all'); setRssSentiment('all'); setRssStance('all'); }}>
                                     Clear Filters
                                 </Button>
                             )}

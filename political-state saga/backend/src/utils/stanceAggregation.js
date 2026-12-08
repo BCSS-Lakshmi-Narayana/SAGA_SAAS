@@ -198,6 +198,10 @@ const readBucket = (row = {}) => {
       unscored: row.stance_unscored || 0,
     },
     coverage: {
+      // `total` is repeated here on purpose: callers pass `coverage` around on its own
+      // (a UI guards on it before rendering a warning), and a coverage object that
+      // cannot say what it is a fraction OF is unusable in isolation.
+      total,
       from_client_sentiment: fromClient,
       from_legacy_sentiment: fromLegacy,
       unscored: Math.max(0, total - fromClient - fromLegacy),

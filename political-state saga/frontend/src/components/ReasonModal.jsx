@@ -4,9 +4,7 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { ExternalLink, Shield, AlertTriangle, TrendingUp, Tag, MessageSquare, Scale, FileWarning, Brain, ChevronDown, ChevronUp, ShieldCheck, Pencil, X as XIcon, Loader2, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
-import {
-    getAlertStance, stanceBadgeText, toneClasses, stanceSourceText,
-} from '../lib/sentiment';
+import { getAlertStance, stanceBadgeText, toneClasses, stanceSourceText, getReasoning } from '../lib/sentiment';
 import ForensicResults from './ForensicResults';
 
 // Backend-aligned bands (alertController RISK_LEVEL_SCORE_MAP). 'critical' is
@@ -75,7 +73,17 @@ const ReasonModal = ({ open, onClose, alert, content, analysis, onRiskLevelChang
     const legalSections = (alert?.legal_sections?.length ? alert.legal_sections
         : (fullAnalysis.legal_sections || llm.bns_sections_violated || []));
     
-    const explanation = alert?.classification_explanation || llm.reasoning || alert?.threat_details?.explanation || fullAnalysis.explanation || '';
+    /* The stance's own rationale leads. `llm.reasoning` is Pass A's — a separate,
+       earlier call — and showing it beneath the stance badge made the text argue
+       against the label. Alerts keep theirs at political.stance_rationale; the older
+       chain stays as the fallback so nothing that used to render now disappears. */
+    const explanation = getReasoning(alert)
+        || getReasoning({ analysis: fullAnalysis })
+        || alert?.classification_explanation
+        || llm.reasoning
+        || alert?.threat_details?.explanation
+        || fullAnalysis.explanation
+        || '';
     const reasons = Array.isArray(alert?.threat_details?.reasons) ? alert.threat_details.reasons : (fullAnalysis.reasons || []);
 
     // Show only matched keywords (keywords from the configured keywords list)
