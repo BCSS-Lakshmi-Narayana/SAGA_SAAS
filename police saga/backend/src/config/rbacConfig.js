@@ -15,6 +15,12 @@ const ALL_PAGES = [
   { path: '/ai-assistant', name: 'AI Assistant', icon: 'Bot' },
   { path: '/search-analytics', name: 'Search Analytics', icon: 'TrendingUp' },
   { path: '/police-rss-news', name: 'RSS News', icon: 'Rss' },
+  { path: '/web-articles', name: 'Web Articles', icon: 'Newspaper' },
+  // Unified Saga API tools — reached from Analysis Tools, like Web Articles.
+  { path: '/web-crawler', name: 'Web Crawler', icon: 'Globe' },
+  { path: '/osint-investigations', name: 'OSINT Investigations', icon: 'Fingerprint' },
+  { path: '/reddit-intelligence', name: 'Reddit Intelligence', icon: 'MessagesSquare' },
+  { path: '/telegram-intelligence', name: 'Telegram Intelligence', icon: 'Send' },
   { path: '/settings', name: 'Settings', icon: 'Settings' },
   { path: '/history-log', name: 'History Log', icon: 'History' },
   //  { path: '/global-search', name: 'Global Search', icon: 'Globe' },
@@ -79,7 +85,16 @@ const PAGE_FEATURES = {
   '/analysis-tools': [
     { id: 'global_search', label: 'Global Search' },
     { id: 'osint_tools', label: 'OSINT Tools' },
-    { id: 'hcp_cyber_crime_llm', label: 'HCP Cyber Crime LLM' }
+    { id: 'web_articles', label: 'Web Articles' },
+    { id: 'hcp_cyber_crime_llm', label: 'HCP Cyber Crime LLM' },
+    // Unified Saga API. 'osint_investigations' is the Unified API's OSINT
+    // service and is deliberately separate from 'osint_tools' above, which is
+    // the pre-existing standalone OSINT app — they are different upstreams and
+    // are granted independently.
+    { id: 'web_crawler', label: 'Web Crawler', group: 'Unified API' },
+    { id: 'osint_investigations', label: 'OSINT Investigations', group: 'Unified API' },
+    { id: 'reddit_intelligence', label: 'Reddit Intelligence', group: 'Unified API' },
+    { id: 'telegram_intelligence', label: 'Telegram Intelligence', group: 'Unified API' }
   ],
   '/intelligence-dashboard': [
     { id: 'alerts_reports', label: 'Alerts Reports' },

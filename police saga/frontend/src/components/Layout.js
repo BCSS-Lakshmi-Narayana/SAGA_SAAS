@@ -203,6 +203,8 @@ const Layout = () => {
     //{ name: 'Access Management', href: '/access-management', icon: Shield, roles: ['superadmin'] },
     //{ name: 'Search Analytics', href: '/search-analytics', icon: TrendingUp },
     //{ name: 'RSS News', href: '/police-rss-news', icon: Rss },
+    // Web Articles moved under Analysis Tools (see pages/AnalysisTools.js).
+    // The /web-articles route itself is unchanged — only this nav entry is gone.
     { name: 'Settings', href: '/settings', icon: Settings },
     { name: 'History Log', href: '/history-log', icon: History },
     //{ name: 'Help Guide', href: '/help', icon: HelpCircle },

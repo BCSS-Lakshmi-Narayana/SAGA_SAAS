@@ -179,6 +179,16 @@ app.use('/api/comprehensive-report', require('./routes/comprehensiveReportRoutes
 app.use('/api/search-trends', require('./routes/searchTrends'));
 app.use('/api/post-location', require('./routes/postLocationRoutes'));
 app.use('/api/police-news',   require('./routes/policeNewsRoutes'));
+app.use('/api/web-articles',  require('./routes/webArticlesRoutes'));
+
+// Unified Saga API — one external service, four independent namespaces. Each
+// keeps its own router and controller; nothing about them is shared with the
+// Web Articles integration above or with /api/osint-tools, which is a
+// different, separately deployed OSINT app.
+app.use('/api/bluweb',      require('./routes/bluwebRoutes'));      // -> /scrape/*
+app.use('/api/osint-intel', require('./routes/osintIntelRoutes'));  // -> /osint/*
+app.use('/api/reddit',      require('./routes/redditRoutes'));      // -> /reddit/*
+app.use('/api/telegram',    require('./routes/telegramRoutes'));    // -> /telegram/*
 
 
 app.get('/api/verify-v2', (req, res) => res.json({ status: 'ok', version: 'v2-diagnostic', timestamp: new Date() }));
