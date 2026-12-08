@@ -50,8 +50,8 @@ const grievanceSettingsSchema = new mongoose.Schema({
     enum: ['low', 'medium', 'high'],
     default: 'medium'
   },
-  // AC round-robin pointer used when no AC keyword is detected
-  ac_round_robin_index: {
+  // Karimnagar AC round-robin pointer used when no AC keyword is detected
+  karimnagar_ac_rr_index: {
     type: Number,
     default: 0
   },

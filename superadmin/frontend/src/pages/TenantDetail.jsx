@@ -15,7 +15,6 @@ import KeywordsManager from '../components/KeywordsManager';
 import EventsManager from '../components/EventsManager';
 import GrievancesManager from '../components/GrievancesManager';
 import ThresholdsManager from '../components/ThresholdsManager';
-import RosterManager from '../components/RosterManager';
 import AccessManager from '../components/AccessManager';
 import TemplatesManager from '../components/TemplatesManager';
 import PoliciesManager from '../components/PoliciesManager';
@@ -386,10 +385,6 @@ const TenantDetail = () => {
                 ? [{ key: 'booth-rolls', label: 'Booth Rolls', icon: Database }] : []),
               { key: 'profiles', label: 'Profiles', icon: UserSquare2 },
               { key: 'keywords', label: 'Keywords', icon: Hash },
-              // The stance roster — the entities sentiment analysis recognises, and each
-              // one's camp. Political-state saga only; police has no stance pipeline.
-              ...(['state', 'political'].includes(type)
-                ? [{ key: 'roster', label: 'Stance Roster', icon: Users }] : []),
               { key: 'events', label: 'Events', icon: CalendarDays },
               { key: 'grievances', label: 'Grievances', icon: MessageSquare },
               { key: 'thresholds', label: 'Thresholds', icon: Gauge },
@@ -450,10 +445,6 @@ const TenantDetail = () => {
 
           {configTab === 'keywords' && (
             <KeywordsManager tenantId={tenant.id} type={type} tenant={tenant} />
-          )}
-
-          {configTab === 'roster' && ['state', 'political'].includes(type) && (
-            <RosterManager tenantId={tenant.id} type={type} tenant={tenant} />
           )}
 
           {configTab === 'events' && (

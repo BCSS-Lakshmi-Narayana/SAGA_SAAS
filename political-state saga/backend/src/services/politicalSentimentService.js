@@ -70,29 +70,6 @@ const ALLOWED_STANCES = [
 ];
 const ALLOWED_GENERIC_SENTIMENTS = ['positive', 'negative', 'neutral'];
 const ALLOWED_TOXICITY = ['none', 'low', 'medium', 'high'];
-const ALLOWED_CLIENT_RELEVANCE = ['relevant', 'not_relevant', 'uncertain'];
-const ALLOWED_TARGETS = ['ruling_party', 'state_government', 'opposition', 'other', 'unknown', 'none'];
-const ALLOWED_EMOTIONS = [
-    'anger', 'joy', 'fear', 'sadness', 'frustration',
-    'hope', 'pride', 'sarcasm', 'concern', 'neutral',
-];
-
-/**
- * Stance spellings we accept on the way IN and then map to this app's
- * vocabulary (tracker D1).
- *
- * Two sources produce them. A model prompted with an older template can answer
- * in the old words; and a record written before the rename still carries them.
- * Without this map both land in the `else` branch of the validity check and
- * become `unrelated` — a confident verdict quietly turned into "not about us",
- * which is the one value nothing downstream ever questions.
- */
-const LEGACY_STANCE_MAP = {
-    pro_target: 'pro_client',
-    anti_target: 'anti_client',
-    pro_target_indirect: 'pro_client_indirect',
-    anti_target_indirect: 'anti_client_indirect',
-};
 // 'client' = benefits the tenant's politician/party.
 const ALLOWED_BENEFICIARIES = ['client', 'opposition', 'none'];
 
@@ -191,157 +168,23 @@ const callGithub = async (prompt) => {
 
 const clamp01 = (n) => Math.max(0, Math.min(1, Number(n) || 0));
 
-/**
- * First present value among `keys` (dotted paths), clamped to 0..1.
- *
- * Models are inconsistent about where they put per-dimension confidence —
- * `confidence_stance`, `confidence.stance`, `stance_confidence` — and a reader
- * that knows only one spelling silently falls back to a default for the rest,
- * so every post looks equally (un)certain and the review floor stops
- * discriminating.
- */
-const readConfidence = (raw, keys, fallback) => {
-    for (const key of keys) {
-        const value = String(key).split('.').reduce(
-            (obj, part) => (obj && obj[part] !== undefined ? obj[part] : undefined),
-            raw,
-        );
-        if (value !== undefined && value !== null && value !== '') return clamp01(value);
-    }
-    return fallback;
-};
-
-/** Accepts the legacy vocabulary, then maps it. Unknown → 'unrelated'. */
-const normalizeStance = (value) => {
-    let s = String(value || '').toLowerCase().trim().replace(/[-\s]/g, '_');
-    if (LEGACY_STANCE_MAP[s]) s = LEGACY_STANCE_MAP[s];
-    return ALLOWED_STANCES.includes(s) ? s : 'unrelated';
-};
-
-/**
- * NULL for anything unusable, not 'neutral'. A caller that needs a value can
- * default it; a caller that must distinguish "neutral tone" from "no tone
- * extracted" cannot recover the difference once it is thrown away.
- */
-const normalizeGeneric = (value) => {
-    let v = String(value || '').toLowerCase().trim();
-    if (v === 'moderate') v = 'neutral'; // retired label
-    return ALLOWED_GENERIC_SENTIMENTS.includes(v) ? v : null;
-};
-
-/** Near-synonyms a model reaches for, folded onto the allowed set. */
-const normalizeEmotion = (value) => {
-    let e = String(value || 'neutral').toLowerCase().trim().replace(/[-\s]/g, '_');
-    if (e === 'optimism') e = 'hope';
-    if (e === 'happy') e = 'joy';
-    if (e === 'worried') e = 'concern';
-    if (e === 'angry') e = 'anger';
-    return ALLOWED_EMOTIONS.includes(e) ? e : 'neutral';
-};
-
-/**
- * Who the post is aimed at, when the model did not say.
- *
- * Derived from the deterministic context only — never guessed from the text —
- * so a tenant whose client is out of office does not get `ruling_party` just
- * because a post mentions a government.
- */
-const defaultTarget = (ctx) => {
-    if (ctx?.primary_target_alignment === 'ally') return 'ruling_party';
-    if (ctx?.mode === 'civic_grievance') return 'state_government';
-    if (ctx?.has_opposition_mention) return 'opposition';
-    if ((ctx?.target_relevance || 0) <= 0.2) return 'none';
-    return 'unknown';
-};
-
-/**
- * Is this post relevant to the client, when the model did not say?
- *
- * A clear, non-neutral verdict about EITHER camp is relevant: an attack on the
- * opposition matters to the client as much as praise of their own leader. The
- * mistake worth avoiding here is filing those as `not_relevant`, which removes
- * them from every pool that excludes irrelevant content.
- */
-const SCORED_STANCES = ['pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect'];
-const defaultClientRelevance = (ctx, scored = null) => {
-    if ((ctx?.target_relevance || 0) >= 0.65
-        || ctx?.mode === 'about_target'
-        || ctx?.mode === 'civic_grievance') return 'relevant';
-    if (scored && scored.scored_side) {
-        return SCORED_STANCES.includes(scored.stance) ? 'relevant' : 'uncertain';
-    }
-    if ((ctx?.target_relevance || 0) <= 0.2 && !(ctx?.mentioned_entities || []).length) return 'not_relevant';
-    return 'uncertain';
-};
-
 const sanitizeRaw = (raw, ctx) => {
     const get = (k, def) => (raw && raw[k] !== undefined ? raw[k] : def);
 
-    // Via normalizeStance so the legacy vocabulary is READ rather than silently
-    // collapsed to 'unrelated'. See LEGACY_STANCE_MAP.
-    const stance = normalizeStance(get('stance'));
-    const generic = normalizeGeneric(get('generic_sentiment')) || 'neutral';
+    const stance = ALLOWED_STANCES.includes(get('stance')) ? get('stance') : 'unrelated';
+    const generic = ALLOWED_GENERIC_SENTIMENTS.includes(get('generic_sentiment'))
+        ? get('generic_sentiment') : 'neutral';
     const toxicity = ALLOWED_TOXICITY.includes(get('toxicity_level'))
         ? get('toxicity_level') : 'none';
     const beneficiary = ALLOWED_BENEFICIARIES.includes(get('beneficiary'))
         ? get('beneficiary') : 'none';
-    const target = ALLOWED_TARGETS.includes(String(get('target', '')).toLowerCase().trim())
-        ? String(get('target')).toLowerCase().trim()
-        : defaultTarget(ctx);
-    const clientRelevance = ALLOWED_CLIENT_RELEVANCE.includes(String(get('client_relevance', '')).toLowerCase().trim())
-        ? String(get('client_relevance')).toLowerCase().trim()
-        : defaultClientRelevance(ctx);
 
     return {
         target_entity: String(get('target_entity', ctx.primary_target || 'none')),
         target_entity_canonical: ctx.primary_target_canonical || null,
-
-        /**
-         * `target_entity` is a CATEGORY ('client' | 'opposition' | ...), which is no use to
-         * the roster resolver - it needs a name to look up. `target_name` carries the name
-         * as the text wrote it, falling back to whatever Stage 3 identified.
-         */
-        target_name: String(get('target_name', '') || ctx.primary_target_canonical || ''),
-
-        /**
-         * NULL, not 'neutral', when the model gave nothing usable.
-         *
-         * The deterministic matrix has to tell "the tone toward this actor is neutral" apart
-         * from "no tone was extracted" - the first is an answer, the second is a missing
-         * input, and treating the second as the first would score real attacks as neutral.
-         * A tenant running a custom sentiment_prompt may never request this field, so its
-         * absence is a normal state and not an error.
-         */
-        target_tone: ALLOWED_GENERIC_SENTIMENTS.includes(get('target_tone'))
-            ? get('target_tone') : null,
-
         relevance_score: clamp01(get('relevance_score', ctx.client_relevance)),
         stance,
         beneficiary,
-
-        /**
-         * Stage-5 fields the model can answer directly. Each falls back to the
-         * DETERMINISTIC context, never to a guess from the text: a tenant whose
-         * client is out of office must not be handed `ruling_party` just
-         * because a post mentions a government.
-         */
-        target,
-        client_relevance: clientRelevance,
-        emotion: normalizeEmotion(get('emotion')),
-
-        /**
-         * Per-dimension confidence, read from whichever spelling the model used.
-         * These feed the review floor, so a reader that knew only one spelling
-         * would default every post to the same certainty and the floor would
-         * stop telling confident verdicts from shaky ones.
-         */
-        confidence: {
-            relevance: readConfidence(raw, ['confidence.relevance', 'confidence_relevance', 'relevance_confidence'], 0.7),
-            sentiment: readConfidence(raw, ['confidence.sentiment', 'confidence_sentiment', 'sentiment_confidence'], 0.65),
-            stance: readConfidence(raw, ['confidence.stance', 'confidence_stance', 'stance_confidence'], 0.65),
-            emotion: readConfidence(raw, ['confidence.emotion', 'confidence_emotion', 'emotion_confidence'], 0.6),
-        },
-
         attack_target: String(get('attack_target', '') || ''),
         narrative_direction: String(get('narrative_direction', '') || ''),
         political_alignment: String(get('political_alignment', 'unclear')),
@@ -388,26 +231,17 @@ const resolveClientSentiment = (verdict, ctx) => {
 /* ─── deterministic fallback (no LLM available) ────────────────────── */
 
 const heuristicFallback = (ctx) => {
-    /**
-     * Derive a coarse stance purely from the deterministic context.
-     *
-     * ⚠ This block used to compute `stance` and then return a separate
-     * `finalStance` that was never assigned, so every branch below was dead and
-     * EVERY post analysed while the model was unavailable came back
-     * `unrelated`. That is the worst possible default: `unrelated` is also the
-     * value that excludes a post from risk escalation and from every
-     * stance rollup, so an outage silently filed real content as "not about
-     * us" and nothing flagged it. The result is now the stance that was
-     * actually derived.
-     */
+    // Derive a coarse stance purely from the deterministic context.
     let stance = 'unrelated';
     let beneficiary = 'none';
+    let finalStance = 'unrelated';
+    let finalBskSentiment = 'neutral';
 
-    if (ctx.has_target_mention && ctx.has_civic_signal) {
+    if (ctx.has_bsk_mention && ctx.has_civic_signal) {
         stance = 'neutral';
-    } else if (ctx.has_target_mention && ctx.has_opposition_mention) {
+    } else if (ctx.has_bsk_mention && ctx.has_opposition_mention) {
         stance = 'neutral';
-    } else if (ctx.has_target_mention) {
+    } else if (ctx.has_bsk_mention) {
         // Cannot tell pro vs anti without LLM — be conservative.
         stance = 'neutral';
     } else if (ctx.has_opposition_mention) {
@@ -421,23 +255,9 @@ const heuristicFallback = (ctx) => {
     return {
         target_entity: ctx.primary_target || 'none',
         target_entity_canonical: ctx.primary_target_canonical || null,
-        target_name: ctx.primary_target_canonical || '',
-        // No LLM ran, so no tone was extracted. Null keeps the deterministic matrix from
-        // mistaking "unknown" for "neutral".
-        target_tone: null,
         relevance_score: ctx.client_relevance,
-        stance,
+        stance: finalStance,
         beneficiary,
-        // Derived from context, same as the stance above.
-        target: defaultTarget(ctx),
-        client_relevance: defaultClientRelevance(ctx),
-        emotion: 'neutral',
-        /**
-         * Low across the board, on purpose. No model ran, so this verdict is a
-         * guess from mention flags and it must land under the review floor
-         * rather than pass as a confident answer.
-         */
-        confidence: { relevance: 0.3, sentiment: 0.3, stance: 0.3, emotion: 0.3 },
         attack_target: '',
         narrative_direction: 'heuristic (LLM unavailable)',
         political_alignment: 'unclear',
@@ -530,19 +350,4 @@ module.exports = {
     // exported for unit tests
     buildPrompt,
     sanitizeRaw,
-    heuristicFallback,
-    // Normalizers (M1.7). Exported so the re-score sweep and the backfills apply
-    // exactly the same rules the live path does, rather than a second copy that
-    // drifts from it.
-    normalizeStance,
-    normalizeGeneric,
-    normalizeEmotion,
-    readConfidence,
-    defaultTarget,
-    defaultClientRelevance,
-    LEGACY_STANCE_MAP,
-    ALLOWED_STANCES,
-    ALLOWED_TARGETS,
-    ALLOWED_EMOTIONS,
-    ALLOWED_CLIENT_RELEVANCE,
 };

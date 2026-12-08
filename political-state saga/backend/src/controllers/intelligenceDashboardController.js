@@ -11,7 +11,6 @@ const CriticismReport = require('../models/CriticismReport');
 const POI = require('../models/POI');
 const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
-const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 
 const sendShortCacheHeaders = (res, browserSeconds = 15) => {
   res.set('Cache-Control', `private, max-age=${browserSeconds}`);
@@ -432,23 +431,10 @@ const getGrievancesIntelligence = async (req, res) => {
     ]);
 
     // ── Sentiment distribution (from analysis) ──
-    // Tone of the text: positive / negative / neutral.
     const sentimentDist = await Grievance.aggregate([
       { $match: { ...tenantFilter, is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch } },
       { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
     ]);
-
-    // ── Client-relative distribution + stance mix ──
-    // The other question entirely: was each post good or bad FOR THIS CLIENT.
-    // Separate aggregate rather than extra fields on the one above, because
-    // that one groups BY sentiment value and has no room for a second axis.
-    // No `analysis.sentiment` $exists gate here — a post scored client-side but
-    // missing legacy tone would be invisible to the distribution above.
-    const [clientDistRow] = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
-      { $group: { _id: null, ...sentimentAccumulators() } }
-    ]);
-    const clientDist = readBucket(clientDistRow || {});
 
     // ── Urgency distribution ──
     const urgencyDist = await Grievance.aggregate([
@@ -520,17 +506,6 @@ const getGrievancesIntelligence = async (req, res) => {
       topTaggedAccounts: taggedAccountDist.map(r => ({ account: r._id, count: r.count })),
       engagement: engagementAgg[0] || {},
       sentiment: sentimentDist.map(r => ({ sentiment: r._id, count: r.count })),
-      // Beside `sentiment` above, never replacing it: effect on the client,
-      // the stance mix, and how much of the window is genuinely scored
-      // client-relatively (treat clientSentiment as provisional when
-      // coverage.client_relative_pct is low).
-      clientSentiment: [
-        { sentiment: 'positive', count: clientDist.client.positive },
-        { sentiment: 'negative', count: clientDist.client.negative },
-        { sentiment: 'neutral', count: clientDist.client.neutral }
-      ],
-      stance: Object.entries(clientDist.stance).map(([stance, count]) => ({ stance, count })),
-      stanceCoverage: clientDist.coverage,
       urgency: urgencyDist.map(r => ({ level: r._id, count: r.count })),
       comparison: {
         current: currentCount,

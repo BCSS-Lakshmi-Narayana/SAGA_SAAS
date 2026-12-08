@@ -3,7 +3,6 @@ const RssKeyword  = require('../models/RssKeyword');
 const RssLanguage = require('../models/RssLanguage');
 const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
-const { buildStanceFilter } = require('../utils/stanceFilter');
 const { logHistory } = require('../services/historyLogService');
 const { constituencyScopeFor, constituencyMatch } = require('../services/userScopeService');
 
@@ -22,16 +21,36 @@ const detectLanguage = (text) => {
   return 'en';
 };
 
-// News-delete rights. Previously this also carried a hard-coded personal address, which
-// granted delete on EVERY tenant's news to one account that no tenant could see or revoke.
-// Role is the rule; the env list exists only as a break-glass and is empty by default.
-const ADMIN_EMAILS = String(process.env.NEWS_ADMIN_EMAILS || '')
-  .split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+const CONFIG_KEYWORDS = [
+  // Bandi Sanjay
+  'bandi sanjay',
+  'bandi sanjay kumar',
+  'బండి సంజయ్',
+  'बंडी संजय',
+
+  // Bandi Bhageerath
+  'bandi bhageerath',
+  'బండి భగీరథ్',
+  'बंडी भगीरथ',
+
+  // POCSO
+  'pocso',
+  'pocso act',
+  'pocso case',
+  'protection of children from sexual offences',
+  'పోక్సో',
+  'పోక్సో చట్టం',
+  'पॉक्सो',
+  'पॉक्सो एक्ट',
+];
+
+const ADMIN_EMAILS = ['sreenu@gmail.com'];
 
 function canDeleteNews(user) {
   if (!user) return false;
+  if (ADMIN_EMAILS.includes(user.email)) return true;
   if (['superadmin', 'super_admin'].includes(user.role)) return true;
-  return !!user.email && ADMIN_EMAILS.includes(String(user.email).toLowerCase());
+  return false;
 }
 
 // ── GET /api/news ─────────────────────────────────────────────────────────────
@@ -54,13 +73,6 @@ exports.getArticles = async (req, res) => {
     if (source_type && source_type !== 'all') filter.source_type = source_type;
     if (language && language !== 'all')     filter.language = language;
     if (sentiment && sentiment !== 'all')   filter['analysis.sentiment'] = sentiment;
-    /**
-     * Stance filters. Note this is SEPARATE from `sentiment` above: that one is the
-     * tone of the article, these are its effect on the client. An article attacking
-     * the opposition is sentiment=negative AND stance=supportive, and filtering one
-     * by the other is THE ONE RULE being broken.
-     */
-    Object.assign(filter, buildStanceFilter(req.query, 'analysis'));
     if (constituency && constituency !== 'all') filter['detected_location.constituency'] = constituency;
     // Unified location facet — matches whichever field the pipeline tagged
     // (constituency preferred, district fallback). Uses $and so it can never

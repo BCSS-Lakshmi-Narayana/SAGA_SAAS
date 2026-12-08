@@ -488,7 +488,7 @@ const Grievances = () => {
     const [addTweetInput, setAddTweetInput] = useState('');
     const [addTweetLoading, setAddTweetLoading] = useState(false);
 
-    // ─── Tracked keywords (keyword auto-fetcher) ─────────────────
+    // ─── Tracked keywords (BSK auto-fetcher) ──────────────────────
     const [keywordsOpen, setKeywordsOpen] = useState(false);
     const [trackedKeywords, setTrackedKeywords] = useState([]);
     const [trackedKeywordsLoading, setTrackedKeywordsLoading] = useState(false);
@@ -503,7 +503,7 @@ const Grievances = () => {
         try {
             const res = await api.get('/keywords');
             const list = Array.isArray(res.data) ? res.data : res.data?.keywords || [];
-            // Show the highest-weighted (mention-style) keywords first
+            // Show BSK / mention-style keywords first
             list.sort((a, b) => (b.weight || 0) - (a.weight || 0));
             setTrackedKeywords(list);
         } catch (err) {
@@ -822,15 +822,6 @@ const Grievances = () => {
 
     const [selectedHandle, setSelectedHandle] = useState(() => searchParams.get('posted_by') || searchParams.get('handle') || null);
     const [sentimentFilter, setSentimentFilter] = useState(() => searchParams.get('sentiment') || null);
-    /**
-     * Stance filter — SEPARATE from sentimentFilter above, deliberately.
-     * `sentiment` is the tone of the post; `stance` is its effect on the client. An
-     * attack on the opposition is sentiment=negative AND stance=supportive, so one
-     * control cannot serve both (THE ONE RULE). The server expands the label into the
-     * stored stance values — see backend utils/stanceFilter.js.
-     */
-    const [stanceFilter, setStanceFilter] = useState(() => searchParams.get('stance') || null);
-    const [reviewFilter, setReviewFilter] = useState(() => searchParams.get('needs_review') || null);
     const [topicFilter, setTopicFilter] = useState(() => normalizeTopicFilterLabel(searchParams.get('grievance_type')));
     const [analysisCategoryFilter, setAnalysisCategoryFilter] = useState(() => searchParams.get('analysis_category') || null);
     const GRIEVANCE_TOPICS = [
@@ -1085,7 +1076,7 @@ const Grievances = () => {
         if (!navbarStatus) return;
         fetchDashboardStats();
         fetchGrievances();
-    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
+    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
 
     // Header Refresh button. The three views are mutually exclusive, so reload the
     // stat tiles (always on screen via the top navbar) plus whichever list is
@@ -1108,7 +1099,7 @@ const Grievances = () => {
         await Promise.all(jobs);
     }, [
         activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus,
-        selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter,
+        selectedHandle, sentimentFilter, topicFilter, analysisCategoryFilter, locationFilter,
         searchParams.get('candidate_id'), canAccessGrievanceReports,
         rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment
     ]);
@@ -1315,8 +1306,6 @@ const Grievances = () => {
             }
             if (selectedHandle) params.handle = selectedHandle;
             if (sentimentFilter) params.sentiment = sentimentFilter;
-            if (stanceFilter) params.stance = stanceFilter;
-            if (reviewFilter) params.needs_review = reviewFilter;
             if (topicFilter) params.grievance_type = mapTopicFilterToApi(topicFilter);
             if (analysisCategoryFilter) params.analysis_category = analysisCategoryFilter;
             if (locationFilter) params.location_city = locationFilter;
@@ -1978,30 +1967,6 @@ const Grievances = () => {
                         <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
                     </div>
 
-                    {/* ─── Stance: the post's effect on the client, not its tone ─── */}
-                    <div className="relative">
-                        <select value={stanceFilter || ''} onChange={(e) => setStanceFilter(e.target.value || null)} className="appearance-none bg-white border border-slate-200 rounded-md pl-6 pr-6 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 cursor-pointer">
-                            <option value="">All Stances</option>
-                            <option value="supportive">Supportive</option>
-                            <option value="opposing">Opposing</option>
-                            <option value="neutral">Neutral</option>
-                            <option value="unrelated">Unrelated</option>
-                        </select>
-                        <Shield className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-indigo-400 pointer-events-none" />
-                        <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
-                    </div>
-
-                    {/* ─── Confidence: surfaces the review queue inline ─── */}
-                    <div className="relative">
-                        <select value={reviewFilter || ''} onChange={(e) => setReviewFilter(e.target.value || null)} className="appearance-none bg-white border border-slate-200 rounded-md pl-6 pr-6 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 cursor-pointer">
-                            <option value="">Any Confidence</option>
-                            <option value="true">Needs review</option>
-                            <option value="false">Confident only</option>
-                        </select>
-                        <Shield className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-amber-400 pointer-events-none" />
-                        <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400 pointer-events-none" />
-                    </div>
-
                     {/* ─── Date range ───
                       * Filters on post_date. The list and the stat tiles both refetch
                       * from this (see the filter effect), so counts and rows agree. */}
@@ -2103,7 +2068,7 @@ const Grievances = () => {
                     </DialogHeader>
                     <div className="space-y-3 pt-1">
                         <p className="text-xs text-muted-foreground">
-                            Paste any X / Twitter URL or a tweet id. We'll fetch the tweet, run Ollama sentiment classification, and add it to the mentions feed.
+                            Paste any X / Twitter URL or a tweet id. We'll fetch the tweet, run Ollama sentiment classification, and add it to the BSK mentions feed.
                         </p>
                         <input
                             type="text"
@@ -2276,7 +2241,7 @@ const Grievances = () => {
             />
 
             {/* Dashboard Filter Banner */}
-            {(sentimentFilter || stanceFilter || reviewFilter || selectedHandle || topicFilter || analysisCategoryFilter || locationFilter) && (
+            {(sentimentFilter || selectedHandle || topicFilter || analysisCategoryFilter || locationFilter) && (
                 <div className="mx-2 mt-2 flex items-center gap-2 px-3 py-2 bg-violet-50 border border-violet-200 rounded-lg text-xs">
                     <span className="text-violet-700 font-medium">Filtered by:</span>
                     {sentimentFilter && (

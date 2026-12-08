@@ -175,15 +175,10 @@ const alertSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: null
   },
-  // LEGACY lineage from the single-client pipeline. NOTHING WRITES THIS any more — the
-  // live path is tenantAwareAlertsService, which stamps `tenant_pipeline.<tenantId>` and
-  // `processed_by_tenants`. Kept only because existing documents carry it; read it for
-  // history, never for "has this been processed".
-  //
-  // Renamed from `bsk_pipeline`. Documents written before that rename still hold the old
-  // key: run `node src/scripts/migrate-rename-alert-pipeline-field.js` to move them, or
-  // their `topic` falls back to `source_category` in reports.
-  relevance_pipeline: {
+  // BSK relevance pipeline lineage — set by alertsToMentionsService once
+  // the alert has been evaluated by the Ollama BSK gate. Used as the
+  // idempotency marker so the pipeline never re-processes the same alert.
+  bsk_pipeline: {
     processed:    { type: Boolean, default: false },
     decision:     { type: String, enum: ['promoted', 'rejected', 'skipped', null], default: null },
     grievance_id: { type: String, default: null },   // Grievance.id once promoted
@@ -195,78 +190,6 @@ const alertSchema = new mongoose.Schema({
     heuristic:    { type: Boolean, default: false },
     processed_at: { type: Date,   default: null }
   },
-  /**
-   * The target-aware verdict for the post this alert is about, copied from
-   * Content.political when the alert is raised.
-   *
-   * Same shape as Content.political and Grievance.analysis's stance block, so one
-   * read order in services/stance/labels.js (and its frontend mirror) serves all
-   * three. Absent on alerts from producers that never run the political pipeline
-   * (velocity spikes on unanalysed posts, captured stories) — getAlertStance returns
-   * `inferred: true` for those, which is RULE 2: an unanalysed post must not be
-   * painted as good news.
-   */
-  political: {
-    stance: {
-      type: String,
-      enum: [
-        'pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect',
-        'neutral', 'unrelated',
-        'pro_target', 'anti_target', 'pro_target_indirect', 'anti_target_indirect',
-      ],
-    },
-    beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
-    /**
-     * The stance this record held before a re-score sweep replaced it.
-     *
-     * `scripts/rescore-stance.js` can relabel thousands of records in one run,
-     * and nothing else holds the old value — so a sweep run on a wrong
-     * assumption was unrecoverable without a database restore. It is written
-     * once, only when there WAS a previous stance, so a second sweep cannot
-     * overwrite the original with its own output.
-     *
-     * DELIBERATELY NO ENUM. This is an archival copy and has to accept whatever
-     * was actually stored, including the legacy `pro_target`/`anti_target`
-     * vocabulary and the empty string. An enum here would make the write fail
-     * validation on exactly the old records it exists to protect.
-     */
-    stance_previous: { type: String, default: null },
-    client_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
-    generic_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
-    target_entity_canonical: { type: String },
-    client_relevance: { type: Number, default: 0 },
-    target: {
-      type: String,
-      enum: ['client', 'client_party', 'ruling_party', 'opposition', 'institution', 'other'],
-    },
-    target_party: { type: String },
-    // Null, never 'neutral', when the model returned no tone — THE ONE RULE.
-    target_tone: { type: String, enum: ['positive', 'negative', 'neutral'] },
-    validation_status: { type: String, enum: ['passed', 'needs_review'], default: 'passed' },
-    needs_review: { type: Boolean, default: false },
-    review_reason: { type: String, default: '' },
-    stance_rationale: { type: String, default: '' },
-    roster_version: { type: String, default: null },
-    /**
-     * A human corrected this verdict. The pipeline MUST NOT overwrite it — re-running
-     * the engine over a reviewed item silently discards the review, which is how a
-     * reviewer's work disappears and the same item reappears in the queue.
-     *
-     * Required by PUT /grievances/:id/review: without these fields strict mode drops
-     * the write and the item can never leave the review queue.
-     */
-    manual_override: { type: Boolean, default: false },
-    manual_override_by: { type: String, default: null },
-    manual_override_at: { type: Date, default: null },
-    stance_source: {
-      type: String,
-      enum: ['roster_matrix', 'llm_matrix_advisory', 'llm'],
-      default: null,
-    },
-    classified_at: { type: Date },
-    classifier_version: { type: Number },
-  },
-
   // Multi-tenant pipeline tracking — which tenants have processed this alert
   processed_by_tenants: {
     type: [String],
@@ -296,7 +219,7 @@ alertSchema.pre('save', function (next) {
 });
 
 // Pipeline lookup index — find unprocessed alerts fast
-alertSchema.index({ 'relevance_pipeline.processed': 1, created_at: -1 });
+alertSchema.index({ 'bsk_pipeline.processed': 1, created_at: -1 });
 
 // Multi-tenant pipeline index — find alerts not yet processed by any tenant
 // processed_by_tenants is already indexed by its field declaration above.

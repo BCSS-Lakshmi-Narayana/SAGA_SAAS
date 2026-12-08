@@ -2,12 +2,12 @@
 /* eslint-disable no-console */
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
- * ║  SAGA — ENTIRE CLUSTER WIPE                                              ║
+ * ║  BSK WATCH — ENTIRE CLUSTER WIPE                                         ║
  * ║                                                                          ║
  * ║  Drops every user database on the connected MongoDB cluster              ║
  * ║  (everything except the system DBs: admin, local, config), then          ║
- * ║  re-seeds platform defaults — the super-admin user, global settings,      ║
- * ║  and any operator-supplied seed keywords (see SEED_KEYWORDS_FILE).       ║
+ * ║  re-seeds the BSK Watch defaults — default admin user, settings,         ║
+ * ║  and the BSK / BJP Telangana monitoring keywords.                        ║
  * ║                                                                          ║
  * ║  USAGE:                                                                  ║
  * ║     CONFIRM=YES node scripts/clean-db.js                                 ║
@@ -18,9 +18,6 @@
  * ╚══════════════════════════════════════════════════════════════════════════╝
  */
 require('dotenv').config();
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
@@ -61,7 +58,7 @@ async function wipeDatabase(conn, dbName) {
 }
 
 async function reseedDefaults(conn) {
-  console.log('\nRe-seeding platform defaults…');
+  console.log('\nRe-seeding BSK Watch defaults…');
 
   // Bind models to the connection so they live in the configured app DB
   const User = require('../src/models/User');
@@ -69,20 +66,13 @@ async function reseedDefaults(conn) {
   const Keyword = require('../src/models/Keyword');
 
   // ─── default admin user ──────────────────────────────────────────
-  // Credentials come from the environment only — no credential literals in source.
-  // With no DEFAULT_ADMIN_PASSWORD set we generate one and print it once.
-  const email = (process.env.DEFAULT_ADMIN_EMAIL || 'admin@saga.local').trim().toLowerCase();
-  const full_name = process.env.DEFAULT_ADMIN_NAME || 'SAGA Super Admin';
-  const generated = !process.env.DEFAULT_ADMIN_PASSWORD;
-  const password = process.env.DEFAULT_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
+  const email = (process.env.DEFAULT_ADMIN_EMAIL || 'admin@bskwatch.in').trim().toLowerCase();
+  const password = process.env.DEFAULT_ADMIN_PASSWORD || '#BSK@Telangana2026';
+  const full_name = process.env.DEFAULT_ADMIN_NAME || 'BSK Watch Super Admin';
   const salt = await bcrypt.genSalt(10);
   const hashed = await bcrypt.hash(password, salt);
   await User.create({ email, password: hashed, full_name, role: 'superadmin', is_active: true });
   console.log(`  ✔  Default admin created: ${email}`);
-  if (generated) {
-    console.warn(`  !  GENERATED password for ${email}: ${password}`);
-    console.warn('     Save it now — it is not stored anywhere and will not be shown again.');
-  }
 
   // ─── global settings ─────────────────────────────────────────────
   await Settings.create({
@@ -96,31 +86,45 @@ async function reseedDefaults(conn) {
   });
   console.log('  ✔  Default global settings created');
 
-  // ─── optional seed keywords ──────────────────────────────────────
-  // Keywords are tenant-scoped and normally created during tenant onboarding
-  // (Super Admin → Keywords), so nothing client-specific is hardcoded here.
-  // To seed a baseline set on a fresh cluster, point SEED_KEYWORDS_FILE at a
-  // JSON array, or drop one at scripts/seed-keywords.json:
-  //   [{ "keyword": "…", "category": "other", "language": "en", "weight": 100 }]
-  const seedFile = (process.env.SEED_KEYWORDS_FILE || '').trim()
-    || path.join(__dirname, 'seed-keywords.json');
-  if (fs.existsSync(seedFile)) {
-    let seedKeywords = [];
-    try {
-      const parsed = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
-      seedKeywords = Array.isArray(parsed) ? parsed : (parsed.keywords || []);
-    } catch (err) {
-      console.warn(`  !  Could not parse ${seedFile}: ${err.message} — skipping keyword seed`);
-    }
-    if (seedKeywords.length) {
-      await Keyword.insertMany(seedKeywords);
-      console.log(`  ✔  Seeded ${seedKeywords.length} keyword(s) from ${path.basename(seedFile)}`);
-    } else {
-      console.log(`  ⏭  ${path.basename(seedFile)} held no keywords — none seeded`);
-    }
-  } else {
-    console.log('  ⏭  No seed keyword file — keywords are created per tenant at onboarding');
-  }
+  // ─── BSK monitoring keywords ─────────────────────────────────────
+  const bskKeywords = [
+    { keyword: 'Bandi Sanjay Kumar', category: 'other', language: 'en', weight: 100 },
+    { keyword: 'Bandi Sanjay',       category: 'other', language: 'en', weight: 100 },
+    { keyword: 'BSK',                category: 'other', language: 'en', weight: 80 },
+    { keyword: '@bandisanjay_bjp',   category: 'other', language: 'en', weight: 90 },
+    { keyword: 'MP Karimnagar',      category: 'other', language: 'en', weight: 80 },
+    { keyword: 'Karimnagar MP',      category: 'other', language: 'en', weight: 80 },
+    { keyword: 'BJP Telangana President', category: 'other', language: 'en', weight: 75 },
+    { keyword: 'బండి సంజయ్',         category: 'other', language: 'te', weight: 100 },
+    { keyword: 'బండి సంజయ్ కుమార్',  category: 'other', language: 'te', weight: 100 },
+    { keyword: 'కరీంనగర్ ఎంపీ',      category: 'other', language: 'te', weight: 80 },
+    { keyword: 'బీజేపీ తెలంగాణ',      category: 'other', language: 'te', weight: 75 },
+    { keyword: 'కమలం',               category: 'other', language: 'te', weight: 60 },
+    { keyword: 'बंडी संजय',          category: 'other', language: 'hi', weight: 100 },
+    { keyword: 'बंडी संजय कुमार',    category: 'other', language: 'hi', weight: 100 },
+    { keyword: 'करीमनगर सांसद',      category: 'other', language: 'hi', weight: 80 },
+    { keyword: 'भाजपा तेलंगाना',      category: 'other', language: 'hi', weight: 75 },
+    { keyword: 'BJP Telangana',      category: 'other', language: 'en', weight: 65 },
+    { keyword: 'BJPTelangana',       category: 'other', language: 'en', weight: 60 },
+    { keyword: '#BJP4Telangana',     category: 'other', language: 'en', weight: 65 },
+    { keyword: '#BJP4BharatMata',    category: 'other', language: 'en', weight: 50 },
+    { keyword: '#KarimnagarMP',      category: 'other', language: 'en', weight: 70 },
+    { keyword: '#BandiSanjay',       category: 'other', language: 'en', weight: 90 },
+    { keyword: 'Karimnagar',         category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Choppadandi',        category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Vemulawada',         category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Sircilla',           category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Manakondur',         category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Husnabad',           category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Huzurabad',          category: 'other', language: 'en', weight: 55 },
+    { keyword: 'Bandi Sanjay abuse',   category: 'hate',   language: 'en', weight: 95 },
+    { keyword: 'Bandi Sanjay arrest',  category: 'threat', language: 'en', weight: 90 },
+    { keyword: 'Bandi Sanjay murder',  category: 'threat', language: 'en', weight: 100 },
+    { keyword: 'kill Bandi Sanjay',    category: 'threat', language: 'en', weight: 100 },
+    { keyword: 'Bandi Sanjay protest', category: 'other',  language: 'en', weight: 75 },
+  ];
+  await Keyword.insertMany(bskKeywords);
+  console.log(`  ✔  Seeded ${bskKeywords.length} BSK monitoring keywords`);
 }
 
 async function main() {
@@ -139,7 +143,7 @@ async function main() {
   }
 
   console.log('\n╔══════════════════════════════════════════════════════════════╗');
-  console.log('║  SAGA · CLUSTER WIPE                                         ║');
+  console.log('║  BSK WATCH · CLUSTER WIPE                                    ║');
   console.log('╚══════════════════════════════════════════════════════════════╝\n');
   console.log('Connecting to MongoDB cluster…');
 
@@ -171,7 +175,7 @@ async function main() {
 
   await mongoose.disconnect();
 
-  console.log('\n✔ Cluster wiped and platform defaults seeded.');
+  console.log('\n✔ Cluster wiped and BSK Watch defaults seeded.');
   console.log('  Next backend boot will additionally seed velocity alert thresholds,');
   console.log('  recurring master-calendar events, and any other on-boot defaults.\n');
 }

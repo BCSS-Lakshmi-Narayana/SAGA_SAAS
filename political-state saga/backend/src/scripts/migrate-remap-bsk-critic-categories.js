@@ -9,7 +9,7 @@
  * Scope: BSK tenant only (tenant-isolated). Updates both the Source.category
  * field and any linked POI socialMedia[].category entries.
  *
- * Usage: node src/scripts/migrate-remap-legacy-critic-categories.js
+ * Usage: node src/scripts/migrate-remap-bsk-critic-categories.js
  */
 require('dotenv').config();
 const mongoose = require('mongoose');

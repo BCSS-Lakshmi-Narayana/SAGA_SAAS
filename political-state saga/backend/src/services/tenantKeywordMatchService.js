@@ -2,7 +2,7 @@
  * tenantKeywordMatchService
  *
  * Multi-tenant keyword matching service
- * Replaced the hardcoded single-client relevance filter (now deleted).
+ * Replaces hardcoded bskRelevanceFilterService
  *
  * For each incoming content (tweet, post, etc.):
  * 1. Check against EACH active tenant's keywords

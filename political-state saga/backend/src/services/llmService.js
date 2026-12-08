@@ -5,12 +5,6 @@ const mappingService = require("./mappingService");
 const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
 const ollamaConfig = require("./pipeline/ollamaConfig");
 const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
-const {
-  TEXT_TOKEN_BUDGET,
-  MAX_OUTPUT_TOKENS,
-  fitWithReport,
-} = require("../utils/tokenBudget");
-const { providerChain } = require("./llmProvider");
 
 /**
  * Build the JOB 3 (sentiment analysis) prompt section from the tenant's
@@ -201,29 +195,12 @@ const CAMPAIGN_TOPICS_BLOCK = `- Water Supply — drinking water, borewells, tap
  *        form the fairness bucket, `priority` lets user-facing work jump ahead of
  *        background churn. All optional — omitted means global bucket / 'routine'.
  */
-async function categorizeText(rawText, retryCount = 1, tenantContext = null, opts = {}) {
-  // Which backends this TENANT may use, in order. A tenant pinned to 'ollama'
-  // gets a one-entry chain, so a local failure surfaces as a failure instead of
-  // quietly sending its text to a hosted model. See services/llmProvider.
-  const chain = await providerChain(opts.tenantId);
-  const currentProvider = (retryCount === 1) ? chain[0] : (chain[1] || chain[0]);
+async function categorizeText(text, retryCount = 1, tenantContext = null, opts = {}) {
+  const primaryProvider = process.env.PRIMARY_LLM_PROVIDER || 'ollama';
+  const currentProvider = (retryCount === 1) ? primaryProvider : 'github';
 
   // 1. Ensure Mapping Data is loaded (avoid empty categorization lists)
   await mappingService.waitForLoad();
-
-  // ── Context budget ─────────────────────────────────────────────────────
-  // Ollama drops the OLDEST tokens when a prompt overruns num_ctx, and it does
-  // so silently — so an over-long post costs us the head of the prompt, which
-  // is the category list the model is being asked to choose from. Trim the one
-  // part that is unbounded (the post text) instead. See utils/tokenBudget.
-  const fit = fitWithReport(rawText, TEXT_TOKEN_BUDGET);
-  const text = fit.text;
-  if (fit.truncated) {
-    console.log(
-      `[LLM] Post text truncated to fit the model context: ${String(rawText || '').length} → ${text.length} chars ` +
-      `(~${fit.originalTokens} → ~${fit.keptTokens} tokens, budget ${TEXT_TOKEN_BUDGET}).`
-    );
-  }
 
   // 2. Resolve Provider Configuration
   let config = {
@@ -304,14 +281,7 @@ async function categorizeText(rawText, retryCount = 1, tenantContext = null, opt
           stream: false,
           format: "json",
           options: {
-            temperature: 0,
-            // Reserve only what the answer actually needs. The JSON this prompt
-            // asks for measures 108-135 tokens; anything reserved beyond that is
-            // taken out of the same context the prompt itself has to fit in.
-            // `num_ctx` is deliberately NOT set — the shared host keeps the model
-            // resident at its own value and asking for a different one forces a
-            // reload for every other caller on that GPU.
-            num_predict: MAX_OUTPUT_TOKENS
+            temperature: 0
           }
         }, { timeout: ollamaTimeout });
 
@@ -414,16 +384,10 @@ async function categorizeText(rawText, retryCount = 1, tenantContext = null, opt
   } catch (err) {
     console.error(`[LLM] [${currentProvider}] Analysis Failed:`, err.message);
 
-    // Fall back only to a backend this tenant's chain actually allows. A pinned
-    // tenant has no second entry, so its failure is reported rather than routed
-    // somewhere its configuration forbids.
-    const fallback = chain[1];
-    if (fallback && currentProvider === chain[0] && retryCount > 0) {
-      console.log(`[LLM] ${currentProvider} unavailable for tenant ${opts.tenantId || '(none)'}. Falling back to ${fallback}...`);
+    // Automatic Fallback to GitHub on first error
+    if (currentProvider === 'ollama' && retryCount > 0) {
+      console.log("[LLM] Local Ollama unavailable. Falling back to GitHub Models...");
       return categorizeText(text, retryCount - 1, tenantContext, opts);
-    }
-    if (!fallback) {
-      console.error(`[LLM] tenant ${opts.tenantId || '(none)'} is pinned to '${currentProvider}' — not falling back.`);
     }
 
     return null;

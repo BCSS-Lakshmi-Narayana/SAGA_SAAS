@@ -12,7 +12,6 @@ import { normalizeMediaList } from '../AlertCards';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../../lib/grievanceUiPermissions';
-import { getGrievanceStance, stanceBadgeText, toneClasses } from '../../lib/sentiment';
 import api from '../../lib/api';
 import { toast } from 'sonner';
 const GlobeIcon = ({ className }) => (
@@ -227,39 +226,19 @@ const ActionButtons = ({ grievance, onAction, isDownloading = false }) => {
     );
 };
 
-/**
- * The verdict badge.
- *
- * Reads `analysis.stance` through lib/sentiment.js, NOT the legacy flattened
- * `analysis.sentiment`. Two reasons:
- *
- *  • `sentiment` is the pre-stance field. It cannot distinguish "negative about the
- *    client" from "negative about the opposition" — which for an opposition attack is
- *    GOOD news for the client, and this badge was painting it red.
- *  • Every component must use one read order (RULE 1). This file alone used to derive
- *    the verdict twice, here and again for the card's left border.
- *
- * A record the pipeline never scored comes back `inferred`, and is labelled as such
- * instead of being shown as a confident neutral (RULE 2).
- */
 const SentimentBadge = ({ analysis }) => {
     if (!analysis?.analyzed_at) return null;
-    const verdict = getGrievanceStance({ analysis });
-    const tone = toneClasses(verdict.tone);
+    const sentiment = (analysis.sentiment || 'neutral').toLowerCase();
+    const badgeConfig = {
+        positive: { bg: 'bg-green-100', text: 'text-green-700', ring: 'ring-green-200', label: 'Positive' },
+        negative: { bg: 'bg-red-100', text: 'text-red-700', ring: 'ring-red-200', label: 'Negative' },
+        neutral: { bg: 'bg-amber-100', text: 'text-amber-700', ring: 'ring-amber-200', label: 'Neutral' }
+    };
+    const config = badgeConfig[sentiment] || badgeConfig.neutral;
     return (
-        <span
-            className={cn(
-                'inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded ring-1',
-                tone.badge,
-                tone.border,
-                verdict.inferred && 'opacity-70 italic'
-            )}
-            title={verdict.inferred
-                ? 'No stance was stored for this post — shown from its sentiment only'
-                : `stance: ${verdict.stance}`}
-        >
+        <span className={cn('inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded ring-1', config.bg, config.text, config.ring)}>
             <Shield className="h-2.5 w-2.5" />
-            {stanceBadgeText(verdict)}
+            {config.label}
         </span>
     );
 };
@@ -1265,19 +1244,10 @@ export const GrievanceCard = ({ grievance, onAction, getProxiedMediaUrl, downloa
     const isDownloading = !!downloadState?.downloading;
     const downloadProgress = Math.max(0, Math.min(100, Math.round(downloadState?.progress || 0)));
 
-    /**
-     * Same read order as SentimentBadge (RULE 1). These two used to be derived
-     * independently from the legacy `sentiment` field, so the stripe down the side of a
-     * card could contradict the badge inside it.
-     *
-     * An unscored post gets no stripe at all rather than a confident colour.
-     */
-    const cardVerdict = getGrievanceStance(grievance);
-    const sentimentBorderColor = cardVerdict.inferred ? '' : ({
-        negative: 'border-l-red-500',
-        positive: 'border-l-green-500',
-        neutral: 'border-l-amber-500',
-    }[cardVerdict.tone] || '');
+    const sentiment = (grievance.analysis?.sentiment || '').toLowerCase();
+    const sentimentBorderColor = sentiment === 'negative' ? 'border-l-red-500' :
+        sentiment === 'positive' ? 'border-l-green-500' :
+            sentiment === 'neutral' ? 'border-l-amber-500' : '';
 
     return (
         <Card id={`grievance-card-${grievance.id}`} className={cn(

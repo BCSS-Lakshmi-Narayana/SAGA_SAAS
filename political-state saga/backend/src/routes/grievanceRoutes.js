@@ -1,8 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const {
-    getReviewQueue,
-    reviewGrievanceStance,
     getSources,
     addSource,
     updateSource,
@@ -103,19 +101,14 @@ router.post('/fetch-all', fetchAllGrievances);
 router.post('/fetch-keywords', fetchKeywordGrievances);
 router.post('/import-tweet', importTweetByUrl);
 
-// Alerts → Mentions promotion pipeline (Ollama-gated, per tenant).
-// Reads unprocessed Alert rows, runs each through that tenant's relevance gate,
+// BSK Alerts → Mentions promotion pipeline (Ollama-gated).
+// Reads unprocessed Alert rows, runs each through the BSK relevance gate,
 // and promotes the relevant ones to Mentions / Grievance.
 router.post('/intake-from-alerts', intakeFromAlerts);
 
 // Grievance routes
 router.route('/')
     .get(requireFeatureAccess('/grievances', resolveGrievanceFeatureFromQuery, { aliases: GRIEVANCE_FEATURE_ALIASES }), getGrievances);
-
-// Stance review queue: the posts the confidence gate flagged. Listing is a read,
-// resolving one is a write, so it needs the same 'all' access as a revert.
-router.get('/review-queue', getReviewQueue);
-router.put('/:id/review', requireFeatureAccess('/grievances', () => 'all'), reviewGrievanceStance);
 
 router.route('/:id')
     .get(getGrievance)

@@ -157,68 +157,65 @@ app.use((req, res, next) => {
   res.status(404).json({ message: `Path ${req.originalUrl} not found` });
 });
 
-/**
- * Create a default account ONLY when none exists.
- *
- * This previously overwrote an existing user's password, role and is_active on every boot.
- * The effect was that a changed password silently reverted and a disabled account came back
- * enabled at the next restart — those accounts could not be secured or retired at all.
- * Seeding is a first-run convenience, not a policy to re-assert forever, so an account that
- * already exists is left exactly as the operator left it.
- *
- * `previousEmails` is still consulted, but only to RECOGNISE an existing account under an
- * older address so a second admin is not created beside it. It no longer rewrites anything.
- */
-const ensureDefaultUser = async ({ email, password, full_name, role, previousEmails = [] }) => {
+const upsertDefaultUser = async ({ email, password, full_name, role, previousEmails = [] }) => {
   const normalizedEmail = normalizeEmail(email);
-  if (!normalizedEmail || !full_name || !role) return;
-
   const lookupEmails = [normalizedEmail, ...previousEmails.map(normalizeEmail)].filter(Boolean);
+
+  if (!normalizedEmail || !password || !full_name || !role) {
+    return;
+  }
+
+  const salt = await bcrypt.genSalt(10);
+  const hashedPassword = await bcrypt.hash(password, salt);
+
   const existingUser = await User.findOne({
     $or: lookupEmails.map((candidateEmail) => ({ email: buildEmailLookup(candidateEmail) }))
   });
-  if (existingUser) return;
 
-  // No password configured on a fresh install: mint one rather than ship a known literal.
-  // A default password committed to the repository is a credential for every deployment
-  // of it at once, and re-applying it each boot makes it permanent.
-  const generated = !password;
-  const secret = password || crypto.randomBytes(18).toString('base64url');
+  if (existingUser) {
+    existingUser.email = normalizedEmail;
+    existingUser.password = hashedPassword;
+    existingUser.full_name = String(full_name).trim();
+    existingUser.role = normalizeRole(role);
+    existingUser.is_active = true;
+    await existingUser.save();
+    return;
+  }
 
-  const salt = await bcrypt.genSalt(10);
   await User.create({
     email: normalizedEmail,
-    password: await bcrypt.hash(secret, salt),
+    password: hashedPassword,
     full_name: String(full_name).trim(),
     role: normalizeRole(role),
     is_active: true
   });
-
-  if (generated) {
-    console.warn(`[Seed] Created ${normalizedEmail} with a GENERATED password: ${secret}`);
-    console.warn('[Seed] Save it now — it is stored only as a hash and will not be shown again.');
-    console.warn('[Seed] Set DEFAULT_ADMIN_PASSWORD to choose it yourself on the next fresh install.');
-  } else {
-    console.log(`[Seed] Created ${normalizedEmail} from DEFAULT_ADMIN_* environment variables.`);
-  }
 };
 
-// First-run admin account. One generic account for the platform — a per-client login belongs
-// in that client's tenant, not in every deployment's boot path.
+// Default Admin/User Accounts
 const createDefaultUsers = async () => {
   try {
-    await ensureDefaultUser({
-      email: process.env.DEFAULT_ADMIN_EMAIL || 'admin@saga.local',
-      password: process.env.DEFAULT_ADMIN_PASSWORD || '',
-      full_name: process.env.DEFAULT_ADMIN_NAME || 'SAGA Super Admin',
-      previousEmails: [
-        'admin@bskwatch.in', 'bcss@blurasaga.com', 'admin@punjabsaga.com',
-        'admin@blurahub.com', 'admin@blurasaga.com'
-      ],
-      role: 'superadmin'
-    });
+    const defaultUsers = [
+      {
+        email: process.env.DEFAULT_ADMIN_EMAIL || 'admin@bskwatch.in',
+        password: process.env.DEFAULT_ADMIN_PASSWORD || '#BSK@Telangana2026',
+        full_name: process.env.DEFAULT_ADMIN_NAME || 'BSK Watch Super Admin',
+        previousEmails: ['bcss@blurasaga.com', 'admin@punjabsaga.com', 'admin@blurahub.com', 'admin@blurasaga.com'],
+        role: 'superadmin'
+      },
+      {
+        email: process.env.GRIEVANCE_ADMIN_EMAIL || 'sreenu@gmail.com',
+        password: process.env.GRIEVANCE_ADMIN_PASSWORD || '123456',
+        full_name: process.env.GRIEVANCE_ADMIN_NAME || 'Sreenu',
+        role: 'admin',
+        tenant_id: 'bsk'
+      }
+    ];
+
+    for (const user of defaultUsers) {
+      await upsertDefaultUser(user);
+    }
   } catch (error) {
-    console.error(`[Seed] Could not create the default admin: ${error.message}`);
+    //console.error(`Error creating default users: ${error.message}`);
   }
 };
 
@@ -858,7 +855,7 @@ const startServer = async () => {
   // the background and does not block incoming requests.
   app.listen(PORT, () => {
     console.log(`╔══════════════════════════════════════════════════════════╗`);
-    console.log(`║  SAGA · Political & State Social Media Intelligence      ║`);
+    console.log(`║  BSK WATCH · Bandi Sanjay Kumar · BJP Telangana          ║`);
     console.log(`║  Social Media Intelligence backend listening on :${String(PORT).padEnd(6)}║`);
     console.log(`╚══════════════════════════════════════════════════════════╝`);
 

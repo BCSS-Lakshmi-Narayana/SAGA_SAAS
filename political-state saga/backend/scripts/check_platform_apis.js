@@ -1,10 +1,7 @@
 /**
  * check_platform_apis.js
  * Verifies that all platform API keys are configured and can fetch content.
- *
- * The probe term is only used to prove each API answers. Override it with
- * PROBE_QUERY or the first CLI argument.
- * Run: node scripts/check_platform_apis.js ["probe term"]
+ * Run: node scripts/check_platform_apis.js
  */
 require('dotenv').config();
 const axios = require('axios');
@@ -13,9 +10,6 @@ const { google } = require('googleapis');
 const PASS = '✅ PASS';
 const FAIL = '❌ FAIL';
 const WARN = '⚠️  WARN';
-
-// Term used purely to prove each platform API responds — not client-specific.
-const PROBE_QUERY = (process.argv[2] || process.env.PROBE_QUERY || 'elections').trim();
 
 const results = [];
 
@@ -37,7 +31,7 @@ async function checkX() {
 
   try {
     const resp = await axios.get(`https://${host}/search`, {
-      params: { query: PROBE_QUERY, type: 'Latest', count: 5 },
+      params: { query: 'Bandi Sanjay Kumar', type: 'Latest', count: 5 },
       headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
       timeout: 15000
     });
@@ -64,7 +58,7 @@ async function checkYouTube() {
     const yt = google.youtube({ version: 'v3', auth: key });
     const resp = await yt.search.list({
       part: ['snippet'],
-      q: PROBE_QUERY,
+      q: 'Bandi Sanjay Kumar BJP',
       type: 'video',
       maxResults: 5
     });
@@ -93,7 +87,7 @@ async function checkFacebook() {
 
   try {
     const resp = await axios.get(`https://${host}/search/posts`, {
-      params: { query: PROBE_QUERY, limit: 5 },
+      params: { query: 'Bandi Sanjay Kumar', limit: 5 },
       headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
       timeout: 20000
     });
@@ -119,7 +113,7 @@ async function checkInstagram() {
 
   try {
     const resp = await axios.get(`https://${host}/v1/hashtag`, {
-      params: { hashtag: PROBE_QUERY },
+      params: { hashtag: 'Bandi Sanjay Kumar' },
       headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
       timeout: 15000
     });

@@ -31,7 +31,6 @@ const Grievance = require('../models/Grievance');
 const NewsArticle = require('../models/NewsArticle');
 const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
-const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { normalizeDistrictKey } = require('../services/tenantGeoService');
 
 const DEFAULT_WINDOW_DAYS = 30;
@@ -120,12 +119,12 @@ const computeLeaderboard = async ({ path, from, to, prevFrom, prevTo, platform, 
   const prevMatch = { ...baseMatch, post_date: { $gte: prevFrom, $lt: from } };
   const keyExpr = geoKeyExpr(path);
 
-  // Tone counts (legacy, unchanged) PLUS client-relative and per-stance counts.
-  // Shared builder so this block cannot drift from the other aggregations again.
-  // engagement stays local: the shared one damps views in, which would move a
-  // number already on screen.
   const sentimentGroup = {
-    ...sentimentAccumulators({ risk: true }),
+    total: { $sum: 1 },
+    positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+    negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+    neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
+    avg_risk_score: { $avg: { $ifNull: ['$analysis.risk_score', 0] } },
     engagement: {
       $sum: {
         $add: [
@@ -214,21 +213,6 @@ const computeLeaderboard = async ({ path, from, to, prevFrom, prevTo, platform, 
     const neutral = r.neutral || 0;
     const avgRisk = Math.round(r.avg_risk_score || 0);
 
-    // Same row read client-relatively. The tone figures above are untouched, so
-    // risk_index and every ranking built on them keep their current meaning;
-    // this rides alongside for the charts that are ready to colour by stance.
-    const client = readBucket(r);
-    const clientNegConfidence = wilsonLowerBound(
-      client.client.negative, client.client.positive + client.client.negative,
-    );
-    const clientNegGrowth01 = (() => {
-      const prevClient = readBucket(prev);
-      const prevNeg = prevClient.client.negative || 0;
-      return client.client.negative > prevNeg
-        ? Math.min(1, (client.client.negative - prevNeg) / Math.max(1, prevNeg))
-        : 0;
-    })();
-
     const totalGrowth = total > 0 && prev.total > 0
       ? (total - prev.total) / prev.total
       : (total > 0 ? 1 : 0);
@@ -268,28 +252,6 @@ const computeLeaderboard = async ({ path, from, to, prevFrom, prevTo, platform, 
       top_topics: topics,
       platform_distribution: platformByKey.get(key) || {},
       engagement: r.engagement || 0,
-      // Adverse-FOR-THIS-CLIENT counts, plus the stance mix and how much of
-      // this district's window was actually scored client-relatively.
-      // `coverage.client_relative_pct` below ~60 means these are mostly legacy
-      // tone in client clothing — a consumer should fall back to the tone
-      // fields rather than present them as client-relative.
-      client_sentiment: {
-        positive: client.client.positive,
-        negative: client.client.negative,
-        neutral: client.client.neutral,
-        positive_pct: pct(client.client.positive, total),
-        negative_pct: pct(client.client.negative, total),
-        neutral_pct: pct(client.client.neutral, total),
-      },
-      stance: client.stance,
-      stance_coverage: client.coverage,
-      // risk_index's formula, run on client-adverse instead of negative tone.
-      client_risk_index: Math.round(100 * (
-        RISK_WEIGHTS.negative * clientNegConfidence
-        + RISK_WEIGHTS.risk * (avgRisk / 100)
-        + RISK_WEIGHTS.trend * clientNegGrowth01
-        + RISK_WEIGHTS.volume * volumeNorm
-      )),
       mention_trend: {
         direction: totalGrowth > 0.15 ? 'rising' : totalGrowth < -0.15 ? 'falling' : 'stable',
         change_pct: Math.round(totalGrowth * 100),
@@ -781,7 +743,12 @@ const getSummary = async (req, res) => {
     if (sentiment && sentiment !== 'all') dateMatch['analysis.sentiment'] = sentiment;
     const prevDateMatch = { ...dateMatch, post_date: { $gte: prevFrom, $lt: from } };
 
-    const sentimentTotals = sentimentAccumulators();
+    const sentimentTotals = {
+      total: { $sum: 1 },
+      positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+      negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+      neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
+    };
 
     const [districtRows, dailyTrend, topicsStateWide, platformRows, prevTotalsRows] = await Promise.all([
       computeLeaderboard({ path: 'detected_location.district', from, to, prevFrom, prevTo, platform, sentiment, topic, extraMatch: withTenant(req, {}) }),
@@ -807,15 +774,6 @@ const getSummary = async (req, res) => {
     const totalPositive = scoped.reduce((s, d) => s + d.positive, 0);
     const totalNegative = scoped.reduce((s, d) => s + d.negative, 0);
     const totalNeutral = scoped.reduce((s, d) => s + d.neutral, 0);
-
-    // Client-relative rollup over the same scoped districts. Summed from the
-    // per-district counts rather than re-aggregated, so the state figure can
-    // never disagree with the districts listed beneath it.
-    const sumClient = (f) => scoped.reduce((acc, d) => acc + ((d.client_sentiment && d.client_sentiment[f]) || 0), 0);
-    const sumStance = (f) => scoped.reduce((acc, d) => acc + ((d.stance && d.stance[f]) || 0), 0);
-    const clientScored = scoped.reduce(
-      (acc, d) => acc + ((d.stance_coverage && d.stance_coverage.from_client_sentiment) || 0), 0,
-    );
 
     const negativeDistricts = scoped.filter((d) => d.negative > d.positive);
     const highRiskDistricts = scoped.filter((d) => d.risk_level === 'high' || d.risk_level === 'critical');
@@ -871,30 +829,6 @@ const getSummary = async (req, res) => {
         neutral_pct_change: neutralPct - pct(prevTotalsRow.neutral, prevTotalsRow.total),
       },
       total_mentions: totalMentions,
-      // Effect on THIS client, beside overall_mood's tone reading above.
-      client_mood: {
-        positive_pct: pct(sumClient('positive'), totalMentions),
-        negative_pct: pct(sumClient('negative'), totalMentions),
-        neutral_pct: pct(sumClient('neutral'), totalMentions),
-        positive: sumClient('positive'),
-        negative: sumClient('negative'),
-        neutral: sumClient('neutral'),
-      },
-      stance_mix: {
-        supportive: sumStance('supportive'),
-        opposing: sumStance('opposing'),
-        neutral: sumStance('neutral'),
-        unrelated: sumStance('unrelated'),
-        unscored: sumStance('unscored'),
-      },
-      // How much of this window carries a real client-relative verdict. The UI
-      // should label client_mood as provisional below ~60 rather than present
-      // legacy tone as a client reading.
-      stance_coverage: {
-        scored_client_relative: clientScored,
-        total: totalMentions,
-        client_relative_pct: pct(clientScored, totalMentions),
-      },
       district_count: scoped.length,
       negative_district_count: negativeDistricts.length,
       high_risk_district_count: highRiskDistricts.length,
@@ -903,24 +837,14 @@ const getSummary = async (req, res) => {
       emerging_topics: risingTopics.slice(0, 5),
       top_issues_by_volume: topIssuesByVolume,
       platform_distribution: platformDistribution,
-      sentiment_trend: dailyTrend.map((v) => {
-        const c = readBucket(v);
-        return {
-          date: v._id,
-          total: v.total,
-          positive: v.positive,
-          negative: v.negative,
-          neutral: v.neutral,
-          sentiment_index: sentimentIndex(v.positive, v.negative, v.total),
-          // Parallel client-relative series, so a chart can switch the line it
-          // draws without a second request.
-          client_positive: c.client.positive,
-          client_negative: c.client.negative,
-          client_neutral: c.client.neutral,
-          client_sentiment_index: sentimentIndex(c.client.positive, c.client.negative, v.total),
-          client_relative_pct: c.coverage.client_relative_pct,
-        };
-      }),
+      sentiment_trend: dailyTrend.map((v) => ({
+        date: v._id,
+        total: v.total,
+        positive: v.positive,
+        negative: v.negative,
+        neutral: v.neutral,
+        sentiment_index: sentimentIndex(v.positive, v.negative, v.total),
+      })),
       districts: shapedDistricts,
       top_positive: [...rankableDistricts].sort((a, b) => b.positive_score - a.positive_score).slice(0, 5),
       top_negative: [...rankableDistricts].sort((a, b) => b.risk_index - a.risk_index).slice(0, 5),

@@ -3,7 +3,7 @@
  * Split the shared database into one database per tenant.
  *
  *   node src/scripts/migrate-to-tenant-databases.js                 # dry run, all tenants
- *   node src/scripts/migrate-to-tenant-databases.js --tenant=<slug> # dry run, one tenant
+ *   node src/scripts/migrate-to-tenant-databases.js --tenant=bsk    # dry run, one tenant
  *   node src/scripts/migrate-to-tenant-databases.js --apply         # actually copy
  *   node src/scripts/migrate-to-tenant-databases.js --verify        # compare counts only
  *

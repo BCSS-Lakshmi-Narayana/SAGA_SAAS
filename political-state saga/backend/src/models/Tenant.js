@@ -13,8 +13,8 @@ const tenantSchema = new mongoose.Schema(
     // Empty means "resolve me by subdomain slug", which is what every tenant did
     // before this field existed.
     //
-    // Store the hostname only — no scheme, no port, no path ("acme.saga.in", not
-    // "https://acme.saga.in:8002"). Matching is case-insensitive and the port is
+    // Store the hostname only — no scheme, no port, no path ("bsk.saga.in", not
+    // "https://bsk.saga.in:8002"). Matching is case-insensitive and the port is
     // stripped from the request before comparing, so a value with a port in it
     // would simply never match.
     //
@@ -62,158 +62,7 @@ const tenantSchema = new mongoose.Schema(
       ai_context: String,
       focus_topics: [String],
       biography: String,
-      position_title: String,
-
-      /* ─── stance engine configuration (tracker D3) ─────────────────────────────────
-       * These five scalars are everything the stance pipeline needs that is NOT a roster
-       * row. The roster itself lives in the per-tenant PoliticalEntity collection — a
-       * [String] list cannot express a person with aliases, handles, a role and a
-       * priority, which is what the matrix scores against.
-       *
-       * ⚠ ALIGNMENT IS TENANT-SPECIFIC. BJP is the ally in one state and the opposition in
-       * the next; INC is the client in Karnataka and the opposition in Chhattisgarh. These
-       * must be re-derived for every tenant at onboarding. NEVER copy them from another
-       * tenant — a wrong camp table inverts every verdict the tenant ever produces, and it
-       * does so silently.
-       */
-      ally_party_codes: [String],          // e.g. ['INC','SKP'] — our camp
-      opposition_party_codes: [String],    // e.g. ['BJP','JDS']
-
-      /** Does the client hold office? Decides who an unnamed civic complaint blames. */
-      client_in_power: { type: Boolean, default: true },
-
-      /**
-       * An independent's camp follows their ALLIANCE, not their party code. Tested against
-       * the entity's `alliance` field: a match means ally. Stored as a string so it is
-       * configuration, not code; compiled once per tenant by tenantEngineContext.
-       */
-      independent_ally_regex: { type: String, default: '' },
-
-      /** Aliases shorter than this are dropped from the index — they match everything. */
-      alias_min_length: { type: Number, default: 3 },
-
-      /** ASCII aliases up to this length need a word boundary ('inc' vs 'incident'). */
-      short_alias_max_length: { type: Number, default: 4 },
-
-      /**
-       * Operator overrides for actor strings the roster does not carry — a district
-       * functionary, a recurring commentator. { 'some person': 'opposition' }. Replaces the
-       * clone's on-disk CSV, which could not be per-tenant.
-       */
-      actor_overrides: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
-
-      /**
-       * When the roster was last confirmed accurate. Surfaced in Super Admin because a full
-       * derived roster (tracker D10) is complete the day it loads and decays afterwards:
-       * by-elections, defections, resignations. A stale alignment mislabels EVERY post about
-       * that leader (risk R24).
-       */
-      roster_as_of: { type: Date, default: null },
-
-      /** Per-tenant review floor; falls back to ANALYSIS_REVIEW_CONFIDENCE_FLOOR (0.6). */
-      review_confidence_floor: { type: Number, default: null },
-
-      /**
-       * The state's name in its own script (ಕರ್ನಾಟಕ, తెలంగాణ, छत्तीसगढ़…).
-       *
-       * Needed because a post written in the local script names the state in that
-       * script and nowhere in Latin, so a Latin-only test reads it as being about
-       * nowhere — and the ingestion gate then drops a post that is squarely on
-       * topic. Compiled into the engine's government-mention and state-signal
-       * matchers.
-       */
-      state_name_native: { type: String, default: '' },
-
-      /**
-       * How people actually write this state in posts: abbreviations, common
-       * misspellings, the demonym, the capital city, a nickname.
-       *
-       * This is TENANT DATA, not code. The single-client original carried a
-       * hardcoded map of spellings per state, which is exactly the kind of thing
-       * that cannot be cloned — a new tenant would silently get another state's
-       * spellings, or none. Empty is a safe default: the gate then relies on the
-       * roster and the configured geography instead of guessing.
-       */
-      state_aliases: { type: [String], default: () => [] },
-
-      /* ─── signal / taxonomy layer (tracker T4.5) ───────────────────────────────────
-       * The single-client original kept all of this in source files: a list of campaign
-       * hashtags with the camp each one attacks, a list of regional policy themes with
-       * Hindi patterns, and a news watchlist. None of it can be cloned. A second tenant
-       * would inherit the first tenant's campaign slogans and read, for instance, an
-       * attack on one state's ruling party as an attack on its own client — the verdict
-       * inverted, from configuration nobody thought to look at.
-       *
-       * So the MECHANISM is code and the CONTENT is tenant data. Empty is always safe:
-       * every signal here is advisory and adds information, so a tenant that configures
-       * none simply gets the body text read on its own.
-       */
-
-      /**
-       * Campaign hashtags that carry a DIRECTION, not just a name.
-       *
-       * These cannot be derived from a roster. `#ATMSarkara` names no leader, yet it is
-       * a standing attack on a particular government; the direction lives in the slogan.
-       * They can only be listed.
-       *
-       *   tag       the hashtag without '#', lower-case
-       *   target    a roster entity key or party code the tag is aimed at
-       *   direction 'attack' | 'support' — what the tag does TO that target
-       */
-      stance_hashtags: [{
-        tag: { type: String, required: true },
-        target: { type: String, required: true },
-        direction: { type: String, enum: ['attack', 'support'], required: true },
-        note: { type: String, default: '' }
-      }],
-
-      /**
-       * Policy and event themes the topic classifier does not separate out.
-       *
-       * The classifier files posts under broad topics ("Agriculture"). Reviewers ask what
-       * the conversation was actually about — paddy procurement, a pay campaign, a
-       * specific scheme. A post may match more than one theme.
-       *
-       *   pattern  a regular expression, stored as a STRING so it is configuration
-       *            rather than code. Compiled per tenant, with a length and complexity
-       *            guard: a pattern from the database runs against every post, so a
-       *            catastrophic one would stall ingestion.
-       *   issue    the grievance a reader recognises, for grouping in reports
-       *   owner    the department that would answer it
-       */
-      agenda_themes: [{
-        key: { type: String, required: true },
-        label: { type: String, required: true },
-        pattern: { type: String, required: true },
-        flags: { type: String, default: 'i' },
-        issue: { type: String, default: '' },
-        owner: { type: String, default: '' }
-      }],
-
-      /**
-       * Outlets worth treating as watched coverage — domains or source names.
-       * Matched against an article's source, never against post text.
-       */
-      news_watchlist: [{ type: String }],
-
-      /**
-       * Political-impact score weights and buckets (tracker T4.4).
-       *
-       * DELIBERATELY SEPARATE from the risk thresholds in utils/riskThresholds. Risk
-       * answers "is this content a threat"; impact answers "which constituency is under
-       * the most political pressure". They are different scales with different meanings,
-       * and folding one into the other would make a noisy-but-harmless constituency look
-       * like a safety problem. Null here means use the deployment defaults.
-       */
-      impact_config: {
-        weight_volume: { type: Number, default: null },
-        weight_sentiment: { type: Number, default: null },
-        weight_engagement: { type: Number, default: null },
-        weight_virality: { type: Number, default: null },
-        level_critical: { type: Number, default: null },
-        level_high: { type: Number, default: null },
-        level_medium: { type: Number, default: null }
-      }
+      position_title: String
     },
 
     police_config: {
@@ -326,15 +175,6 @@ const tenantSchema = new mongoose.Schema(
       branding_set: { type: Boolean, default: false },
       location_set: { type: Boolean, default: false },
       ai_set: { type: Boolean, default: false },
-      /**
-       * Step 4 of onboarding: the political roster. Set ONLY by the validation gate in
-       * services/stance/rosterValidator.js — never by hand and never by the wizard's
-       * "next" button. A tenant whose roster has not passed the gate must not be analysed,
-       * because an incomplete camp table does not fail loudly: it quietly labels every post
-       * `neutral` or, worse, inverts them.
-       */
-      roster_set: { type: Boolean, default: false },
-      roster_validated_at: { type: Date, default: null },
       first_login_done: { type: Boolean, default: false },
       tutorials_dismissed: [String],
       wizard_step: { type: Number, default: 0 },

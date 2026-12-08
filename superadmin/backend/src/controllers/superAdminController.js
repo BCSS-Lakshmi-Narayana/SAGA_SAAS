@@ -78,42 +78,6 @@ const mapApiFor = (req) => (req.query.product === 'state' || req.query.product =
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });
 const permKeyFor = (type) => (type === 'political' ? 'manage_political_tenants' : type === 'state' ? 'manage_state_tenants' : 'manage_police_tenants');
 
-// ── Stance-roster proxy target ──────────────────────────────────────────────
-// The roster is the list of political entities the stance engine matches posts
-// against, and each entity's camp (ally / opposition) is read from THAT tenant's
-// own camp lists — so the roster only means anything inside the saga that owns
-// the tenant. Only the political-state saga implements these endpoints, so a
-// tenant served by another backend is refused here with a reason, rather than
-// proxied into a 404 that would read as "no roster yet".
-// Answers on res and returns null when the call must not be proxied.
-const ROSTER_TYPES = ['political', 'state'];
-const rosterTarget = async (req, res) => {
-  const { tenantId, type } = req.params;
-  if (!ROSTER_TYPES.includes(type)) {
-    res.status(400).json({ message: 'A stance roster exists only for political and state tenants' });
-    return null;
-  }
-  if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
-    res.status(403).json({ message: `No permission to manage ${type} tenants` });
-    return null;
-  }
-  const api = await apiForTenant(tenantId, type);
-  if (api !== STATE_SAGA_API) {
-    res.status(409).json({ message: 'This tenant is not served by the political-state saga, which owns the stance roster' });
-    return null;
-  }
-  return `${api}/api/super-admin/tenants/${tenantId}/roster`;
-};
-
-// The saga answers 400 (parse failure) and 422 (the validation gate refused) with
-// a body carrying errors/warnings. Forward it whole — the keyword proxies keep
-// only .message, and a roster UI cannot explain a 422 without the gate payload.
-const relayRosterError = (label, error, res) => {
-  const data = error.response?.data;
-  console.error(`[${label}]`, data || error.message);
-  res.status(error.response?.status || 500).json(data || { message: error.message });
-};
-
 // ── Tenant mirror helpers ───────────────────────────────────────────────────
 // Keep a synced copy of each tenant in the Super Admin DB. The Saga DB stays the
 // source of truth the tenant app reads from; these never throw into the request
@@ -1062,92 +1026,6 @@ const superAdminController = {
     } catch (error) {
       console.error('[scanTenantKeywords]', error.response?.data || error.message);
       res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
-    }
-  },
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Tenant Stance-Roster Management — proxy to the political-state saga's
-  // /api/super-admin/tenants/:tenantId/roster endpoints (service-key auth).
-  // Upload/preview/commit of the entity roster, plus single-entity edits.
-  // ───────────────────────────────────────────────────────────────────────────
-
-  // GET /api/tenants/:tenantId/:type/roster
-  getTenantRoster: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const response = await axios.get(base, { headers: svcHeaders(), timeout: 15000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('getTenantRoster', error, res);
-    }
-  },
-
-  // PUT /api/tenants/:tenantId/:type/roster/camps — the ally/opposition party lists
-  saveTenantRosterCamps: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const response = await axios.put(`${base}/camps`, req.body || {}, { headers: svcHeaders(), timeout: 20000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('saveTenantRosterCamps', error, res);
-    }
-  },
-
-  // POST /api/tenants/:tenantId/:type/roster/preview — parse + gate, no write
-  previewTenantRoster: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const response = await axios.post(`${base}/preview`, req.body || {}, { headers: svcHeaders(), timeout: 30000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('previewTenantRoster', error, res);
-    }
-  },
-
-  // POST /api/tenants/:tenantId/:type/roster/commit
-  commitTenantRoster: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const response = await axios.post(`${base}/commit`, req.body || {}, { headers: svcHeaders(), timeout: 30000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('commitTenantRoster', error, res);
-    }
-  },
-
-  // POST   /api/tenants/:tenantId/:type/roster/entity        — add one
-  // PUT    /api/tenants/:tenantId/:type/roster/entity/:key   — edit one
-  saveTenantRosterEntity: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const { key } = req.params;
-      // On an edit the key in the path is authoritative on the saga side too, so
-      // an edit can never silently become an insert under a different key.
-      const url = key ? `${base}/entity/${encodeURIComponent(key)}` : `${base}/entity`;
-      const response = key
-        ? await axios.put(url, req.body || {}, { headers: svcHeaders(), timeout: 20000 })
-        : await axios.post(url, req.body || {}, { headers: svcHeaders(), timeout: 20000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('saveTenantRosterEntity', error, res);
-    }
-  },
-
-  // DELETE /api/tenants/:tenantId/:type/roster/entity/:key — deactivates, keeps the row
-  deleteTenantRosterEntity: async (req, res) => {
-    try {
-      const base = await rosterTarget(req, res);
-      if (!base) return undefined;
-      const url = `${base}/entity/${encodeURIComponent(req.params.key)}`;
-      const response = await axios.delete(url, { headers: svcHeaders(), params: req.query, timeout: 20000 });
-      return res.json(response.data);
-    } catch (error) {
-      return relayRosterError('deleteTenantRosterEntity', error, res);
     }
   },
 

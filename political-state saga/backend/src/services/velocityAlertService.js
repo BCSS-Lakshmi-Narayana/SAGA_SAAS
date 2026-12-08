@@ -3,9 +3,6 @@ const Content = require('../models/Content');
 const AlertThreshold = require('../models/AlertThreshold');
 const Settings = require('../models/Settings');
 const { sendAlertEmail } = require('./emailService');
-const {
-  resolveRiskThresholds, mayEscalateForRelevance,
-} = require('../utils/riskThresholds');
 
 /**
  * Pure function to check velocity metrics without creating alerts
@@ -189,25 +186,11 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
             triggered_metrics: triggeredMetrics
         };
 
-        /**
-         * Determine Final Risk Score (Velocity Override).
-         * If content is benign (0%) but Viral is High/Medium, show a score that
-         * reflects the reach.
-         *
-         * The bases come from the tenant's own thresholds, not the literals 80/45
-         * this used to carry — that was the third independent definition of 'high'
-         * in the pipeline, and it ignored the tenant's setting entirely (M1.16 / R8).
-         *
-         * Velocity is a REACH signal, so for a supportive or unrelated post it is
-         * held below the high floor rather than marking praise as a threat.
-         */
-        const RISK = resolveRiskThresholds(settings);
-        const canEscalate = mayEscalateForRelevance(content.political?.stance);
+        // Determine Final Risk Score (Velocity Override)
+        // If content is benign (0%), but Viral is High/Medium, we must show a score reflecting that risk.
         let velocityRiskScore = 0;
-        if (highestPriority.priority === 'HIGH') {
-            velocityRiskScore = canEscalate ? RISK.high : RISK.high - 1;
-        }
-        if (highestPriority.priority === 'MEDIUM') velocityRiskScore = RISK.medium + 5;
+        if (highestPriority.priority === 'HIGH') velocityRiskScore = 80; // High Risk Base
+        if (highestPriority.priority === 'MEDIUM') velocityRiskScore = 45; // Medium Risk Base
         if (highestPriority.priority === 'LOW') velocityRiskScore = 15;
 
         // Take the HIGHER of AI Score or Velocity Score
@@ -219,15 +202,10 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
             alert_type: 'velocity',
             priority: highestPriority.priority,
             published_at: content.published_at || null,
-            /**
-             * If content is High Risk (AI), keep it High. If Viral is High, upgrade —
-             * but only when the stance allows it. Reach is not harm: a supportive post
-             * going viral used to be forced to `high` here too (M1.16 / R8).
-             */
-            risk_level: (content.risk_level === 'high' || content.risk_level === 'critical'
-                || (highestPriority.priority === 'HIGH' && canEscalate))
+            // If content is High Risk (AI), keep it High. If Viral is High, upgrade to High.
+            risk_level: (content.risk_level === 'high' || content.risk_level === 'critical' || highestPriority.priority === 'HIGH')
                 ? 'high'
-                : ((highestPriority.priority === 'MEDIUM' && canEscalate) ? 'medium' : 'low'),
+                : (highestPriority.priority === 'MEDIUM' ? 'medium' : 'low'),
             title: `🔥 VIRAL: ${metricsDisplay} (${aiReasons.length > 0 ? 'Risk Detected' : 'Trending'})`,
             description: `Post crossed ${highestPriority.priority} threshold within ${threshold.time_window_minutes}min.`,
             content_url: content.content_url,
@@ -235,9 +213,6 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
             author: content.author,
             analysis_id: analysisId, // LINK THE ANALYSIS
             velocity_data: velocityData,
-            // Stance verdict for the post, so a velocity alert is readable through
-            // labels.js like any other. Undefined when never classified (RULE 2).
-            political: content.political || undefined,
             threat_details: {
                 intent: content.threat_intent || 'Viral Surge',
                 reasons: combinedReasons,
@@ -303,17 +278,14 @@ const createNewPostAlert = async (content, settings) => {
             .map(rf => rf.keyword)
             .filter(Boolean);
 
-        // Enforce Minimum Score based on Risk Level (UI Consistency).
-        // Floors come from the tenant's thresholds so a level and its score agree
-        // with every other screen (M1.16 / R8).
-        const RISK_FLOORS = resolveRiskThresholds(settings);
+        // Enforce Minimum Score based on Risk Level (UI Consistency)
         let finalScore = Number(content.risk_score) || 0;
         const rLevel = String(riskLevel).toLowerCase();
 
         if (rLevel === 'high' || rLevel === 'critical') {
-            finalScore = Math.max(finalScore, RISK_FLOORS.high);
+            finalScore = Math.max(finalScore, 80);
         } else if (rLevel === 'medium') {
-            finalScore = Math.max(finalScore, RISK_FLOORS.medium + 5);
+            finalScore = Math.max(finalScore, 45);
         }
 
         console.log(`[NewPostAlert] Creating alert for ${content.id}. RiskLevel:${rLevel}, OriginalScore:${content.risk_score}, FinalScore:${finalScore}`);

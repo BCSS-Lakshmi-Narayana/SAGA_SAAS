@@ -1,137 +1,113 @@
 /**
- * Smoke test for the target-aware political pipeline.
+ * Smoke test for the new target-aware political pipeline.
  *
  * Run:  node test-political-pipeline.js
  *
- * Stage 3 (politicalContextService) is fully deterministic — assertions for the
- * reference scenarios below. Stage 4 (politicalSentimentService) hits an LLM and
- * is exercised only when RUN_STAGE4=1 and a provider is configured.
- *
- * The tenant below is synthetic on purpose: the pipeline must work for ANY
- * tenant, so no real client's names are baked into this harness.
+ * Stage 3 (politicalContextService) is fully deterministic — assertions
+ * for the 8 reference scenarios. Stage 4 (politicalSentimentService) is
+ * exercised only if Ollama or GitHub credentials are configured.
  */
 const { buildPoliticalContext } = require('./src/services/politicalContextService');
-const { analyzePoliticalSentiment } = require('./src/services/politicalSentimentService');
-
-// Synthetic tenant profile — exercises the tenant-driven (no-roster) path.
-const TENANT = {
-    politician_name: 'Our Leader',
-    politician_aliases: ['OurLeader', '@our_leader', 'మా నాయకుడు', 'हमारे नेता'],
-    party_name: 'Our Party',
-    party_aliases: ['OP', '#OurParty'],
-    opposition: ['Rival Leader', 'Rival Party', 'RP'],
-};
+const { analyzePoliticalSentiment, resolveBskSentiment } = require('./src/services/politicalSentimentService');
 
 const cases = [
     {
-        label: 'pro-client (English)',
-        text: 'Rival Party leaders are corrupt. Only Our Leader can save this state.',
-        expectMode: 'about_client',
-        expectTargetMention: true,
+        label: 'pro-BSK (English)',
+        text: 'Congress leaders are corrupt. Only Bandi Sanjay can save Telangana.',
+        expectMode: 'about_bsk',
+        expectBskMention: true,
     },
     {
-        label: 'anti-client (English)',
-        text: 'Our Leader is spreading hate politics in the district.',
-        expectMode: 'about_client',
-        expectTargetMention: true,
+        label: 'anti-BSK (English)',
+        text: 'Bandi Sanjay is spreading hate politics in Karimnagar.',
+        expectMode: 'about_bsk',
+        expectBskMention: true,
     },
     {
-        label: 'pro-client indirect (opposition attack, client unnamed)',
-        text: 'Rival Leader failed the farmers. Rival Party is finished.',
+        label: 'pro-BSK indirect (opposition attack)',
+        text: 'KCR failed Telangana farmers. BRS is finished.',
         expectMode: 'about_opposition',
-        expectTargetMention: false,
+        expectBskMention: false,
     },
     {
-        label: 'client supporters mocking opposition (not hate speech)',
-        text: 'Our Party workers laughed off Rival Leader’s empty promises again.',
-        expectMode: 'about_client',
-        expectTargetMention: false,
+        label: 'pro-BSK supporters mocking opposition (not hate speech)',
+        text: 'BJP supporters exposed Revanth Reddy corruption in Hyderabad.',
+        expectMode: 'about_bsk',
     },
     {
-        label: 'civic grievance addressed to the client',
-        text: 'Power cuts here since 3 days @our_leader please help us',
+        label: 'civic grievance tagged to BSK',
+        text: 'Power cuts in Karimnagar since 3 days @bandisanjay please help',
         expectMode: 'civic_grievance',
-        expectTargetMention: true,
+        expectBskMention: true,
     },
     {
-        label: 'pro-client (Telugu)',
-        text: 'మా నాయకుడు మాత్రమే మాకు అండగా నిలిచారు',
-        expectMode: 'about_client',
-        expectTargetMention: true,
+        label: 'pro-BSK (Telugu)',
+        text: 'బండి సంజయ్ గారు చాలా బాగా పని చేస్తున్నారు. కాంగ్రెస్ చేతగాని.',
+        expectMode: 'about_bsk',
+        expectBskMention: true,
     },
     {
-        label: 'anti-client (Hindi)',
-        text: 'हमारे नेता कुर्सी के लिये कुल कुछ भी कर सकते हैं',
-        expectMode: 'about_client',
-        expectTargetMention: true,
+        label: 'anti-BSK (Hindi)',
+        text: 'बंडी संजय कुमार जनता को धोखा दे रहे हैं।',
+        expectMode: 'about_bsk',
+        expectBskMention: true,
     },
     {
-        label: 'irrelevant (no political content)',
-        text: 'The new phone launch looks great, buying it this weekend.',
+        label: 'irrelevant (Telugu greeting)',
+        text: 'Happy Diwali everyone! శుభాకాంక్షలు.',
         expectMode: 'irrelevant',
-        expectTargetMention: false,
+        expectBskMention: false,
     },
     {
-        label: 'derogatory alias for the client',
-        text: 'OurLeader is just a yes-man, useless representative for this seat',
-        expectTargetMention: true,
+        label: 'hostile slang nickname (Romanized Telugu)',
+        text: 'bandi gadu is just a Modi yes-man, useless MP for Karimnagar',
+        expectBskMention: true,
     },
     {
-        label: 'both sides named (whataboutery)',
-        text: 'Both Our Leader and Rival Leader are politicians, what is the difference?',
-        expectTargetMention: true,
+        label: 'comparative narrative',
+        text: 'Both Bandi Sanjay and KTR are politicians, what is the difference?',
+        expectBskMention: true,
     },
 ];
 
 const ok = (b) => (b ? '✓' : '✗');
-const ctxOpts = { taggedKeyword: '', authorHandle: '', tenantContext: TENANT };
 
 (async () => {
     console.log('═══ Stage 3 — politicalContextService (deterministic) ═══\n');
     let pass = 0;
     let fail = 0;
     for (const c of cases) {
-        const ctx = buildPoliticalContext(c.text, ctxOpts);
+        const ctx = buildPoliticalContext(c.text, { taggedKeyword: '', authorHandle: '' });
         const checks = [];
-        if (c.expectMode) {
-            checks.push({ name: `mode=${c.expectMode}`, ok: ctx.mode === c.expectMode, got: ctx.mode });
-        }
-        if (c.expectTargetMention !== undefined) {
-            checks.push({
-                name: `has_target_mention=${c.expectTargetMention}`,
-                ok: ctx.has_target_mention === c.expectTargetMention,
-                got: ctx.has_target_mention,
-            });
-        }
+        if (c.expectMode)         checks.push({ name: `mode=${c.expectMode}`, ok: ctx.mode === c.expectMode, got: ctx.mode });
+        if (c.expectBskMention !== undefined) checks.push({ name: `has_bsk_mention=${c.expectBskMention}`, ok: ctx.has_bsk_mention === c.expectBskMention, got: ctx.has_bsk_mention });
 
         const allOk = checks.every((x) => x.ok);
         if (allOk) pass++; else fail++;
         console.log(`${ok(allOk)}  ${c.label}`);
         console.log(`    text       : ${c.text.slice(0, 80)}${c.text.length > 80 ? '…' : ''}`);
         console.log(`    target     : ${ctx.primary_target_canonical || 'none'} (${ctx.primary_target_alignment || 'n/a'})`);
-        console.log(`    mode       : ${ctx.mode}    client_relevance=${Number(ctx.client_relevance || 0).toFixed(2)}`);
-        console.log(`    mentioned  : ${(ctx.mentioned_entities || []).map((m) => m.canonical).join(', ') || '∅'}`);
-        const langs = Object.entries(ctx.language_hints || {})
-            .filter(([, v]) => v)
-            .map(([k]) => k.replace('has_', ''));
-        console.log(`    languages  : ${langs.join(', ') || '∅'}`);
+        console.log(`    mode       : ${ctx.mode}    relevance=${ctx.bsk_relevance.toFixed(2)}`);
+        console.log(`    mentioned  : ${ctx.mentioned_entities.map((m) => m.canonical).join(', ') || '∅'}`);
+        console.log(`    languages  : ${Object.entries(ctx.language_hints).filter(([, v]) => v).map(([k]) => k.replace('has_', '')).join(', ')}`);
         for (const x of checks) if (!x.ok) console.log(`      ✗ check ${x.name} → got ${x.got}`);
         console.log('');
     }
     console.log(`Stage 3 summary: ${pass} pass, ${fail} fail (out of ${cases.length})\n`);
 
-    // Stage 4 — only run when a provider is reachable
-    if (process.env.RUN_STAGE4 !== '1') {
+    // Stage 4 — only run if Ollama or GitHub is reachable
+    const runStage4 = process.env.RUN_STAGE4 === '1';
+    if (!runStage4) {
         console.log('Stage 4 (LLM) skipped. Set RUN_STAGE4=1 to exercise it.');
         process.exit(fail === 0 ? 0 : 1);
     }
 
     console.log('═══ Stage 4 — politicalSentimentService (LLM, live) ═══\n');
     for (const c of cases) {
-        const ctx = buildPoliticalContext(c.text, ctxOpts);
-        const v = await analyzePoliticalSentiment(c.text, ctx, TENANT);
+        const ctx = buildPoliticalContext(c.text, { taggedKeyword: '', authorHandle: '' });
+        const v = await analyzePoliticalSentiment(c.text, ctx);
         console.log(`• ${c.label}`);
-        console.log(`    stance=${v.stance}  generic_sentiment=${v.generic_sentiment}  client_sentiment=${v.client_sentiment}  beneficiary=${v.beneficiary}  provider=${v.provider}`);
+        console.log(`    stance=${v.stance}  bsk_sentiment=${v.bsk_sentiment}  beneficiary=${v.beneficiary}  provider=${v.provider}`);
         console.log(`    narrative: ${v.narrative_direction}`);
         console.log(`    reasoning: ${v.reasoning}\n`);
     }

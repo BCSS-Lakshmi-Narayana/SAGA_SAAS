@@ -4,16 +4,6 @@
  */
 
 const mongoose = require('mongoose');
-const connectDB = require('../config/db');
-/**
- * Connect through config/db, never mongoose.connect directly.
- *
- * DB_NAME names the database the Tenant registry lives in, and it is NOT in
- * MONGODB_URI. A script that calls mongoose.connect(MONGODB_URI) on its own
- * lands on the URI's default database, finds no tenants, and prints "no
- * tenants" — which reads as "there is no data" rather than "I opened the wrong
- * database". Six scripts had drifted that way.
- */
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 
@@ -23,7 +13,7 @@ const Content = require('../models/Content');
 async function backfillPublishedAt() {
   try {
     // Connect to MongoDB
-    await connectDB();
+    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/blura_hub');
     console.log('✓ Connected to MongoDB');
 
     // Find all alerts where published_at is missing/null

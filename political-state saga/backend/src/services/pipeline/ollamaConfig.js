@@ -7,7 +7,7 @@
  * 1. MODEL DRIFT (the important one). The model used to be re-declared in each
  *    service with its own hardcoded default. They drifted: llmService and
  *    politicalSentimentService defaulted to `qwen2.5:14b-instruct-q4_K_M`, while
- *    the old single-client relevance filter and campaignSuggestionService defaulted to
+ *    bskRelevanceFilterService and campaignSuggestionService defaulted to
  *    `llama3.1:latest`. Whenever OLLAMA_MODEL was not set in the environment,
  *    those two families of calls loaded DIFFERENT models onto the same GPU and
  *    evicted each other from VRAM — so nearly every call paid the ~15s cold-load

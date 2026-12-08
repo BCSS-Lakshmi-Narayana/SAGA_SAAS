@@ -1,7 +1,7 @@
 const { findTenantBySlug, findTenantByDomain } = require('../services/tenantLookupService');
 
 // Resolve the tenant slug from the request host.
-//  - Real subdomain (e.g. "acme.politicalsaga.com" -> "acme") always wins.
+//  - Real subdomain (e.g. "bsk.politicalsaga.com" -> "bsk") always wins.
 //  - When there is NO usable subdomain — localhost, a bare IP (IP-based testing),
 //    the apex domain, or "www" — fall back to the X-Tenant-Slug header or the
 //    DEFAULT_TENANT_SLUG env var. This fallback only fires without a subdomain, so

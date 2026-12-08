@@ -5,16 +5,6 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
-const connectDB = require('../config/db');
-/**
- * Connect through config/db, never mongoose.connect directly.
- *
- * DB_NAME names the database the Tenant registry lives in, and it is NOT in
- * MONGODB_URI. A script that calls mongoose.connect(MONGODB_URI) on its own
- * lands on the URI's default database, finds no tenants, and prints "no
- * tenants" — which reads as "there is no data" rather than "I opened the wrong
- * database". Six scripts had drifted that way.
- */
 
 const { categorizeText } = require('../services/llmService');
 const { analyzePoliticalSentiment } = require('../services/politicalSentimentService');
@@ -32,7 +22,7 @@ const posts = [
 const run = async () => {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI missing in .env');
   console.log('Connecting to MongoDB…');
-  await connectDB();
+  await mongoose.connect(process.env.MONGODB_URI);
   console.log('✓ Mongo connected');
   await mapping.waitForLoad();
   console.log(`✓ Categories loaded: ${(mapping.mappingData.category_mappings || []).length}`);

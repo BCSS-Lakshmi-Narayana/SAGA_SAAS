@@ -98,18 +98,6 @@ political saga/shrug-pc-keys-csv/
 police saga/tscan_v1
 police saga/soceye
 police saga/socye-2
-# The Karnataka party app is a read-only reference for the port (1.3 GB /
-# ~40k files, node_modules included). It is never pushed: GitHub would reject
-# the push on size alone, and nothing in it is ours to version here.
-political-state saga/latest-karnataka-party-political-clone/
-
-# Working notes for the Karnataka port, kept on the laptop only. These are the
-# porting study/tracker and the multitenancy write-ups: live working documents
-# that drift daily and quote internal config, so they are not pushed. None has
-# ever been tracked, so no `git rm --cached` is needed.
-political-state saga/docs/
-political-state saga/MULTITENANCY_TESTING_REPORT.md
-political-state saga/MULTITENANCY_TESTING_REPORT.docx
 
 # The sentiment service IS tracked, so it can be pulled and deployed on the
 # server. Its own .gitignore keeps .env, .venv/ and models/ out — do not add a

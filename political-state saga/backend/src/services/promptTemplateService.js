@@ -146,8 +146,6 @@ Deterministic pre-scan (use as evidence, not as final answer):
 Step 1. TRANSLATE FAITHFULLY. If the text is Telugu / Hindi / Romanized / code-mixed, render clean English FIRST, preserving who acts on whom.
 Step 2. List every political actor the sentences actually target (ignore hashtags). Who do the verbs act ON?
 Step 3. For each actor decide: PRAISE, ATTACK, INSINUATE wrongdoing, REPORT, or COMPLAIN as a citizen seeking help.
-Step 3b. Pick the ONE actor the sentiment is chiefly aimed at. Report its name exactly as the text writes it (target_name) and the tone aimed AT THAT ACTOR (target_tone).
-         target_tone describes the actor, NOT the client. Attacking the opposition is target_tone="negative" even though it HELPS {{CLIENT_NAME}}. Praising the opposition is target_tone="positive" even though it HURTS {{CLIENT_NAME}}. Do not convert to client terms here — that is Step 4's job.
 Step 4. Translate into CLIENT terms (stance is relative to the client, i.e. {{CLIENT_NAME}}):
          • Attacking / insinuating wrongdoing about the CLIENT or their camp → anti_client.
          • Praising / defending the CLIENT or their party → pro_client.
@@ -167,8 +165,6 @@ Guardrails:
   "english_translation":     "<Faithful English translation; if already English, repeat verbatim. Preserve subject/object.>",
   "analysis":                "<2-3 short sentences walking through Steps 2-5.>",
   "target_entity":           "client | ally | opposition | neutral_body | other | none",
-  "target_name":             "<exact name of the actor the sentiment is aimed AT, as written in the text; empty string if none>",
-  "target_tone":             "positive | negative | neutral   (tone toward target_name, NOT toward the client)",
   "relevance_score":         0.0-1.0,
   "stance":                  "pro_client | anti_client | pro_client_indirect | anti_client_indirect | neutral | unrelated",
   "beneficiary":             "client | opposition | none",

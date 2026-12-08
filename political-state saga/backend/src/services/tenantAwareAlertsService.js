@@ -1,7 +1,7 @@
 /**
  * tenantAwareAlertsService
  *
- * REPLACED: the hardcoded single-client alerts->mentions service (now deleted).
+ * REPLACES: hardcoded alertsToMentionsService
  *
  * Multi-tenant alert processing pipeline:
  * 1. For each incoming alert/content
