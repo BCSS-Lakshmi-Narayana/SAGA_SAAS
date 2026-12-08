@@ -1,0 +1,254 @@
+{
+  "_README": [
+    "Stance roster for tenant `bjp`  (state_tenant_bjp).",
+    "",
+    "    node src/scripts/seed-tenant-roster.js --tenant bjp --file rosters/telangana-bjp.json --dry-run",
+    "",
+    "DERIVED FROM the tenant's own onboarding.wizard_data:",
+    "    party_name = \"bjp\",  state = \"TELANGANA\",  119 constituencies.",
+    "",
+    "CAMPS, AND WHY THEY ARE THESE CAMPS:",
+    "In Telangana the client (BJP) is NOT in power. INC won the Nov-2023 assembly election",
+    "and governs; BRS is the other opposition bloc; AIMIM votes with INC. So INC, BRS and",
+    "AIMIM are all `opposition` FOR THIS TENANT, and client_in_power is false - which is what",
+    "makes a civic complaint about the state government read as pro-client here.",
+    "",
+    "Do NOT copy this block to another tenant. BJP is the ally here and the opposition in",
+    "rosters/andhra-pradesh-ysrcp.json, in the same codebase, for the same party.",
+    "",
+    "HANDLES ARE DELIBERATELY EMPTY.",
+    "engineBuilder indexes every handle regardless of its `status`, so a guessed handle",
+    "mis-attributes every post from that account and nothing in the output shows it. Add",
+    "handles through the roster UI once each one has been opened and confirmed.",
+    "",
+    "ROWS TO RE-CHECK BEFORE TRUSTING THEM (office-holders move):",
+    "  ramchander-rao   - state president; the post changed hands in 2025",
+    "  bandi-sanjay-kumar / kishan-reddy - union portfolios",
+    "  is_primary_target - set to Bandi Sanjay Kumar here. If this tenant is meant to track",
+    "                      the party rather than one leader, move is_primary_target to the",
+    "                      `bjp-telangana` row and drop is_secondary_target from it."
+  ],
+
+  "political_config": {
+    "party_name": "Bharatiya Janata Party",
+    "state": "Telangana",
+    "ally_party_codes": ["BJP"],
+    "opposition_party_codes": ["INC", "BRS", "AIMIM"],
+    "independent_ally_regex": "^(bjp|nda)",
+    "client_in_power": false,
+    "alias_min_length": 3,
+    "short_alias_max_length": 4
+  },
+
+  "entities": [
+    {
+      "key": "bandi-sanjay-kumar",
+      "canonical": "Bandi Sanjay Kumar",
+      "type": "person",
+      "party": "BJP",
+      "alliance": "NDA",
+      "role": "Union Minister of State for Home Affairs",
+      "priority": 95,
+      "constituency": "Karimnagar",
+      "district": "Karimnagar",
+      "aliases": ["Bandi Sanjay", "Sanjay Kumar", "బండి సంజయ్ కుమార్", "బండి సంజయ్"],
+      "handles": [],
+      "is_primary_target": true,
+      "_note": "priority is set explicitly: the role text maps to the cabinet-minister rung (80), but he is this tenant's own face in the state. Priority only breaks ties when one alias string is claimed by two entities, so this is cheap insurance, not a scoring change."
+    },
+    {
+      "key": "bjp-telangana",
+      "canonical": "Bharatiya Janata Party",
+      "type": "party",
+      "party": "BJP",
+      "alliance": "NDA",
+      "aliases": ["BJP", "Bharatiya Janata Party", "బీజేపీ", "భారతీయ జనతా పార్టీ"],
+      "handles": [],
+      "is_secondary_target": true
+    },
+    {
+      "key": "kishan-reddy",
+      "canonical": "G. Kishan Reddy",
+      "type": "person",
+      "party": "BJP",
+      "alliance": "NDA",
+      "role": "Union Cabinet Minister",
+      "constituency": "Secunderabad",
+      "district": "Hyderabad",
+      "aliases": ["Kishan Reddy", "G Kishan Reddy", "కిషన్ రెడ్డి"],
+      "handles": [],
+      "_note": "no bare 'Reddy' alias: it would be claimed by this ally row AND by revanth-reddy in the opposition camp, which the gate rejects as alias_spans_camps."
+    },
+    {
+      "key": "ramchander-rao",
+      "canonical": "N. Ramchander Rao",
+      "type": "person",
+      "party": "BJP",
+      "alliance": "NDA",
+      "role": "State President",
+      "aliases": ["Ramchander Rao", "N Ramchander Rao", "రాంచందర్ రావు"],
+      "handles": [],
+      "_verify": "state president as of 2025 - confirm before relying on this row"
+    },
+    {
+      "key": "revanth-reddy",
+      "canonical": "A. Revanth Reddy",
+      "type": "person",
+      "party": "INC",
+      "role": "Chief Minister",
+      "constituency": "Kodangal",
+      "district": "Vikarabad",
+      "aliases": ["Revanth Reddy", "A Revanth Reddy", "రేవంత్ రెడ్డి", "రేవంత్"],
+      "handles": []
+    },
+    {
+      "key": "bhatti-vikramarka",
+      "canonical": "Mallu Bhatti Vikramarka",
+      "type": "person",
+      "party": "INC",
+      "role": "Deputy Chief Minister",
+      "constituency": "Madhira",
+      "district": "Khammam",
+      "aliases": ["Bhatti Vikramarka", "Bhatti", "భట్టి విక్రమార్క"],
+      "handles": []
+    },
+    {
+      "key": "inc-telangana",
+      "canonical": "Indian National Congress",
+      "type": "party",
+      "party": "INC",
+      "aliases": ["Congress", "INC", "కాంగ్రెస్"],
+      "handles": []
+    },
+    {
+      "key": "kcr",
+      "canonical": "K. Chandrashekar Rao",
+      "type": "person",
+      "party": "BRS",
+      "role": "Party President, former Chief Minister",
+      "constituency": "Gajwel",
+      "district": "Siddipet",
+      "aliases": ["KCR", "Chandrashekar Rao", "K Chandrashekar Rao", "కేసీఆర్", "చంద్రశేఖర్ రావు"],
+      "handles": []
+    },
+    {
+      "key": "ktr",
+      "canonical": "K. T. Rama Rao",
+      "type": "person",
+      "party": "BRS",
+      "role": "BRS Working President",
+      "priority": 85,
+      "constituency": "Sircilla",
+      "district": "Rajanna Sircilla",
+      "aliases": ["KTR", "K T Rama Rao", "కేటీఆర్"],
+      "handles": [],
+      "_note": "explicit priority: 'Working President' does not match the party-chief pattern (which needs 'party' adjacent to 'president'), so role inference would drop him to the OTHER rung."
+    },
+    {
+      "key": "harish-rao",
+      "canonical": "T. Harish Rao",
+      "type": "person",
+      "party": "BRS",
+      "role": "MLA",
+      "constituency": "Siddipet",
+      "district": "Siddipet",
+      "aliases": ["Harish Rao", "T Harish Rao", "హరీశ్ రావు"],
+      "handles": []
+    },
+    {
+      "key": "brs",
+      "canonical": "Bharat Rashtra Samithi",
+      "type": "party",
+      "party": "BRS",
+      "aliases": ["BRS", "Bharat Rashtra Samithi", "TRS", "బీఆర్ఎస్"],
+      "handles": [],
+      "_note": "TRS is kept as an alias: the party renamed in 2022 and posts still use the old name."
+    },
+    {
+      "key": "aimim",
+      "canonical": "All India Majlis-e-Ittehadul Muslimeen",
+      "type": "party",
+      "party": "AIMIM",
+      "aliases": ["AIMIM", "Majlis", "మజ్లిస్"],
+      "handles": []
+    },
+    {
+      "key": "telangana-police",
+      "canonical": "Telangana Police",
+      "type": "institution",
+      "alignment": "neutral",
+      "aliases": ["Telangana Police", "state police", "తెలంగాణ పోలీస్"],
+      "handles": [],
+      "_note": "institutions are neutral for EVERY tenant - attacking the police is neither pro nor anti client. This is the one alignment that does not vary between tenants."
+    },
+    {
+      "key": "election-commission",
+      "canonical": "Election Commission of India",
+      "type": "institution",
+      "alignment": "neutral",
+      "aliases": ["Election Commission", "ECI", "CEO Telangana"],
+      "handles": []
+    },
+    {
+      "key": "scheme-mahalakshmi",
+      "canonical": "Mahalakshmi",
+      "type": "scheme",
+      "party": "INC",
+      "aliases": ["Mahalakshmi scheme", "మహాలక్ష్మి పథకం"],
+      "handles": [],
+      "_note": "qualified aliases on purpose: bare 'Mahalakshmi' is a common personal name and a deity, and would fire on posts that are not political at all."
+    },
+    {
+      "key": "scheme-gruha-jyothi",
+      "canonical": "Gruha Jyothi",
+      "type": "scheme",
+      "party": "INC",
+      "aliases": ["Gruha Jyothi", "Gruhajyothi", "గృహ జ్యోతి"],
+      "handles": []
+    },
+    {
+      "key": "scheme-indiramma-indlu",
+      "canonical": "Indiramma Indlu",
+      "type": "scheme",
+      "party": "INC",
+      "aliases": ["Indiramma Indlu", "Indiramma housing", "ఇందిరమ్మ ఇళ్లు"],
+      "handles": []
+    },
+    {
+      "key": "scheme-rythu-bandhu",
+      "canonical": "Rythu Bandhu",
+      "type": "scheme",
+      "party": "BRS",
+      "aliases": ["Rythu Bandhu", "Rythubandhu", "రైతు బంధు"],
+      "handles": []
+    },
+    {
+      "key": "project-kaleshwaram",
+      "canonical": "Kaleshwaram Lift Irrigation Project",
+      "type": "scheme",
+      "party": "BRS",
+      "aliases": ["Kaleshwaram", "కాళేశ్వరం"],
+      "handles": [],
+      "_note": "a BRS-credited project, so praise for it credits BRS and criticism of it does not hurt the client."
+    },
+    {
+      "key": "scheme-ayushman-bharat",
+      "canonical": "Ayushman Bharat",
+      "type": "scheme",
+      "party": "BJP",
+      "alliance": "NDA",
+      "aliases": ["Ayushman Bharat", "ఆయుష్మాన్ భారత్"],
+      "handles": [],
+      "_note": "a central BJP scheme. The client holds no state schemes here, so its scheme credit comes from the centre."
+    },
+    {
+      "key": "scheme-pm-kisan",
+      "canonical": "PM Kisan Samman Nidhi",
+      "type": "scheme",
+      "party": "BJP",
+      "alliance": "NDA",
+      "aliases": ["PM Kisan", "PM-KISAN", "పీఎం కిసాన్"],
+      "handles": []
+    }
+  ]
+}

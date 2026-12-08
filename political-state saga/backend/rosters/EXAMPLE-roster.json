@@ -1,0 +1,98 @@
+{
+  "_README": [
+    "Onboarding step 4: a tenant's political roster, as data.",
+    "",
+    "    node src/scripts/seed-tenant-roster.js --tenant <slug> --file rosters/<file>.json --dry-run",
+    "",
+    "WARNING, AND IT IS THE WHOLE POINT OF THIS FILE:",
+    "ALIGNMENT IS TENANT-SPECIFIC.",
+    "A party can be the ally in one state and the opposition in the next: BJP is, and INC is",
+    "the client in Karnataka while being the opposition in Chhattisgarh. Re-derive the camps",
+    "for every tenant. NEVER copy this block from another tenant - a wrong camp table",
+    "inverts every verdict the tenant will ever produce, and it does so silently: the output",
+    "stays perfectly well-formed, it is just wrong.",
+    "",
+    "The importer will NOT guess. A party in neither camp list is an error, not a default."
+  ],
+
+  "political_config": {
+    "party_name": "YSR Congress Party",
+    "state": "Andhra Pradesh",
+    "ally_party_codes": ["YSRCP"],
+    "opposition_party_codes": ["TDP", "JSP", "BJP", "INC"],
+    "independent_ally_regex": "^(ysrcp|ysr)",
+    "client_in_power": false,
+    "alias_min_length": 3,
+    "short_alias_max_length": 4
+  },
+
+  "entities": [
+    {
+      "key": "jagan-mohan-reddy",
+      "canonical": "Jagan Mohan Reddy",
+      "type": "person",
+      "party": "YSRCP",
+      "role": "Party President, former Chief Minister",
+      "constituency": "Pulivendula",
+      "district": "YSR Kadapa",
+      "aliases": ["YS Jagan", "Jagan", "YSJ", "వైఎస్ జగన్", "జగన్"],
+      "handles": [
+        { "platform": "x", "handle": "@ysjagan", "status": "verified", "evidence": "blue tick + party site" }
+      ],
+      "is_primary_target": true,
+      "_note": "priority is inferred from `role` when absent; set it explicitly to override."
+    },
+    {
+      "key": "ysrcp",
+      "canonical": "YSR Congress Party",
+      "type": "party",
+      "party": "YSRCP",
+      "aliases": ["YSRCP", "YSR Congress", "వైఎస్ఆర్‌సీపీ"],
+      "handles": [
+        { "platform": "x", "handle": "@YSRCParty", "status": "verified", "evidence": "official handle" }
+      ],
+      "is_secondary_target": true
+    },
+    {
+      "key": "chandrababu-naidu",
+      "canonical": "Chandrababu Naidu",
+      "type": "person",
+      "party": "TDP",
+      "alliance": "NDA",
+      "role": "Chief Minister",
+      "constituency": "Kuppam",
+      "district": "Chittoor",
+      "aliases": ["Babu", "CBN", "చంద్రబాబు", "నాయుడు"],
+      "handles": [{ "platform": "x", "handle": "@ncbn", "status": "verified", "evidence": "blue tick" }]
+    },
+    {
+      "key": "ap-police",
+      "canonical": "Andhra Pradesh Police",
+      "type": "institution",
+      "alignment": "neutral",
+      "aliases": ["AP Police", "state police", "ఏపీ పోలీస్"],
+      "_note": "Institutions are neutral for EVERY tenant: attacking the police is neither pro nor anti. This is the one alignment that does not vary between tenants."
+    },
+    {
+      "key": "scheme-amma-vodi",
+      "canonical": "Amma Vodi",
+      "type": "scheme",
+      "party": "YSRCP",
+      "aliases": ["Ammavodi", "అమ్మ ఒడి"],
+      "_note": "Schemes matter because praising a scheme credits the party that launched it."
+    },
+    {
+      "key": "mla-tadepalligudem",
+      "canonical": "Some Backbench MLA",
+      "type": "person",
+      "party": "TDP",
+      "alliance": "NDA",
+      "role": "MLA",
+      "constituency": "Tadepalligudem",
+      "district": "West Godavari",
+      "aliases": [],
+      "derived": true,
+      "_note": "derived=true means generated from election results, not checked by a human. Held to a lower alias bar by the gate, and shown differently in the roster UI."
+    }
+  ]
+}

@@ -32,12 +32,31 @@ let running = false;
 
 const log = (msg) => console.log(`[RssAnalysis] ${msg}`);
 
-// Matches articles the worker has not stamped yet (engine-written docs have no
-// `analysis` sub-document at all).
+/**
+ * Matches articles the worker has not stamped yet (engine-written docs have no
+ * `analysis` sub-document at all), PLUS articles scored before the stance block
+ * existed.
+ *
+ * `analysis.stance_source` is the marker: it is written on every pass of the
+ * current writer and on none of the old one. Without this arm, an article
+ * analysed under the six-field writer would keep its `analyzed_at` forever and
+ * never gain a stance, so news would stay permanently invisible to
+ * lib/sentiment.js and to the review queue.
+ *
+ * A human correction is protected: `manual_override` rows are excluded, so a
+ * re-analysis cannot overwrite a reviewer's verdict.
+ */
 const PENDING_FILTER = {
-  $or: [
-    { 'analysis.analyzed_at': { $exists: false } },
-    { 'analysis.analyzed_at': null },
+  $and: [
+    {
+      $or: [
+        { 'analysis.analyzed_at': { $exists: false } },
+        { 'analysis.analyzed_at': null },
+        { 'analysis.stance_source': { $exists: false } },
+        { 'analysis.stance_source': null },
+      ],
+    },
+    { 'analysis.manual_override': { $ne: true } },
   ],
 };
 
@@ -76,8 +95,36 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
         $set['analysis.risk_level'] = result.risk_level || '';
         $set['analysis.risk_score'] = result.risk_score || 0;
         $set['analysis.category'] = result.category || '';
-        $set['analysis.stance'] = result.stance || '';
         $set['analysis.provider'] = result.provider || '';
+
+        /**
+         * The target-aware verdict. analyzeContent() has always returned all of this
+         * for an RSS article too — only six fields were stored, so news could not be
+         * read through lib/sentiment.js and never reached the review queue.
+         *
+         * `client_sentiment` is kept SEPARATE from `sentiment` above: one is the tone
+         * of the article, the other is its effect on the client, and an article
+         * attacking the opposition is negative in tone and positive for the client.
+         */
+        $set['analysis.stance'] = result.stance || '';
+        $set['analysis.client_sentiment'] = result.client_sentiment || undefined;
+        $set['analysis.generic_sentiment'] = result.generic_sentiment || undefined;
+        $set['analysis.beneficiary'] = result.beneficiary || undefined;
+        $set['analysis.target_entity_canonical'] = result.target_entity_canonical || '';
+        $set['analysis.client_relevance'] = result.client_relevance || 0;
+        $set['analysis.target'] = result.target || undefined;
+        $set['analysis.target_party'] = result.target_party || '';
+        // Left undefined when absent, never coerced to 'neutral'.
+        $set['analysis.target_tone'] = result.target_tone || undefined;
+        $set['analysis.validation_status'] = result.validation_status || 'passed';
+        $set['analysis.needs_review'] = !!result.needs_review;
+        $set['analysis.review_reason'] = result.review_reason || '';
+        $set['analysis.stance_rationale'] = result.stance_rationale || '';
+        $set['analysis.roster_version'] = result.roster_version || null;
+        $set['analysis.stance_source'] = result.stance_source || null;
+
+        // Mongo rejects an explicit `undefined` in $set, so drop those keys.
+        Object.keys($set).forEach((k) => { if ($set[k] === undefined) delete $set[k]; });
       }
     } catch (err) {
       log(`sentiment failed for ${article._id}: ${err.message}`);

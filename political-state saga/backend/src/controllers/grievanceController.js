@@ -6,6 +6,7 @@ const { extractAndSaveLocation } = require('../services/grievanceService');
 const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
 const { withTenant } = require('../utils/tenantFilter');
+const { buildStanceFilter } = require('../utils/stanceFilter');
 const { logHistory } = require('../services/historyLogService');
 const { grievanceScopeFilter, constituencyMatch, scopeCacheKey } = require('../services/userScopeService');
 const Candidate = require('../models/Candidate');
@@ -230,6 +231,15 @@ const buildListQuery = (params = {}, options = {}) => {
         query['analysis.risk_level'] = risk_level.toLowerCase();
     }
 
+    /**
+     * Stance filters (M1.13). Kept in utils/stanceFilter.js because the UI filters by
+     * LABEL ('supportive') while the database stores VALUES ('pro_client',
+     * 'pro_client_indirect', and the legacy 'pro_target' family) - expanding that here
+     * inline is how a filtered list stops agreeing with the count above it.
+     * Returns {} when no stance params are present, so this spread is a no-op by default.
+     */
+    Object.assign(query, buildStanceFilter(params, 'analysis'));
+
     // Location filters
     const { location_city, location_district, location_constituency } = params;
     const addLocationOrFilter = (rawValue, fields) => {
@@ -298,24 +308,32 @@ const buildListQuery = (params = {}, options = {}) => {
     }
 
     // Note: Tenant-specific relevance filtering is now handled in async context
-    // via buildBskRelevanceMatch(). This function no longer applies hardcoded
+    // via buildClientRelevanceMatch(). This function no longer applies hardcoded
     // filtering for backwards compatibility with synchronous callers.
 
     return query;
 };
 
 /**
- * Reusable BSK-relevance `$match` clause for raw aggregations. Mirrors the
+ * Is the caller asking for client-relevant rows only? Defaults to yes.
+ *
+ * The parameter is `client_only`. The clone-era spelling is no longer accepted, so the
+ * backend and the dashboard bundle must ship together — an old bundle sending the old name
+ * falls back to the default (true) rather than erroring.
+ */
+const wantsClientOnly = (params = {}) => String(params.client_only ?? 'true').toLowerCase() !== 'false';
+
+/**
+ * Reusable client-relevance `$match` clause for raw aggregations. Mirrors the
  * filter enforced by `buildListQuery` so that stats endpoints (which build
  * their own pipelines) count the same universe of rows that the list
- * endpoint returns. Returns an empty object when `bsk_only` is explicitly
+ * endpoint returns. Returns an empty object when the filter is explicitly
  * disabled.
  */
-const buildBskRelevanceMatch = async (params = {}, req = null) => {
-    const bskOnly = String(params.bsk_only ?? 'true').toLowerCase() !== 'false';
-    if (!bskOnly) return {};
+const buildClientRelevanceMatch = async (params = {}, req = null) => {
+    if (!wantsClientOnly(params)) return {};
 
-    // Get tenant-specific keywords instead of hardcoded BSK tokens
+    // Tenant-specific keywords — never a hard-coded one-client token list.
     let keywords = [];
     if (req && req.tenantId) {
         try {
@@ -326,7 +344,7 @@ const buildBskRelevanceMatch = async (params = {}, req = null) => {
             }).select('keyword').lean();
             keywords = docs.map(k => (k.keyword || '').toLowerCase().trim()).filter(Boolean);
         } catch (err) {
-            console.error('[buildBskRelevanceMatch] Error fetching tenant keywords:', err.message);
+            console.error('[buildClientRelevanceMatch] Error fetching tenant keywords:', err.message);
             return {};
         }
     }
@@ -1492,17 +1510,17 @@ const getStats = async (req, res) => {
 
 const getDashboardStats = async (req, res) => {
     try {
-        // Cache key reflects the BSK filter so toggling it returns the right
-        // bucket. Default cache key = bsk_only=true.
-        const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:dashboard:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
+        // Cache key reflects the relevance filter so toggling it returns the right
+        // bucket. Default cache key = client_only=true.
+        const clientOnly = wantsClientOnly(req.query);
+        const cacheKey = `grievances:dashboard:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:client_only=${clientOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const relevanceMatch = await buildClientRelevanceMatch(req.query, req);
         const scopeFilter = await grievanceScopeFilter(req);
         const rows = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, ...bskMatch, ...scopeFilter } },
+            { $match: { ...withTenant(req), is_active: true, ...relevanceMatch, ...scopeFilter } },
             {
                 $group: {
                     _id: '$platform',
@@ -1701,17 +1719,17 @@ const analyzeAllGrievances = async (req, res) => {
  */
 const getSentimentAnalytics = async (req, res) => {
     try {
-        const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:sentiment-analytics:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
+        const clientOnly = wantsClientOnly(req.query);
+        const cacheKey = `grievances:sentiment-analytics:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:client_only=${clientOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const relevanceMatch = await buildClientRelevanceMatch(req.query, req);
         const scopeFilter = await grievanceScopeFilter(req);
 
         // 1) Sentiment distribution
         const sentimentRows = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...bskMatch, ...scopeFilter } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': { $exists: true, $ne: null }, ...relevanceMatch, ...scopeFilter } },
             { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
         ]);
         const distribution = { positive: 0, neutral: 0, negative: 0 };
@@ -1721,7 +1739,7 @@ const getSentimentAnalytics = async (req, res) => {
 
         // 2) Top 5 profiles posting negative content
         const topNegative = await Grievance.aggregate([
-            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': 'negative', ...bskMatch, ...scopeFilter } },
+            { $match: { ...withTenant(req), is_active: true, 'analysis.sentiment': 'negative', ...relevanceMatch, ...scopeFilter } },
             {
                 $group: {
                     _id: '$posted_by.handle',
@@ -1882,22 +1900,22 @@ const getDistinctCategories = async (req, res) => {
 
 const getCategoryAnalytics = async (req, res) => {
     try {
-        const bskOnly = String(req.query.bsk_only ?? 'true').toLowerCase() !== 'false';
-        const cacheKey = `grievances:category-analytics:v2:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:bsk=${bskOnly}`;
+        const clientOnly = wantsClientOnly(req.query);
+        const cacheKey = `grievances:category-analytics:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:client_only=${clientOnly}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) return res.status(200).json(cached);
 
-        const bskMatch = await buildBskRelevanceMatch(req.query, req);
+        const relevanceMatch = await buildClientRelevanceMatch(req.query, req);
         const scopeFilter = await grievanceScopeFilter(req);
 
         const [categoryRows, topicRows] = await Promise.all([
             Grievance.aggregate([
-                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...bskMatch, ...scopeFilter } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, 'analysis.category': { $exists: true, $ne: null, $ne: '' }, ...relevanceMatch, ...scopeFilter } },
                 { $group: { _id: '$analysis.category', count: { $sum: 1 } } },
                 { $sort: { count: -1 } }
             ]),
             Grievance.aggregate([
-                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, ...bskMatch, ...scopeFilter } },
+                { $match: { ...withTenant(req), is_active: true, 'analysis.analyzed_at': { $exists: true }, ...relevanceMatch, ...scopeFilter } },
                 {
                     $project: {
                         topic: {
@@ -2343,7 +2361,7 @@ const updateGrievanceRiskLevel = async (req, res) => {
 };
 
 // @desc    Import a single tweet by URL or numeric id and run the full
-//          BSK analysis pipeline (Ollama sentiment, topic classification).
+//          client analysis pipeline (Ollama sentiment, topic classification).
 // @route   POST /api/grievances/import-tweet
 // @access  Private
 const importTweetByUrl = async (req, res) => {
@@ -2414,7 +2432,7 @@ const importTweetByUrl = async (req, res) => {
 
 /**
  * Trigger the Alerts → Mentions Ollama-gated promotion pipeline. Reads the
- * next N unprocessed alerts, runs each through the BSK relevance gate, and
+ * next N unprocessed alerts, runs each through the tenant relevance gate, and
  * promotes the relevant ones into the Mentions / Grievance collection.
  *
  * Body (all optional):
@@ -2507,7 +2525,234 @@ const getConstituencyStats = async (req, res) => {
     }
 };
 
+/**
+ * GET /grievances/review-queue
+ *
+ * The posts the stance pipeline was not confident about. `analysis.needs_review` is
+ * set by the confidence gate, and by a Stage 4/Stage 5 disagreement that could not be
+ * arbitrated (no target_tone). Until this endpoint existed nothing read the flag, so
+ * the gate's whole purpose - routing an uncertain verdict to a human instead of
+ * publishing it - had no effect.
+ *
+ * Already-reviewed posts are excluded: `manual_override` means a human has ruled.
+ */
+/**
+ * Every collection that carries a stance verdict, and where each keeps it.
+ *
+ * All four run the SAME analyzeContent() pipeline, so all four can produce a
+ * low-confidence verdict — a queue that only listed mentions left the other three
+ * permanently unreviewable.
+ */
+const REVIEWABLE = {
+    mentions: {
+        model: () => require('../models/Grievance'),
+        prefix: 'analysis',
+        select: 'id content.text platform post_date posted_by tagged_account analysis',
+        date: '-analysis.analyzed_at',
+    },
+    content: {
+        model: () => require('../models/Content'),
+        prefix: 'political',
+        select: 'id content_id text platform published_at author author_handle political',
+        date: '-political.classified_at',
+    },
+    alerts: {
+        model: () => require('../models/Alert'),
+        prefix: 'political',
+        select: 'id alert_id title description platform created_at author political',
+        date: '-created_at',
+    },
+    news: {
+        model: () => require('../models/NewsArticle'),
+        prefix: 'analysis',
+        select: 'id title title_english source_name published_at link analysis',
+        date: '-analysis.analyzed_at',
+    },
+};
+
+/**
+ * GET /grievances/review-queue
+ *
+ * The posts the stance pipeline was not confident about, across every content type.
+ * `needs_review` is set by the confidence gate, and by a Stage 4 / Stage 5 disagreement
+ * that could not be arbitrated (no target_tone). Until this endpoint existed nothing
+ * read the flag, so the gate's whole purpose — routing an uncertain verdict to a human
+ * instead of publishing it — had no effect.
+ *
+ * Already-reviewed items are excluded: `manual_override` means a human has ruled.
+ *
+ * ?type=mentions|content|alerts|news|all  (default all)
+ * ?stance_source=roster_matrix|llm_matrix_advisory|llm
+ *
+ * NOTE on `all`: the four collections are queried separately and merged in memory,
+ * because Mongo cannot sort across collections. The per-collection fetch is capped
+ * (PER_TYPE_CAP) and `capped: true` is returned when a cap was hit, so a truncated
+ * page is never silently presented as the whole queue.
+ */
+const PER_TYPE_CAP = 200;
+
+const getReviewQueue = async (req, res) => {
+    try {
+        const { page = 1, limit = 50, stance_source, type = 'all' } = req.query;
+        const limitNum = Math.min(parseInt(limit, 10) || 50, 200);
+        const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+
+        const requested = String(type).toLowerCase();
+        const types = requested === 'all'
+            ? Object.keys(REVIEWABLE)
+            : Object.keys(REVIEWABLE).filter((t) => t === requested);
+        if (!types.length) {
+            return res.status(400).json({
+                message: `type must be one of: all, ${Object.keys(REVIEWABLE).join(', ')}`,
+            });
+        }
+
+        // Mentions are the only type with per-user profile scoping; the others have no
+        // equivalent, so scoping is tenant-level there.
+        const mentionScope = types.includes('mentions') ? await grievanceScopeFilter(req) : {};
+
+        const perType = await Promise.all(types.map(async (t) => {
+            const cfg = REVIEWABLE[t];
+            const Model = cfg.model();
+            const q = {
+                ...withTenant(req),
+                ...(t === 'mentions' ? mentionScope : {}),
+                [`${cfg.prefix}.needs_review`]: true,
+                [`${cfg.prefix}.manual_override`]: { $ne: true },
+                ...(stance_source ? { [`${cfg.prefix}.stance_source`]: stance_source } : {}),
+            };
+            const [rows, count] = await Promise.all([
+                Model.find(q).sort(cfg.date).limit(PER_TYPE_CAP).select(cfg.select).lean(),
+                Model.countDocuments(q),
+            ]);
+            const verdictOf = (r) => (cfg.prefix === 'analysis' ? r.analysis : r.political) || {};
+            return {
+                type: t,
+                count,
+                capped: rows.length >= PER_TYPE_CAP,
+                rows: rows.map((r) => ({
+                    type: t,
+                    id: r.id || r.alert_id || r.content_id || String(r._id),
+                    text: r.content?.text || r.text || r.title_english || r.title
+                        || r.description || '',
+                    platform: r.platform || r.source_name || null,
+                    at: r.analysis?.analyzed_at || r.political?.classified_at
+                        || r.post_date || r.published_at || r.created_at || null,
+                    verdict: verdictOf(r),
+                })),
+            };
+        }));
+
+        const merged = perType
+            .flatMap((p) => p.rows)
+            .sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
+
+        const total = perType.reduce((sum, p) => sum + p.count, 0);
+        const start = (pageNum - 1) * limitNum;
+
+        res.json({
+            items: merged.slice(start, start + limitNum),
+            total,
+            page: pageNum,
+            limit: limitNum,
+            pages: Math.ceil(total / limitNum),
+            by_type: perType.reduce((acc, p) => {
+                acc[p.type] = { count: p.count, capped: p.capped };
+                return acc;
+            }, {}),
+            // True when any single type hit its cap, so the merged ordering across types
+            // is not guaranteed complete for deep pages.
+            capped: perType.some((p) => p.capped),
+        });
+    } catch (error) {
+        console.error('[getReviewQueue]', error.message);
+        res.status(500).json({ message: error.message });
+    }
+};
+
+/**
+ * PUT /grievances/:id/review?type=mentions|content|alerts|news
+ *
+ * A human resolves a queued verdict, on ANY of the four reviewable content types.
+ * Sets `manual_override` so the pipeline will not overwrite the decision on a later
+ * re-run — the guards live in grievanceService (mentions), rssAnalysisService (news)
+ * and services/stance/mirror.js — and clears `needs_review` so the item leaves the
+ * queue.
+ *
+ * Accepting the verdict as-is is a valid review: pass no `stance` and only the flags
+ * change. That distinction matters — "a human looked and agreed" is not the same state
+ * as "nobody has looked yet".
+ */
+const reviewGrievanceStance = async (req, res) => {
+    try {
+        const { stance, client_sentiment, note } = req.body || {};
+        const type = String(req.query.type || 'mentions').toLowerCase();
+
+        const cfg = REVIEWABLE[type];
+        if (!cfg) {
+            return res.status(400).json({
+                message: `type must be one of: ${Object.keys(REVIEWABLE).join(', ')}`,
+            });
+        }
+
+        const STANCES = [
+            'pro_client', 'anti_client', 'pro_client_indirect',
+            'anti_client_indirect', 'neutral', 'unrelated',
+        ];
+        if (stance !== undefined && !STANCES.includes(stance)) {
+            return res.status(400).json({
+                message: `stance must be one of: ${STANCES.join(', ')}`,
+            });
+        }
+        const SENTIMENTS = ['positive', 'negative', 'neutral'];
+        if (client_sentiment !== undefined && !SENTIMENTS.includes(client_sentiment)) {
+            return res.status(400).json({
+                message: `client_sentiment must be one of: ${SENTIMENTS.join(', ')}`,
+            });
+        }
+
+        const p = cfg.prefix;
+        const update = {
+            [`${p}.needs_review`]: false,
+            [`${p}.validation_status`]: 'passed',
+            [`${p}.manual_override`]: true,
+            [`${p}.manual_override_by`]: req.user?.email || req.user?.id || 'unknown',
+            [`${p}.manual_override_at`]: new Date(),
+            ...(stance !== undefined ? { [`${p}.stance`]: stance } : {}),
+            ...(client_sentiment !== undefined
+                ? { [`${p}.client_sentiment`]: client_sentiment } : {}),
+            ...(note ? { [`${p}.review_reason`]: String(note).slice(0, 500) } : {}),
+        };
+
+        /**
+         * Alert and Content are keyed differently from Grievance, so match on whichever
+         * id the document actually carries. withTenant is non-negotiable here: without
+         * it one tenant could resolve another tenant's queue item.
+         */
+        const Model = cfg.model();
+        const idMatch = type === 'alerts'
+            ? { $or: [{ id: req.params.id }, { alert_id: req.params.id }] }
+            : (type === 'content'
+                ? { $or: [{ id: req.params.id }, { content_id: req.params.id }] }
+                : { id: req.params.id });
+
+        const updated = await Model.findOneAndUpdate(
+            { ...withTenant(req), ...idMatch },
+            { $set: update },
+            { new: true }
+        ).select(`id ${p}`).lean();
+
+        if (!updated) return res.status(404).json({ message: `${type} item not found` });
+        res.json({ ok: true, type, item: updated });
+    } catch (error) {
+        console.error('[reviewGrievanceStance]', error.message);
+        res.status(500).json({ message: error.message });
+    }
+};
+
 module.exports = {
+    getReviewQueue,
+    reviewGrievanceStance,
     importTweetByUrl,
     intakeFromAlerts,
     getSources,

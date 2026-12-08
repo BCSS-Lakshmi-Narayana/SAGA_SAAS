@@ -60,7 +60,7 @@ export const DashboardProvider = ({ children }) => {
     if (isColdStart) setLoading(true);
 
     try {
-      const [dashStatsRes, reportsStatsRes, grievancesStatsRes, sentimentRes, categoryAnalyticsRes, karimnagarRes] = await Promise.all([
+      const [dashStatsRes, reportsStatsRes, grievancesStatsRes, sentimentRes, categoryAnalyticsRes, constituencyRes] = await Promise.all([
         api.get('/alerts/dashboard-stats'),
         api.get('/reports/stats'),
         api.get('/grievances/dashboard-stats'),
@@ -97,20 +97,20 @@ export const DashboardProvider = ({ children }) => {
       // Grievances from lightweight backend stats
       const grievanceData = grievancesStatsRes.data?.byPlatform || {};
 
-      // Karimnagar summary is the canonical BSK number shown across the
+      // The constituency summary is the canonical number shown across the
       // app. Synthesise the dashboard's "Sentiment Analysis" payload from
       // it so the Sentiment card and the Constituency Map card always agree.
-      const karimnagar = karimnagarRes?.data || null;
-      const sentimentAnalytics = karimnagar
+      const constituency = constituencyRes?.data || null;
+      const sentimentAnalytics = constituency
         ? {
             distribution: {
-              positive: karimnagar.positive || 0,
-              negative: karimnagar.negative || 0,
-              neutral:  karimnagar.neutral  || 0
+              positive: constituency.positive || 0,
+              negative: constituency.negative || 0,
+              neutral:  constituency.neutral  || 0
             },
             topNegative: (sentimentRes?.data?.topNegative) || [],
-            total: karimnagar.total || 0,
-            scope: 'karimnagar'
+            total: constituency.total || 0,
+            scope: 'constituency'
           }
         : (sentimentRes?.data || null);
 
@@ -119,7 +119,7 @@ export const DashboardProvider = ({ children }) => {
         alertPendingReportData,
         reportData,
         grievanceData,
-        karimnagarSummary: karimnagar,
+        constituencySummary: constituency,
         sentimentAnalytics,
         categoryAnalytics: categoryAnalyticsRes.data || null
       };

@@ -78,6 +78,18 @@ router.post('/tenants/:tenantId/:type/keywords', canManage, superAdminController
 router.post('/tenants/:tenantId/:type/keywords/scan', canManage, superAdminController.scanTenantKeywords);
 router.delete('/tenants/:tenantId/:type/keywords/:keywordId', canManage, superAdminController.deleteTenantKeyword);
 
+// Tenant Stance-Roster Management (proxied to the political-state saga).
+// The roster drives every stance verdict, so writes need manage permission; the
+// commit endpoint is also what flips onboarding.roster_set, and therefore what
+// turns roster-based analysis on for the tenant.
+router.get('/tenants/:tenantId/:type/roster', superAdminController.getTenantRoster);
+router.put('/tenants/:tenantId/:type/roster/camps', canManage, superAdminController.saveTenantRosterCamps);
+router.post('/tenants/:tenantId/:type/roster/preview', canManage, superAdminController.previewTenantRoster);
+router.post('/tenants/:tenantId/:type/roster/commit', canManage, superAdminController.commitTenantRoster);
+router.post('/tenants/:tenantId/:type/roster/entity', canManage, superAdminController.saveTenantRosterEntity);
+router.put('/tenants/:tenantId/:type/roster/entity/:key', canManage, superAdminController.saveTenantRosterEntity);
+router.delete('/tenants/:tenantId/:type/roster/entity/:key', canManage, superAdminController.deleteTenantRosterEntity);
+
 // Tenant Event Management (proxied to the tenant's Saga backend)
 router.get('/tenants/:tenantId/:type/events', superAdminController.getTenantEvents);
 router.post('/tenants/:tenantId/:type/events', canManage, superAdminController.createTenantEvent);

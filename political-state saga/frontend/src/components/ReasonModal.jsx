@@ -4,6 +4,9 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { ExternalLink, Shield, AlertTriangle, TrendingUp, Tag, MessageSquare, Scale, FileWarning, Brain, ChevronDown, ChevronUp, ShieldCheck, Pencil, X as XIcon, Loader2, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import {
+    getAlertStance, stanceBadgeText, toneClasses, stanceSourceText,
+} from '../lib/sentiment';
 import ForensicResults from './ForensicResults';
 
 // Backend-aligned bands (alertController RISK_LEVEL_SCORE_MAP). 'critical' is
@@ -43,6 +46,17 @@ const ReasonModal = ({ open, onClose, alert, content, analysis, onRiskLevelChang
     
     const rawRiskLevel = String(alert?.risk_level || fullAnalysis.risk_level || 'low').toLowerCase();
     const sentiment = String(llm.sentiment || fullAnalysis.sentiment || alert?.threat_details?.sentiment || 'neutral').toLowerCase();
+    /**
+     * Alerts carry their verdict under `alert.political`, copied from the Content row
+     * when the alert was raised. getAlertStance knows that read order. Velocity and
+     * new-post alerts on unscored content have no verdict at all — those come back
+     * `inferred: true` and are shown as not-analysed rather than as neutral (RULE 2).
+     */
+    const stanceVerdict = {
+        ...getAlertStance(alert),
+        sourceTag: alert?.political?.stance_source,
+    };
+    const stanceTone = toneClasses(stanceVerdict.tone);
     const riskScore = llm.score ?? alert?.threat_details?.risk_score ?? fullAnalysis.risk_score ?? alert?.risk_score ?? 0;
     const category = llm.category || alert?.threat_details?.intent || fullAnalysis.intent || alert?.primary_intent || '';
     
@@ -182,9 +196,36 @@ const ReasonModal = ({ open, onClose, alert, content, analysis, onRiskLevelChang
                             )}
                         </div>
                         {!isEditingSentiment ? (
+                            <>
                             <Badge className={cn('text-sm px-3 py-1', sentimentConfig.color)}>
                                 {sentimentConfig.icon} {sentimentConfig.label}
                             </Badge>
+                        {/**
+                          * The target-aware verdict, read through lib/sentiment.js (RULE 1:
+                          * one read order everywhere). This is SEPARATE from the Sentiment
+                          * badge above, deliberately:
+                          *   Sentiment = the tone of the text
+                          *   Stance    = its effect on the client
+                          * An attack on the opposition is negative in tone and SUPPORTIVE
+                          * of the client. Showing only the first is what made a win look
+                          * like a problem. The sentiment override above still edits the
+                          * sentiment field only; stance comes from the roster matrix.
+                          */}
+                        <div className="mt-2">
+                            <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">
+                                Stance
+                            </div>
+                            <Badge
+                                className={cn('text-sm px-3 py-1', stanceTone.badge,
+                                    stanceVerdict.inferred && 'opacity-70 italic')}
+                                title={stanceVerdict.inferred
+                                    ? 'No stance stored — the pipeline has not scored this item'
+                                    : `${stanceVerdict.stance} · via ${stanceSourceText(stanceVerdict.sourceTag)}`}
+                            >
+                                {stanceBadgeText(stanceVerdict)}
+                            </Badge>
+                        </div>
+                            </>
                         ) : (
                             <div className="space-y-2">
                                 <div className="flex flex-wrap gap-1">

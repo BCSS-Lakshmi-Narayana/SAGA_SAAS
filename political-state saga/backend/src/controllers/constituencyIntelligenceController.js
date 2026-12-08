@@ -23,6 +23,7 @@
 const Grievance = require('../models/Grievance');
 const Candidate = require('../models/Candidate');
 const { withTenant } = require('../utils/tenantFilter');
+const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const cacheService = require('../services/cacheService');
 const { resolveTenantGeo } = require('../services/tenantGeoService');
 const {
@@ -612,13 +613,8 @@ const getConstituencyNarrative = async (req, res) => {
     const baseMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: since } });
     const prevMatch = withTenant(req, { is_active: true, 'detected_location.constituency': constFilter, post_date: { $gte: prevSince, $lt: since } });
 
-    const sentimentGroup = {
-      _id: null,
-      total: { $sum: 1 },
-      positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
-      negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
-      neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
-    };
+    // Tone counts unchanged; client-relative + per-stance counts added beside them.
+    const sentimentGroup = { _id: null, ...sentimentAccumulators() };
 
     const [curAgg, prevAgg, volume, platforms, influencers, recent] = await Promise.all([
       Grievance.aggregate([{ $match: baseMatch }, { $group: sentimentGroup }]),
@@ -657,6 +653,10 @@ const getConstituencyNarrative = async (req, res) => {
 
     const cur = curAgg[0] || { total: 0, positive: 0, negative: 0, neutral: 0 };
     const prev = prevAgg[0] || { total: 0, positive: 0, negative: 0, neutral: 0 };
+    // Same rows read client-relatively. `cur`/`prev` above stay tone-based so
+    // every number already on screen keeps its meaning.
+    const curClient = readBucket(curAgg[0] || {});
+    const prevClient = readBucket(prevAgg[0] || {});
     const pct = (n, t) => (t > 0 ? Math.round((n / t) * 100) : 0);
     // Sentiment score 0-100 (positive weight 1, neutral 0.5).
     const scoreOf = (s) => (s.total > 0 ? Math.round(((s.positive + 0.5 * s.neutral) / s.total) * 100) : 0);
@@ -704,6 +704,14 @@ const getConstituencyNarrative = async (req, res) => {
     if (platformMix.length) insights.push(`Most conversation on ${platformMix[0].label} (${platformMix[0].pct}%).`);
     const negTop = topCatOf('negative');
     if (negTop && pct(cur.negative, cur.total) >= 25) insights.push(`Elevated negative sentiment — “${negTop.name}” is the main driver; consider a response.`);
+    // Client-relative line, stated only when enough of this window was actually
+    // scored for the client. Below that, the number is mostly legacy tone
+    // wearing a client label, and saying it would mislead.
+    if (curClient.coverage.client_relative_pct >= 60 && curClient.total > 0) {
+      const adversePct = pct(curClient.client.negative, curClient.total);
+      const favourPct = pct(curClient.client.positive, curClient.total);
+      if (adversePct >= 25) insights.push(`${adversePct}% of this conversation reads as adverse to you (${favourPct}% favourable).`);
+    }
     if (cur.total === 0) insights.push('No social mentions detected for this constituency in the selected window.');
 
     const payload = {
@@ -720,6 +728,21 @@ const getConstituencyNarrative = async (req, res) => {
         neutral_pct: pct(cur.neutral, cur.total),
         score: curScore,
         score_change: curScore - prevScore,
+      },
+      // Effect on THIS client, which is a different question from the tone
+      // above. `coverage` says how much of the window was genuinely scored
+      // client-relatively vs falling back to legacy tone.
+      client_sentiment: {
+        total: curClient.total,
+        positive: curClient.client.positive,
+        negative: curClient.client.negative,
+        neutral: curClient.client.neutral,
+        positive_pct: pct(curClient.client.positive, curClient.total),
+        negative_pct: pct(curClient.client.negative, curClient.total),
+        neutral_pct: pct(curClient.client.neutral, curClient.total),
+        previous_negative_pct: pct(prevClient.client.negative, prevClient.total),
+        stance: curClient.stance,
+        coverage: curClient.coverage,
       },
       volume_trend: volume.map((v) => ({ date: v._id, count: v.count })),
       platforms: platformMix,
