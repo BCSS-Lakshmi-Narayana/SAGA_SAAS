@@ -65,6 +65,18 @@ export const STANCE_LABELS = {
   anti_target_indirect: { label: 'opposing', tone: 'negative' },
 };
 
+/**
+ * Bordered classes for the stance chip, keyed by tone. Same shape Karnataka puts on
+ * `stance.cls`, so the chip reads identically in both apps.
+ */
+export const STANCE_CLASSES = {
+  positive: 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+  negative: 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
+  neutral: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+};
+
+export const stanceClasses = (tone) => STANCE_CLASSES[tone] || STANCE_CLASSES.neutral;
+
 /** True when the stance says the post helps the client only by hurting the opposition. */
 export const isIndirect = (stance) => /_indirect$/.test(String(stance || ''));
 
@@ -81,21 +93,26 @@ export const resolveStance = (rawStance, fallbackSentiment) => {
   const stance = String(rawStance || '').toLowerCase().trim();
   const known = STANCE_LABELS[stance];
   if (known) {
-    return { ...known, stance, inferred: false, indirect: isIndirect(stance) };
+    // `cls` mirrors Karnataka's stance.cls so a consumer can render the chip without
+    // also importing the class table.
+    return {
+      ...known, stance, inferred: false, indirect: isIndirect(stance),
+      cls: STANCE_CLASSES[known.tone],
+    };
   }
 
   // No stance stored. Describe it from the client sentiment if there is one, and SAY that
   // it is inferred — never present it as a verdict the pipeline reached.
   const tone = normalizeSentiment(fallbackSentiment);
   if (tone === 'positive') {
-    return { label: 'supportive', tone, stance: null, inferred: true, indirect: false };
+    return { label: 'supportive', tone, stance: null, inferred: true, indirect: false, cls: STANCE_CLASSES[tone] };
   }
   if (tone === 'negative') {
-    return { label: 'opposing', tone, stance: null, inferred: true, indirect: false };
+    return { label: 'opposing', tone, stance: null, inferred: true, indirect: false, cls: STANCE_CLASSES[tone] };
   }
 
   // RULE 2: unknown is neutral, never positive.
-  return { label: 'neutral', tone: 'neutral', stance: null, inferred: true, indirect: false };
+  return { label: 'neutral', tone: 'neutral', stance: null, inferred: true, indirect: false, cls: STANCE_CLASSES.neutral };
 };
 
 /**
@@ -124,6 +141,126 @@ export const getAlertStance = (alert) => {
     a.stance || alert?.political?.stance,
     a.client_sentiment || alert?.political?.client_sentiment,
   );
+};
+
+/* ════════════════════════════════════════════════════════════════════════════════════
+ * RAW SENTIMENT — the tone of the TEXT.
+ *
+ * Ported from the Karnataka app's lib/sentiment.js, which is the reference for how
+ * these labels read on screen. This half was missing here: we had stance readers only,
+ * so a record with no stored stance had nothing to fall back to and every card showed
+ * the same flat "neutral (not analysed)".
+ *
+ * `generic_sentiment` is checked BEFORE `sentiment`: it is the field the stance pipeline
+ * writes for "tone of the text", while the flat `sentiment` is the older pre-stance
+ * field. Reading the legacy one first would show a stale verdict on a re-scored record.
+ *
+ * RULE 2 APPLIES HERE TOO. The risk_level fallback maps medium/high/critical to negative
+ * but deliberately does NOT map `low` to positive: low risk is shared by positive AND
+ * neutral posts, so it cannot claim good news.
+ * ════════════════════════════════════════════════════════════════════════════════════ */
+
+/** Raw tone of an alert. The client-relative verdict is getAlertStance. */
+export const getAlertSentiment = (alert, content) => {
+  const raw = alert?.analysis?.generic_sentiment
+    || alert?.political?.generic_sentiment
+    || alert?.llm_analysis?.generic_sentiment
+    || alert?.llm_analysis?.sentiment
+    || alert?.analysis?.sentiment
+    || alert?.political?.sentiment
+    || content?.analysis?.generic_sentiment
+    || content?.political?.generic_sentiment
+    || content?.analysis?.sentiment
+    || content?.political?.sentiment
+    || '';
+
+  const direct = normalizeSentiment(raw);
+  if (direct) return direct;
+
+  // Nothing tone-shaped stored. Risk follows tone, so a raised risk level implies a
+  // negative post — but `low` cannot imply a positive one (RULE 2).
+  const level = String(alert?.risk_level || '').toLowerCase();
+  if (level === 'medium' || level === 'high' || level === 'critical') return 'negative';
+  return 'neutral';
+};
+
+/** Raw tone of a mention/grievance. */
+export const getGrievanceSentiment = (grievance) => {
+  const a = (grievance && grievance.analysis) || {};
+  const raw = a.generic_sentiment
+    || a.sentiment
+    || a.llm_analysis?.generic_sentiment
+    || a.llm_analysis?.sentiment
+    || '';
+  return normalizeSentiment(raw) || 'neutral';
+};
+
+/**
+ * Raw tone of a news article.
+ *
+ * Returns null rather than defaulting to 'neutral' when nothing is stored, so a card can
+ * omit the badge entirely instead of asserting a tone it does not have — the Karnataka
+ * news card does the same via its 'unknown' bucket.
+ */
+export const getNewsSentiment = (article) => {
+  const a = (article && article.analysis) || {};
+  return normalizeSentiment(a.generic_sentiment || a.sentiment);
+};
+
+/**
+ * The rationale that actually produced the badge.
+ *
+ * Ported from Karnataka, where its docblock records why it exists: the generic
+ * `reasoning` field is Pass A's output — a separate, earlier LLM call whose own
+ * political read is NOT what the badge shows. Printing Pass A's text under Stage 5's
+ * label is what made the explanation contradict the verdict above it.
+ *
+ * Read order, most authoritative first:
+ *   1. `stance_rationale`     — the Stage 5 matrix's own reasoning. This is the only
+ *                               field that explains the stance the badge displays, and
+ *                               it is the one field present on Grievance, Content AND
+ *                               Alert (see each model's schema).
+ *   2. `political_reasoning`  — the model's political read (Grievance / Content only).
+ *   3. nested llm_analysis copies, for older records.
+ *
+ * Returns '' when there is no political rationale, so a caller can fall back to its own
+ * generic explanation rather than showing nothing. NewsArticle has no rationale field at
+ * all, so articles always take that fallback.
+ */
+export const getReasoning = (record) => (
+  record?.analysis?.stance_rationale
+  || record?.political?.stance_rationale
+  || record?.stance_rationale
+  || record?.analysis?.political_reasoning
+  || record?.political?.reasoning
+  || record?.political_reasoning
+  || record?.analysis?.llm_analysis?.political_reasoning
+  || record?.llm_analysis?.political_reasoning
+  || ''
+);
+
+/** True when the pipeline routed this record to a human rather than publishing it. */
+export const needsReview = (record) => Boolean(
+  record?.analysis?.needs_review
+  || record?.political?.needs_review
+  || record?.needs_review,
+);
+
+/**
+ * THE read order for a NewsArticle.
+ *
+ * Same shape as a Grievance (`analysis.stance` + `analysis.client_sentiment`), but given
+ * its own function on purpose: a reader looking at a news card should not have to know
+ * that news happens to share Grievance's layout, and if the two ever diverge this is the
+ * one line that changes.
+ *
+ * Note the stored default for news `stance` is `''`, not null — resolveStance treats both
+ * as "no stance", so an un-analysed article is marked `inferred` rather than shown as a
+ * confident neutral (RULE 2).
+ */
+export const getNewsStance = (article) => {
+  const a = (article && article.analysis) || {};
+  return resolveStance(a.stance, a.client_sentiment);
 };
 
 /** Counts by label, for rollups. Unanalysed records land in `neutral`, never `positive`. */
@@ -167,6 +304,29 @@ export const TONE_CLASSES = {
 
 export const toneClasses = (tone) => TONE_CLASSES[tone] || TONE_CLASSES.neutral;
 
+
+/** Solid badge for the RAW sentiment. Neutral carries no risk, so grey - not amber. */
+export const sentimentBadgeClass = (sentiment) => {
+  switch (sentiment) {
+    case 'negative': return 'bg-red-600 text-white';
+    case 'positive': return 'bg-emerald-500 text-white';
+    default: return 'bg-slate-500 text-white';
+  }
+};
+
+/** The card's left accent bar - coloured by TONE, not by risk level. */
+export const sentimentBorderClass = (sentiment) => {
+  switch (sentiment) {
+    case 'negative': return 'bg-red-500';
+    case 'positive': return 'bg-emerald-500';
+    default: return 'bg-slate-400';
+  }
+};
+
+/** Capitalised tone label, as the mention and news cards render it. */
+export const SENTIMENT_LABELS = { positive: 'Positive', negative: 'Negative', neutral: 'Neutral' };
+export const sentimentLabel = (sentiment) => SENTIMENT_LABELS[sentiment] || 'Neutral';
+
 /** Human-facing text for the stance badge, including the inferred caveat (RULE 2). */
 export const stanceBadgeText = (resolved) => {
   if (!resolved) return 'not analysed';
@@ -197,6 +357,16 @@ export default {
   getGrievanceStance,
   getContentStance,
   getAlertStance,
+  getNewsStance,
+  getAlertSentiment,
+  getGrievanceSentiment,
+  getNewsSentiment,
+  needsReview,
+  getReasoning,
+  stanceClasses,
+  sentimentBadgeClass,
+  sentimentBorderClass,
+  sentimentLabel,
   tallyByLabel,
   toneClasses,
   stanceBadgeText,

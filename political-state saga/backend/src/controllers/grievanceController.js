@@ -7,6 +7,7 @@ const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
 const { withTenant } = require('../utils/tenantFilter');
 const { buildStanceFilter } = require('../utils/stanceFilter');
+const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { logHistory } = require('../services/historyLogService');
 const { grievanceScopeFilter, constituencyMatch, scopeCacheKey } = require('../services/userScopeService');
 const Candidate = require('../models/Candidate');
@@ -837,6 +838,18 @@ const getGrievances = async (req, res) => {
             'suggestion.category': 1,
             escalation_count: 1,
             'analysis.sentiment': 1,
+            /* Target-aware verdict. WITHOUT these three, lib/sentiment.js finds no
+             * stance on a list row, falls through to RULE 2, and every mention card
+             * shows "neutral (not analysed)" no matter what was actually stored. */
+            'analysis.stance': 1,
+            'analysis.client_sentiment': 1,
+            'analysis.stance_source': 1,
+            /* The rationale the analysis modal shows under the stance badge. Without
+             * these it fell back to Pass A's `llm_analysis.reasoning`, whose political
+             * read is a different call's - so the text argued against the label. */
+            'analysis.stance_rationale': 1,
+            'analysis.political_reasoning': 1,
+            'analysis.needs_review': 1,
             'analysis.grievance_type': 1,
             'analysis.category': 1,
             'analysis.risk_level': 1,
@@ -857,7 +870,11 @@ const getGrievances = async (req, res) => {
             is_active: 1
         };
 
-        const [grievancesRaw, total, sentimentRows] = await Promise.all([
+        /* The list filter minus the stance facet - see the aggregate below. */
+        const stanceFacetQuery = { ...findQuery };
+        delete stanceFacetQuery['analysis.stance'];
+
+        const [grievancesRaw, total, sentimentRows, stanceRows] = await Promise.all([
             Grievance.find(findQuery)
                 .select(listProjection)
                 .sort(cursor ? { post_date: -1, id: -1 } : sort)
@@ -875,6 +892,16 @@ const getGrievances = async (req, res) => {
                 : Grievance.aggregate([
                     { $match: findQuery },
                     { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
+                ]),
+            /* Client-impact facet for the Impact chips. Matched WITHOUT the stance
+             * filter, so an active selection does not zero out the other chips -
+             * a facet that moves with its own filter always reads 0 for whatever
+             * is not currently selected. */
+            cursor
+                ? Promise.resolve(undefined)
+                : Grievance.aggregate([
+                    { $match: stanceFacetQuery },
+                    { $group: { _id: null, ...sentimentAccumulators({ prefix: 'analysis', tone: false }) } }
                 ])
         ]);
 
@@ -907,7 +934,14 @@ const getGrievances = async (req, res) => {
                 pages: typeof total === 'number' ? Math.ceil(total / limitNum) : undefined,
                 hasMore,
                 nextCursor,
-                ...(sentimentCounts ? { sentiment_counts: sentimentCounts } : {})
+                ...(sentimentCounts ? { sentiment_counts: sentimentCounts } : {}),
+                ...(stanceRows ? (() => {
+                    const b = readBucket(stanceRows[0] || {});
+                    return {
+                        stance_counts: { total: b.total, ...b.stance },
+                        stance_coverage: b.coverage,
+                    };
+                })() : {})
             }
         };
         if (cacheKey) {

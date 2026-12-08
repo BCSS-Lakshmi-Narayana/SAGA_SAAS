@@ -4,9 +4,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ExternalLink, Shield, AlertTriangle, TrendingUp, Tag, MessageSquare, Scale, FileWarning, Brain, ChevronDown, ChevronUp, Pencil, Check, X, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import {
-    getGrievanceStance, stanceBadgeText, toneClasses, stanceSourceText,
-} from '../../lib/sentiment';
+import { getGrievanceStance, stanceBadgeText, toneClasses, stanceSourceText, getReasoning } from '../../lib/sentiment';
 
 // Same bands the backend uses when overriding risk level (low: 20, medium: 50, high: 75, critical: 92)
 const RISK_LEVELS = [
@@ -326,8 +324,13 @@ const GrievanceAnalysisModal = ({ open, onClose, grievance, onRiskLevelChange, o
                         </button>
                         {isReasoningExpanded && (
                             <div className="mt-2 text-sm text-gray-700 leading-relaxed bg-indigo-50/50 rounded-lg p-3 border border-indigo-100">
-                                {(llmAnalysis?.reasoning || explanation) ? (
-                                    <div>{llmAnalysis?.reasoning || explanation}</div>
+                                {/* The STANCE's own rationale first. `llm_analysis.reasoning`
+                                    is Pass A's output — an earlier, separate call whose
+                                    political read is not what the badge above shows, so
+                                    printing it here made the explanation contradict the
+                                    verdict it sat under. */}
+                                {(getReasoning(grievance) || llmAnalysis?.reasoning || explanation) ? (
+                                    <div>{getReasoning(grievance) || llmAnalysis?.reasoning || explanation}</div>
                                 ) : (
                                     <ul className="list-disc pl-4 space-y-1">
                                         {safeReasons.length > 0 ? safeReasons.map((r, i) => (

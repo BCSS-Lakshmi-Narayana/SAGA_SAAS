@@ -750,7 +750,12 @@ const emptyAlertStats = () => ({
 const buildAlertStats = async (params = {}, options = {}) => {
   const { req, skipPendingCount = true } = { skipPendingCount: true, ...options };
   const { risk_level, search, platform, startDate, endDate, alert_type, keyword, category, topic_classification } = params;
-  const query = req ? withTenant(req) : {};
+  /* Fails CLOSED. The old `req ? withTenant(req) : {}` substituted an UNSCOPED filter
+   * when req was absent, bypassing the one safety withTenant provides: with no tenant
+   * it returns a `__NO_TENANT__` sentinel so the query matches nothing instead of
+   * every tenant. All callers pass req today, so this changes no behaviour now - it
+   * removes a trap that would have leaked across tenants the moment one did not. */
+  const query = withTenant(req);
   // Stats must count exactly what the list shows, or the tiles contradict the page.
   if (req) Object.assign(query, await alertScopeFilter(req));
   console.log('[buildAlertStats] Query with tenant:', { tenant_id: query.tenant_id, req_tenantId: req?.tenantId });

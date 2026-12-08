@@ -4,6 +4,7 @@ const RssLanguage = require('../models/RssLanguage');
 const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
 const { buildStanceFilter } = require('../utils/stanceFilter');
+const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { logHistory } = require('../services/historyLogService');
 const { constituencyScopeFor, constituencyMatch } = require('../services/userScopeService');
 
@@ -92,12 +93,27 @@ exports.getArticles = async (req, res) => {
     const sentimentBase = { ...filter };
     delete sentimentBase['analysis.sentiment'];
 
-    const [articles, total, sentimentAgg] = await Promise.all([
+    /**
+     * Stance facet, for the Client Impact chips.
+     *
+     * Drops the stance filter the same way the block above drops the sentiment one, so
+     * an already-filtered reader still sees what the other chips would return instead of
+     * zeros. Uses the shared accumulator builder, so these counts cannot drift from the
+     * ones the alerts and dashboard screens show.
+     */
+    const stanceBase = { ...filter };
+    delete stanceBase['analysis.stance'];
+
+    const [articles, total, sentimentAgg, stanceAgg] = await Promise.all([
       NewsArticle.find(filter).sort({ published_date: -1 }).skip(skip).limit(limitNum).lean(),
       NewsArticle.countDocuments(filter),
       NewsArticle.aggregate([
         { $match: sentimentBase },
         { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } },
+      ]),
+      NewsArticle.aggregate([
+        { $match: stanceBase },
+        { $group: { _id: null, ...sentimentAccumulators({ prefix: 'analysis', tone: false }) } },
       ]),
     ]);
 
@@ -106,9 +122,18 @@ exports.getArticles = async (req, res) => {
       if (row._id && sentiment_counts[row._id] !== undefined) sentiment_counts[row._id] = row.count;
     }
 
+    const stanceBucket = readBucket(stanceAgg[0] || {});
+
     res.json({
       articles,
-      pagination: { page: pageNum, pages: Math.ceil(total / limitNum), total, limit: limitNum, sentiment_counts },
+      pagination: {
+        page: pageNum, pages: Math.ceil(total / limitNum), total, limit: limitNum,
+        sentiment_counts,
+        // Beside sentiment_counts, never replacing it: effect on the client, and how
+        // much of this set actually carries a verdict rather than legacy tone.
+        stance_counts: { total: stanceBucket.total, ...stanceBucket.stance },
+        stance_coverage: stanceBucket.coverage,
+      },
       can_delete: canDeleteNews(req.user),
     });
   } catch (err) {

@@ -43,6 +43,20 @@ const INDIRECT_ONLY = [
 
 const STANCE_SOURCES = ['roster_matrix', 'llm_matrix_advisory', 'llm'];
 
+/**
+ * The coverage bucket: records the pipeline has NOT judged.
+ *
+ * Not a verdict, so it is deliberately absent from LABEL_TO_STANCES (and therefore from
+ * ALL_STANCES) - folding it in would let `stance_unscored` be treated as a stored value.
+ * It is still filterable, because "show me what we have not judged yet" is a real
+ * question while a re-analysis is outstanding, and the UI shows a count for it.
+ *
+ * In Mongo, `$in: [null, '']` also matches documents where the field is absent, which is
+ * what an un-analysed record actually looks like.
+ */
+const UNSCORED = 'unscored';
+const UNSCORED_VALUES = [null, ''];
+
 const split = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
   .map((s) => String(s).trim().toLowerCase())
   .filter(Boolean);
@@ -55,7 +69,9 @@ const split = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
 const expandStances = (raw) => {
   const out = new Set();
   for (const token of split(raw)) {
-    if (LABEL_TO_STANCES[token]) {
+    if (token === UNSCORED) {
+      UNSCORED_VALUES.forEach((v) => out.add(v));
+    } else if (LABEL_TO_STANCES[token]) {
       LABEL_TO_STANCES[token].forEach((s) => out.add(s));
     } else if (ALL_STANCES.includes(token)) {
       out.add(token);
@@ -127,6 +143,8 @@ const buildStanceFilter = (params = {}, prefix = 'analysis') => {
 module.exports = {
   LABEL_TO_STANCES,
   ALL_STANCES,
+  UNSCORED,
+  UNSCORED_VALUES,
   STANCE_SOURCES,
   expandStances,
   buildStanceFilter,

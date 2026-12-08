@@ -1,10 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { format, formatDistanceToNowStrict } from 'date-fns';
-import {
-    Heart, MessageCircle, Repeat2, BarChart3, Bookmark,
-    BadgeCheck, Play, Download, Loader2, Eye, Shield, Tag, MapPin, AlertTriangle, Trash2, AtSign,
-    ImageOff, Video as VideoIcon
-} from 'lucide-react';
+import { Heart, MessageCircle, Repeat2, BarChart3, Bookmark, BadgeCheck, Play, Download, Loader2, Eye, Tag, MapPin, AlertTriangle, Trash2, AtSign, ImageOff, Video as VideoIcon } from 'lucide-react';
 import { Card, CardContent } from '../ui/card';
 import { Button } from '../ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
@@ -12,7 +8,8 @@ import { normalizeMediaList } from '../AlertCards';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../../lib/grievanceUiPermissions';
-import { getGrievanceStance, stanceBadgeText, toneClasses } from '../../lib/sentiment';
+import { getGrievanceStance, getGrievanceSentiment, needsReview } from '../../lib/sentiment';
+import { VerdictBadge } from '../StanceBadge';
 import api from '../../lib/api';
 import { toast } from 'sonner';
 const GlobeIcon = ({ className }) => (
@@ -244,23 +241,17 @@ const ActionButtons = ({ grievance, onAction, isDownloading = false }) => {
  */
 const SentimentBadge = ({ analysis }) => {
     if (!analysis?.analyzed_at) return null;
-    const verdict = getGrievanceStance({ analysis });
-    const tone = toneClasses(verdict.tone);
+    // Renders through the shared VerdictBadge so this card, the alert cards and the
+    // news cards apply ONE rule: the stance label when the pipeline stored one, else
+    // the raw sentiment label. Previously this drew its own chip and showed
+    // "neutral (not analysed)" for every unscored row, which told the reader nothing.
     return (
-        <span
-            className={cn(
-                'inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded ring-1',
-                tone.badge,
-                tone.border,
-                verdict.inferred && 'opacity-70 italic'
-            )}
-            title={verdict.inferred
-                ? 'No stance was stored for this post — shown from its sentiment only'
-                : `stance: ${verdict.stance}`}
-        >
-            <Shield className="h-2.5 w-2.5" />
-            {stanceBadgeText(verdict)}
-        </span>
+        <VerdictBadge
+            verdict={getGrievanceStance({ analysis })}
+            sentiment={getGrievanceSentiment({ analysis })}
+            source={analysis.stance_source}
+            review={needsReview({ analysis })}
+        />
     );
 };
 

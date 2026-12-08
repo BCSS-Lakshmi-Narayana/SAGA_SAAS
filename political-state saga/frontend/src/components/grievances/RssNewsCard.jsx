@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Calendar, MapPin, ExternalLink, Rss, Globe, Tag, Clock, Trash2, BookOpen } from 'lucide-react';
 import { format } from 'date-fns';
 import { cn } from '../../lib/utils';
+import { getNewsStance, getNewsSentiment, needsReview } from '../../lib/sentiment';
+import { VerdictBadge } from '../StanceBadge';
 
 const CATEGORY_CONFIG = {
   crime:       { label: 'Crime',       color: 'bg-red-500    text-white' },
@@ -25,13 +27,16 @@ const LANG_CONFIG = {
   unknown: { label: '?',  color: 'bg-slate-100  text-slate-500  border-slate-200' },
 };
 
-// Same three buckets the mentions/alerts feed uses (the model returns
-// 'neutral', which the UI labels "Moderate" everywhere the user sees it).
-const SENTIMENT_CONFIG = {
-  positive: { label: 'Positive', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  negative: { label: 'Negative', color: 'bg-rose-50    text-rose-700    border-rose-200' },
-  neutral:  { label: 'Moderate', color: 'bg-amber-50   text-amber-700   border-amber-200' },
-};
+/*
+ * The old SENTIMENT_CONFIG chip lived here and read `analysis.sentiment` — the tone of
+ * the HEADLINE. That cannot answer the question a user actually has of a news article:
+ * is this good or bad for us? "CM's rival charged with fraud" is negative text and good
+ * news for a client opposing that rival, and this card used to paint it red.
+ *
+ * The verdict now comes from `analysis.stance` via lib/sentiment.js and renders through
+ * the shared StanceBadge, so this card, the alert cards and the mention cards cannot
+ * disagree about the same story.
+ */
 
 function timeAgo(date) {
   if (!date) return '';
@@ -59,7 +64,10 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
     || article.detected_location?.district
     || article.detected_location?.city
     || '';
-  const sentConfig    = SENTIMENT_CONFIG[article.analysis?.sentiment] || null;
+  const verdict       = getNewsStance(article);
+  // Raw tone, the fallback label when no stance was stored. Returns null when the
+  // article has no tone either, so the badge is omitted rather than asserting one.
+  const rawSentiment  = getNewsSentiment(article);
 
   return (
     <div
@@ -125,10 +133,16 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {sentConfig && (
-              <span className={cn('text-[9px] font-bold px-1.5 py-0.5 rounded-full border', sentConfig.color)}>
-                {sentConfig.label}
-              </span>
+            {/* One verdict badge: the stance label when stored, else the raw tone.
+                Nothing at all until the article has been analysed, so an untouched
+                article never shows a reassuring label. */}
+            {article.analysis?.analyzed_at && (
+              <VerdictBadge
+                verdict={verdict}
+                sentiment={rawSentiment}
+                source={article.analysis?.stance_source}
+                review={needsReview(article)}
+              />
             )}
             {article.scraped_at && (
               <span className="flex items-center gap-1 text-[10px] text-slate-400">

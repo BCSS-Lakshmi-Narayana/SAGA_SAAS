@@ -334,6 +334,17 @@ test('readBucket counts rows with no sentiment of any kind as unscored coverage'
   assert.strictEqual(b.coverage.client_relative_pct, 0);
 });
 
+test('coverage carries its own total so it can be passed around alone', () => {
+  // A UI guards on `stance_coverage.total > 0` before showing a low-coverage warning.
+  // Without `total` on the coverage object that guard is `undefined > 0` — always
+  // false — so the warning silently never renders and provisional verdicts read as
+  // settled ones.
+  const row = group(sentimentAccumulators(), [doc({ sentiment: 'positive' }), doc({})]);
+  const b = readBucket(row);
+  assert.strictEqual(b.coverage.total, 2);
+  assert.strictEqual(b.coverage.total, b.total, 'coverage.total must equal the bucket total');
+});
+
 test('readBucket on an empty row yields zeros, not NaN or undefined', () => {
   const b = readBucket({});
   assert.strictEqual(b.total, 0);
@@ -342,6 +353,7 @@ test('readBucket on an empty row yields zeros, not NaN or undefined', () => {
   assert.strictEqual(b.stance.unscored, 0);
   assert.strictEqual(b.coverage.client_relative_pct, 0);
   assert.strictEqual(b.coverage.unscored, 0);
+  assert.strictEqual(b.coverage.total, 0);
 });
 
 test('readBucket omits risk and engagement when the group did not compute them', () => {

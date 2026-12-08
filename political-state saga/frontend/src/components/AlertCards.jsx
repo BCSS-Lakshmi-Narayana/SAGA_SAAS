@@ -3,6 +3,31 @@ import React, { useState, useRef, useEffect, memo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MessageCircle, Repeat, Heart, BarChart2, MoreHorizontal, Share, CheckCircle2, ThumbsUp, Eye, ExternalLink, MessageSquare, Zap, Info, X, AlertTriangle, Shield, ShieldCheck, Download, Loader2, FileText, Share2, Check, XCircle, AlertCircle, FilePlus, ChevronDown, Image, Video, Plus, Twitter, Instagram, Facebook, Users, Trash2, Clock, Globe, Network, UserPlus, Search, ChevronRight } from 'lucide-react';
 import { formatDistanceToNow, format } from 'date-fns';
+import { getAlertStance, getAlertSentiment, needsReview } from '../lib/sentiment';
+import { VerdictBadge, RiskBadge } from './StanceBadge';
+
+/**
+ * The risk levels an alert can actually hold.
+ *
+ * TWO BUGS FIXED HERE, both in one inline array that was duplicated across the four
+ * action menus:
+ *
+ * 1. It offered 'Critical'. `Alert.risk_level` is enum ['low','medium','high'] and the
+ *    override endpoint validates against RISK_LEVEL_SCORE_MAP = {low,medium,high} — so
+ *    picking Critical could only ever return 400 "Invalid risk_level". The UI offered a
+ *    choice the backend cannot accept.
+ *
+ * 2. The labels read 'Low (Positive)' / 'Medium (Moderate)' / 'High (Negative)', which
+ *    equates risk with sentiment. That is the same conflation the verdict badge was
+ *    just fixed for: an attack on the opposition is HIGH risk and GOOD for the client,
+ *    so "High (Negative)" is wrong in exactly the way the old badge was. Risk is how
+ *    much attention a post needs; the stance says who it helps.
+ */
+const RISK_LEVEL_OPTIONS = [
+  { v: 'low', l: 'Low', c: 'text-emerald-600' },
+  { v: 'medium', l: 'Medium', c: 'text-amber-600' },
+  { v: 'high', l: 'High', c: 'text-red-600' },
+];
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from './ui/dialog';
@@ -1037,12 +1062,26 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
                 <div className="p-4 pl-5">
                     {/* Risk & Viral Badges (same row, absolute positioned) */}
                     <div className="absolute left-0 top-2.5 z-10 flex items-center gap-1.5">
-                        <div className={`rounded-r-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider shadow-sm ${(alert.risk_level === 'high' || alert.risk_level === 'critical') ? 'bg-red-600 text-white' :
-                            (alert.risk_level === 'medium') ? 'bg-amber-500 text-black' :
-                                'bg-emerald-500 text-white'
-                            }`}>
-                            {(alert.risk_level === 'high' || alert.risk_level === 'critical') ? 'negative' : alert.risk_level === 'medium' ? 'moderate' : 'positive'}
-                        </div>
+                        {/*
+                          * Verdict first, risk second — two different questions.
+                          *
+                          * This was ONE badge printing 'negative'/'moderate'/'positive'
+                          * off `risk_level`, so a low-risk alert read "positive" and an
+                          * attack on the opposition (high risk, GOOD news for the client)
+                          * read "negative". Risk is how much attention a post needs;
+                          * stance is whether it helps or hurts. Conflating them inverted
+                          * the verdict.
+                          *
+                          * VerdictBadge applies the Karnataka rule: the stance label when
+                          * one was stored, else the raw sentiment label.
+                          */}
+                        <VerdictBadge
+                            verdict={getAlertStance(alert)}
+                            sentiment={getAlertSentiment(alert, content)}
+                            source={alert.analysis?.stance_source || alert.political?.stance_source}
+                            review={needsReview(alert)}
+                        />
+                        <RiskBadge level={alert.risk_level} />
                         {alert.alert_type === 'velocity' && (
                             <div className="rounded-r-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider shadow-sm bg-white text-blue-900">
                                 Viral
@@ -1238,7 +1277,7 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <>
                                                 <div className="border-t border-border my-1" />
                                                 <div className="px-3 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Risk Level</div>
-                                                {[{ v: 'low', l: 'Low (Positive)', c: 'text-emerald-600' }, { v: 'medium', l: 'Medium (Moderate)', c: 'text-amber-600' }, { v: 'high', l: 'High (Negative)', c: 'text-red-600' }, { v: 'critical', l: 'Critical', c: 'text-red-700' }].map(opt => (
+                                                {RISK_LEVEL_OPTIONS.map(opt => (
                                                     <button
                                                         key={opt.v}
                                                         onClick={async (e) => { e.stopPropagation(); setShowActionDropdown(false); await onRiskLevelChange(alert, opt.v); }}
@@ -1886,13 +1925,14 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
                 <div className="px-4 pl-5 pt-3 pb-1.5">
                     {/* Risk & Viral Badges (same row, absolute positioned) */}
                     <div className="absolute left-0 top-2.5 z-10 flex items-center gap-1.5">
-                        <div className={`rounded-r-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider shadow-sm ${(alert.risk_level === 'high' || alert.risk_level === 'critical') ? 'bg-red-600 text-white' :
-                            (alert.risk_level === 'medium') ? 'bg-amber-500 text-black' :
-                                (alert.risk_level === 'low') ? 'bg-emerald-500 text-white' :
-                                    'bg-slate-400 text-white'
-                            }`}>
-                            {(alert.risk_level === 'high' || alert.risk_level === 'critical') ? 'negative' : alert.risk_level === 'medium' ? 'moderate' : 'positive'}
-                        </div>
+                        {/* Verdict then risk — separate axes; see the note in the X card. */}
+                        <VerdictBadge
+                            verdict={getAlertStance(alert)}
+                            sentiment={getAlertSentiment(alert, content)}
+                            source={alert.analysis?.stance_source || alert.political?.stance_source}
+                            review={needsReview(alert)}
+                        />
+                        <RiskBadge level={alert.risk_level} />
                     </div>
                     <div className="flex items-center gap-1.5">
                         {/* Content availability status */}
@@ -2244,7 +2284,7 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <>
                                                 <div className="border-t border-border my-1" />
                                                 <div className="px-3 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Risk Level</div>
-                                                {[{ v: 'low', l: 'Low (Positive)', c: 'text-emerald-600' }, { v: 'medium', l: 'Medium (Moderate)', c: 'text-amber-600' }, { v: 'high', l: 'High (Negative)', c: 'text-red-600' }, { v: 'critical', l: 'Critical', c: 'text-red-700' }].map(opt => (
+                                                {RISK_LEVEL_OPTIONS.map(opt => (
                                                     <button
                                                         key={opt.v}
                                                         onClick={async (e) => { e.stopPropagation(); setShowActionDropdown(false); await onRiskLevelChange(alert, opt.v); }}
@@ -2332,7 +2372,7 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <>
                                                 <div className="border-t border-border my-1" />
                                                 <div className="px-3 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Risk Level</div>
-                                                {[{ v: 'low', l: 'Low (Positive)', c: 'text-emerald-600' }, { v: 'medium', l: 'Medium (Moderate)', c: 'text-amber-600' }, { v: 'high', l: 'High (Negative)', c: 'text-red-600' }, { v: 'critical', l: 'Critical', c: 'text-red-700' }].map(opt => (
+                                                {RISK_LEVEL_OPTIONS.map(opt => (
                                                     <button
                                                         key={opt.v}
                                                         onClick={async (e) => { e.stopPropagation(); setShowActionDropdown(false); await onRiskLevelChange(alert, opt.v); }}
@@ -2409,7 +2449,7 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <>
                                                 <div className="border-t border-border my-1" />
                                                 <div className="px-3 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Risk Level</div>
-                                                {[{ v: 'low', l: 'Low (Positive)', c: 'text-emerald-600' }, { v: 'medium', l: 'Medium (Moderate)', c: 'text-amber-600' }, { v: 'high', l: 'High (Negative)', c: 'text-red-600' }, { v: 'critical', l: 'Critical', c: 'text-red-700' }].map(opt => (
+                                                {RISK_LEVEL_OPTIONS.map(opt => (
                                                     <button
                                                         key={opt.v}
                                                         onClick={async (e) => { e.stopPropagation(); setShowActionDropdown(false); await onRiskLevelChange(alert, opt.v); }}
