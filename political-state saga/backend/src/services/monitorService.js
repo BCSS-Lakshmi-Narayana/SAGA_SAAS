@@ -12,6 +12,9 @@ const { analyzeContent } = require('./analysisService');
 // Same builder the backfill uses, so a post classified on arrival and one classified
 // months later are stored in exactly the same shape.
 const { buildPoliticalBlock } = require('../utils/politicalBlock');
+const {
+  resolveRiskThresholds, scoreToLevel, applyRelevanceScore, mayEscalateForRelevance,
+} = require('../utils/riskThresholds');
 // Same location resolver the backfill uses, so a constituency never gets two
 // spellings depending on when the post was processed.
 const { loadLocationConfig, detectContentLocation } = require('../utils/contentLocation');
@@ -1529,6 +1532,22 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
   }
 };
 
+/**
+ * Score floor a velocity priority is allowed to impose on an alert.
+ *
+ * Derived from the tenant thresholds rather than the literals 80/45 this used to
+ * carry, and gated on stance: reach is not harm, so a supportive or unrelated post
+ * going viral is held below the high floor instead of being scored as a threat
+ * (M1.16 / R8).
+ */
+const velocityFloorFor = (priority, content, settings) => {
+  const t = resolveRiskThresholds(settings);
+  const canEscalate = mayEscalateForRelevance(content?.political?.stance);
+  if (priority === 'HIGH') return canEscalate ? t.high : t.high - 1;
+  if (priority === 'MEDIUM') return t.medium + 5;
+  return 0;
+};
+
 const scanSourceOnce = async (source, options = {}) => {
   if (!source) throw new Error('Source is required');
 
@@ -1596,9 +1615,21 @@ const scanSourceOnce = async (source, options = {}) => {
       viralPriority = velocity.highestPriority.priority;
       titlePrefix = `🔥 VIRAL: `;
 
-      // Logic: Viral High overrides Low/Medium Risk. Critical Risk overrides Viral.
-      if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
-      if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
+      /**
+       * Logic: Viral High overrides Low/Medium Risk. Critical Risk overrides Viral.
+       *
+       * Gated on stance. Engagement velocity says "a lot of people saw this", not
+       * "this harms the client" — so a supportive post going viral used to be filed
+       * `high` risk and pushed into the escalation queue. It still becomes an alert
+       * (alertType stays 'velocity' either way); it just is not called a threat.
+       */
+      if (mayEscalateForRelevance(content.political?.stance)) {
+        if (viralPriority === 'HIGH' && finalRiskLevel !== 'critical') finalRiskLevel = 'high';
+        if (viralPriority === 'MEDIUM' && finalRiskLevel === 'low') finalRiskLevel = 'medium';
+      } else if (viralPriority === 'HIGH' || viralPriority === 'MEDIUM') {
+        console.log(`[Monitor] Viral ${viralPriority} not escalated for ${content.content_id}: `
+          + `stance=${content.political?.stance || 'unknown'} is not a threat to the client`);
+      }
     } else if (analysis?.is_keyword_match) {
       alertType = 'keyword_risk';
     }
@@ -1639,7 +1670,11 @@ const scanSourceOnce = async (source, options = {}) => {
         intent: analysis?.intent || 'Monitor',
         reasons: analysis?.reasons || [],
         highlights: analysis?.highlights || [],
-        risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (velocity.highestPriority.priority === 'HIGH' ? 80 : 45) : 0),
+        // Velocity floors from the tenant's thresholds, not literals (M1.16 / R8).
+        risk_score: Math.max(
+          Number(analysis?.risk_score) || 0,
+          velocity ? velocityFloorFor(velocity.highestPriority.priority, content) : 0
+        ),
         violated_policies: analysis?.violated_policies || [],
         legal_sections: analysis?.legal_sections || []
       },
@@ -1663,7 +1698,11 @@ const scanSourceOnce = async (source, options = {}) => {
       content_ref_id: content.id,
       source_category: source?.category || null,
       matched_keywords: await matchConfiguredKeywords(description || content.text, keywords),
-      matched_keywords_normalized: [] // deprecated, use matched_keywords instead
+      matched_keywords_normalized: [], // deprecated, use matched_keywords instead
+      // The stance verdict for the post, so an alert can be read through
+      // labels.js / lib/sentiment.js without a second lookup. Undefined when the
+      // post was never politically classified (RULE 2 handles that case).
+      political: content.political || undefined,
     };
 
     // Check for existing alert to avoid duplicates
@@ -1722,8 +1761,9 @@ const toAlertRiskLevel = (analysisRiskLevel) => {
 
 const performFullAnalysis = async (content, settings, keywords, options = {}) => {
   try {
-    const high = settings.high_risk_threshold ?? settings.risk_threshold_high ?? 70;
-    const medium = settings.medium_risk_threshold ?? settings.risk_threshold_medium ?? 40;
+    // One resolver for the whole pipeline, so analysisService and velocityAlertService
+    // cannot disagree with this path about what 'high' means (M1.16 / R8).
+    const thresholds = resolveRiskThresholds(settings);
 
     //console.log(`[Analysis] Analyzing content ${content.content_id}...`);
     const textToAnalyze = (content.text || '') + ' ' + (content.scraped_content || '');
@@ -1771,7 +1811,11 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       // Background monitoring — 'routine' lane, bucketed per tenant so one
       // tenant's scan volume can never starve another's.
       tenantId: options.tenantId || options.tenant_id || null,
-      priority: options.priority || 'routine'
+      priority: options.priority || 'routine',
+      // This path already loaded Settings; pass the resolved floors through so the
+      // stance risk elevation inside analyzeContent uses the TENANT's high/medium
+      // instead of falling back to defaults (M1.16 / R8).
+      riskThresholds: thresholds,
     });
 
     // --- Layer 3: Hybrid Merging ---
@@ -1797,17 +1841,25 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
         });
       });
 
-      // 3. Override Risk Score if Keyword Weight is higher
-      if (keywordRiskScore > analysisData.risk_score) {
-        //console.log(`[Analysis] Overriding ML Score (${analysisData.risk_score}) with Keyword Score (${keywordRiskScore})`);
-        analysisData.risk_score = keywordRiskScore;
+      /**
+       * 3. Let the matched keyword's weight raise the score — but a keyword match
+       *    means "this concerns the client", NOT "this endangers the client". This
+       *    used to overwrite the score outright, so a SUPPORTIVE post mentioning a
+       *    high-weight tracked term was filed `high` risk and landed in the
+       *    escalation queue. applyRelevanceScore holds such a bump below the high
+       *    floor for pro-client/neutral/unrelated stances (M1.16 / R8).
+       */
+      const bumped = applyRelevanceScore(
+        analysisData.risk_score, keywordRiskScore, analysisData.stance, thresholds
+      );
+      if (bumped.capped) {
+        console.log(`[Analysis] Keyword weight ${keywordRiskScore} held below the high `
+          + `floor for ${content.content_id}: stance=${analysisData.stance} is not a threat`);
       }
+      analysisData.risk_score = bumped.score;
 
-      // 4. Force Risk Level based on new score
-      if (analysisData.risk_score >= 85) analysisData.risk_level = 'critical';
-      else if (analysisData.risk_score >= high) analysisData.risk_level = 'high';
-      else if (analysisData.risk_score >= medium) analysisData.risk_level = 'medium';
-      else if (analysisData.risk_score > 0) analysisData.risk_level = 'low';
+      // 4. Derive the level from the score with the tenant's own thresholds.
+      analysisData.risk_level = scoreToLevel(analysisData.risk_score, thresholds);
     }
 
     console.log(`[Analysis] Final Result for ${content.content_id}: Score=${analysisData.risk_score}, Level=${analysisData.risk_level}`);
@@ -1943,6 +1995,9 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     content.sentiment = analysisData.sentiment || 'neutral';
     content.violated_policies = analysisData.violated_policies || [];
     content.legal_sections = analysisData.legal_sections || [];
+    // Needed by the velocity/new-post alert builders further down: they decide
+    // whether a viral post may be escalated, and that depends on its stance.
+    content.political = contentPatch.political;
 
     const alertRiskLevel = toAlertRiskLevel(analysisData.risk_level);
     if (!alertRiskLevel) return false;
@@ -2173,7 +2228,11 @@ const rescanContent = async (tenantId) => {
         })(),
         threat_details: {
           reasons: analysis?.reasons || [],
-          risk_score: Math.max(Number(analysis?.risk_score) || 0, velocity ? (viralPriority === 'HIGH' ? 80 : 45) : 0),
+          // Tenant thresholds, stance-gated — same rule as the live scan path.
+          risk_score: Math.max(
+            Number(analysis?.risk_score) || 0,
+            velocity ? velocityFloorFor(viralPriority, content, settings) : 0
+          ),
         },
         violated_policies: analysis?.violated_policies || [],
         legal_sections: analysis?.legal_sections || [],
@@ -2184,7 +2243,9 @@ const rescanContent = async (tenantId) => {
         tenant_id: tenantId,
         source_category: contentSource?.category || null,
         matched_keywords: await matchConfiguredKeywords(content.text || content.scraped_content, keywords),
-        matched_keywords_normalized: [] // deprecated, use matched_keywords instead
+        matched_keywords_normalized: [], // deprecated, use matched_keywords instead
+        // Stance verdict, so a rescan-produced alert reads like any other.
+        political: content.political || undefined,
       };
 
       let existingAlert = await Alert.findOne({ tenant_id: tenantId, content_id: content.id });

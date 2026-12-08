@@ -1641,14 +1641,14 @@ const superAdminController = {
   },
 
   // GET /api/super-admin/tenants/:tenantId/grievance-dashboard  (platform-wise)
-  // Force bsk_only=false so the platform totals reflect ALL grievances and
+  // Force client_only=false so the platform totals reflect ALL grievances and
   // reconcile with the Total card (the tenant app's getDashboardStats otherwise
-  // defaults to the BSK-relevant subset).
+  // defaults to the client-relevant subset).
   getTenantGrievanceDashboard: async (req, res) => {
     try {
       const tenant = await actAsTenant(req, req.params.tenantId);
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
-      req.query = { ...req.query, bsk_only: 'false' };
+      req.query = { ...req.query, client_only: 'false' };
       return grievanceController.getDashboardStats(req, res);
     } catch (error) {
       console.error('[getTenantGrievanceDashboard]', error);
@@ -1663,9 +1663,9 @@ const superAdminController = {
   // `sentiment_counts` computed inside grievanceController.getGrievances), NOT
   // getSentimentAnalytics. The pills count EVERY active grievance and bucket
   // anything that isn't explicitly positive/negative (including null / not-yet-
-  // analyzed) into "neutral", with no BSK filter — so the three buckets sum to
+  // analyzed) into "neutral", with no relevance filter — so the three buckets sum to
   // the Total. getSentimentAnalytics instead excludes un-analyzed rows and
-  // applies bsk_only=true, which under-counts and won't reconcile with the Total.
+  // applies client_only=true, which under-counts and won't reconcile with the Total.
   getTenantGrievanceSentiment: async (req, res) => {
     try {
       const tenant = await actAsTenant(req, req.params.tenantId);
@@ -1691,13 +1691,13 @@ const superAdminController = {
 
   // GET /api/super-admin/tenants/:tenantId/grievance-categories  (political-only)
   // Returns { categories: [{name,count}], topics: [{name,count}] }.
-  // Force bsk_only=false so the breakdown spans ALL analyzed grievances,
+  // Force client_only=false so the breakdown spans ALL analyzed grievances,
   // consistent with the unfiltered totals shown elsewhere on the page.
   getTenantGrievanceCategories: async (req, res) => {
     try {
       const tenant = await actAsTenant(req, req.params.tenantId);
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
-      req.query = { ...req.query, bsk_only: 'false' };
+      req.query = { ...req.query, client_only: 'false' };
       return grievanceController.getCategoryAnalytics(req, res);
     } catch (error) {
       console.error('[getTenantGrievanceCategories]', error);

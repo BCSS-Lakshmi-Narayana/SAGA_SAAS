@@ -1,56 +1,67 @@
 /**
- * Delete grievances that do NOT contain any specific Bandi Sanjay Kumar terms.
- * This removes the accumulated garbage from BEFORE the keyword filter was fixed.
+ * Delete grievances that do NOT contain any of the operator-supplied relevant
+ * terms. Use it to clear garbage accumulated before a keyword filter was fixed.
  *
- * Run: node scripts/cleanup-garbage-grievances.js
- * WARNING: This DELETES documents. Review the dry-run output first.
+ * The term list is supplied by the operator — nothing client-specific is
+ * hardcoded, because relevance terms are per-tenant.
+ *
+ * Run:
+ *   node scripts/cleanup-garbage-grievances.js --dry-run "term one" "term two"
+ *   node scripts/cleanup-garbage-grievances.js --file ./relevant-terms.json
+ *   RELEVANT_TERMS="term one,term two" node scripts/cleanup-garbage-grievances.js
+ *
+ * --file accepts a JSON array of strings, or a newline-separated text file.
+ * WARNING: This DELETES documents. Review the --dry-run output first.
  */
 require('dotenv').config();
+const fs = require('fs');
 const mongoose = require('mongoose');
+
+function readListFile(file) {
+  const raw = fs.readFileSync(file, 'utf8');
+  if (raw.trim().startsWith('[')) {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  }
+  return raw.split(/\r?\n/);
+}
 
 // A grievance is considered "relevant" if its text contains ANY of these terms.
 // Everything else is garbage and will be deleted.
-const RELEVANT_TERMS = [
-  'bandi sanjay',
-  'bandisanjay',
-  'bsk',
-  'sanjay kumar',
-  'బండి సంజయ్',
-  'बंडी संजय',
-  'भगीरथ',
-  'bhageerath',
-  'bhagirath',
-  'karimnagar mp',
-  'కరీంనగర్ ఎంపీ',
-  'करिमनगर',
-  '@bandisanjay_bjp',
-  '#bandisanjay',
-  '#bandisanjaykumar',
-  '#bandimustresign',
-  '#bandisanjaymustresign',
-  '#bandibhageerath',
-  '#bandibhagirath',
-  '#bandibageerath',
-  '#saibhagirath',
-  '#bandisonabsconding',
-  '#bjpcongressbhaibhai',
-  '#karimnagarmp',
-  'bandi_sanjay_dhf_ravi',
-  'bjp telangana president',
-  'bandi sanjay murder',
-  'kill bandi sanjay',
-  'bandi sanjay abuse',
-  'bandi sanjay arrest',
-  'bandi sanjay shielding son',
-  'bandi sanjay protecting son',
-  'congress bjp nexus bandi',
-  'phone switched off bandi',
-];
+function collectTerms(argv) {
+  const out = [];
+  const fileIdx = argv.indexOf('--file');
+  if (fileIdx !== -1 && argv[fileIdx + 1]) out.push(...readListFile(argv[fileIdx + 1]));
+  if (process.env.RELEVANT_TERMS) out.push(...process.env.RELEVANT_TERMS.split(','));
+  argv.forEach((a, i) => {
+    if (a.startsWith('--')) return;
+    if (i > 0 && argv[i - 1] === '--file') return;
+    out.push(a);
+  });
+  return [...new Set(out.map((t) => String(t).trim()).filter(Boolean))];
+}
 
-const DRY_RUN = process.argv.includes('--dry-run');
+const ARGV = process.argv.slice(2);
+const RELEVANT_TERMS = collectTerms(ARGV);
+
+const DRY_RUN = ARGV.includes('--dry-run');
 
 async function run() {
-  const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/bsk-watch';
+  if (!RELEVANT_TERMS.length) {
+    console.error(
+      'No relevant terms given. Pass them as arguments, via --file <path>, or in\n' +
+      'RELEVANT_TERMS. Without them every grievance would count as garbage, so\n' +
+      'nothing was deleted.'
+    );
+    process.exit(1);
+  }
+  console.log(`Matching against ${RELEVANT_TERMS.length} relevant term(s)`);
+
+  const mongoUri = process.env.MONGODB_URI;
+  if (!mongoUri) {
+    console.error('MONGODB_URI not set in environment.');
+    process.exit(1);
+  }
   await mongoose.connect(mongoUri);
   console.log('Connected to MongoDB');
 

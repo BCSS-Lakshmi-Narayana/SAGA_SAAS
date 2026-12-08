@@ -194,8 +194,8 @@ const ConstituencyMap = ({ embedded = false }) => {
   // ── Dynamic constituency membership ───────────────────────────────
   // Every tenant shape works off the same rules: MP ('pc') = many assembly
   // segments across several districts, MLA ('ac') = one segment, and legacy
-  // tenants with no segments fall back to district matching (e.g. the original
-  // BSK/Karimnagar setup). See lib/tenantScope.
+  // tenants with no segments fall back to district matching (the original
+  // single-district setup). See lib/tenantScope.
   const normAC = useCallback((s) => normACKey(s), []);
   const isInConstituency = useCallback((f) => isFeatureInScope(scope, f), [scope]);
 
@@ -230,7 +230,7 @@ const ConstituencyMap = ({ embedded = false }) => {
     // 1) Preferred: the bundled map library, by the tenant's location_config.state_slug
     //    (served at /api/map-reference/states/<slug>/geojson — authoritative AC polygons).
     // 2) Fallbacks: a configured geojson_url, then the legacy bundled Telangana files
-    //    so the original BSK tenant keeps working unchanged.
+    //    so the original single-district tenant keeps working unchanged.
     // Prefer the selected candidate's constituency geo; then legacy tenant location_config;
     // then the party's whole‑state map (state_config.state_slug) for the state overview.
     const tenantGeojson = effectiveLocCfg?.geojson_url;
@@ -409,7 +409,7 @@ const ConstituencyMap = ({ embedded = false }) => {
     return feats.length ? { ...geojson, features: feats } : null;
   }, [geojson, isInConstituency]);
 
-  const karimnagarFeatures = useMemo(() => {
+  const focusFeatures = useMemo(() => {
     if (!geojson || !embedded) return null;
     return constituencyFC || { ...geojson, features: [] };
   }, [geojson, embedded, constituencyFC]);
@@ -417,7 +417,7 @@ const ConstituencyMap = ({ embedded = false }) => {
   // ── Reference-style layout boxes ────────────────────────────────────
   // SVG is laid out as two sub-regions inside one viewBox:
   //   • STATE_BOX = full Telangana on the left
-  //   • KARIM_BOX = blown-up Karimnagar district on the right
+  //   • FOCUS_BOX = blown-up focus district on the right
   // Embedded view (dashboard card) gets a tighter overall canvas.
   const layout = useMemo(() => {
     if (embedded) {
@@ -519,16 +519,16 @@ const ConstituencyMap = ({ embedded = false }) => {
   }, [geojson, projection]);
 
   const acCentroids = useMemo(() => {
-    if (!karimnagarFeatures || !projection) return {};
+    if (!focusFeatures || !projection) return {};
     const out = {};
-    karimnagarFeatures.features.forEach(f => {
+    focusFeatures.features.forEach(f => {
       const name = f.properties.AC_NAME;
       const c = geoCentroid(f);
       const px = projection(c);
       if (px) out[name] = px;
     });
     return out;
-  }, [karimnagarFeatures, projection]);
+  }, [focusFeatures, projection]);
 
   // Hover lookups are keyed by the label the map paths carry (AC name, or the
   // district name for district-level maps) → the feature it came from, so the
@@ -1087,7 +1087,7 @@ const ConstituencyMap = ({ embedded = false }) => {
                 {`${scope.levelLabel.toUpperCase()}${scope.acKeys.size > 1 ? ` · ${scope.acKeys.size} SEGMENTS` : ''}`}
               </text>
 
-              {/* Optional grievance badge on top of the blown-up Karimnagar */}
+              {/* Optional grievance badge on top of the blown-up focus district */}
               {(totalGrievances || 0) > 0 && (
                 <g pointerEvents="none">
                   <rect

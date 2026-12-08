@@ -1,0 +1,253 @@
+{
+  "_README": [
+    "Stance roster for tenant `ysrcp`  (state_tenant_ysrcp).",
+    "",
+    "    node src/scripts/seed-tenant-roster.js --tenant ysrcp --file rosters/andhra-pradesh-ysrcp.json --dry-run",
+    "",
+    "DERIVED FROM the tenant's own onboarding.wizard_data:",
+    "    party_name = \"ysrcp\",  state = \"ANDHRA PRADESH\",  177 constituency rows.",
+    "",
+    "CAMPS, AND WHY THEY ARE THESE CAMPS:",
+    "In Andhra Pradesh the client (YSRCP) is NOT in power. The TDP-JSP-BJP alliance won the",
+    "June-2024 assembly election; YSRCP holds 11 of 175 seats. So TDP, JSP, BJP and INC are",
+    "all `opposition` FOR THIS TENANT, and client_in_power is false - which is what makes a",
+    "civic complaint about the state government read as pro-client here.",
+    "",
+    "Do NOT copy this block to another tenant. BJP is the opposition here and the ally in",
+    "rosters/telangana-bjp.json, in the same codebase, for the same party. That one field is",
+    "the difference between a correct verdict and a silently inverted one.",
+    "",
+    "HANDLES ARE DELIBERATELY EMPTY.",
+    "engineBuilder indexes every handle regardless of its `status`, so a guessed handle",
+    "mis-attributes every post from that account and nothing in the output shows it. Add",
+    "handles through the roster UI once each one has been opened and confirmed.",
+    "",
+    "ROWS TO RE-CHECK BEFORE TRUSTING THEM (office-holders move):",
+    "  ys-sharmila  - state Congress president",
+    "  sajjala-ramakrishna-reddy - party office, no constituency",
+    "  party membership generally: AP saw floor-crossings after the 2024 result, and a leader",
+    "  who has switched sides must change `party` here or every post about them inverts."
+  ],
+
+  "political_config": {
+    "party_name": "YSR Congress Party",
+    "state": "Andhra Pradesh",
+    "ally_party_codes": ["YSRCP"],
+    "opposition_party_codes": ["TDP", "JSP", "BJP", "INC"],
+    "independent_ally_regex": "^(ysrcp|ysr)",
+    "client_in_power": false,
+    "alias_min_length": 3,
+    "short_alias_max_length": 4
+  },
+
+  "entities": [
+    {
+      "key": "jagan-mohan-reddy",
+      "canonical": "Y. S. Jagan Mohan Reddy",
+      "type": "person",
+      "party": "YSRCP",
+      "role": "Party President, former Chief Minister",
+      "constituency": "Pulivendula",
+      "district": "YSR Kadapa",
+      "aliases": ["YS Jagan", "Jagan", "YSJ", "Jagan Mohan Reddy", "వైఎస్ జగన్", "జగన్"],
+      "handles": [],
+      "is_primary_target": true
+    },
+    {
+      "key": "ysrcp",
+      "canonical": "YSR Congress Party",
+      "type": "party",
+      "party": "YSRCP",
+      "aliases": ["YSRCP", "YSR Congress", "వైఎస్ఆర్‌సీపీ"],
+      "handles": [],
+      "is_secondary_target": true,
+      "_note": "'YSR Congress' and the INC row's 'Congress' are different alias strings, so the gate does not flag them. At match time findAliasMatches returns longest-first, so 'YSR Congress' wins on text containing both."
+    },
+    {
+      "key": "peddireddy-ramachandra-reddy",
+      "canonical": "Peddireddy Ramachandra Reddy",
+      "type": "person",
+      "party": "YSRCP",
+      "role": "MLA",
+      "constituency": "Punganur",
+      "district": "Chittoor",
+      "aliases": ["Peddireddy", "Peddireddy Ramachandra Reddy", "పెద్దిరెడ్డి"],
+      "handles": []
+    },
+    {
+      "key": "botsa-satyanarayana",
+      "canonical": "Botsa Satyanarayana",
+      "type": "person",
+      "party": "YSRCP",
+      "role": "MLA",
+      "constituency": "Cheepurupalli",
+      "district": "Vizianagaram",
+      "aliases": ["Botsa", "Botsa Satyanarayana", "బొత్స"],
+      "handles": []
+    },
+    {
+      "key": "sajjala-ramakrishna-reddy",
+      "canonical": "Sajjala Ramakrishna Reddy",
+      "type": "person",
+      "party": "YSRCP",
+      "role": "Party General Secretary",
+      "priority": 80,
+      "aliases": ["Sajjala", "Sajjala Ramakrishna Reddy", "సజ్జల"],
+      "handles": [],
+      "_note": "explicit priority: 'General Secretary' matches no role pattern, so inference would drop him to the OTHER rung despite him being a principal party voice."
+    },
+    {
+      "key": "chandrababu-naidu",
+      "canonical": "N. Chandrababu Naidu",
+      "type": "person",
+      "party": "TDP",
+      "alliance": "NDA",
+      "role": "Chief Minister",
+      "constituency": "Kuppam",
+      "district": "Chittoor",
+      "aliases": ["Chandrababu", "Chandrababu Naidu", "CBN", "చంద్రబాబు"],
+      "handles": [],
+      "_note": "no bare 'Naidu' alias - it is a very common surname and a caste name, and would fire on posts about neither him nor politics."
+    },
+    {
+      "key": "pawan-kalyan",
+      "canonical": "Pawan Kalyan",
+      "type": "person",
+      "party": "JSP",
+      "alliance": "NDA",
+      "role": "Deputy Chief Minister",
+      "constituency": "Pithapuram",
+      "district": "Kakinada",
+      "aliases": ["Pawan Kalyan", "Pawan", "పవన్ కళ్యాణ్", "పవన్ కల్యాణ్", "పవన్"],
+      "handles": [],
+      "_note": "both Telugu spellings of Kalyan are listed. The tenant's own keyword rows use కల్యాణ్ while the commoner rendering is కళ్యాణ్; one spelling alone silently misses half the posts."
+    },
+    {
+      "key": "nara-lokesh",
+      "canonical": "Nara Lokesh",
+      "type": "person",
+      "party": "TDP",
+      "alliance": "NDA",
+      "role": "Cabinet Minister",
+      "constituency": "Mangalagiri",
+      "district": "Guntur",
+      "aliases": ["Nara Lokesh", "Lokesh", "నారా లోకేష్", "లోకేష్"],
+      "handles": []
+    },
+    {
+      "key": "tdp",
+      "canonical": "Telugu Desam Party",
+      "type": "party",
+      "party": "TDP",
+      "alliance": "NDA",
+      "aliases": ["TDP", "Telugu Desam", "Telugu Desam Party", "తెలుగుదేశం", "టీడీపీ"],
+      "handles": []
+    },
+    {
+      "key": "jana-sena",
+      "canonical": "Jana Sena Party",
+      "type": "party",
+      "party": "JSP",
+      "alliance": "NDA",
+      "aliases": ["Jana Sena", "Janasena", "JSP", "జనసేన"],
+      "handles": []
+    },
+    {
+      "key": "bjp-andhra",
+      "canonical": "Bharatiya Janata Party",
+      "type": "party",
+      "party": "BJP",
+      "alliance": "NDA",
+      "aliases": ["BJP", "Bharatiya Janata Party", "బీజేపీ"],
+      "handles": [],
+      "_note": "OPPOSITION in this tenant. The same party is the ally in rosters/telangana-bjp.json. This row is the single clearest reason camp lists are never copied between tenants."
+    },
+    {
+      "key": "inc-andhra",
+      "canonical": "Indian National Congress",
+      "type": "party",
+      "party": "INC",
+      "aliases": ["Congress", "INC", "కాంగ్రెస్"],
+      "handles": []
+    },
+    {
+      "key": "ys-sharmila",
+      "canonical": "Y. S. Sharmila",
+      "type": "person",
+      "party": "INC",
+      "role": "State President",
+      "aliases": ["Sharmila", "YS Sharmila", "షర్మిల"],
+      "handles": [],
+      "_verify": "APCC president - confirm the office is still hers before relying on this row"
+    },
+    {
+      "key": "ap-police",
+      "canonical": "Andhra Pradesh Police",
+      "type": "institution",
+      "alignment": "neutral",
+      "aliases": ["AP Police", "state police", "ఏపీ పోలీస్"],
+      "handles": [],
+      "_note": "institutions are neutral for EVERY tenant - attacking the police is neither pro nor anti client. This is the one alignment that does not vary between tenants."
+    },
+    {
+      "key": "election-commission",
+      "canonical": "Election Commission of India",
+      "type": "institution",
+      "alignment": "neutral",
+      "aliases": ["Election Commission", "ECI", "CEO Andhra Pradesh"],
+      "handles": []
+    },
+    {
+      "key": "scheme-amma-vodi",
+      "canonical": "Amma Vodi",
+      "type": "scheme",
+      "party": "YSRCP",
+      "aliases": ["Amma Vodi", "Ammavodi", "అమ్మ ఒడి"],
+      "handles": [],
+      "_note": "schemes matter because praising a scheme credits the party that launched it, even when no politician is named in the post."
+    },
+    {
+      "key": "scheme-rythu-bharosa-ap",
+      "canonical": "YSR Rythu Bharosa",
+      "type": "scheme",
+      "party": "YSRCP",
+      "aliases": ["YSR Rythu Bharosa", "Rythu Bharosa", "రైతు భరోసా"],
+      "handles": []
+    },
+    {
+      "key": "scheme-vidya-deevena",
+      "canonical": "Jagananna Vidya Deevena",
+      "type": "scheme",
+      "party": "YSRCP",
+      "aliases": ["Vidya Deevena", "Jagananna Vidya Deevena", "విద్యా దీవెన"],
+      "handles": []
+    },
+    {
+      "key": "scheme-super-six",
+      "canonical": "Super Six",
+      "type": "scheme",
+      "party": "TDP",
+      "alliance": "NDA",
+      "aliases": ["Super Six", "Super-6", "సూపర్ సిక్స్"],
+      "handles": []
+    },
+    {
+      "key": "scheme-thalliki-vandanam",
+      "canonical": "Thalliki Vandanam",
+      "type": "scheme",
+      "party": "TDP",
+      "alliance": "NDA",
+      "aliases": ["Thalliki Vandanam", "తల్లికి వందనం"],
+      "handles": []
+    },
+    {
+      "key": "scheme-annadata-sukhibhava",
+      "canonical": "Annadata Sukhibhava",
+      "type": "scheme",
+      "party": "TDP",
+      "alliance": "NDA",
+      "aliases": ["Annadata Sukhibhava", "అన్నదాత సుఖీభవ"],
+      "handles": []
+    }
+  ]
+}

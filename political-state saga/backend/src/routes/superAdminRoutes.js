@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const superAdminController = require('../controllers/superAdminController');
+const superAdminRosterController = require('../controllers/superAdminRosterController');
 
 // Service-to-service guard: the Super Admin orchestrator calls these endpoints
 // with a shared service key. No tenant/user JWT is involved here.
@@ -61,6 +62,25 @@ router.post('/tenants/:tenantId/branding-upload', superAdminController.uploadTen
 router.put('/tenants/:tenantId/branding', superAdminController.updateTenantBranding);
 router.put('/tenants/:tenantId/status', superAdminController.updateTenantStatus);
 router.delete('/tenants/:tenantId', superAdminController.deleteTenant);
+
+/**
+ * Political roster — onboarding step 4 (tracker M1.21).
+ *
+ * All of these sit under :tenantId, so the router param above has already entered the
+ * tenant's own database context: `politicalentities` lives in the TENANT database, not the
+ * platform one, which is also why these endpoints are here and not in the separate Super
+ * Admin service (that service has no tenant-DB access at all).
+ *
+ * `preview` writes nothing — it is the CLI's --dry-run, and what makes "upload, then edit
+ * the parsed fields before saving" possible.
+ */
+router.get('/tenants/:tenantId/roster', superAdminRosterController.getRoster);
+router.put('/tenants/:tenantId/roster/camps', superAdminRosterController.saveCamps);
+router.post('/tenants/:tenantId/roster/preview', superAdminRosterController.previewRoster);
+router.post('/tenants/:tenantId/roster/commit', superAdminRosterController.commitRoster);
+router.post('/tenants/:tenantId/roster/entity', superAdminRosterController.saveEntity);
+router.put('/tenants/:tenantId/roster/entity/:key', superAdminRosterController.saveEntity);
+router.delete('/tenants/:tenantId/roster/entity/:key', superAdminRosterController.deactivateEntity);
 
 // Onboarding (single-shot create)
 router.post('/onboarding/complete', superAdminController.completeOnboarding);

@@ -358,6 +358,21 @@ const grievanceSchema = new mongoose.Schema({
     },
     beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
     attack_target: { type: String },
+    /**
+     * The stance this record held before a re-score sweep replaced it.
+     *
+     * `scripts/rescore-stance.js` can relabel thousands of records in one run,
+     * and nothing else holds the old value — so a sweep run on a wrong
+     * assumption was unrecoverable without a database restore. It is written
+     * once, only when there WAS a previous stance, so a second sweep cannot
+     * overwrite the original with its own output.
+     *
+     * DELIBERATELY NO ENUM. This is an archival copy and has to accept whatever
+     * was actually stored, including the legacy `pro_target`/`anti_target`
+     * vocabulary and the empty string. An enum here would make the write fail
+     * validation on exactly the old records it exists to protect.
+     */
+    stance_previous: { type: String, default: null },
     narrative_direction: { type: String },
     political_alignment: { type: String },
     political_mode: { type: String },
@@ -370,7 +385,118 @@ const grievanceSchema = new mongoose.Schema({
     misinformation_probability: { type: Number, default: 0 },
     language_detected: { type: String },
     political_reasoning: { type: String },
-    political_provider: { type: String }
+    political_provider: { type: String },
+
+    /**
+     * The signal layer's advisory read (T4.5): hashtags, the tenant's own
+     * campaign tags and which way each cuts, agenda themes, the issues they
+     * roll up into, whether the source is on the tenant's watchlist.
+     *
+     * Mixed because the shape is the tenant's configuration, not ours — a
+     * tenant with no themes configured stores an empty list, not a null.
+     * Declared here because Mongoose strict mode drops undeclared fields
+     * SILENTLY: without this line the pipeline would compute signals on every
+     * post and persist none of them, with nothing in any log to say so.
+     */
+    signals: { type: mongoose.Schema.Types.Mixed, default: null },
+
+    /* ═══ target-aware stance pipeline — the fields MT did not have ═══════════════════
+     * Added by the Karnataka port (tracker D1). Everything above this line already
+     * existed; these eleven are what the clone's 5-stage pipeline produces and this app
+     * previously had nowhere to put, so Mongoose strict mode silently dropped them.
+     *
+     * This block is the MASTER record for stance (tracker D2). Four of these fields are
+     * mirrored onto Content.political by the pipeline's mirror step — see
+     * services/stance/mirror.js. Nothing else may write that mirror.
+     */
+
+    /**
+     * The tone aimed AT THE TARGET, which is what the stance matrix consumes — as opposed
+     * to `generic_sentiment`, the tone of the text as a whole.
+     *
+     * THE ONE RULE: these are different values and neither is derived from the other.
+     * "BJP looted the state" is generic-negative and, for a Congress tenant,
+     * client-positive. Every historical bug in this subsystem was that rule being broken.
+     */
+    target_tone: { type: String, enum: ['positive', 'negative', 'neutral'] },
+
+    /** What the post is directed at, in categories, when no specific entity resolved. */
+    target: {
+      type: String,
+      /**
+       * 'client_party' is the client's own camp while OUT of power; 'ruling_party' is the
+       * client's own camp while IN power. Camp and office are separate questions, and one
+       * enum that only names offices cannot express an opposition-bench client.
+       */
+      enum: ['ruling_party', 'client_party', 'state_government', 'opposition', 'other',
+        'unknown', 'none'],
+      default: 'unknown'
+    },
+    /** Party code of the resolved target ('inc', 'bjp'). Drives party-level rollups. */
+    target_party: { type: String, default: null },
+
+    emotion: {
+      type: String,
+      enum: ['anger', 'joy', 'fear', 'sadness', 'frustration', 'hope', 'pride', 'sarcasm', 'concern', 'neutral'],
+      default: 'neutral'
+    },
+
+    /**
+     * Stage 5 output. Mixed because it carries the fused score alongside its components
+     * ({ confidence, components: { llm, resolver, rule }, threshold }) — the breakdown is
+     * what makes a disputed verdict diagnosable months later.
+     */
+    confidence: { type: mongoose.Schema.Types.Mixed },
+    validation: { type: mongoose.Schema.Types.Mixed },
+    validation_status: { type: String, enum: ['passed', 'needs_review'], default: 'passed' },
+
+    /**
+     * Routed to a human instead of published. Set by the confidence gate, or by a
+     * deterministic correction that downgraded a verdict rather than asserting it (the
+     * cross-camp prior does exactly this).
+     */
+    needs_review: { type: Boolean, default: false },
+    review_reason: { type: String, default: '' },
+
+    /**
+     * A human corrected this verdict. The pipeline MUST NOT overwrite an analysis with
+     * this set — re-running the engine over a reviewed post silently discards the review,
+     * which is how a reviewer's work disappears and the same post reappears in the queue.
+     */
+    manual_override: { type: Boolean, default: false },
+    manual_override_by: { type: String, default: null },
+    manual_override_at: { type: Date, default: null },
+
+    /**
+     * The clone's String relevance label, kept SEPARATE from the numeric
+     * `client_relevance` above (tracker D1a). The clone used one field name for both a
+     * score and a label; merging them here would have silently coerced a number to a
+     * string or vice versa on every ported write.
+     */
+    relevance_label: {
+      type: String,
+      enum: ['relevant', 'not_relevant', 'uncertain'],
+      default: 'uncertain'
+    },
+
+    /** Which rule the Stage 4 matrix reached its verdict through. Feeds ruleConfidence. */
+    stance_rationale: { type: String, default: '' },
+    /** Roster snapshot identity, so a verdict can be tied to the roster that produced it. */
+    roster_version: { type: String, default: null },
+
+    /**
+     * Which stage produced `stance`, so a verdict is always traceable:
+     *   roster_matrix        - target_tone was present, the matrix is authoritative
+     *   llm_matrix_advisory  - no target_tone; Stage 4's answer kept, matrix advisory only
+     *   llm                  - no engine or an empty roster, so no matrix ran at all
+     * Without this, a `neutral` from an empty roster is indistinguishable from a
+     * `neutral` the matrix actually reasoned to.
+     */
+    stance_source: {
+      type: String,
+      enum: ['roster_matrix', 'llm_matrix_advisory', 'llm'],
+      default: null,
+    }
   },
   // Detected location from tweet text/user profile/hashtags
   detected_location: {
@@ -487,6 +613,16 @@ grievanceSchema.index({ tenant_id: 1, embedded_at: 1, post_date: -1 });
 // without touching the text. This is the aggregation that decides WHICH topic gets a
 // campaign; retrieval only runs inside the topic it picks.
 grievanceSchema.index({ tenant_id: 1, is_active: 1, post_date: -1, 'analysis.stance': 1 });
+/**
+ * The human review queue: a tenant's posts the confidence gate was not sure about, newest
+ * first. Without this the queue is a collection scan on every page load.
+ */
+grievanceSchema.index(
+  { tenant_id: 1, 'analysis.needs_review': 1, post_date: -1 },
+  { name: 'review_queue' }
+);
+/** Re-score sweeps must skip human-corrected posts; this makes that filter cheap. */
+grievanceSchema.index({ tenant_id: 1, 'analysis.manual_override': 1 }, { sparse: true });
 // The lexical fallback when Atlas Search is unavailable. Weighted so a hit in the post
 // body outranks one in the classifier's own words.
 grievanceSchema.index(

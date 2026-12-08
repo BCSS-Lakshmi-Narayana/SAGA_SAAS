@@ -1,8 +1,13 @@
 """
 Political Saga configuration for Blura Engine.
-RSS feeds, keywords, category rules — covering Indian national politics,
-Telangana state, and constituency-level news (Karimnagar / Bandi Sanjay).
+RSS feeds, keywords, category rules — covering Indian national politics and
+Telangana state news.
+
+Anything client-specific is supplied per tenant, not hardcoded here:
+  • relevance keywords come from Mongo (`rsskeywords`, scoped to TENANT_ID)
+  • extra constituency/leader news feeds come from TENANT_NEWS_QUERIES
 """
+import os
 
 # ── RSS Feeds ──────────────────────────────────────────────────────────────────
 RSS_FEEDS = [
@@ -42,11 +47,8 @@ RSS_FEEDS = [
     {"url": "https://www.ntv.co.in/rss/telangana.xml",                      "source_name": "NTV Telugu Telangana",     "language": "te"},
     {"url": "https://www.tv9telugu.com/rss",                                "source_name": "TV9 Telugu",               "language": "te"},
 
-    # ── Google News (national politics + Telangana + Karimnagar) ─
+    # ── Google News (national politics + Telangana) ─
     {"url": "https://news.google.com/rss/search?q=India+politics+BJP+Congress+when:30d&hl=en-IN&gl=IN&ceid=IN:en",          "source_name": "Google News – India Politics",       "language": "en", "follow_redirect": True},
-    {"url": "https://news.google.com/rss/search?q=Bandi+Sanjay+Kumar+when:180d&hl=en-IN&gl=IN&ceid=IN:en",                  "source_name": "Google News – Bandi Sanjay",         "language": "en", "follow_redirect": True},
-    {"url": "https://news.google.com/rss/search?q=Karimnagar+news+when:180d&hl=en-IN&gl=IN&ceid=IN:en",                     "source_name": "Google News – Karimnagar EN",        "language": "en", "follow_redirect": True},
-    {"url": "https://news.google.com/rss/search?q=Karimnagar+crime+police+when:180d&hl=en-IN&gl=IN&ceid=IN:en",             "source_name": "Google News – Karimnagar Crime",     "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=Telangana+BJP+news+when:30d&hl=en-IN&gl=IN&ceid=IN:en",                   "source_name": "Google News – Telangana BJP",        "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=Telangana+Congress+BRS+news+when:30d&hl=en-IN&gl=IN&ceid=IN:en",          "source_name": "Google News – Telangana Congress",   "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=Telangana+government+scheme+development+when:30d&hl=en-IN&gl=IN&ceid=IN:en", "source_name": "Google News – Telangana Dev",    "language": "en", "follow_redirect": True},
@@ -58,34 +60,35 @@ RSS_FEEDS = [
     {"url": "https://news.google.com/rss/search?q=Telangana+farmers+agriculture+when:30d&hl=en-IN&gl=IN&ceid=IN:en",        "source_name": "Google News – Telangana Farm",       "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=%E0%B0%A4%E0%B1%86%E0%B0%B2%E0%B0%82%E0%B0%97%E0%B0%BE%E0%B0%A3+%E0%B0%B5%E0%B0%BE%E0%B0%B0%E0%B1%8D%E0%B0%A4+when:7d&hl=te&gl=IN&ceid=IN:te", "source_name": "Google News – తెలంగాణ",  "language": "te", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=%E0%A4%A4%E0%A5%87%E0%A4%B2%E0%A4%82%E0%A4%97%E0%A4%BE%E0%A4%A8%E0%A4%BE+%E0%A4%B0%E0%A4%BE%E0%A4%9C%E0%A4%A8%E0%A5%80%E0%A4%A4%E0%A4%BF+when:7d&hl=hi-IN&gl=IN&ceid=IN:hi", "source_name": "Google News – तेलंगाना हिंदी", "language": "hi", "follow_redirect": True},
-    {"url": "https://news.google.com/rss/search?q=Karimnagar+OR+Rajanna+Sircilla+news+when:30d&hl=en-IN&gl=IN&ceid=IN:en", "source_name": "Google News – Karimnagar District",  "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=India+corruption+scam+fraud+political+when:30d&hl=en-IN&gl=IN&ceid=IN:en","source_name": "Google News – India Corruption",     "language": "en", "follow_redirect": True},
     {"url": "https://news.google.com/rss/search?q=India+protest+agitation+farmers+when:7d&hl=en-IN&gl=IN&ceid=IN:en",      "source_name": "Google News – India Protests",       "language": "en", "follow_redirect": True},
 ]
 
+# ── Per-tenant leader / constituency feeds ────────────────────────────────
+# The leader and seat a tenant tracks differ per tenant, so those feeds are
+# built from the environment instead of being hardcoded. Comma-separated; each
+# term becomes one Google News feed.
+#   TENANT_NEWS_QUERIES="Some Leader Name,Some Constituency,Some Constituency crime police"
+#   TENANT_NEWS_WINDOW=180d   (optional, default 180d)
+_tenant_window = os.getenv('TENANT_NEWS_WINDOW', '180d').strip() or '180d'
+for _term in [t.strip() for t in os.getenv('TENANT_NEWS_QUERIES', '').split(',')]:
+    if not _term:
+        continue
+    _q = _term.replace(' ', '+')
+    RSS_FEEDS.append({
+        "url": f"https://news.google.com/rss/search?q={_q}+when:{_tenant_window}"
+               f"&hl=en-IN&gl=IN&ceid=IN:en",
+        "source_name": f"Google News – {_term}",
+        "language": "en",
+        "follow_redirect": True,
+    })
+
 # ── Relevance filter keywords (any 1 match = relevant) ───────────────────────
-POLITICAL_RELEVANCE_KEYWORDS = [
-    # Bandi Sanjay
-    'bandi sanjay',
-    'bandi sanjay kumar',
-    'బండి సంజయ్',
-    'बंडी संजय',
-
-    # Bandi Bhageerath
-    'bandi bhageerath',
-    'బండి భగీరథ్',
-    'बंडी भगीरथ',
-
-    # POCSO
-    'pocso',
-    'pocso act',
-    'pocso case',
-    'protection of children from sexual offences',
-    'పోక్సో',
-    'పోక్సో చట్టం',
-    'पॉक्सो',
-    'पॉक्सो एक्ट',
-]
+# Intentionally empty. political_rss.load_relevance_keywords() is the live path:
+# it reads the tenant's own 'rsskeywords' from Mongo scoped to TENANT_ID, with no
+# static fallback on purpose, so one tenant never matches another's terms. The
+# name is kept because political_rss imports it.
+POLITICAL_RELEVANCE_KEYWORDS = []
 
 # ── Category classification keywords ─────────────────────────────────────────
 CATEGORY_KEYWORDS = {
@@ -105,7 +108,7 @@ CATEGORY_KEYWORDS = {
         # English
         'politics', 'political', 'election', 'vote', 'bjp', 'congress', 'brs', 'trs', 'aimim',
         'mla', 'mp', 'minister', 'cabinet', 'assembly', 'parliament', 'rally', 'campaign',
-        'modi', 'amit shah', 'bandi sanjay', 'kcr', 'revanth', 'kejriwal',
+        'modi', 'amit shah', 'kcr', 'revanth', 'kejriwal',
         'lok sabha', 'vidhan sabha', 'constituency', 'manifesto', 'party', 'governance',
         'opposition', 'ruling', 'coalition', 'alliance', 'seat', 'candidate',
         # Hindi

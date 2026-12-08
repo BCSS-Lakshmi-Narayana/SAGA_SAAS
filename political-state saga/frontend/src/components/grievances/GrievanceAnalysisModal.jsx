@@ -4,6 +4,9 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ExternalLink, Shield, AlertTriangle, TrendingUp, Tag, MessageSquare, Scale, FileWarning, Brain, ChevronDown, ChevronUp, Pencil, Check, X, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import {
+    getGrievanceStance, stanceBadgeText, toneClasses, stanceSourceText,
+} from '../../lib/sentiment';
 
 // Same bands the backend uses when overriding risk level (low: 20, medium: 50, high: 75, critical: 92)
 const RISK_LEVELS = [
@@ -36,6 +39,12 @@ const GrievanceAnalysisModal = ({ open, onClose, grievance, onRiskLevelChange, o
     const analysis = grievance.analysis || {};
     const rawRiskLevel = (analysis.risk_level || 'low').toLowerCase();
     const sentiment = (analysis.sentiment || 'neutral').toLowerCase();
+    // One read order, shared with GrievanceCard and the backend's labels.js.
+    const stanceVerdict = {
+        ...getGrievanceStance({ analysis }),
+        sourceTag: analysis.stance_source,
+    };
+    const stanceTone = toneClasses(stanceVerdict.tone);
     const riskScore = analysis.risk_score || 0;
     const category = analysis.category || '';
     const grievanceType = analysis.grievance_type || '';
@@ -193,9 +202,36 @@ const GrievanceAnalysisModal = ({ open, onClose, grievance, onRiskLevelChange, o
                             )}
                         </div>
                         {!isEditingSentiment ? (
+                            <>
                             <Badge className={cn('text-sm px-3 py-1', sentimentConfig.color)}>
                                 {sentimentConfig.icon} {sentimentConfig.label}
                             </Badge>
+                        {/**
+                          * The target-aware verdict, read through lib/sentiment.js (RULE 1:
+                          * one read order everywhere). This is SEPARATE from the Sentiment
+                          * badge above, deliberately:
+                          *   Sentiment = the tone of the text
+                          *   Stance    = its effect on the client
+                          * An attack on the opposition is negative in tone and SUPPORTIVE
+                          * of the client. Showing only the first is what made a win look
+                          * like a problem. The sentiment override above still edits the
+                          * sentiment field only; stance comes from the roster matrix.
+                          */}
+                        <div className="mt-2">
+                            <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">
+                                Stance
+                            </div>
+                            <Badge
+                                className={cn('text-sm px-3 py-1', stanceTone.badge,
+                                    stanceVerdict.inferred && 'opacity-70 italic')}
+                                title={stanceVerdict.inferred
+                                    ? 'No stance stored — the pipeline has not scored this item'
+                                    : `${stanceVerdict.stance} · via ${stanceSourceText(stanceVerdict.sourceTag)}`}
+                            >
+                                {stanceBadgeText(stanceVerdict)}
+                            </Badge>
+                        </div>
+                            </>
                         ) : (
                             <div className="space-y-2">
                                 <div className="flex flex-wrap gap-1">

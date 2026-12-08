@@ -267,6 +267,21 @@ const contentSchema = new mongoose.Schema({
     },
     beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
     target_entity: { type: String },
+    /**
+     * The stance this record held before a re-score sweep replaced it.
+     *
+     * `scripts/rescore-stance.js` can relabel thousands of records in one run,
+     * and nothing else holds the old value — so a sweep run on a wrong
+     * assumption was unrecoverable without a database restore. It is written
+     * once, only when there WAS a previous stance, so a second sweep cannot
+     * overwrite the original with its own output.
+     *
+     * DELIBERATELY NO ENUM. This is an archival copy and has to accept whatever
+     * was actually stored, including the legacy `pro_target`/`anti_target`
+     * vocabulary and the empty string. An enum here would make the write fail
+     * validation on exactly the old records it exists to protect.
+     */
+    stance_previous: { type: String, default: null },
     target_entity_canonical: { type: String },
     attack_target: { type: String },
     narrative_direction: { type: String },
@@ -279,6 +294,46 @@ const contentSchema = new mongoose.Schema({
     // verdict is a heuristic, not a model read — the campaign engine weights it lower
     // and the backfill can be re-run over just those.
     provider: { type: String },
+
+    /* ── Stage 5 stance block (see utils/politicalBlock.js) ─────────────────
+     * Mirrors Grievance.analysis's stance fields so a campaign rollup grouped on
+     * stance can tell WHICH stage produced each verdict, and so a low-confidence
+     * Content post can reach the same review queue a Grievance does.
+     */
+    target: {
+      type: String,
+      enum: ['client', 'client_party', 'ruling_party', 'opposition', 'institution', 'other'],
+    },
+    target_party: { type: String },
+    // Null, never 'neutral', when the model returned no tone — THE ONE RULE.
+    target_tone: { type: String, enum: ['positive', 'negative', 'neutral'] },
+    emotion: { type: String },
+    validation_status: { type: String, enum: ['passed', 'needs_review'], default: 'passed' },
+    needs_review: { type: Boolean, default: false },
+    review_reason: { type: String, default: '' },
+    relevance_label: {
+      type: String,
+      enum: ['relevant', 'not_relevant', 'uncertain'],
+      default: 'uncertain',
+    },
+    stance_rationale: { type: String, default: '' },
+    roster_version: { type: String, default: null },
+    /**
+     * A human corrected this verdict. The pipeline MUST NOT overwrite it — re-running
+     * the engine over a reviewed item silently discards the review, which is how a
+     * reviewer's work disappears and the same item reappears in the queue.
+     *
+     * Required by PUT /grievances/:id/review: without these fields strict mode drops
+     * the write and the item can never leave the review queue.
+     */
+    manual_override: { type: Boolean, default: false },
+    manual_override_by: { type: String, default: null },
+    manual_override_at: { type: Date, default: null },
+    stance_source: {
+      type: String,
+      enum: ['roster_matrix', 'llm_matrix_advisory', 'llm'],
+      default: null,
+    },
     // Stamped on every successful classification. Its absence is the backfill's cursor.
     classified_at: { type: Date },
     // Bumped when the classification contract changes, so a future re-run can target

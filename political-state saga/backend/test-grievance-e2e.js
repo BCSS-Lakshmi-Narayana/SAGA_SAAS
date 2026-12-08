@@ -10,7 +10,7 @@
  *   • Pass A  — llmService.categorizeText  (moderation + grievance + risk)
  *   • Pass B  — mappingService             (legal sections + policies)
  *   • Stage 4 — politicalSentimentService  (target-aware LLM)
- *   • Stage 5 — bsk_sentiment resolution   (deterministic)
+ *   • Stage 5 — client_sentiment resolution (deterministic)
  *
  * THIS DOES NOT WRITE TO MONGODB.
  *
@@ -26,11 +26,23 @@ const { analyzeContent } = require('./src/services/analysisService');
  *  EDIT THIS — the single test case
  * ════════════════════════════════════════════════════════════════════ */
 const TEST_CASE = {
-    text: `"I won't come to your meeting until Bandi Sanjay is removed" means justice was served for that minor girl, right? – BRS Party General Secretary RS Praveen Kumar. 3/3`,
+    text: `"I won't come to your meeting until Our Leader is removed" means justice was served, right? – Rival Party General Secretary.`,
 
-    taggedKeyword: 'Bandi Sanjay',
+    taggedKeyword: 'Our Leader',
     platform: 'x',
-    authorHandle: 'bjpsupporter',
+    authorHandle: 'a_supporter',
+};
+
+/**
+ * Synthetic tenant profile. The pipeline must work for ANY tenant, so no real
+ * client's names are baked in here — swap these for the tenant you are testing.
+ */
+const TENANT = {
+    politician_name: 'Our Leader',
+    politician_aliases: ['OurLeader', '@our_leader'],
+    party_name: 'Our Party',
+    party_aliases: ['OP'],
+    opposition: ['Rival Leader', 'Rival Party', 'RP'],
 };
 /* ════════════════════════════════════════════════════════════════════ */
 
@@ -41,8 +53,8 @@ const C = {
 };
 
 const colorStance = (s) => {
-    if (s === 'pro_bsk' || s === 'pro_bsk_indirect') return C.green;
-    if (s === 'anti_bsk' || s === 'anti_bsk_indirect') return C.red;
+    if (s === 'pro_client' || s === 'pro_client_indirect') return C.green;
+    if (s === 'anti_client' || s === 'anti_client_indirect') return C.red;
     if (s === 'neutral') return C.yellow;
     return C.dim;
 };
@@ -74,13 +86,13 @@ const hr = (ch = '═', n = 78) => console.log(C.dim + ch.repeat(n) + C.reset);
     hr();
 
     /* ── Stage 3 (preview only — analyzeContent runs it internally too) */
-    const ctx = buildPoliticalContext(text, { taggedKeyword, authorHandle, platform });
+    const ctx = buildPoliticalContext(text, { taggedKeyword, authorHandle, platform, tenantContext: TENANT });
     console.log(`\n${C.bold}STAGE 3 — Political Context Gate${C.reset}  ${C.dim}(deterministic, no LLM)${C.reset}`);
     hr('─');
     console.log(`mode               : ${C.magenta}${ctx.mode}${C.reset}`);
     console.log(`primary_target     : ${ctx.primary_target_canonical || 'none'}  (${ctx.primary_target_alignment || 'n/a'})`);
-    console.log(`bsk_relevance      : ${ctx.bsk_relevance.toFixed(2)}`);
-    console.log(`has_bsk_mention    : ${ctx.has_bsk_mention}`);
+    console.log(`client_relevance   : ${Number(ctx.client_relevance || 0).toFixed(2)}`);
+    console.log(`has_target_mention : ${ctx.has_target_mention}`);
     console.log(`has_ally_mention   : ${ctx.has_ally_mention}`);
     console.log(`has_opposition     : ${ctx.has_opposition_mention}`);
     console.log(`has_civic_signal   : ${ctx.has_civic_signal}`);
@@ -95,7 +107,9 @@ const hr = (ch = '═', n = 78) => console.log(C.dim + ch.repeat(n) + C.reset);
     /* ── Run full pipeline (Pass A + Pass B + Stage 4 + Stage 5) */
     console.log(`\n${C.dim}Calling analyzeContent (Pass A → Pass B → Stage 4 → Stage 5)…${C.reset}\n`);
     const t0 = Date.now();
-    const a = await analyzeContent(text, { platform, taggedKeyword, authorHandle, skipForensics: true });
+    const a = await analyzeContent(text, {
+        platform, taggedKeyword, authorHandle, skipForensics: true, tenantContext: TENANT,
+    });
     const ms = Date.now() - t0;
 
     if (!a) {
@@ -122,11 +136,11 @@ const hr = (ch = '═', n = 78) => console.log(C.dim + ch.repeat(n) + C.reset);
 
     /* ── Stage 4 + 5 — Target-Aware Sentiment */
     const stanceCol = colorStance(a.stance);
-    const sentCol   = colorSentiment(a.bsk_sentiment);
+    const sentCol   = colorSentiment(a.client_sentiment);
     console.log(`\n${C.bold}STAGES 4 & 5 — Target-Aware Political Sentiment${C.reset}`);
     hr('─');
     console.log(`${C.bold}stance${C.reset}              : ${stanceCol}${a.stance}${C.reset}`);
-    console.log(`${C.bold}bsk_sentiment${C.reset}       : ${sentCol}${a.bsk_sentiment}${C.reset}    ${C.dim}(legacy sentiment=${a.sentiment})${C.reset}`);
+    console.log(`${C.bold}client_sentiment${C.reset}    : ${sentCol}${a.client_sentiment}${C.reset}    ${C.dim}(legacy sentiment=${a.sentiment})${C.reset}`);
     console.log(`generic_sentiment   : ${a.generic_sentiment}`);
     console.log(`target_entity       : ${a.target_entity}  ${a.target_entity_canonical ? `(${a.target_entity_canonical})` : ''}`);
     console.log(`relevance_score     : ${(a.relevance_score || 0).toFixed(2)}`);
@@ -157,7 +171,7 @@ const hr = (ch = '═', n = 78) => console.log(C.dim + ch.repeat(n) + C.reset);
     console.log(`${C.bold}FINAL VERDICT${C.reset}`);
     hr('─');
     console.log(`Stance         : ${stanceCol}${C.bold}${a.stance}${C.reset}`);
-    console.log(`BSK Sentiment  : ${sentCol}${C.bold}${a.bsk_sentiment}${C.reset}`);
+    console.log(`Client Sentiment: ${sentCol}${C.bold}${a.client_sentiment}${C.reset}`);
     console.log(`Risk           : ${a.risk_level} (${a.risk_score})`);
     console.log(`Target         : ${a.target_entity_canonical || a.target_entity}`);
     console.log(`Provider used  : ${a.political_provider}`);

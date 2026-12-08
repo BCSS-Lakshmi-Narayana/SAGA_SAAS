@@ -262,7 +262,7 @@ const AddEventModal = ({ open, onClose, onSuccess, apiBase, authHeaders, event, 
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Event Name *</label>
             <input value={form.name} onChange={(e) => set('name', e.target.value)} autoFocus
-              placeholder="e.g. Public Rally — Karimnagar"
+              placeholder="e.g. Public Rally — district name"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893]" />
           </div>
 

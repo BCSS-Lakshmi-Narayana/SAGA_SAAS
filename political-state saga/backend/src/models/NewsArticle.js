@@ -26,13 +26,75 @@ const detectedLocationSchema = new mongoose.Schema({
 // alerts (analysisService.analyzeContent → Ollama, with this tenant's own AI
 // context), so RSS news is scored identically and stays tenant-isolated.
 const newsAnalysisSchema = new mongoose.Schema({
+  /**
+   * Legacy flattened field. Kept because existing rows and the news filters read it,
+   * but `client_sentiment` below is the one that answers "is this good or bad for the
+   * client" — see THE ONE RULE in services/stance/labels.js.
+   */
   sentiment:   { type: String, enum: ['positive', 'negative', 'neutral'], default: null },
   risk_level:  { type: String, default: '' },
   risk_score:  { type: Number, default: 0 },
   category:    { type: String, default: '' },
-  stance:      { type: String, default: '' },
   provider:    { type: String, default: '' },
   analyzed_at: { type: Date, default: null },
+
+  /* ── Target-aware stance, identical to Grievance.analysis / Content.political ──
+   * An RSS article runs the SAME analyzeContent() pipeline as a mention, but only six
+   * fields were stored, so a news item could never be read through
+   * lib/sentiment.js and never reached the review queue.
+   */
+  stance: {
+    type: String,
+    enum: [
+      'pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect',
+      'neutral', 'unrelated',
+      // legacy vocabulary, read-only
+      'pro_target', 'anti_target', 'pro_target_indirect', 'anti_target_indirect',
+      '',
+    ],
+    default: '',
+  },
+  client_sentiment:  { type: String, enum: ['positive', 'negative', 'neutral'] },
+  generic_sentiment: { type: String, enum: ['positive', 'negative', 'neutral'] },
+  beneficiary: { type: String, enum: ['client', 'opposition', 'none'] },
+  /**
+   * The stance this record held before a re-score sweep replaced it.
+   *
+   * `scripts/rescore-stance.js` can relabel thousands of records in one run,
+   * and nothing else holds the old value — so a sweep run on a wrong
+   * assumption was unrecoverable without a database restore. It is written
+   * once, only when there WAS a previous stance, so a second sweep cannot
+   * overwrite the original with its own output.
+   *
+   * DELIBERATELY NO ENUM. This is an archival copy and has to accept whatever
+   * was actually stored, including the legacy `pro_target`/`anti_target`
+   * vocabulary and the empty string. An enum here would make the write fail
+   * validation on exactly the old records it exists to protect.
+   */
+  stance_previous: { type: String, default: null },
+  target_entity_canonical: { type: String, default: '' },
+  client_relevance: { type: Number, default: 0 },
+
+  target: {
+    type: String,
+    enum: ['client', 'client_party', 'ruling_party', 'opposition', 'institution', 'other'],
+  },
+  target_party: { type: String, default: '' },
+  // Null, never 'neutral', when the model returned no tone — THE ONE RULE.
+  target_tone: { type: String, enum: ['positive', 'negative', 'neutral'] },
+  validation_status: { type: String, enum: ['passed', 'needs_review'], default: 'passed' },
+  needs_review: { type: Boolean, default: false },
+  review_reason: { type: String, default: '' },
+  manual_override: { type: Boolean, default: false },
+  manual_override_by: { type: String, default: null },
+  manual_override_at: { type: Date, default: null },
+  stance_rationale: { type: String, default: '' },
+  roster_version: { type: String, default: null },
+  stance_source: {
+    type: String,
+    enum: ['roster_matrix', 'llm_matrix_advisory', 'llm'],
+    default: null,
+  },
 }, { _id: false });
 
 const newsArticleSchema = new mongoose.Schema({

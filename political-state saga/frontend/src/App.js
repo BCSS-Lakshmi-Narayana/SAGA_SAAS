@@ -17,6 +17,7 @@ const PartyDashboard = lazy(() => import('./pages/PartyDashboard'));
 const DashboardNew = lazy(() => import('./pages/DashboardNew'));
 const AndhraPradeshMap = lazy(() => import('./pages/AndhraPradeshMap'));
 const Sources = lazy(() => import('./pages/Sources'));
+const StanceReview = lazy(() => import('./pages/StanceReview'));
 const ContentFeed = lazy(() => import('./pages/ContentFeed'));
 const YouTubeMonitor = lazy(() => import('./pages/YouTubeMonitor'));
 const XMonitor = lazy(() => import('./pages/XMonitor'));
@@ -135,6 +136,8 @@ function App() {
                           <Route path="instagram-monitor/:sourceId" element={<InstagramProfile />} />
                           <Route path="monitors" element={<UnifiedMonitors />} />
                           <Route path="grievances" element={<Grievances />} />
+                          {/* The confidence gate's queue: verdicts awaiting a human. */}
+                          <Route path="stance-review" element={<StanceReview />} />
                           <Route path="alerts" element={<Alerts />} />
                           <Route path="analytics" element={<Analytics />} />
                           <Route path="global-search" element={<GlobalSearch />} />
