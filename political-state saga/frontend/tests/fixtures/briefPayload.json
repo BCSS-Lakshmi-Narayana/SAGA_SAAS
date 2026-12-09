@@ -1,0 +1,1481 @@
+{
+ "window": {
+  "days": 30,
+  "from": "2026-11-08T18:30:00.000Z",
+  "to": "2026-12-09T11:22:39.858Z",
+  "custom": false
+ },
+ "principal": {
+  "name": "Alpha Leader",
+  "title": "Party President",
+  "party": "Alpha Party",
+  "state": "Alphastan",
+  "in_power": false,
+  "entity_key": "leader"
+ },
+ "scope": {
+  "kind": "principal",
+  "leader": "Alpha Leader",
+  "seat": "Alphapur East",
+  "district": "Alphapur",
+  "in_scope": 35,
+  "of_total": 39
+ },
+ "leader": null,
+ "handle": null,
+ "available_leaders": [
+  {
+   "name": "Alpha Leader",
+   "mentions": 41
+  },
+  {
+   "name": "Alpha Rival Party",
+   "mentions": 7
+  },
+  {
+   "name": "Alpha Party",
+   "mentions": 3
+  }
+ ],
+ "available_handles": [
+  {
+   "handle": "alphacitizen",
+   "total": 42,
+   "voice": "organic"
+  },
+  {
+   "handle": "alpharival",
+   "total": 3,
+   "voice": "opposition"
+  },
+  {
+   "handle": "alphaleader",
+   "total": 2,
+   "voice": "ours"
+  }
+ ],
+ "voice": {
+  "counts": {
+   "ours": 2,
+   "opposition": 3,
+   "news": 0,
+   "organic": 30
+  },
+  "organic_share": 86,
+  "registry": {
+   "handles": 7,
+   "names": 11,
+   "entities_with_handles": {
+    "ours": 6,
+    "opposition": 1,
+    "news": 0
+   },
+   "client_in_power": false,
+   "usable": true
+  }
+ },
+ "principal_sentiment": {
+  "name": "Alpha Leader",
+  "found": true,
+  "entity_key": "leader",
+  "alignment": "ally",
+  "role": "president",
+  "rostered": true,
+  "total": 28,
+  "supportive": 10,
+  "opposing": 15,
+  "neutral": 3,
+  "unrelated": 0,
+  "entity_type": "person",
+  "is_party": false,
+  "net": -20,
+  "took_side": 25,
+  "prev_total": 8,
+  "prev_net": 100,
+  "net_change": -120,
+  "confident": true,
+  "topics": [
+   {
+    "topic": "AlphaWaterSupply",
+    "total": 12,
+    "supportive": 3,
+    "opposing": 6,
+    "net": -33
+   },
+   {
+    "topic": "AlphaRoads",
+    "total": 12,
+    "supportive": 6,
+    "opposing": 6,
+    "net": 0
+   }
+  ]
+ },
+ "ministers": [],
+ "opposition_leaders": [],
+ "party": {
+  "name": "Alpha Party",
+  "found": true,
+  "entity_key": "ourparty",
+  "alignment": "ally",
+  "rostered": true,
+  "total": 3,
+  "supportive": 2,
+  "opposing": 1,
+  "neutral": 0,
+  "unrelated": 0,
+  "entity_type": "party",
+  "is_party": true,
+  "net": 33,
+  "took_side": 3,
+  "prev_total": 0,
+  "prev_net": null,
+  "net_change": null,
+  "confident": true,
+  "rivals": [
+   {
+    "name": "Alpha Rival Party",
+    "entity_key": "rivalparty",
+    "alignment": "opposition",
+    "rostered": true,
+    "total": 3,
+    "supportive": 0,
+    "opposing": 3,
+    "neutral": 0,
+    "unrelated": 0,
+    "entity_type": "party",
+    "is_party": true,
+    "net": -100,
+    "took_side": 3,
+    "prev_total": 0,
+    "prev_net": null,
+    "net_change": null,
+    "confident": true
+   }
+  ]
+ },
+ "leader_profile": {
+  "name": "Alpha Leader",
+  "rostered": true,
+  "role": "president",
+  "party": null,
+  "alignment": "ally",
+  "constituency": "Alphapur East",
+  "district": "Alphapur",
+  "sentiment": {
+   "name": "Alpha Leader",
+   "entity_key": "leader",
+   "alignment": "ally",
+   "role": "president",
+   "rostered": true,
+   "total": 28,
+   "supportive": 10,
+   "opposing": 15,
+   "neutral": 3,
+   "unrelated": 0,
+   "entity_type": "person",
+   "is_party": false,
+   "net": -20,
+   "took_side": 25,
+   "prev_total": 8,
+   "prev_net": 100,
+   "net_change": -120,
+   "confident": true
+  }
+ },
+ "headline": {
+  "total_items": 42,
+  "mentions": 35,
+  "articles": 4,
+  "alerts": 3,
+  "public": {
+   "total": 30,
+   "supportive": 11,
+   "opposing": 16,
+   "neutral": 3,
+   "unrelated": 0,
+   "inferred": 0,
+   "net": -19,
+   "took_side": 27,
+   "measured": 30
+  },
+  "press": {
+   "total": 4,
+   "supportive": 1,
+   "opposing": 3,
+   "neutral": 0,
+   "unrelated": 0,
+   "inferred": 0,
+   "net": -50,
+   "took_side": 4,
+   "measured": 4
+  },
+  "analysed_share": 100,
+  "confident": false,
+  "min_confident": 40
+ },
+ "trend": {
+  "net": {
+   "current": -19,
+   "previous": 100,
+   "delta": -119,
+   "comparable": true,
+   "reason": null,
+   "floor": 10
+  },
+  "volume": {
+   "current": 30,
+   "previous": 8,
+   "change_pct": 275,
+   "comparable": true,
+   "reason": null,
+   "floor": 10
+  },
+  "press": {
+   "current": -50,
+   "previous": null,
+   "delta": null,
+   "comparable": false,
+   "reason": "low_volume",
+   "floor": 10
+  }
+ },
+ "counts": {
+  "public": 30,
+  "prev_public": 8,
+  "public_total": 35,
+  "prev_public_total": 8,
+  "press": 4,
+  "prev_press": 0,
+  "alerts": 3,
+  "earliest_seen": "2026-10-30T12:00:00.000Z",
+  "comparable": false,
+  "reason": "collection_started_mid_baseline",
+  "floor": 10
+ },
+ "combined": {
+  "supportive": 12,
+  "opposing": 21,
+  "neutral": 4,
+  "unrelated": 0,
+  "inferred": 0,
+  "total": 37,
+  "took_side": 33,
+  "measured": 37,
+  "net": -27,
+  "analysed_share": 100
+ },
+ "by_source": {
+  "public": {
+   "label": "Public posts",
+   "total": 30,
+   "supportive": 11,
+   "opposing": 16,
+   "neutral": 3,
+   "unrelated": 0,
+   "inferred": 0,
+   "measured": 30,
+   "took_side": 27,
+   "net": -19,
+   "analysed_share": 100,
+   "organic_only": true
+  },
+  "press": {
+   "label": "News articles",
+   "total": 4,
+   "supportive": 1,
+   "opposing": 3,
+   "neutral": 0,
+   "unrelated": 0,
+   "inferred": 0,
+   "measured": 4,
+   "took_side": 4,
+   "net": -50,
+   "analysed_share": 100
+  },
+  "alerts": {
+   "label": "Alerts",
+   "total": 3,
+   "supportive": 0,
+   "opposing": 2,
+   "neutral": 1,
+   "unrelated": 0,
+   "inferred": 0,
+   "measured": 3,
+   "took_side": 2,
+   "net": -100,
+   "analysed_share": 100,
+   "risk": {
+    "critical": 1,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "neutral": 0,
+    "unset": 0
+   },
+   "hostile": 2,
+   "untriaged": 2
+  }
+ },
+ "coverage": {
+  "mentions": 35,
+  "articles": 4,
+  "alerts": 3,
+  "public_analysed_pct": 100,
+  "press_analysed_pct": 100,
+  "topic_pct": 80,
+  "social_district_pct": 100,
+  "news_district_pct": 100,
+  "needs_review": 0
+ },
+ "timeline": [
+  {
+   "day": "2026-11-14",
+   "total": 6,
+   "supportive": 1,
+   "opposing": 5,
+   "neutral": 0,
+   "unrelated": 0,
+   "net": -67
+  },
+  {
+   "day": "2026-12-06",
+   "total": 24,
+   "supportive": 10,
+   "opposing": 11,
+   "neutral": 3,
+   "unrelated": 0,
+   "net": -5
+  }
+ ],
+ "issues": [
+  {
+   "topic": "AlphaWaterSupply",
+   "total": 12,
+   "supportive": 3,
+   "opposing": 6,
+   "neutral": 3,
+   "unrelated": 0,
+   "prev_total": 8,
+   "took_side": 9,
+   "net": -33,
+   "prev_net": 100,
+   "delta": -133,
+   "delta_confident": true,
+   "change_pct": 50,
+   "comparable": true,
+   "reason": null,
+   "floor": 3,
+   "our_posts": 2,
+   "opposition_posts": 1,
+   "top_posts": [
+    {
+     "url": "https://example.test/tenant-alpha/6",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY post 6 about AlphaWaterSupply",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 55,
+     "district": "Alphapur",
+     "posted_at": "2026-12-06T12:00:00.000Z"
+    },
+    {
+     "url": "https://example.test/tenant-alpha/5",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY post 5 about AlphaWaterSupply",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 54,
+     "district": "Alphapur",
+     "posted_at": "2026-12-06T12:00:00.000Z"
+    },
+    {
+     "url": "https://example.test/tenant-alpha/4",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY post 4 about AlphaWaterSupply",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 53,
+     "district": "Alphapur",
+     "posted_at": "2026-12-06T12:00:00.000Z"
+    }
+   ]
+  },
+  {
+   "topic": "AlphaRoads",
+   "total": 12,
+   "supportive": 6,
+   "opposing": 6,
+   "neutral": 0,
+   "unrelated": 0,
+   "prev_total": 0,
+   "took_side": 12,
+   "net": 0,
+   "prev_net": null,
+   "delta": null,
+   "delta_confident": false,
+   "change_pct": null,
+   "comparable": false,
+   "reason": "no_previous_data",
+   "floor": 3,
+   "our_posts": 0,
+   "opposition_posts": 2,
+   "top_posts": [
+    {
+     "url": "https://example.test/tenant-alpha/24",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY the pothole on the main road is still open 0",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 5,
+     "district": "Alphapur",
+     "posted_at": "2026-11-14T12:00:00.000Z"
+    },
+    {
+     "url": "https://example.test/tenant-alpha/25",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY the pothole on the main road is still open 1",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 5,
+     "district": "Alphapur",
+     "posted_at": "2026-11-14T12:00:00.000Z"
+    },
+    {
+     "url": "https://example.test/tenant-alpha/26",
+     "platform": "x",
+     "handle": "alphacitizen",
+     "text": "ALPHAONLY the pothole on the main road is still open 2",
+     "label": "opposing",
+     "inferred": false,
+     "engagement": 5,
+     "district": "Alphapur",
+     "posted_at": "2026-11-14T12:00:00.000Z"
+    }
+   ]
+  }
+ ],
+ "issue_min": 3,
+ "issue_tracking": [
+  {
+   "topic": "AlphaWaterSupply",
+   "total": 12,
+   "early_net": null,
+   "late_net": -33,
+   "early_scored": 0,
+   "late_scored": 9,
+   "movement": null,
+   "measurable": false,
+   "direction": "unknown",
+   "our_posts_early": 0,
+   "our_posts_late": 2,
+   "opposition_posts_early": 0,
+   "opposition_posts_late": 1,
+   "min_per_half": 5
+  },
+  {
+   "topic": "AlphaRoads",
+   "total": 12,
+   "early_net": -67,
+   "late_net": 67,
+   "early_scored": 6,
+   "late_scored": 6,
+   "movement": 134,
+   "measurable": true,
+   "direction": "improving",
+   "our_posts_early": 0,
+   "our_posts_late": 0,
+   "opposition_posts_early": 1,
+   "opposition_posts_late": 1,
+   "min_per_half": 5
+  }
+ ],
+ "issue_quotes": {
+  "AlphaWaterSupply": [
+   {
+    "url": "https://example.test/tenant-alpha/6",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY post 6 about AlphaWaterSupply",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 55,
+    "district": "Alphapur",
+    "posted_at": "2026-12-06T12:00:00.000Z"
+   },
+   {
+    "url": "https://example.test/tenant-alpha/5",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY post 5 about AlphaWaterSupply",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 54,
+    "district": "Alphapur",
+    "posted_at": "2026-12-06T12:00:00.000Z"
+   },
+   {
+    "url": "https://example.test/tenant-alpha/4",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY post 4 about AlphaWaterSupply",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 53,
+    "district": "Alphapur",
+    "posted_at": "2026-12-06T12:00:00.000Z"
+   }
+  ],
+  "AlphaRoads": [
+   {
+    "url": "https://example.test/tenant-alpha/24",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY the pothole on the main road is still open 0",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 5,
+    "district": "Alphapur",
+    "posted_at": "2026-11-14T12:00:00.000Z"
+   },
+   {
+    "url": "https://example.test/tenant-alpha/25",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY the pothole on the main road is still open 1",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 5,
+    "district": "Alphapur",
+    "posted_at": "2026-11-14T12:00:00.000Z"
+   },
+   {
+    "url": "https://example.test/tenant-alpha/26",
+    "platform": "x",
+    "handle": "alphacitizen",
+    "text": "ALPHAONLY the pothole on the main road is still open 2",
+    "label": "opposing",
+    "inferred": false,
+    "engagement": 5,
+    "district": "Alphapur",
+    "posted_at": "2026-11-14T12:00:00.000Z"
+   }
+  ]
+ },
+ "topic_timeline": {
+  "AlphaWaterSupply": [
+   {
+    "day": "2026-12-06",
+    "total": 12,
+    "supportive": 3,
+    "opposing": 6,
+    "neutral": 3,
+    "unrelated": 0,
+    "net": -33
+   }
+  ],
+  "AlphaRoads": [
+   {
+    "day": "2026-11-14",
+    "total": 6,
+    "supportive": 1,
+    "opposing": 5,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": -67
+   },
+   {
+    "day": "2026-12-06",
+    "total": 6,
+    "supportive": 5,
+    "opposing": 1,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": 67
+   }
+  ]
+ },
+ "districts": [
+  {
+   "district": "Alphapur",
+   "news": 4,
+   "social": 30,
+   "news_adverse": 3,
+   "social_adverse": 16,
+   "news_scored": 4,
+   "social_scored": 27,
+   "total": 34,
+   "adverse": 19,
+   "scored": 31,
+   "pressure": 61
+  }
+ ],
+ "geo_coverage": {
+  "news_with_district": 4,
+  "news_total": 4,
+  "social_with_district": 30,
+  "social_total": 30,
+  "news_pct": 100,
+  "social_pct": 100,
+  "leads": "news"
+ },
+ "media": {
+  "net": -50,
+  "outlets": [
+   {
+    "outlet": "Alpha Herald",
+    "total": 4,
+    "supportive": 1,
+    "opposing": 3,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": -50
+   }
+  ],
+  "categories": [
+   {
+    "category": "Civic",
+    "total": 4,
+    "supportive": 1,
+    "opposing": 3,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": -50
+   }
+  ],
+  "tally": {
+   "total": 4,
+   "supportive": 1,
+   "opposing": 3,
+   "neutral": 0,
+   "unrelated": 0,
+   "inferred": 0,
+   "net": -50,
+   "took_side": 4,
+   "measured": 4
+  }
+ },
+ "narrative": {
+  "press": {
+   "label": "News articles",
+   "total": 4,
+   "supportive": 1,
+   "opposing": 3,
+   "neutral": 0,
+   "unrelated": 0,
+   "inferred": 0,
+   "measured": 4,
+   "took_side": 4,
+   "net": -50,
+   "analysed_share": 100
+  },
+  "public": {
+   "label": "Public posts",
+   "total": 30,
+   "supportive": 11,
+   "opposing": 16,
+   "neutral": 3,
+   "unrelated": 0,
+   "inferred": 0,
+   "measured": 30,
+   "took_side": 27,
+   "net": -19,
+   "analysed_share": 100,
+   "organic_only": true
+  },
+  "gap": null,
+  "comparable": false,
+  "direction": "unknown",
+  "outlets": [
+   {
+    "outlet": "Alpha Herald",
+    "total": 4,
+    "supportive": 1,
+    "opposing": 3,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": -50
+   }
+  ],
+  "categories": [
+   {
+    "category": "Civic",
+    "total": 4,
+    "supportive": 1,
+    "opposing": 3,
+    "neutral": 0,
+    "unrelated": 0,
+    "net": -50
+   }
+  ]
+ },
+ "alerts_panel": {
+  "total": 3,
+  "open": 2,
+  "by_risk": {
+   "critical": 1,
+   "high": 2,
+   "medium": 0,
+   "low": 0,
+   "neutral": 0,
+   "unset": 0
+  },
+  "by_type": [
+   {
+    "type": "velocity",
+    "total": 1
+   },
+   {
+    "type": "abuse",
+    "total": 1
+   },
+   {
+    "type": "other",
+    "total": 1
+   }
+  ],
+  "stance": {
+   "total": 3,
+   "supportive": 0,
+   "opposing": 2,
+   "neutral": 1,
+   "unrelated": 0,
+   "inferred": 0,
+   "net": -100,
+   "took_side": 2,
+   "measured": 3
+  },
+  "needs_review": 1
+ },
+ "threats": {
+  "total": 3,
+  "hostile": 2,
+  "high_risk": 3,
+  "legal_ready": 1,
+  "policy_ready": 1,
+  "untriaged": 2,
+  "by_risk": {
+   "critical": 1,
+   "high": 2,
+   "medium": 0,
+   "low": 0,
+   "neutral": 0,
+   "unset": 0
+  },
+  "by_intent": [
+   {
+    "intent": "ALPHAONLY_incitement",
+    "total": 1
+   },
+   {
+    "intent": "ALPHAONLY_abuse",
+    "total": 1
+   }
+  ]
+ },
+ "leaders": [
+  {
+   "name": "Alpha Leader",
+   "entity_key": "leader",
+   "alignment": "ally",
+   "role": "president",
+   "rostered": true,
+   "total": 28,
+   "supportive": 10,
+   "opposing": 15,
+   "neutral": 3,
+   "unrelated": 0,
+   "entity_type": "person",
+   "is_party": false,
+   "net": -20,
+   "took_side": 25,
+   "prev_total": 8,
+   "prev_net": 100,
+   "net_change": -120,
+   "confident": true
+  },
+  {
+   "name": "Alpha Party",
+   "entity_key": "ourparty",
+   "alignment": "ally",
+   "rostered": true,
+   "total": 3,
+   "supportive": 2,
+   "opposing": 1,
+   "neutral": 0,
+   "unrelated": 0,
+   "entity_type": "party",
+   "is_party": true,
+   "net": 33,
+   "took_side": 3,
+   "prev_total": 0,
+   "prev_net": null,
+   "net_change": null,
+   "confident": true
+  },
+  {
+   "name": "Alpha Rival Party",
+   "entity_key": "rivalparty",
+   "alignment": "opposition",
+   "rostered": true,
+   "total": 3,
+   "supportive": 0,
+   "opposing": 3,
+   "neutral": 0,
+   "unrelated": 0,
+   "entity_type": "party",
+   "is_party": true,
+   "net": -100,
+   "took_side": 3,
+   "prev_total": 0,
+   "prev_net": null,
+   "net_change": null,
+   "confident": true
+  }
+ ],
+ "spreading": [
+  {
+   "url": "https://example.test/tenant-alpha/6",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 6 about AlphaWaterSupply",
+   "engagement": 55,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/5",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 5 about AlphaWaterSupply",
+   "engagement": 54,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/4",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 4 about AlphaWaterSupply",
+   "engagement": 53,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/3",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 3 about AlphaWaterSupply",
+   "engagement": 52,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/2",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 2 about AlphaWaterSupply",
+   "engagement": 51,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/1",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "text": "ALPHAONLY post 1 about AlphaWaterSupply",
+   "engagement": 50,
+   "label": "opposing",
+   "topic": "AlphaWaterSupply",
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  }
+ ],
+ "findings": [
+  {
+   "kind": "velocity",
+   "key": "velocity",
+   "topic": "AlphaWaterSupply",
+   "headline": "6 adverse posts are spreading",
+   "metric": "315",
+   "unit": "engagements across them",
+   "detail": "55 engagements on the loudest — it is about AlphaWaterSupply, from @alphacitizen. 5 more adverse post(s) are also travelling.",
+   "action": "Decide today whether the post carrying 55 engagements is answered or left alone — it is already travelling.",
+   "quotes": [
+    "ALPHAONLY post 6 about AlphaWaterSupply",
+    "ALPHAONLY post 5 about AlphaWaterSupply",
+    "ALPHAONLY post 4 about AlphaWaterSupply"
+   ],
+   "evidence": {
+    "engagement": 55,
+    "handle": "alphacitizen",
+    "topic": "AlphaWaterSupply",
+    "url": "https://example.test/tenant-alpha/6",
+    "travelling": 6,
+    "total_engagement": 315
+   },
+   "link": {
+    "page": "mentions",
+    "stance": "opposing"
+   },
+   "impact": 33,
+   "severity": "warning",
+   "themes": [],
+   "action_source": "template",
+   "action_generatable": true
+  },
+  {
+   "kind": "district",
+   "key": "district:Alphapur",
+   "headline": "Alphapur: 61% of local coverage is adverse",
+   "metric": "61%",
+   "unit": "adverse",
+   "detail": "3 adverse articles and 16 opposing posts, recurring on alphaonly, post, alphawatersupply.",
+   "action": "Put a local response into the Alphapur press and get our district unit on record.",
+   "themes": [
+    {
+     "term": "alphaonly",
+     "posts": 16
+    },
+    {
+     "term": "post",
+     "posts": 10
+    },
+    {
+     "term": "alphawatersupply",
+     "posts": 6
+    }
+   ],
+   "quotes": [
+    "ALPHAONLY post 6 about AlphaWaterSupply",
+    "ALPHAONLY post 5 about AlphaWaterSupply",
+    "ALPHAONLY post 4 about AlphaWaterSupply"
+   ],
+   "evidence": {
+    "district": "Alphapur",
+    "news": 4,
+    "social": 30,
+    "adverse": 19,
+    "pressure": 61,
+    "anti": 19
+   },
+   "link": {
+    "page": "district",
+    "district": "Alphapur"
+   },
+   "impact": 21,
+   "severity": "warning",
+   "action_source": "template",
+   "action_generatable": true
+  },
+  {
+   "kind": "issue",
+   "key": "issue:AlphaWaterSupply",
+   "topic": "AlphaWaterSupply",
+   "headline": "AlphaWaterSupply: 67% of those taking a side are against us",
+   "metric": "6",
+   "unit": "opposing posts",
+   "detail": "6 opposing against 3 supportive. Recurring in the criticism: alphaonly, post.",
+   "action": "Brief the department holding AlphaWaterSupply and answer the specific complaints.",
+   "themes": [
+    {
+     "term": "alphaonly",
+     "posts": 6
+    },
+    {
+     "term": "post",
+     "posts": 6
+    }
+   ],
+   "quotes": [
+    "ALPHAONLY post 6 about AlphaWaterSupply",
+    "ALPHAONLY post 5 about AlphaWaterSupply",
+    "ALPHAONLY post 4 about AlphaWaterSupply"
+   ],
+   "districts": [
+    "Alphapur"
+   ],
+   "evidence": {
+    "topic": "AlphaWaterSupply",
+    "total": 12,
+    "supportive": 3,
+    "opposing": 6,
+    "net": -33,
+    "reach": 315,
+    "opposition_posts": 1,
+    "our_posts": 2,
+    "pro": 3,
+    "anti": 6,
+    "opposition": 1,
+    "ours": 2
+   },
+   "link": {
+    "page": "mentions",
+    "topic": "AlphaWaterSupply",
+    "stance": "opposing"
+   },
+   "impact": 10,
+   "severity": "info",
+   "action_source": "template",
+   "action_generatable": true
+  },
+  {
+   "kind": "outlet",
+   "key": "outlet:Alpha Herald",
+   "headline": "Alpha Herald is running against us",
+   "metric": "3",
+   "unit": "adverse articles",
+   "detail": "3 adverse of 4 articles (net -50).",
+   "action": "Get our side into Alpha Herald — a correction or a placed response, not a complaint.",
+   "evidence": {
+    "outlet": "Alpha Herald",
+    "total": 4,
+    "opposing": 3,
+    "net": -50,
+    "anti": 3
+   },
+   "link": {
+    "page": "articles"
+   },
+   "impact": 3,
+   "severity": "info",
+   "themes": [],
+   "quotes": [],
+   "action_source": "template",
+   "action_generatable": true
+  },
+  {
+   "kind": "threat",
+   "key": "threat_actionable",
+   "headline": "1 alert(s) already carry legal sections",
+   "metric": "1",
+   "unit": "alerts",
+   "detail": "2 hostile of 3 alerts, most often \"ALPHAONLY_incitement\". 2 still untriaged.",
+   "action": "Decide today which of the alerts carrying legal sections are actually pursued.",
+   "evidence": {
+    "total": 3,
+    "hostile": 2,
+    "legal_ready": 1,
+    "policy_ready": 1,
+    "untriaged": 2
+   },
+   "link": {
+    "page": "alerts"
+   },
+   "impact": 3,
+   "severity": "info",
+   "themes": [],
+   "quotes": [],
+   "action_source": "template",
+   "action_generatable": true
+  }
+ ],
+ "advice": {
+  "requested": false,
+  "enabled": false,
+  "generated": 0
+ },
+ "modules": [
+  {
+   "label": "Events",
+   "available": true,
+   "configured": true,
+   "total": 1,
+   "in_window": 1
+  },
+  {
+   "label": "Campaign suggestions",
+   "available": true,
+   "configured": false,
+   "total": 0,
+   "in_window": 0
+  },
+  {
+   "label": "Points of interest",
+   "available": true,
+   "configured": false,
+   "total": 0,
+   "in_window": 0
+  },
+  {
+   "label": "Comments",
+   "available": true,
+   "configured": false,
+   "total": 0,
+   "in_window": 0
+  },
+  {
+   "label": "Engager analyses",
+   "available": true,
+   "configured": false,
+   "total": 0,
+   "in_window": 0
+  },
+  {
+   "label": "Constituency master",
+   "available": false,
+   "configured": false,
+   "total": 0,
+   "in_window": 0,
+   "note": "module not implemented in this application"
+  }
+ ],
+ "recent_mentions": [
+  {
+   "url": "https://example.test/tenant-alpha/1",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 1 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 50,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/2",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 2 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 51,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/3",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 3 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 52,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/4",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 4 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 53,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/5",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 5 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 54,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/6",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 6 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 55,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/7",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 7 about AlphaWaterSupply",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/8",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 8 about AlphaWaterSupply",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/9",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 9 about AlphaWaterSupply",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/10",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 10 about AlphaWaterSupply",
+   "label": "neutral",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/11",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 11 about AlphaWaterSupply",
+   "label": "neutral",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/12",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 12 about AlphaWaterSupply",
+   "label": "neutral",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/13",
+   "platform": "x",
+   "handle": "alphaleader",
+   "display_name": "alphaleader name",
+   "voice": "ours",
+   "text": "ALPHAONLY post 13 about AlphaWaterSupply",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/14",
+   "platform": "x",
+   "handle": "alphaleader",
+   "display_name": "alphaleader name",
+   "voice": "ours",
+   "text": "ALPHAONLY post 14 about AlphaWaterSupply",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/15",
+   "platform": "x",
+   "handle": "alpharival",
+   "display_name": "alpharival name",
+   "voice": "opposition",
+   "text": "ALPHAONLY post 15 about AlphaWaterSupply",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaWaterSupply",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/30",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY one pothole left",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaRoads",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/31",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 31 about AlphaRoads",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaRoads",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/32",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 32 about AlphaRoads",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaRoads",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/33",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 33 about AlphaRoads",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaRoads",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  },
+  {
+   "url": "https://example.test/tenant-alpha/34",
+   "platform": "x",
+   "handle": "alphacitizen",
+   "display_name": "alphacitizen name",
+   "voice": "organic",
+   "text": "ALPHAONLY post 34 about AlphaRoads",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "topic": "AlphaRoads",
+   "district": "Alphapur",
+   "engagement": 5,
+   "posted_at": "2026-12-06T12:00:00.000Z"
+  }
+ ],
+ "recent_news": [
+  {
+   "url": "https://alphaonly.test/0",
+   "title": "ALPHAONLY headline 0",
+   "outlet": "Alpha Herald",
+   "label": "supportive",
+   "inferred": false,
+   "needs_review": false,
+   "category": "Civic",
+   "district": "Alphapur",
+   "published_at": "2026-12-07T12:00:00.000Z"
+  },
+  {
+   "url": "https://alphaonly.test/1",
+   "title": "ALPHAONLY headline 1",
+   "outlet": "Alpha Herald",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "category": "Civic",
+   "district": "Alphapur",
+   "published_at": "2026-12-07T12:00:00.000Z"
+  },
+  {
+   "url": "https://alphaonly.test/2",
+   "title": "ALPHAONLY headline 2",
+   "outlet": "Alpha Herald",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "category": "Civic",
+   "district": "Alphapur",
+   "published_at": "2026-12-07T12:00:00.000Z"
+  },
+  {
+   "url": "https://alphaonly.test/3",
+   "title": "ALPHAONLY headline 3",
+   "outlet": "Alpha Herald",
+   "label": "opposing",
+   "inferred": false,
+   "needs_review": false,
+   "category": "Civic",
+   "district": "Alphapur",
+   "published_at": "2026-12-07T12:00:00.000Z"
+  }
+ ],
+ "min_confident": 40
+}

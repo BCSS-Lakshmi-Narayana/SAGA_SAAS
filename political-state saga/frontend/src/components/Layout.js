@@ -32,7 +32,7 @@ import {
   Sparkles,
   History,
   RefreshCw,
-  ShieldQuestion
+  FileSearch
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -211,16 +211,29 @@ const LayoutInner = () => {
   // Single-politician tenants (type 'political') have no Candidate docs — the
   // Candidates page/selector is a state-party ('state' type) concept only.
   const isSinglePolitician = tenant?.type === 'political';
+  /**
+   * The Intelligence Brief reads across every module, so the backend gates it on ANY of
+   * these page permissions (briefRoutes.js requireAnyPageAccess) rather than inventing a
+   * '/brief' permission that no existing user's record would contain. This list must stay
+   * identical to that one: a mismatch either hides a page the API would serve, or shows
+   * one the API will 403.
+   */
+  const BRIEF_ACCESS = [
+    '/brief', '/intelligence-dashboard', '/analytics', '/unified-reports', '/dashboard',
+  ];
+
+  /** hasAccess for one page, or for the first of several that is allowed. */
+  const hasAnyAccess = (paths) => (Array.isArray(paths)
+    ? paths.some((pth) => hasAccess(pth))
+    : hasAccess(paths));
+
   const allNavigation = [
     { name: 'Dashboard', href: '/dashboard', icon: Globe },
+    { name: 'Intelligence Brief', href: '/brief', icon: FileSearch, accessVia: BRIEF_ACCESS },
     { name: 'Overview', href: '/constituency-map', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
-    // accessVia: the review API lives under /grievances and is gated on that page's
-    // permission, so this screen inherits it rather than needing a new page entry
-    // that no existing user's permissions would contain.
-    { name: 'Stance Review', href: '/stance-review', icon: ShieldQuestion, accessVia: '/grievances' },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },
     { name: 'Events', href: '/events', icon: CalendarDays },
@@ -235,18 +248,18 @@ const LayoutInner = () => {
   const roleFilteredNavigation = user?.role === 'dial100'
     ? allNavigation.filter((item) => item.href === '/dial-100-incident-reporting')
     : allNavigation.filter((item) => !item.roles || item.roles.includes(user?.role));
-  const navigation = roleFilteredNavigation.filter((item) => hasAccess(item.accessVia || item.href));
+  const navigation = roleFilteredNavigation.filter((item) => hasAnyAccess(item.accessVia || item.href));
 
   /**
    * Routes whose permission is borrowed from another page. Keep in step with the
    * accessVia entries above AND with the backend route guard - a mismatch either
    * hides a page the API would serve, or shows one the API will 403.
    */
-  const ACCESS_ALIASES = { '/stance-review': '/grievances' };
+  const ACCESS_ALIASES = { '/brief': BRIEF_ACCESS };
 
   const normalizedPath = normalizeRoutePath(location.pathname);
   const isRouteAllowed = location.pathname === '/'
-    || hasAccess(ACCESS_ALIASES[normalizedPath] || normalizedPath);
+    || hasAnyAccess(ACCESS_ALIASES[normalizedPath] || normalizedPath);
   const showAccessDenied = !rbacLoading && !isRouteAllowed;
   const isFullWidthPage = (location.pathname.includes('/person-of-interest/') && location.pathname.split('/').length > 2) ||
     location.pathname.startsWith('/reports/generate/') ||

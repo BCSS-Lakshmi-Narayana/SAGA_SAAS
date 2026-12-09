@@ -1,8 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const {
-    getReviewQueue,
-    reviewGrievanceStance,
     getSources,
     addSource,
     updateSource,
@@ -111,11 +109,6 @@ router.post('/intake-from-alerts', intakeFromAlerts);
 // Grievance routes
 router.route('/')
     .get(requireFeatureAccess('/grievances', resolveGrievanceFeatureFromQuery, { aliases: GRIEVANCE_FEATURE_ALIASES }), getGrievances);
-
-// Stance review queue: the posts the confidence gate flagged. Listing is a read,
-// resolving one is a write, so it needs the same 'all' access as a revert.
-router.get('/review-queue', getReviewQueue);
-router.put('/:id/review', requireFeatureAccess('/grievances', () => 'all'), reviewGrievanceStance);
 
 router.route('/:id')
     .get(getGrievance)

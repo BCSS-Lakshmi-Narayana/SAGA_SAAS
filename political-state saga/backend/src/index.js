@@ -90,6 +90,10 @@ app.use('/api/content', require('./routes/contentRoutes'));
 app.use('/api/alerts', require('./routes/alertRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/intelligence', require('./routes/intelligenceDashboardRoutes'));
+// The principal's intelligence brief. Its own router on its own path: the brief is read
+// by a different person for a different purpose than the analytical dashboards, and the
+// clone's version shared a router with unrelated widgets to nobody's benefit.
+app.use('/api/brief', require('./routes/briefRoutes'));
 app.use('/api/keywords', require('./routes/keywordRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
