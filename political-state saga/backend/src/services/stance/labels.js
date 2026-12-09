@@ -62,6 +62,31 @@ const STANCE_LABELS = {
   anti_target_indirect: { label: 'opposing', tone: 'negative' },
 };
 
+/**
+ * The four display labels, as named constants.
+ *
+ * Call sites compare against these rather than against string literals. A literal
+ * `label === 'supportive'` scattered through controllers is the shape RULE D exists to
+ * stop: rename a label here and every such comparison silently stops matching, so a
+ * figure quietly becomes zero instead of failing loudly.
+ */
+const LABELS = {
+  SUPPORTIVE: 'supportive',
+  OPPOSING: 'opposing',
+  NEUTRAL: 'neutral',
+  UNRELATED: 'unrelated',
+};
+
+/**
+ * The labels that mean somebody actually took a side.
+ *
+ * Used for every "took a side" denominator. Neutral and unrelated are excluded because
+ * the brief reports support against opposition — a swing in the neutral pile must not
+ * move a net score.
+ */
+const SIDED_LABELS = [LABELS.SUPPORTIVE, LABELS.OPPOSING];
+const isSided = (label) => SIDED_LABELS.includes(label);
+
 /** True when the stance says the post helps the client only by hurting the opposition. */
 const isIndirect = (stance) => /_indirect$/.test(String(stance || ''));
 
@@ -120,6 +145,25 @@ const getAlertStance = (alert) => {
   );
 };
 
+/**
+ * THE read order for a NewsArticle.
+ *
+ * Same shape as a Grievance (`analysis.stance` + `analysis.client_sentiment`), but given
+ * its own function on purpose: a reader looking at news should not have to know that news
+ * happens to share Grievance's layout, and if the two ever diverge this is the one line
+ * that changes. Mirrors frontend `lib/sentiment.js` getNewsStance, which already exists —
+ * this is the backend half, added so reports and the brief do not re-derive a news label
+ * at a call site (RULE 1).
+ *
+ * The stored default for news `stance` is `''`, not null; resolveStance treats both as
+ * "no stance", so an un-analysed article is marked `inferred` rather than shown as a
+ * confident neutral (RULE 2).
+ */
+const getNewsStance = (article) => {
+  const a = (article && article.analysis) || {};
+  return resolveStance(a.stance, a.client_sentiment);
+};
+
 /** Counts by label, for rollups. Unanalysed records land in `neutral`, never `positive`. */
 const tallyByLabel = (records = [], reader = getGrievanceStance) => {
   const out = { supportive: 0, opposing: 0, neutral: 0, unrelated: 0, inferred: 0 };
@@ -135,11 +179,15 @@ const tallyByLabel = (records = [], reader = getGrievanceStance) => {
 module.exports = {
   SENTIMENTS,
   STANCE_LABELS,
+  LABELS,
+  SIDED_LABELS,
+  isSided,
   normalizeSentiment,
   resolveStance,
   isIndirect,
   getGrievanceStance,
   getContentStance,
   getAlertStance,
+  getNewsStance,
   tallyByLabel,
 };
