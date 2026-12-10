@@ -1,13 +1,21 @@
+/**
+ * Event monitoring = COLLECTION ONLY.
+ *
+ * An event scan fetches posts and comments for the event's keywords and stores them.
+ * It runs no analysis of any kind: no sentiment, no risk scoring, no alerting. Comments
+ * are written with neutral placeholders so the shared Comment schema stays satisfied,
+ * and that is the whole of it.
+ *
+ * This is deliberate, not an omission. Do not reintroduce an analysis call here.
+ */
 const Event = require('../models/Event');
 const Content = require('../models/Content');
-const Alert = require('../models/Alert');
 const Comment = require('../models/Comment');
 const Keyword = require('../models/Keyword');
 
 const youtubeService = require('./youtube.service');
 const rapidApiXService = require('./rapidApiXService');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
-const { analyzeContent, analyzeComment } = require('./analysisService');
 const { textMatchesAnyKeyword } = require('./grievanceService');
 
 const normalizeText = (text) => String(text || '').toLowerCase();
@@ -172,48 +180,6 @@ const upsertEventContent = async ({ eventId, tenantId, platform, contentId, payl
 
   await existing.save();
   return { content: existing, isNew: false };
-};
-
-const maybeCreatePriorityAlert = async ({ event, content, analysis, analysisData, reason }) => {
-  if (!analysis && !analysisData) return null;
-
-  const effective = analysisData || analysis;
-
-  const shouldAlert = ['MEDIUM', 'HIGH'].includes(String(effective.risk_level || '').toUpperCase());
-  if (!shouldAlert) return null;
-
-  const existing = await Alert.findOne({ content_id: content.id, event_id: event.id });
-  if (existing) return existing;
-
-  const riskLevel = String(effective.risk_level || '').toUpperCase() === 'HIGH' ? 'high' : 'medium';
-
-  return await Alert.create({
-    content_id: content.id,
-    tenant_id: event.tenant_id || content.tenant_id,
-    analysis_id: analysis.id,
-    event_id: event.id,
-    risk_level: riskLevel,
-    published_at: content.published_at || null,
-    title: `Event Priority: ${event.name}`,
-    description: effective.explanation || 'Event-related risk signal detected.',
-    threat_details: {
-      intent: effective.intent || 'Unknown',
-      reasons: effective.reasons || [],
-      highlights: effective.highlights || [],
-      risk_score: effective.risk_score || 0,
-      confidence: effective.confidence || 0
-    },
-    violated_policies: effective.violated_policies || [],
-    legal_sections: effective.legal_sections || [],
-    classification_explanation: effective.explanation || '',
-    ml_analysis: effective.ml_analysis || null,
-    llm_analysis: effective.llm_analysis || null,
-    content_url: content.content_url,
-    platform: content.platform,
-    author: content.author,
-    is_priority: true,
-    priority_reason: reason || ''
-  });
 };
 
 const scanEventOnce = async ({ event, settings }) => {

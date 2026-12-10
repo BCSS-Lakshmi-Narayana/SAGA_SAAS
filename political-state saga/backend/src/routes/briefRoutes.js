@@ -33,6 +33,19 @@ const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
  * accepts any of the analytical pages rather than demanding a new permission nobody has
  * been granted yet. Turning on a brand-new page requirement would 403 every existing
  * user the moment this shipped.
+ *
+ * `requireAnyPageAccess` was an allow-all stub — `(req, res, next) => next()` — so the
+ * brief was open to any authenticated user, and `/brief` was not in `ALL_PAGES` so it could
+ * not even be granted or revoked in Access Management. Both are fixed: the page is
+ * registered, admins hold it automatically (admin permissions are computed from ALL_PAGES),
+ * and the guard now reads the real grant and fails closed.
+ *
+ * `/analytics` and `/unified-reports` below are NOT in ALL_PAGES — nobody can hold them, so
+ * the guard drops them (RULE A in rbacMiddleware). They are kept so the list still matches
+ * the frontend's verbatim, and so re-registering either page turns it on with no edit here.
+ *
+ * KEEP THIS LIST IDENTICAL to Layout.js's BRIEF_ACCESS / ACCESS_ALIASES. A mismatch
+ * either hides a page the API would serve, or shows one the API will 403.
  */
 router.use(protect, requireAnyPageAccess([
   '/brief', '/intelligence-dashboard', '/analytics', '/unified-reports', '/dashboard',

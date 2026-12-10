@@ -23,6 +23,7 @@ import Sources from './Sources';
 import { Badge } from '../components/ui/badge';
 import AccessManagement from './AccessManagement';
 import UnrestPredictor from './UnrestPredictor';
+import ConstituencyLeaderPopularity from '../components/settings/ConstituencyLeaderPopularity';
 import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useRegisterRefresh } from '../components/PageRefresh';
@@ -32,7 +33,8 @@ const SETTINGS_TABS = [
   { key: 'sources', featureId: 'profile_tab_access' },
   { key: 'keywords', featureId: 'Keywords_tab_access' },
   { key: 'access', featureId: 'access_management_tab_access' },
-  { key: 'general', featureId: 'configuration_tab_access' }
+  { key: 'general', featureId: 'configuration_tab_access' },
+  { key: 'leader-popularity', featureId: 'leader_popularity_tab_access' }
 ];
 
 const Settings = () => {
@@ -268,7 +270,18 @@ const Settings = () => {
           {visibleSettingsTabs.some((t) => t.key === 'general') && (
             <TabsTrigger value="general" className="text-xs px-4">Configuration</TabsTrigger>
           )}
+          {visibleSettingsTabs.some((t) => t.key === 'leader-popularity') && (
+            <TabsTrigger value="leader-popularity" className="text-xs px-4">Leader Popularity</TabsTrigger>
+          )}
         </TabsList>
+
+        {/* Constituency Leader Popularity — per seat, who is discussed and whether
+            it helps them. Mounted only while its tab is open: it fetches on mount
+            and Radix keeps inactive TabsContent unmounted, so an unopened tab
+            costs no request. */}
+        <TabsContent value="leader-popularity" className="space-y-4">
+          {activeTab === 'leader-popularity' && <ConstituencyLeaderPopularity />}
+        </TabsContent>
 
         {/* General Settings */}
         <TabsContent value="general" className="space-y-4">
