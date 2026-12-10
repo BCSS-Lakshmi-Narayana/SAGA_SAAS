@@ -66,11 +66,26 @@ const main = async () => {
   console.log(`  tenants : ${tenants.map((t) => t.slug || t.id).join(', ')}`);
 
   const atRisk = [];
+  const failedTenants = [];
   let totalUsers = 0;
 
   await forEachTenant(tenants, async (tenant) => {
-    const User = mongoose.model('User');
-    const users = await User.find({}).select('email role name is_active').lean();
+    // require(), not mongoose.model(): the module export is the tenant-aware proxy that
+    // resolves against THIS tenant's connection. mongoose.model('User') reads the default
+    // connection, where the schema is not registered -- it throws, forEachTenant swallows
+    // the throw, and the tenant is skipped while reporting 0 users.
+    const User = require('../models/User');
+
+    let users;
+    try {
+      users = await User.find({}).select('email role name is_active').lean();
+    } catch (err) {
+      console.log('');
+      console.log(`!!! ${tenant.id} -- FAILED: ${err.message}`);
+      failedTenants.push({ tenant: tenant.id, reason: err.message });
+      return;
+    }
+    if (!users.length) failedTenants.push({ tenant: tenant.id, reason: 'no users read' });
     console.log(`\n═══ ${tenant.id} — ${users.length} user(s) ═══`);
 
     for (const user of users) {
@@ -111,6 +126,19 @@ const main = async () => {
 
   console.log('\n──────────────────────────────────────────────────────────────');
   console.log(`${totalUsers} user(s) across ${tenants.length} tenant(s).`);
+  // Nothing examined is NOT good news. Without this the script prints a clearance over an
+  // empty set, which is exactly how a broken audit gets mistaken for a safe one.
+  if (failedTenants.length || totalUsers === 0) {
+    console.log('');
+    console.log('AUDIT INCOMPLETE -- this is NOT a clearance to enforce.');
+    if (totalUsers === 0) console.log('  - no users were examined at all');
+    failedTenants.forEach((t) => console.log(`  - ${t.tenant}: ${t.reason}`));
+    console.log('');
+    console.log('Fix the cause and re-run before relying on this.');
+    process.exitCode = 1;
+    return;
+  }
+
   if (!atRisk.length) {
     console.log('No non-admin user would lose working access. Safe to enforce.');
   } else {
@@ -122,5 +150,5 @@ const main = async () => {
 };
 
 main()
-  .catch((err) => { console.error(err); })
-  .finally(async () => { await mongoose.disconnect(); process.exit(0); });
+  .catch((err) => { console.error(err); process.exitCode = 1; })
+  .finally(async () => { await mongoose.disconnect(); process.exit(process.exitCode || 0); });

@@ -1,4 +1,6 @@
 const axios = require('axios');
+const { adaptXPayload } = require('../utils/xLegacyAdapter');
+const { responseLooksDoubleEncoded } = require('../utils/textEncoding');
 
 const getRapidApiHeaders = () => {
     const apiKey = process.env.RAPIDAPI_KEY;
@@ -50,6 +52,44 @@ const rapidRequestX = async (config, retryCount = 0) => {
             },
             timeout: 90000 // 90s timeout (API calls can take 25-30s under load)
         });
+
+        /**
+         * Every X response passes through here, and only here.
+         *
+         * This is the file's single axios call: 12 call sites reach it directly and
+         * two more via rapidGet, so this is the one place that can normalise a
+         * response for all of them. Doing it at each parse site instead would mean
+         * ~55 edits and a new one every time a field is read.
+         *
+         * Two separate problems, in this order:
+         *
+         *  1. GARBLED TEXT. The provider intermittently serves a whole response whose
+         *     UTF-8 was decoded as Windows-1252. That damage is irreversible — the
+         *     1252 gap destroys bytes the Telugu virama needs (see utils/textEncoding)
+         *     — so there is nothing to repair downstream. The only fix is to not keep
+         *     it: re-request, which comes back clean. Detected on the whole payload
+         *     because the provider mangles all of a response or none of it.
+         *
+         *  2. NEW LAYOUT. From 3 Dec 2026 the search endpoint returns a new shape.
+         *     The parsers below read the old one, so an unadapted response yields no
+         *     posts at all, silently. adaptXPayload rewrites it in place and leaves
+         *     an already-old response untouched.
+         */
+        if (response && response.data) {
+            if (responseLooksDoubleEncoded(response.data)) {
+                if (retryCount < maxRetries) {
+                    console.warn(`[RapidAPI] 🔤 Garbled response (UTF-8 read as Windows-1252). Re-requesting... (attempt ${retryCount + 1}/${maxRetries})`);
+                    await new Promise(r => setTimeout(r, 1000));
+                    return rapidRequestX(config, retryCount + 1);
+                }
+                // Out of retries. Returned rather than thrown: a garbled response still
+                // carries usable ids, counts and timestamps, and the write path protects
+                // stored text (preferCleanText keeps a clean copy over a corrupt one).
+                console.error('[RapidAPI] 🔤 Response still garbled after retries — text from this batch may be unusable.');
+            }
+            adaptXPayload(response.data);
+        }
+
         return response;
     } catch (error) {
         const status = error.response?.status;

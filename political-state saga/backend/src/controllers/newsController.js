@@ -3,6 +3,7 @@ const RssKeyword  = require('../models/RssKeyword');
 const RssLanguage = require('../models/RssLanguage');
 const RssSeedMeta = require('../models/RssSeedMeta');
 const { withTenant } = require('../utils/tenantFilter');
+const { newsGate, applyGate } = require('../config/displayGate');
 const { buildStanceFilter } = require('../utils/stanceFilter');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { logHistory } = require('../services/historyLogService');
@@ -90,6 +91,19 @@ exports.getArticles = async (req, res) => {
 
     // Sentiment tallies across the same filter set MINUS the sentiment facet, so
     // the UI pills show full totals rather than only the currently active slice.
+    /**
+     * Display gate: an article stays hidden until the pipeline has scored it, so a
+     * card never appears blank and then changes.
+     *
+     * Must come BEFORE sentimentBase/stanceBase are derived from `filter`: those two
+     * drive the pill counts, and gating only the list would leave the pills counting
+     * articles the list will not show.
+     *
+     * newsGate() returns null when the gate is off or this tenant's line has not
+     * resolved, and applyGate then changes nothing.
+     */
+    Object.assign(filter, applyGate(filter, newsGate()));
+
     const sentimentBase = { ...filter };
     delete sentimentBase['analysis.sentiment'];
 

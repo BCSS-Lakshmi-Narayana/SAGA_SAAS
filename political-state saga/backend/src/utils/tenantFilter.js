@@ -31,4 +31,22 @@ const withTenantMulti = (req, filters = []) => {
   }));
 };
 
-module.exports = { withTenant, withTenantMulti };
+/**
+ * Same contract as withTenant, but for work with no `req`.
+ *
+ * Schedulers and sweeps run inside a tenant context rather than a request, so they
+ * have a tenant id from config/tenantContext.getTenantId() and no req to pass. They
+ * must still fail CLOSED: a sweep that silently dropped its tenant filter would read
+ * and — worse — write across every tenant.
+ *
+ * Usage: Grievance.find(withTenantId(getTenantId(), { analysis_status: 'pending' }))
+ */
+const withTenantId = (tenantId, filter = {}) => {
+  if (!tenantId) {
+    console.warn('[withTenantId] no tenant in scope — failing closed (no data)');
+    return { ...filter, tenant_id: NO_TENANT };
+  }
+  return { ...filter, tenant_id: tenantId };
+};
+
+module.exports = { withTenant, withTenantMulti, withTenantId, NO_TENANT };

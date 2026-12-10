@@ -1,4 +1,5 @@
 ﻿const mongoose = require('mongoose');
+const { analysisStateFields, addAnalysisStateIndexes } = require('./analysisState');
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
@@ -544,7 +545,13 @@ const grievanceSchema = new mongoose.Schema({
   updated_at: {
     type: Date,
     default: Date.now
-  }
+  },
+  /**
+   * Complete-or-pending analysis state. A verdict is written only from a complete
+   * analysis; until then this record stays 'pending', displayGate hides it, and
+   * analysisRetryService re-analyses it. See models/analysisState.js.
+   */
+  ...analysisStateFields,
 });
 
 // Pre-save middleware
@@ -655,5 +662,8 @@ grievanceSchema.methods.generateReportNumber = async function () {
 // Keep new posts retrievable. One hook covers all six creation paths; it schedules the
 // vector after the save resolves and never blocks or fails ingest.
 require('../services/rag/embedOnIngest').attach(grievanceSchema);
+
+// The retry sweep's work queue (models/analysisState.js).
+addAnalysisStateIndexes(grievanceSchema);
 
 module.exports = tenantModel('Grievance', grievanceSchema);

@@ -10,6 +10,7 @@ const { performFullAnalysis } = require('./monitorService');
 const { generateComplaintCode } = require('./complaintCodeService');
 const { analyzeGrievanceContent, extractAndSaveLocation, textMatchesAnyKeyword, getActiveKeywordsCached } = require('./grievanceService');
 const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
+const { preferCleanText } = require('../utils/textEncoding');
 const tenantContextService = require('./pipeline/tenantContextService');
 
 const BATCH_SIZE = Number(process.env.ENGINE_TEMP_BATCH_SIZE || 40);
@@ -213,7 +214,9 @@ async function upsertContent(item, source) {
   );
 
   if (hasMeaningfulChange) {
-    existing.text = baseFields.text || existing.text;
+    // Never let a garbled re-poll overwrite text already stored correctly: once a
+    // post ages out of the polling window it is never refreshed again.
+    existing.text = preferCleanText(baseFields.text, existing.text) || existing.text;
     existing.content_url = baseFields.content_url || existing.content_url;
     existing.media = nextMedia;
     existing.quoted_content = nextQuoted;

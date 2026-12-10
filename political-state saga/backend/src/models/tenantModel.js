@@ -15,6 +15,7 @@ const mongoose = require('mongoose');
 const tenantSchemas = require('../config/tenantSchemas');
 const { isPerTenant } = require('../config/tenantConnections');
 const { getConnection } = require('../config/tenantContext');
+const { mojibakeGuardPlugin } = require('../utils/textEncoding');
 
 const resolveModel = (name, schema) => {
   const connection = getConnection();
@@ -37,6 +38,23 @@ const resolveModel = (name, schema) => {
 };
 
 const tenantModel = (name, schema) => {
+  // Mojibake repair on every write path, for every tenant-scoped model.
+  //
+  // Attached here rather than in ~55 model files because the plugin lives on the
+  // schema OBJECT, and the same schema object is compiled onto every tenant
+  // connection (see config/tenantSchemas.js). One line therefore covers every model
+  // on every tenant, and a model added later gets it without anyone remembering to.
+  //
+  // Must run before the schema is compiled. tenantModel() is called at module load,
+  // while connection.model() happens when a tenant's database is first opened, so
+  // the ordering holds.
+  if (!schema.__mojibakeGuarded) {
+    schema.plugin(mojibakeGuardPlugin);
+    // Non-enumerable: schemas get walked and cloned in places, and this is
+    // bookkeeping rather than schema content.
+    Object.defineProperty(schema, '__mojibakeGuarded', { value: true, enumerable: false });
+  }
+
   tenantSchemas.register(name, schema);
 
   // A function target so `new Alert(...)` and `Alert(...)` both stay possible.
