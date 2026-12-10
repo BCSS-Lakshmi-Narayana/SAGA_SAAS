@@ -23,6 +23,7 @@ import Sources from './Sources';
 import { Badge } from '../components/ui/badge';
 import AccessManagement from './AccessManagement';
 import UnrestPredictor from './UnrestPredictor';
+import ConfigurationDiagnostics from './ConfigurationDiagnostics';
 import ConstituencyLeaderPopularity from '../components/settings/ConstituencyLeaderPopularity';
 import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -34,7 +35,8 @@ const SETTINGS_TABS = [
   { key: 'keywords', featureId: 'Keywords_tab_access' },
   { key: 'access', featureId: 'access_management_tab_access' },
   { key: 'general', featureId: 'configuration_tab_access' },
-  { key: 'leader-popularity', featureId: 'leader_popularity_tab_access' }
+  { key: 'leader-popularity', featureId: 'leader_popularity_tab_access' },
+  { key: 'diagnostics', featureId: 'diagnostics_tab_access' }
 ];
 
 const Settings = () => {
@@ -273,7 +275,17 @@ const Settings = () => {
           {visibleSettingsTabs.some((t) => t.key === 'leader-popularity') && (
             <TabsTrigger value="leader-popularity" className="text-xs px-4">Leader Popularity</TabsTrigger>
           )}
+          {visibleSettingsTabs.some((t) => t.key === 'diagnostics') && (
+            <TabsTrigger value="diagnostics" className="text-xs px-4">Diagnostics</TabsTrigger>
+          )}
         </TabsList>
+
+        {/* Configuration diagnostics — both probes are read-only. Mounted only
+            while open, like Leader Popularity, so an unopened tab costs nothing
+            (and never touches the shared GPU). */}
+        <TabsContent value="diagnostics" className="space-y-4">
+          {activeTab === 'diagnostics' && <ConfigurationDiagnostics />}
+        </TabsContent>
 
         {/* Constituency Leader Popularity — per seat, who is discussed and whether
             it helps them. Mounted only while its tab is open: it fetches on mount

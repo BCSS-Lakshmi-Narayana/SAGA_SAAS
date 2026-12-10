@@ -1,5 +1,10 @@
 const Keyword = require('../models/Keyword');
 const { withTenant } = require('../utils/tenantFilter');
+const {
+  monitoringOwnershipFilter,
+  canEditMonitoringInput,
+  monitoringOwnershipOnCreate,
+} = require('../services/userScopeService');
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 
@@ -9,7 +14,17 @@ const { logHistory } = require('../services/historyLogService');
 const getKeywords = async (req, res) => {
   try {
     const { category } = req.query;
-    const query = { ...withTenant(req) };
+    /**
+     * Ownership (T5.4): a scoped user sees party-wide keywords, the unowned ones
+     * that predate ownership, and their own. An admin sees everything. See
+     * services/userScopeService.monitoringOwnershipFilter for why an unowned row
+     * counts as shared rather than private.
+     *
+     * This narrows the MANAGEMENT list only. Collection reads keywords straight
+     * from the model in grievanceService/monitorService, scoped by tenant alone,
+     * so no keyword stops being monitored because of who is looking at it.
+     */
+    const query = { ...withTenant(req), ...(await monitoringOwnershipFilter(req)) };
 
     if (category) query.category = category;
 
@@ -25,7 +40,13 @@ const getKeywords = async (req, res) => {
 // @access  Private
 const createKeyword = async (req, res) => {
   try {
-    const payload = { ...withTenant(req), ...(req.body || {}) };
+    // Ownership last, so a body cannot claim an owner or publish itself
+    // party-wide: a scoped user's keyword is theirs, an admin's is shared.
+    const payload = {
+      ...withTenant(req),
+      ...(req.body || {}),
+      ...(await monitoringOwnershipOnCreate(req, req.body || {})),
+    };
     if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
     if (!payload.keyword) {
       return res.status(400).json({ message: 'Keyword text is required' });
@@ -66,6 +87,19 @@ const deleteKeyword = async (req, res) => {
 
     if (!keyword) {
       return res.status(404).json({ message: 'Keyword not found' });
+    }
+
+    /**
+     * A scoped user may delete only a keyword they own. A party-wide keyword is
+     * the party's, and an unowned one predates ownership and is therefore shared
+     * — deleting either would remove a monitoring input from every other user of
+     * the tenant, which is not one constituency user's call to make.
+     */
+    if (!(await canEditMonitoringInput(req, keyword))) {
+      return res.status(403).json({
+        message: 'This keyword is shared across the party, so it cannot be deleted from a '
+          + 'constituency account. Ask an administrator.',
+      });
     }
 
     await keyword.deleteOne();

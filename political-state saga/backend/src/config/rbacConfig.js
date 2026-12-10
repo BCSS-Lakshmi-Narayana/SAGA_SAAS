@@ -100,6 +100,10 @@ const PAGE_FEATURES = {
     { id: 'access_management_tab_access', label: 'Access Management Tab', group: 'Tabs Settings' },
     { id: 'configuration_tab_access', label: 'Configuration Tab', group: 'Tabs Settings' },
     { id: 'leader_popularity_tab_access', label: 'Constituency Leader Popularity Tab', group: 'Tabs Settings' },
+    // Read-only configuration probes (T3.1): the location-classifier preview and
+    // the model-server check. Grantable separately because the Ollama probe can
+    // optionally spend GPU time on a shared card.
+    { id: 'diagnostics_tab_access', label: 'Diagnostics Tab', group: 'Tabs Settings' },
 
     { id: 'profile_monitoring', label: 'Profile Monitoring', group: 'Configuration' },
     { id: 'risk_levels', label: 'Risk Levels', group: 'Configuration' },

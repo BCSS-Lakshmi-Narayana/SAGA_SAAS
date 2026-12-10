@@ -15,6 +15,7 @@ const YouTubeTranscript = require('../models/YouTubeTranscript');
 const mediaAnalyzerService = require('../services/mediaAnalyzerService');
 const { analyzeTranscriptWithGemini, splitTranscriptIntoLines } = require('../services/geminiService');
 const { protect } = require('../middleware/authMiddleware');
+const { withTenant } = require('../utils/tenantFilter');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
 router.use(protect, requireAnyPageAccess(['/youtube-monitor']));
@@ -215,7 +216,10 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
         if (!source) return res.status(404).json({ message: 'Source not found' });
 
         const settings = await Settings.findOne({ id: 'global_settings' });
-        const activeKeywords = await Keyword.find({ is_active: true });
+        // Tenant-scoped: an unscoped read would hand this tenant's channel sync
+        // every other tenant's keywords in shared-DB mode, where the connection
+        // alone scopes nothing.
+        const activeKeywords = await Keyword.find(withTenant(req, { is_active: true }));
 
         // Always fetch latest channel stats during sync
         const details = await youtubeService.getChannelDetails(source.identifier);

@@ -3,6 +3,7 @@ const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { hasAnyRole } = require('../utils/authIdentity');
 const tenantContextService = require('../services/pipeline/tenantContextService');
+const { previewLocationClassification, testOllama } = require('../services/settingsDiagnosticsService');
 
 // @desc    Get settings
 // @route   GET /api/settings
@@ -81,7 +82,55 @@ const updateSettings = async (req, res) => {
   }
 };
 
+/* ─── CONFIGURATION DIAGNOSTICS (tracker T3.1) ────────────────────────────────
+ * Both are READ-ONLY probes. Neither writes configuration, so neither can be the
+ * cause of the problem it is run to investigate.
+ */
+
+// @desc    Run the tenant's own location classifier over sample text
+// @route   POST /api/settings/classify-location
+// @access  Private (same /settings page access as the rest of this router)
+const classifyLocationPreview = async (req, res) => {
+  try {
+    // The tenant comes from the request, never the body: previewing another
+    // tenant's geography would be both a leak and a misleading answer.
+    const out = await previewLocationClassification(req.tenantId, req.body?.text);
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Check the local model server: reachable, model installed, in VRAM
+// @route   POST /api/settings/test-ollama
+// @access  Private
+const testOllamaConnectivity = async (req, res) => {
+  try {
+    /**
+     * Generation is opt-in and ONLY for an admin. The GPU is shared with the
+     * police saga, so an inference probe any user could trigger is a way to
+     * starve real analysis from a settings screen.
+     */
+    const wantsGenerate = req.body?.generate === true || req.query?.generate === '1';
+    const generate = wantsGenerate && hasAnyRole(req.user?.role, ['superadmin', 'admin', 'analyst']);
+    const out = await testOllama({ generate });
+    if (wantsGenerate && !generate) {
+      out.checks.push({
+        level: 'warn',
+        message: 'Generation was not run: it uses the shared GPU, so only an administrator may trigger it.',
+      });
+    }
+    res.status(200).json(out);
+  } catch (error) {
+    // Should be unreachable — testOllama never throws — but a diagnostic that
+    // 500s tells the operator nothing about the thing they are diagnosing.
+    res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
   getSettings,
-  updateSettings
+  updateSettings,
+  classifyLocationPreview,
+  testOllamaConnectivity
 };

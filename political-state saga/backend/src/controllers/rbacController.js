@@ -6,6 +6,8 @@ const { withTenant } = require('../utils/tenantFilter');
 const { logHistory } = require('../services/historyLogService');
 const roleService = require('../services/roleService');
 const { ALL_PAGES, PAGE_FEATURES, DASHBOARD_WIDGETS, DASHBOARD_WIDGET_IDS } = require('../config/rbacConfig');
+const seatProvisioning = require('../services/seatProvisioningService');
+const { resolveTenantGeo } = require('../services/tenantGeoService');
 const {
   PAGE_PATHS,
   FEATURE_IDS_BY_PAGE,
@@ -571,6 +573,153 @@ const createUser = async (req, res) => {
   }
 };
 
+/* ─── SEAT LOGIN PROVISIONING (tracker T2.8) ──────────────────────────────────
+ *
+ * The seat comes from the tenant's roster, not from a text box, so the scope is
+ * correct by construction. See services/seatProvisioningService for why that
+ * matters and for the MLA / MP split.
+ */
+
+const getProvisionableSeats = async (req, res) => {
+  try {
+    const seats = await seatProvisioning.listProvisionableSeats(req);
+    const geo = await resolveTenantGeo(req.tenantId);
+    res.json({
+      seats,
+      // The same AC list the MP picker needs. Sent here so the dialog needs one
+      // request, and so the names it offers are necessarily the ones the scope
+      // validator will accept.
+      constituencies: (geo.constituencies || []).map((c) => ({
+        id: c.name,
+        label: c.name,
+        sublabel: c.district,
+        group: c.district || 'Unassigned district',
+      })),
+      geography: {
+        level: geo.constituencyLevel || null,
+        state_name: geo.stateName,
+        total_constituencies: (geo.constituencies || []).length,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const provisionSeatLogin = async (req, res) => {
+  try {
+    const bcrypt = require('bcryptjs');
+    const PoliticalEntity = require('../models/PoliticalEntity');
+    const { entity_key: entityKey, email, role, allowed_constituencies: pickedACs, full_name: fullNameOverride } = req.body || {};
+
+    if (!req.tenantId) return res.status(400).json({ message: 'Tenant context missing' });
+    if (!entityKey) return res.status(400).json({ message: 'entity_key is required' });
+    if (!email) return res.status(400).json({ message: 'email is required' });
+
+    // Roster row first: everything else is derived from it.
+    const entity = await PoliticalEntity.findOne({
+      ...withTenant(req), key: String(entityKey), type: 'person', active: true,
+    }).lean();
+    if (!entity) {
+      return res.status(404).json({ message: 'That roster entry does not exist, is not a person, or is inactive.' });
+    }
+
+    const seatKind = seatProvisioning.seatKindOf(entity);
+    if (!seatKind) {
+      return res.status(400).json({
+        message: `${entity.canonical} is not recorded as holding a seat (no MLA/MP role and no constituency), `
+          + 'so there is nothing to scope a login to.',
+      });
+    }
+
+    // One login per seat. Without this an admin who clicks twice gets two
+    // accounts for one person and no way to tell which is the live one.
+    const already = await User.findOne({ ...withTenant(req), provisioned_from_entity_key: entity.key })
+      .select('id email full_name').lean();
+    if (already) {
+      return res.status(409).json({
+        message: `${entity.canonical} already has a provisioned login (${already.email}). `
+          + 'Edit that account from Access Management rather than creating a second one.',
+        existing_login: { id: already.id, email: already.email, full_name: already.full_name },
+      });
+    }
+
+    const finalRole = await resolveAssignableRole(req.tenantId, role);
+    const roleError = await seatProvisioning.assertNonAdminRole(req.tenantId, finalRole);
+    if (roleError) return res.status(400).json({ message: roleError });
+
+    const scoped = await seatProvisioning.resolveSeatScope({
+      tenantId: req.tenantId,
+      entity,
+      seatKind,
+      requestedConstituencies: pickedACs,
+    });
+    if (scoped.error) return res.status(400).json({ message: scoped.error });
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    // Login is by email across the platform, so the uniqueness check is global —
+    // matching createUser above rather than inventing a per-tenant rule here.
+    const escaped = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exists = await User.findOne({ email: { $regex: new RegExp(`^${escaped}$`, 'i') } });
+    if (exists) return res.status(400).json({ message: 'A user with this email already exists' });
+
+    const password = seatProvisioning.generatePassword();
+    const hashedPassword = await bcrypt.hash(password, await bcrypt.genSalt(10));
+
+    const user = new User({
+      email: normalizedEmail,
+      password: hashedPassword,
+      // The roster's canonical name, unless the admin supplied a different one —
+      // the login holder may be a staffer acting for the seat, not the member.
+      full_name: String(fullNameOverride || entity.canonical).trim(),
+      role: finalRole,
+      tenant_id: req.tenantId,
+      is_active: true,
+      provisioned_from_entity_key: entity.key,
+      ...scoped.scope,
+    });
+    await user.save();
+
+    // Same default modules any new user of this role gets. Deliberately NOT a
+    // special page set for seat logins: a second, parallel notion of "what a
+    // constituency user may open" would drift from the role the admin chose.
+    await applyRoleDefaultPermissions(req, user);
+
+    // The password is NOT in `changes` — history is readable by every admin.
+    logHistory(req, {
+      module: 'users',
+      action: 'create',
+      recordId: user.id,
+      recordLabel: user.full_name || user.email,
+      changes: {
+        email: user.email,
+        role: user.role,
+        provisioned_from_entity_key: entity.key,
+        seat_kind: seatKind,
+        allowed_constituencies: scoped.scope.allowed_constituencies,
+      },
+    });
+
+    res.status(201).json({
+      id: user.id,
+      email: user.email,
+      full_name: user.full_name,
+      role: user.role,
+      seat_kind: seatKind,
+      allowed_constituencies: scoped.scope.allowed_constituencies,
+      /**
+       * Shown once and never retrievable: it is not stored in plaintext anywhere
+       * and does not reach the history log. If the admin loses it the account
+       * needs a password reset, which is the correct outcome.
+       */
+      temporary_password: password,
+    });
+  } catch (error) {
+    if (error.code === 11000) return res.status(400).json({ message: 'Email already exists' });
+    res.status(500).json({ message: error.message });
+  }
+};
+
 // Shared guard for activate/deactivate. Returns an error message when the
 // change would lock the tenant out (last active admin) or the caller out of
 // their own account, otherwise null.
@@ -842,6 +991,8 @@ module.exports = {
   bulkDeleteUsers,
   getLoginHistory,
   getScopeOptions,
+  getProvisionableSeats,
+  provisionSeatLogin,
   ALL_PAGES,
   PAGE_FEATURES
 };

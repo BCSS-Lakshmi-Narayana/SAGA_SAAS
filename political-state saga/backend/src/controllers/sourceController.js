@@ -5,6 +5,12 @@ const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
 const cacheService = require('../services/cacheService');
+const {
+  monitoringOwnershipFilter,
+  canEditMonitoringInput,
+  monitoringOwnershipOnCreate,
+  monitoringOwnershipCacheKey,
+} = require('../services/userScopeService');
 const mongoose = require('mongoose');
 
 const SOURCES_CACHE_PREFIX = 'sources:list:v1';
@@ -109,7 +115,14 @@ const rapidApiXService = require('../services/rapidApiXService');
 const getSources = async (req, res) => {
   try {
     const { platform, is_active, search, suggest, category } = req.query;
-    const baseQuery = { ...withTenant(req) };
+    /**
+     * Ownership (T5.4): party-wide, unowned and own. An unowned source counts as
+     * shared — see services/userScopeService.monitoringOwnershipFilter.
+     *
+     * This is the management/pick list only. The monitors read Source directly,
+     * scoped by tenant, so nothing stops being collected.
+     */
+    const baseQuery = { ...withTenant(req), ...(await monitoringOwnershipFilter(req)) };
     if (platform) baseQuery.platform = platform;
     if (is_active !== undefined) baseQuery.is_active = is_active === 'true';
     if (category && category !== 'all') {
@@ -120,8 +133,15 @@ const getSources = async (req, res) => {
     // result is a stable list. Search/suggest queries have unbounded cardinality
     // and small individual cost — skip caching them.
     const isCacheable = !search && !suggest && !req.query.limit;
+    /**
+     * The ownership discriminator MUST be in the key. The list is now a function
+     * of who is asking, so a tenant-only key would let the first scoped user to
+     * call this populate the cache with their narrowed list — and every later
+     * caller, administrators included, would be served it.
+     */
+    const ownerKey = await monitoringOwnershipCacheKey(req);
     const cacheKey = isCacheable
-      ? `${SOURCES_CACHE_PREFIX}:tenant=${req.tenantId}:${platform || ''}:${is_active || ''}:${category || ''}`
+      ? `${SOURCES_CACHE_PREFIX}:tenant=${req.tenantId}:${ownerKey}:${platform || ''}:${is_active || ''}:${category || ''}`
       : null;
     if (cacheKey) {
       const cached = await cacheService.get(cacheKey);
@@ -253,7 +273,9 @@ const createSource = async (req, res) => {
       follower_count: follower_count || '',
       joined_date: joined_date || '',
       is_active: is_active !== false,
-      created_by: req.user.id
+      created_by: req.user.id,
+      // A scoped user's source is theirs; an administrator's is shared.
+      ...(await monitoringOwnershipOnCreate(req, req.body || {}))
     });
 
     // We don't await profile fetching/scanning to keep responsiveness high.
@@ -482,6 +504,15 @@ const updateSource = async (req, res) => {
       return res.status(404).json({ message: 'Source not found' });
     }
 
+    // A scoped user may change only a source they own — a shared or party-wide
+    // source feeds every other user's monitoring (T5.4).
+    if (!(await canEditMonitoringInput(req, source))) {
+      return res.status(403).json({
+        message: 'This profile is shared across the party, so it cannot be changed from a '
+          + 'constituency account. Ask an administrator.',
+      });
+    }
+
     // Use the found source's actual ID (UUID) for the update query if possible, or _id
     const query = { ...withTenant(req), ...(source.id ? { id: source.id } : { _id: source._id }) };
 
@@ -582,6 +613,13 @@ const deleteSource = async (req, res) => {
 
     if (!source) {
       return res.status(404).json({ message: 'Source not found' });
+    }
+
+    if (!(await canEditMonitoringInput(req, source))) {
+      return res.status(403).json({
+        message: 'This profile is shared across the party, so it cannot be deleted from a '
+          + 'constituency account. Ask an administrator.',
+      });
     }
 
     await source.deleteOne();
