@@ -1,6 +1,5 @@
 const Event = require('../models/Event');
 const Content = require('../models/Content');
-const Alert = require('../models/Alert');
 const Settings = require('../models/Settings');
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
@@ -301,30 +300,21 @@ module.exports = {
         }
       }
 
-      const alerts = await Alert.find({ event_id: event.id })
-        .sort({ created_at: -1 })
-        .limit(200);
-
       const byPlatform = content.reduce((acc, c) => {
         const p = c.platform || 'unknown';
         acc[p] = (acc[p] || 0) + 1;
         return acc;
       }, {});
 
-      const priorityAlerts = alerts.filter((a) => a.is_priority).length;
-      const activeAlerts = alerts.filter((a) => a.status === 'active').length;
-
+      // No alert figures: nothing has ever created an event-linked Alert (events collect
+      // content and run no analysis), so querying for them returned an empty list every time.
       res.status(200).json({
         event,
         stats: {
           content_total: content.length,
-          alerts_total: alerts.length,
-          alerts_active: activeAlerts,
-          alerts_priority: priorityAlerts,
           content_by_platform: byPlatform
         },
-        recent_content: content.slice(0, 50),
-        recent_alerts: alerts.slice(0, 50)
+        recent_content: content.slice(0, 50)
       });
     } catch (error) {
       res.status(500).json({ message: error.message });
@@ -479,11 +469,6 @@ module.exports = {
         .limit(200)
         .lean();
 
-      const alerts = await Alert.find({ ...withTenant(req), event_id: event.id })
-        .sort({ created_at: -1 })
-        .limit(100)
-        .lean();
-
       // Stats
       const byPlatform = content.reduce((acc, c) => {
         acc[c.platform || 'unknown'] = (acc[c.platform || 'unknown'] || 0) + 1;
@@ -581,7 +566,6 @@ module.exports = {
 
   <div class="stats-grid">
     <div class="stat"><div class="num">${content.length}</div><div class="lbl">Total Posts</div></div>
-    <div class="stat"><div class="num">${alerts.length}</div><div class="lbl">Alerts</div></div>
     <div class="stat"><div class="num">${highRiskCount}</div><div class="lbl">High Risk</div></div>
     <div class="stat"><div class="num">${Object.keys(byPlatform).length}</div><div class="lbl">Platforms</div></div>
   </div>

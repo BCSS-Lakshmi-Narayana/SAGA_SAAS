@@ -16,7 +16,7 @@ const {
   getMonitoringInterval,
   updateMonitoringInterval,
   getEventsReport,
-  generateEventReportPdf
+  generateEventReportPdf,
 } = require('../controllers/eventController');
 
 const { protect, authorize } = require('../middleware/authMiddleware');

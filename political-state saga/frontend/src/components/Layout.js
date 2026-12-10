@@ -213,10 +213,15 @@ const LayoutInner = () => {
   const isSinglePolitician = tenant?.type === 'political';
   /**
    * The Intelligence Brief reads across every module, so the backend gates it on ANY of
-   * these page permissions (briefRoutes.js requireAnyPageAccess) rather than inventing a
-   * '/brief' permission that no existing user's record would contain. This list must stay
-   * identical to that one: a mismatch either hides a page the API would serve, or shows
-   * one the API will 403.
+   * these page permissions (briefRoutes.js `requireAnyPage`) rather than demanding the
+   * '/brief' permission alone, which no existing user's record would contain.
+   *
+   * '/brief' IS now a real page in the backend's ALL_PAGES, so it is grantable and
+   * revocable in Access Management and admins hold it automatically — but the fallbacks
+   * stay, so nobody configured before it existed loses the page.
+   *
+   * This list must stay identical to the one in briefRoutes.js: a mismatch either hides a
+   * page the API would serve, or shows one the API will 403.
    */
   const BRIEF_ACCESS = [
     '/brief', '/intelligence-dashboard', '/analytics', '/unified-reports', '/dashboard',

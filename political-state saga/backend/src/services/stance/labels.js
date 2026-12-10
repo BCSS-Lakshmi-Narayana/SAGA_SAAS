@@ -42,6 +42,28 @@ const normalizeSentiment = (raw) => {
 };
 
 /**
+ * Client-relative sentiment → PERSON-relative sentiment.
+ *
+ * Every stored sentiment answers "is this good or bad FOR THE CLIENT" — THE ONE RULE. A post
+ * attacking an opposition leader is therefore stored `positive`. Displayed as-is under that
+ * leader's own name it reads as "positive for them", which inverts the meaning of every
+ * opposition row on a per-person screen (leader popularity).
+ *
+ * The flip applies ONLY to `alignment: 'opposition'`. An ally's client-relative sentiment is
+ * already person-relative, and `neutral`, `unrelated` and unknown have no side to flip. An
+ * off-roster name has no alignment, so it is left alone rather than guessed at.
+ *
+ * Lives here, not at the call site, because RULE 1 is that one record yields one verdict
+ * however many screens read it — and a flip applied twice is a flip undone. It is its own
+ * inverse, so the same function turns a person-relative filter back into the stored value.
+ */
+const alignToPerson = (sentiment, alignment) => {
+  const s = normalizeSentiment(sentiment);
+  if (!s || s === 'neutral' || alignment !== 'opposition') return s;
+  return s === 'positive' ? 'negative' : 'positive';
+};
+
+/**
  * MT's vocabulary (tracker D1). The clone's `pro_target` family is accepted too, because
  * ported rows and any data written before the rename still carry it — dropping those would
  * silently relabel history as `neutral`.
@@ -183,6 +205,7 @@ module.exports = {
   SIDED_LABELS,
   isSided,
   normalizeSentiment,
+  alignToPerson,
   resolveStance,
   isIndirect,
   getGrievanceStance,

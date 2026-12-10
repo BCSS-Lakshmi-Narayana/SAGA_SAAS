@@ -22,7 +22,7 @@ import {
   Youtube, Facebook, Radio,Instagram, Pause, Trash2, Plus, MapPin, Clock,
   Search, ScanLine, UserPlus, Pencil, Settings, FileSpreadsheet,
   FileText, BarChart3, Shield, Activity, Zap, Timer, ChevronRight,
-  ChevronDown, X, AlertTriangle, Globe, ArrowUpRight
+  ChevronDown, X, AlertTriangle, Globe
 } from 'lucide-react';
 import ContentCard from '../components/ContentCard';
 import AddSourceModal from '../components/AddSourceModal';
@@ -40,7 +40,7 @@ const splitKeywords = (value) => {
   return value.split(/\n|,|;/g).map((s) => s.trim()).filter(Boolean);
 };
 
-const openPrintableReport = ({ event, stats, content, alerts }) => {
+const openPrintableReport = ({ event, stats, content }) => {
   const safe = (v) => (v === null || v === undefined ? '' : String(v));
   const companyLogoUrl = `${window.location.origin}/Logo.png`;
   const policeLogoUrl = `${window.location.origin}/policelogo.jpg`;
@@ -91,22 +91,7 @@ const openPrintableReport = ({ event, stats, content, alerts }) => {
     <div class="stat-box"><div class="stat-label">Date Range</div><div style="font-size:13px;margin-top:6px;font-weight:600">${event?.start_date ? new Date(event.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''} to ${event?.end_date ? new Date(event.end_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</div></div>
     <div class="stat-box"><div class="stat-label">Location</div><div style="font-size:13px;margin-top:6px;font-weight:600">${safe(event?.location) || 'N/A'}</div></div>
     <div class="stat-box"><div class="stat-label">Total Content</div><div class="stat-value">${safe(stats?.content_total)}</div></div>
-    <div class="stat-box"><div class="stat-label">Priority Alerts</div><div class="stat-value danger">${safe(stats?.alerts_priority)}</div></div>
   </div>
-  ${alerts.filter(a => a.is_priority).length > 0 ? `
-  <div class="section-title">Priority Alerts</div>
-  <table>
-    <thead><tr><th>Time</th><th>Platform</th><th>Title</th><th>Reason</th><th>Link</th></tr></thead>
-    <tbody>${alerts.filter(a => a.is_priority).map(a => `
-      <tr>
-        <td>${safe(new Date(a.created_at).toLocaleString('en-IN'))}</td>
-        <td><strong>${safe((a.platform || '').toUpperCase())}</strong></td>
-        <td>${safe(a.title)}</td>
-        <td style="color:#dc2626">${safe(a.priority_reason)}</td>
-        <td><a href="${safe(a.content_url)}" target="_blank">Open</a></td>
-      </tr>`).join('')}
-    </tbody>
-  </table>` : ''}
   <div class="section-title">Detected Content (${content.length})</div>
   <table>
     <thead><tr><th>Published</th><th>Platform</th><th>Author</th><th>Content</th><th>Link</th></tr></thead>
@@ -740,11 +725,6 @@ const Events = () => {
     return contentPlatform === 'all' ? arr : arr.filter((c) => c.platform === contentPlatform);
   }, [dashboard, contentPlatform]);
 
-  const filteredRecentAlerts = useMemo(() => {
-    const arr = dashboard?.recent_alerts || [];
-    return contentPlatform === 'all' ? arr : arr.filter((a) => a.platform === contentPlatform);
-  }, [dashboard, contentPlatform]);
-
   const eventCounts = useMemo(() => {
     const active = events.filter(e => e.status === 'active').length;
     const paused = events.filter(e => e.status === 'paused').length;
@@ -881,16 +861,6 @@ const Events = () => {
   const handleExportSelectedEventExcel = () => {
     if (!dashboard) return;
     const rows = [];
-    filteredRecentAlerts.forEach((a) => {
-      rows.push({
-        Type: 'ALERT',
-        Time: a.created_at ? new Date(a.created_at).toISOString() : '',
-        Platform: a.platform || '',
-        Author: a.author || '',
-        Text: a.title || '',
-        URL: a.content_url || ''
-      });
-    });
     filteredRecentContent.forEach((c) => {
       rows.push({
         Type: 'CONTENT',
@@ -912,7 +882,7 @@ const Events = () => {
 
   const handleExportSelectedEventPdf = () => {
     if (!dashboard) return;
-    openPrintableReport({ event: dashboard.event, stats: dashboard.stats, content: filteredRecentContent, alerts: filteredRecentAlerts });
+    openPrintableReport({ event: dashboard.event, stats: dashboard.stats, content: filteredRecentContent });
     setExportMenuOpen(false);
   };
 
@@ -1453,11 +1423,9 @@ const Events = () => {
           {/* Summary cards */}
           {selectedEvent && dashboard && (
             <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-gray-100 dark:border-slate-800">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 {[
                   { label: 'Total Content', value: dashboard?.stats?.content_total || 0, bg: 'bg-white dark:bg-slate-900', borderColor: 'border-amber-200 dark:border-amber-800', iconBg: 'bg-amber-100 dark:bg-amber-950', iconColor: 'text-amber-600 dark:text-amber-400', valueColor: 'text-gray-900 dark:text-white', icon: BarChart3 },
-                  { label: 'Priority Alerts', value: dashboard?.stats?.alerts_priority || 0, bg: 'bg-white dark:bg-slate-900', borderColor: 'border-red-200 dark:border-red-800', iconBg: 'bg-red-50 dark:bg-red-950', iconColor: 'text-red-500 dark:text-red-400', valueColor: 'text-red-600 dark:text-red-400', icon: AlertTriangle },
-                  { label: 'Recent Alerts', value: filteredRecentAlerts.length, bg: 'bg-white dark:bg-slate-900', borderColor: 'border-amber-200 dark:border-amber-800', iconBg: 'bg-amber-50 dark:bg-amber-950', iconColor: 'text-amber-500 dark:text-amber-400', valueColor: 'text-gray-900 dark:text-white', icon: Activity },
                   { label: 'Platforms', value: (selectedEvent.platforms || []).length, bg: 'bg-white dark:bg-slate-900', borderColor: 'border-emerald-200 dark:border-emerald-800', iconBg: 'bg-emerald-50 dark:bg-emerald-950', iconColor: 'text-emerald-600 dark:text-emerald-400', valueColor: 'text-gray-900 dark:text-white', icon: Globe }
                 ].map((card) => (
                   <div key={card.label} className={`rounded-xl border ${card.borderColor} ${card.bg} p-4 shadow-sm`}>
@@ -1497,36 +1465,8 @@ const Events = () => {
               <ScrollArea className="h-full w-full">
                 <div className="px-4 sm:px-6 pt-4 pb-8 w-full max-w-full overflow-x-hidden">
 
-                  {/* Priority alerts */}
-                  {filteredRecentAlerts.filter(a => a.is_priority).length > 0 && (
-                    <div className="mb-6">
-                      <div className="flex items-center gap-2 mb-3">
-                        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                        <h3 className="text-xs font-bold text-red-600 uppercase tracking-wider">Priority Alerts</h3>
-                        <Badge variant="destructive" className="text-[10px] h-5 px-1.5">{filteredRecentAlerts.filter(a => a.is_priority).length}</Badge>
-                      </div>
-                      <div className="space-y-2">
-                        {filteredRecentAlerts.filter(a => a.is_priority).map((a) => (
-                          <div key={a.id} className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-950/30 p-3.5 flex items-start justify-between gap-3 group hover:border-red-300 dark:hover:border-red-700 transition-all duration-200">
-                            <div className="flex-1 min-w-0">
-                              <div className="font-semibold text-sm mb-0.5 truncate text-gray-800 dark:text-gray-200">{a.title}</div>
-                              <div className="text-[11px] text-gray-400 flex items-center gap-2">
-                                <Badge variant="outline" className="text-[9px] h-4 px-1.5 uppercase font-bold">{a.platform}</Badge>
-                                <span>{new Date(a.created_at).toLocaleString('en-IN')}</span>
-                              </div>
-                              {a.priority_reason && (<p className="text-[11px] mt-1.5 text-red-500/80 italic">"{a.priority_reason}"</p>)}
-                            </div>
-                            <Button asChild variant="outline" size="sm" className="shrink-0 text-[11px] h-7 gap-1 border-gray-200 dark:border-slate-700 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-800 opacity-60 group-hover:opacity-100 transition-opacity">
-                              <a href={a.content_url} target="_blank" rel="noopener noreferrer">View <ArrowUpRight className="h-3 w-3" /></a>
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   {/* Content feed */}
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
                     <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Detected Content ({filteredRecentContent.length})</h3>
                   </div>
 
@@ -1541,7 +1481,13 @@ const Events = () => {
                   ) : (
                     <div className="flex flex-col gap-3 max-w-3xl">
                       {filteredRecentContent.map((c, idx) => (
-                        <div key={c.id || idx}><ContentCard item={c} index={idx} onAddSource={handleOpenAddSource} /></div>
+                        <div key={c.id || idx}>
+                          <ContentCard
+                            item={c}
+                            index={idx}
+                            onAddSource={handleOpenAddSource}
+                          />
+                        </div>
                       ))}
                     </div>
                   )}

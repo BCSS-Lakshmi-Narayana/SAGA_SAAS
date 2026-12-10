@@ -68,4 +68,11 @@ const requirePageFeature = (pagePath, featureId) => {
   };
 };
 
+/*
+ * NOTE: a `requireAnyPage` used to live here, added when `rbacMiddleware`'s page guards
+ * were still allow-all stubs and could not be touched safely. Those are now implemented,
+ * so this duplicate was removed rather than left to drift — page-level checks belong to
+ * `rbacMiddleware.requireAnyPageAccess`. This file keeps only the per-FEATURE grant check.
+ */
+
 module.exports = { requirePageFeature };

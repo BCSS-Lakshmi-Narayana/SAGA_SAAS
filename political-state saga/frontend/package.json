@@ -83,6 +83,7 @@
     "test:labels": "node --test tests/sentimentLabels.test.js",
     "test:brief": "node --test tests/brief.test.js",
     "test:panels": "node --test tests/briefPanels.test.js",
+    "test:popularity": "node --test tests/leaderPopularityPanels.test.js",
     "test:all": "node --test tests/*.test.js"
   },
   "browserslist": {
