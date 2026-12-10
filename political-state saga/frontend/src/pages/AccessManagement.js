@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { Navigate } from 'react-router-dom';
 import {
     ShieldCheck, Users, Crown, Plus, Edit2, Trash2,
-    Search, SlidersHorizontal, UserCheck, UserX, Power, History, Check, FileSpreadsheet
+    Search, SlidersHorizontal, UserCheck, UserX, Power, History, Check, FileSpreadsheet, Landmark
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../lib/api';
@@ -12,6 +12,7 @@ import ModulePermissions from './ModulePermissions';
 import LoginHistory from './LoginHistory';
 import RoleMaster from './RoleMaster';
 import UserForm from './UserForm';
+import SeatLoginProvisioning from './SeatLoginProvisioning';
 import TablePagination from '../components/TablePagination';
 import { useRegisterRefresh } from '../components/PageRefresh';
 import { exportRowsToExcel } from '../lib/excelExport';
@@ -353,6 +354,17 @@ const AccessManagement = () => {
             </div>
         );
     }
+    // Provisioning a seat login takes the whole page: the roster list, the MP
+    // segment picker and the one-time password hand-off do not fit a dialog.
+    if (view.type === 'provision-seat') {
+        return (
+            <SeatLoginProvisioning
+                roles={roles}
+                onBack={backToList}
+                onProvisioned={fetchUsers}
+            />
+        );
+    }
     if (view.type === 'create-user' || view.type === 'edit-user') {
         const target = view.type === 'edit-user'
             ? users.find((u) => u.id === view.userId)
@@ -413,6 +425,15 @@ const AccessManagement = () => {
                         <ShieldCheck size={16} />
                         Role Master
                     </button>
+                    {canAddUser && (
+                        <button
+                            onClick={() => setView({ type: 'provision-seat', userId: null })}
+                            className="flex items-center gap-2 px-4 py-2.5 border border-indigo-300 text-indigo-700 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors text-sm font-medium"
+                        >
+                            <Landmark size={16} />
+                            Provision Seat Login
+                        </button>
+                    )}
                     {canAddUser && (
                         <button
                             onClick={() => setView({ type: 'create-user', userId: null })}

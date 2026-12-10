@@ -96,6 +96,31 @@ const politicalEntitySchema = new mongoose.Schema({
   constituency: { type: String, default: null },
   district: { type: String, default: null },
 
+  /* ── Per-seat operational profile (tracker T3.1) ─────────────────────────────
+   * The clone keeps these in a separate MlaProfileSettings collection keyed by
+   * constituency. They live here instead, and deliberately: that collection also
+   * holds display_name, party, monitored_handles and custom_keywords, every one of
+   * which this row already owns. Two documents holding one person's name, party
+   * and handles is the drift RULE A exists to prevent — and the stance engine
+   * reads THIS row, so a divergent copy would be the one nobody notices is wrong.
+   *
+   * Only the fields nothing else holds are added. Per-seat keywords are NOT here:
+   * Keyword already carries `constituency` / `is_party_wide` / `owner_user_id`
+   * (T5.4), and that is where a seat's keywords belong.
+   *
+   * None of these feed the stance pipeline. They are contact and routing details
+   * for the people running the tenant, which is why a wrong value here cannot
+   * change a verdict.
+   */
+  contact_email: { type: String, default: null, trim: true, lowercase: true },
+  contact_phone: { type: String, default: null, trim: true },
+  /** Free-form, admin-visible only. */
+  notes: { type: String, default: '' },
+  /** Grievance categories this seat's team wants surfaced first. */
+  priority_categories: { type: [String], default: [] },
+  /** Where this seat's escalations are forwarded — emails or User ids. */
+  escalation_to: { type: [String], default: [] },
+
   /** Includes native script. The highest-leverage field in the collection. */
   aliases: [String],
 

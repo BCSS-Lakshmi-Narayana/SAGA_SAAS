@@ -368,6 +368,93 @@ const ownRecordsFilter = async (req, fields = ['created_by']) => {
   return or.length === 1 ? or[0] : { $or: or };
 };
 
+/* ─── MONITORING-INPUT OWNERSHIP (tracker T5.4) ───────────────────────────────
+ *
+ * "A constituency user owns their own keywords and sources; a flag marks the ones
+ * shared party-wide." Keyword and Source both carry `owner_user_id` and
+ * `is_party_wide` for this.
+ *
+ * ── AN UNOWNED ROW IS SHARED, NOT PRIVATE ───────────────────────────────────
+ * The single most important rule here. Every keyword and source that exists
+ * today was written before ownership existed, so all of them have
+ * `owner_user_id: null`. Treating null as "belongs to nobody, so nobody but an
+ * admin may see it" would make the entire existing corpus vanish for every
+ * scoped user the moment this shipped — the exact failure the User model's
+ * `allow_all_*` defaults are written to prevent:
+ *
+ *     "turning the feature on can never silently take data away from an
+ *      account that already worked"
+ *
+ * So only a row with an EXPLICIT owner is private. Null is shared.
+ */
+
+/**
+ * Clause restricting monitoring inputs to the ones this user may see:
+ * party-wide rows, unowned (pre-ownership) rows, and their own.
+ *
+ * Returns `{}` for an admin or super admin, who sees everything.
+ */
+const monitoringOwnershipFilter = async (req) => {
+  if (await canSeeAllRecords(req)) return {};
+
+  const identities = [req.user?.id, req.user?.email].filter(Boolean);
+  const or = [
+    { is_party_wide: true },
+    { owner_user_id: null },
+    { owner_user_id: { $exists: false } },
+  ];
+  // A user with no usable identity simply sees the shared set — there is no
+  // "their own" to add. Returning a match-nothing filter here would blank the
+  // screen instead, which is the wrong direction for a read of shared config.
+  if (identities.length) or.push({ owner_user_id: { $in: identities } });
+
+  return { $or: or };
+};
+
+/**
+ * May this user change this particular keyword / source?
+ *
+ * An admin may change anything. A scoped user may change only a row they own:
+ * a party-wide row is the party's, and an unowned row predates ownership and is
+ * therefore shared — letting one constituency user delete either would remove a
+ * monitoring input from every other user of the tenant.
+ */
+const canEditMonitoringInput = async (req, doc) => {
+  if (await canSeeAllRecords(req)) return true;
+  const owner = doc?.owner_user_id;
+  if (!owner) return false;
+  return [req.user?.id, req.user?.email].filter(Boolean).includes(owner);
+};
+
+/**
+ * Ownership fields to stamp on a newly created keyword / source.
+ *
+ * A scoped user's row becomes theirs. An admin's row is left unowned, which by
+ * the rule above means shared — an administrator configuring the tenant is
+ * configuring it for everyone, not for themselves.
+ *
+ * `is_party_wide` is honoured from the body only for an admin: a scoped user
+ * must not be able to publish into every other user's monitoring set.
+ */
+const monitoringOwnershipOnCreate = async (req, body = {}) => {
+  if (await canSeeAllRecords(req)) {
+    return { owner_user_id: null, is_party_wide: body.is_party_wide === true };
+  }
+  return { owner_user_id: req.user?.id || req.user?.email || null, is_party_wide: false };
+};
+
+/**
+ * A stable discriminator for a response cache that now depends on WHO is asking.
+ *
+ * `getSources` caches its list under a tenant-only key. Once the read is filtered
+ * by ownership that key is wrong: the first scoped user to call it would populate
+ * the cache with their narrowed list and every later caller, admin included,
+ * would be served it. This goes in the key.
+ */
+const monitoringOwnershipCacheKey = async (req) => (
+  (await canSeeAllRecords(req)) ? 'all' : `own=${req.user?.id || req.user?.email || 'anon'}`
+);
+
 module.exports = {
   isUnscoped,
   scopeFor,
@@ -378,5 +465,9 @@ module.exports = {
   filterCandidates,
   canSeeAllRecords,
   ownRecordsFilter,
+  monitoringOwnershipFilter,
+  canEditMonitoringInput,
+  monitoringOwnershipOnCreate,
+  monitoringOwnershipCacheKey,
   scopeCacheKey
 };

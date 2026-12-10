@@ -137,6 +137,18 @@ const userSchema = new mongoose.Schema({
     default: null,
     select: false
   },
+  /**
+   * The roster seat this login was provisioned from (`PoliticalEntity.key`).
+   *
+   * Null for every hand-created account, so it doubles as "was this provisioned?".
+   * Kept as the roster KEY rather than its canonical name because a key is stable
+   * across a rename — renaming an MLA on the roster must not orphan their login.
+   */
+  provisioned_from_entity_key: {
+    type: String,
+    default: null,
+    index: true
+  },
   passwordResetToken: String,
   passwordResetExpires: Date,
   passwordChangedAt: Date,

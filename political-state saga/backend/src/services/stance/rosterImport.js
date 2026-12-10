@@ -45,6 +45,13 @@ const COLUMN_ALIASES = {
   is_primary_target: ['is_primary_target', 'primary_target', 'primary'],
   is_secondary_target: ['is_secondary_target', 'secondary_target', 'secondary'],
   derived: ['derived'],
+  // Per-seat profile fields (T3.1). Aliased like the rest so a party desk's own
+  // spreadsheet usually imports without being rewritten first.
+  contact_email: ['contact_email', 'email', 'mail'],
+  contact_phone: ['contact_phone', 'phone', 'mobile', 'contact'],
+  notes: ['notes', 'note', 'remarks'],
+  priority_categories: ['priority_categories', 'priority_category', 'categories'],
+  escalation_to: ['escalation_to', 'escalation', 'escalate_to'],
 };
 
 /**
@@ -295,6 +302,14 @@ const normalizeRow = (raw, { tenantId, config, source, index }) => {
       derived,
       source,
       active: true,
+      // Per-seat profile (T3.1). Carried through here so an edit in the roster UI
+      // actually persists — the write path normalises before saving, so a field
+      // this function drops is a field the form appears to save and does not.
+      contact_email: pick(raw, 'contact_email') ? String(pick(raw, 'contact_email')).trim().toLowerCase() : null,
+      contact_phone: pick(raw, 'contact_phone') ? String(pick(raw, 'contact_phone')).trim() : null,
+      notes: pick(raw, 'notes') ? String(pick(raw, 'notes')).trim() : '',
+      priority_categories: splitList(pick(raw, 'priority_categories')),
+      escalation_to: splitList(pick(raw, 'escalation_to')),
     },
     errors,
     warnings,

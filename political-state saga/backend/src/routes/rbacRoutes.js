@@ -12,7 +12,9 @@ const {
     deleteUser,
     bulkDeleteUsers,
     getLoginHistory,
-    getScopeOptions
+    getScopeOptions,
+    getProvisionableSeats,
+    provisionSeatLogin
 } = require('../controllers/rbacController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { loadUserPermissions, requireAnyPageAccess } = require('../middleware/rbacMiddleware');
@@ -30,6 +32,12 @@ router.post('/users', authorize('admin'), loadUserPermissions, requireAnyPageAcc
 router.post('/users/bulk-delete', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), bulkDeleteUsers);
 router.get('/login-history', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getLoginHistory);
 router.get('/scope-options', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getScopeOptions);
+
+// Seat login provisioning (tracker T2.8). Same guard chain as every other
+// user-management route: an admin role, real page access to /access-management.
+// Registered ahead of `PUT /users/:userId` so 'provision' is never read as an id.
+router.get('/provisionable-seats', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), getProvisionableSeats);
+router.post('/users/provision', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), provisionSeatLogin);
 router.put('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUser);
 router.patch('/users/:userId/status', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), updateUserStatus);
 router.delete('/users/:userId', authorize('admin'), loadUserPermissions, requireAnyPageAccess(['/access-management']), deleteUser);

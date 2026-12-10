@@ -15,6 +15,18 @@ const sourceSchema = new mongoose.Schema({
   },
   // State‑party product: the candidate this record belongs to (optional; scoped beneath tenant_id).
   candidate_id: { type: String, default: null, index: true },
+
+  /* ── Ownership (tracker T5.4) ───────────────────────────────────────────────
+   * Mirrors the same three fields on Keyword, so one ownership filter serves both.
+   *
+   * `owner_user_id: null` means SHARED, not orphaned — every source that existed
+   * before these fields has null, and treating null as private would hide the
+   * whole existing set from every scoped user. Only an explicit owner is private.
+   */
+  owner_user_id: { type: String, default: null, index: true },
+  is_party_wide: { type: Boolean, default: false },
+  /** Which seat this source belongs to, when it belongs to one. */
+  constituency: { type: String, default: null, index: true },
   platform: {
     type: String,
     enum: ['youtube', 'x', 'instagram', 'facebook'],
