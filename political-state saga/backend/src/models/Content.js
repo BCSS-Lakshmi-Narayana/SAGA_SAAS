@@ -1,4 +1,5 @@
 ﻿const mongoose = require('mongoose');
+const { analysisStateFields, addAnalysisStateIndexes } = require('./analysisState');
 const { v4: uuidv4 } = require('uuid');
 
 const tenantModel = require('./tenantModel');
@@ -361,7 +362,13 @@ const contentSchema = new mongoose.Schema({
   created_at: {
     type: Date,
     default: Date.now
-  }
+  },
+  /**
+   * Complete-or-pending analysis state. A verdict is written only from a complete
+   * analysis; until then this record stays 'pending', displayGate hides it, and
+   * analysisRetryService re-analyses it. See models/analysisState.js.
+   */
+  ...analysisStateFields,
 });
 
 // NOTE: index will be migrated at runtime in backend/src/index.js (fixIndexes)
@@ -400,5 +407,8 @@ contentSchema.index(
   { tenant_id: 1, 'political.classified_at': 1, published_at: -1 },
   { sparse: true }
 );
+
+// The retry sweep's work queue (models/analysisState.js).
+addAnalysisStateIndexes(contentSchema);
 
 module.exports = tenantModel('Content', contentSchema);

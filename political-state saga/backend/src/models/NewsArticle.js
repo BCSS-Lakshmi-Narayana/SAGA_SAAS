@@ -1,4 +1,5 @@
 ﻿const mongoose = require('mongoose');
+const { analysisStateFields, addAnalysisStateIndexes } = require('./analysisState');
 
 const tenantModel = require('./tenantModel');
 const detectedLocationSchema = new mongoose.Schema({
@@ -128,6 +129,12 @@ const newsArticleSchema = new mongoose.Schema({
   is_translated:    { type: Boolean, default: false },
   detected_location: { type: detectedLocationSchema, default: () => ({}) },
   analysis:          { type: newsAnalysisSchema, default: () => ({}) },
+  /**
+   * Complete-or-pending analysis state. A verdict is written only from a complete
+   * analysis; until then this record stays 'pending', displayGate hides it, and
+   * analysisRetryService re-analyses it. See models/analysisState.js.
+   */
+  ...analysisStateFields,
 }, {
   timestamps: false,
   collection: 'newsarticles',
@@ -148,5 +155,8 @@ newsArticleSchema.index({ tenant_id: 1, 'analysis.analyzed_at': 1 });
 // Geographic Intelligence: tenant-scoped district/city news counts within a date window
 newsArticleSchema.index({ tenant_id: 1, 'detected_location.district': 1, published_date: -1 });
 newsArticleSchema.index({ tenant_id: 1, 'detected_location.city': 1, published_date: -1 });
+
+// The retry sweep's work queue (models/analysisState.js).
+addAnalysisStateIndexes(newsArticleSchema);
 
 module.exports = tenantModel('NewsArticle', newsArticleSchema);

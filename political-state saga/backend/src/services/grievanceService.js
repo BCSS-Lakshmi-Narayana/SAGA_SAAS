@@ -6,6 +6,7 @@ const Grievance = require('../models/Grievance');
 const GrievanceSource = require('../models/GrievanceSource');
 const GrievanceSettings = require('../models/GrievanceSettings');
 const Keyword = require('../models/Keyword');
+const { markAnalysisPending, markAnalysisComplete } = require('./analysisRetryService');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const rapidApiXService = require('./rapidApiXService');
@@ -599,7 +600,13 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
             authorHandle: grievanceDoc?.posted_by?.handle || '',
             tenantId: grievanceDoc?.tenant_id
         });
-        if (!result) return;
+        if (!result) {
+            // Complete-or-pending: no verdict is written, the record is marked pending
+            // so displayGate hides it, and analysisRetryService re-analyses it. Before
+            // this it returned silently and nothing ever looked at the record again.
+            await markAnalysisPending(Grievance, { id: grievanceId }, 'analysis returned no result');
+            return;
+        }
 
         /**
          * `analysis.manual_override` guard: this is the one path that re-analyses an
@@ -612,11 +619,26 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
             { $set: buildAnalysisPayload(result) }
         );
         if (!updated) {
+            /**
+             * Manually reviewed, so the reviewer's verdict stands and must not be
+             * overwritten. It still has to leave the retry queue: a record left
+             * 'pending' here would be re-analysed every sweep, skipped every time,
+             * burn through MAX_ANALYSIS_ATTEMPTS, land on 'failed' — and then be
+             * hidden by displayGate for ever, despite carrying a good verdict.
+             *
+             * It IS complete; a human completed it.
+             */
+            await markAnalysisComplete(Grievance, { id: grievanceId });
             console.log(`[GrievanceAnalysis] Skipped ${grievanceId}: manually reviewed, not overwritten`);
             return;
         }
+        await markAnalysisComplete(Grievance, { id: grievanceId });
         console.log(`[GrievanceAnalysis] Completed for ${grievanceId}: sentiment=${result.sentiment} stance=${result.analysisData.stance} source=${result.analysisData.stance_source} review=${!!result.analysisData.needs_review} target=${result.analysisData.target_entity} (${result.analysisData.risk_level || 'low'})`);
     } catch (err) {
+        // A model timeout or a malformed reply used to be logged and forgotten, which
+        // meant the post silently vanished from every screen that reads a stance.
+        // Now it is queued for retry instead.
+        await markAnalysisPending(Grievance, { id: grievanceId }, err.message);
         console.error(`[GrievanceAnalysis] Failed for ${grievanceId}: ${err.message}`);
     }
 };

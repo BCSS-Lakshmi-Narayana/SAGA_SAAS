@@ -17,6 +17,7 @@ const youtubeService = require('./youtube.service');
 const rapidApiXService = require('./rapidApiXService');
 const rapidApiFacebookService = require('./rapidApiFacebookService');
 const { textMatchesAnyKeyword } = require('./grievanceService');
+const { preferCleanText } = require('../utils/textEncoding');
 
 const normalizeText = (text) => String(text || '').toLowerCase();
 
@@ -146,8 +147,10 @@ const upsertEventContent = async ({ eventId, tenantId, platform, contentId, payl
     });
   }
 
-  // Prefer latest text
-  if (payload.text) existing.text = payload.text;
+  // Prefer the latest text, but never a GARBLED latest over a clean stored copy.
+  // A single bad poll would otherwise corrupt a post permanently: once it ages out of
+  // the polling window it is never refreshed again, so the damage is final.
+  if (payload.text) existing.text = preferCleanText(payload.text, existing.text);
   if (payload.published_at) existing.published_at = payload.published_at;
 
   // Safeguard Author Updates: Don't overwrite valid author with "Unknown"

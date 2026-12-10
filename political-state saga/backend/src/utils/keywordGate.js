@@ -36,6 +36,7 @@
  */
 
 const { hasStateSignal, hasStateSignalSources } = require('./stateSignal');
+const { tokenOccurs } = require('./lexiconMatch');
 
 /**
  * Tokens shorter than this match too much to be evidence of anything.
@@ -58,11 +59,33 @@ const significantTokens = (phrase) => String(phrase || '')
   .split(/[^\p{L}\p{M}\p{N}]+/u)
   .filter((t) => t.length >= KEYWORD_TOKEN_MIN_LEN);
 
-/** Does the text (or the author handle) contain the whole phrase? */
+/**
+ * Does the post TEXT contain the whole phrase, on word boundaries?
+ *
+ * A bare substring test over prose matches inside longer words: the keyword
+ * "modi" matches "modification", "inc" matches "incident", "road" matches
+ * "abroad". Every one of those is a kept post about nothing. tokenOccurs puts
+ * the boundary back for Latin phrases and allows a plain inflection, and leaves
+ * Indic phrases as substring matches (case suffixes attach directly to the
+ * word, so a boundary there would reject the normal written form).
+ */
 const phraseMatches = (text, keywordPhrase) => {
   const kw = String(keywordPhrase || '').toLowerCase().normalize('NFKC').trim();
   if (!kw) return false;
-  return String(text || '').toLowerCase().normalize('NFKC').includes(kw);
+  return tokenOccurs(String(text || '').toLowerCase().normalize('NFKC'), kw);
+};
+
+/**
+ * Does the author HANDLE contain the phrase? Substring, deliberately.
+ *
+ * Handles concatenate words with no separator — @NaraLokesh, @ysjaganmohan,
+ * @BJP4Telangana. A word boundary would reject every one of them, which is the
+ * opposite of what this test is for, so the handle keeps the loose match.
+ */
+const handleMatches = (handle, keywordPhrase) => {
+  const kw = String(keywordPhrase || '').toLowerCase().normalize('NFKC').trim();
+  if (!kw) return false;
+  return String(handle || '').toLowerCase().normalize('NFKC').includes(kw);
 };
 
 /**
@@ -74,10 +97,10 @@ const phraseMatches = (text, keywordPhrase) => {
 const keywordTokenMatches = (text, handle, keywordPhrase) => {
   const tokens = significantTokens(keywordPhrase);
   if (!tokens.length) return false;
-  const haystack = `${String(text || '')} ${String(handle || '')}`
-    .toLowerCase()
-    .normalize('NFKC');
-  return tokens.some((t) => haystack.includes(t));
+  const body = String(text || '').toLowerCase().normalize('NFKC');
+  const handleText = String(handle || '').toLowerCase().normalize('NFKC');
+  // Boundaries in the prose, substring in the handle — see the two helpers above.
+  return tokens.some((t) => tokenOccurs(body, t) || (!!handleText && handleText.includes(t)));
 };
 
 /**
@@ -108,7 +131,7 @@ const hasRecognizedPoliticalEntity = (text, engine) => {
  * @returns {{keep: boolean, reason: string}}
  */
 const evaluateKeywordGate = ({ text, handle = '', keywordPhrase, engine, locationConfig } = {}) => {
-  const matchedPhrase = phraseMatches(text, keywordPhrase) || phraseMatches(handle, keywordPhrase);
+  const matchedPhrase = phraseMatches(text, keywordPhrase) || handleMatches(handle, keywordPhrase);
   const matchedToken = !matchedPhrase && keywordTokenMatches(text, handle, keywordPhrase);
   const matchedEntity = !matchedPhrase && !matchedToken
     && hasRecognizedPoliticalEntity(text, engine);
@@ -161,6 +184,7 @@ module.exports = {
   KEYWORD_TOKEN_MIN_LEN,
   significantTokens,
   phraseMatches,
+  handleMatches,
   keywordTokenMatches,
   hasRecognizedPoliticalEntity,
   evaluateKeywordGate,

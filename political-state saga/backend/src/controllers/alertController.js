@@ -6,6 +6,7 @@ const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { alertScopeFilter, scopeCacheKey } = require('../services/userScopeService');
 const { withTenant } = require('../utils/tenantFilter');
+const { alertGate, applyGate } = require('../config/displayGate');
 const { buildStanceFilter } = require('../utils/stanceFilter');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { fetchTweetDetail } = require('../services/rapidApiXService');
@@ -408,6 +409,22 @@ const getAlerts = async (req, res) => {
         query.$or = kwOr;
       }
     }
+
+    /**
+     * Display gate: an alert stays hidden until its verdict exists, so a card never
+     * appears with no stance and then changes.
+     *
+     * Placed here deliberately — after the last mutation of `query` (the keyword
+     * block above) and before the search/no-search branch, so BOTH the $lookup
+     * pipeline and the plain find get it, along with the count that pages them.
+     *
+     * alertGate is async and returns an id-exclusion fragment rather than a field
+     * condition, because the stance a card displays may come from the linked Analysis
+     * row rather than the alert itself — see config/displayGate.js. It returns null
+     * when the gate is off, when this tenant's line has not resolved, or when nothing
+     * needs hiding, and applyGate then changes nothing.
+     */
+    Object.assign(query, applyGate(query, await alertGate()));
 
     const needsLookup = !!hasSearch; // Only search still needs $lookup (for content text)
 

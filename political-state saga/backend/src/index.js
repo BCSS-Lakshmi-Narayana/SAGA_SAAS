@@ -588,6 +588,70 @@ const startEventScanner = () => {
   console.log(`[EventScan] Tenant-aware event scanner started (interval=${INTERVAL_MS / 60000}m)`);
 };
 
+/**
+ * Analysis retry sweep (the other half of the complete-or-pending pipeline).
+ *
+ * A mention whose analysis did not complete keeps no verdict: displayGate hides it and
+ * this sweep re-analyses it, up to MAX_ANALYSIS_ATTEMPTS. Without it the gate would
+ * hide such a record for ever — see services/analysisRetryService.js.
+ *
+ * The handler is injected here rather than imported inside the retry service, because
+ * the analysis services already depend on that service to mark state; importing them
+ * from it would be a require cycle.
+ *
+ * First run is delayed, and the sweep is skipped while a previous one is still going,
+ * because every retry is an LLM call on a GPU shared with the police saga — two
+ * overlapping sweeps would compete for it rather than finish sooner.
+ */
+const startAnalysisRetryScheduler = () => {
+  const { _config } = require('./services/analysisRetryService');
+  if (!_config.ENABLED) {
+    console.log('[AnalysisRetry] disabled (ANALYSIS_RETRY_ENABLED=false)');
+    return;
+  }
+
+  const INTERVAL_MS = Number(process.env.ANALYSIS_RETRY_INTERVAL_MS || 5 * 60 * 1000);
+
+  const tick = async () => {
+    try {
+      const { sweepAllTenants } = require('./services/analysisRetryService');
+      const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+      const { analyzeGrievanceContent } = require('./services/grievanceService');
+      const Grievance = require('./models/Grievance');
+
+      const tenants = await getActiveTenants();
+      if (!tenants.length) return;
+
+      const totals = await sweepAllTenants(tenants, {
+        mentions: {
+          model: Grievance,
+          // Returns false when there is nothing to work with, so the sweep counts it
+          // as a failure rather than reporting a phantom success.
+          reanalyse: async (record) => {
+            if (!record.text || !String(record.text).trim()) return false;
+            await analyzeGrievanceContent(record.id, record.text, record.platform);
+            return true;
+          },
+        },
+      });
+
+      for (const [label, t] of Object.entries(totals)) {
+        if (t.picked) {
+          console.log(`[AnalysisRetry] ${label}: ${t.completed}/${t.picked} completed, ${t.failed} failed`);
+        }
+      }
+    } catch (err) {
+      console.warn(`[AnalysisRetry] tick failed: ${err.message}`);
+    }
+  };
+
+  // 2 minutes after boot, so it never competes with startup work or the first
+  // grievance fetch — all of it shares the same model host.
+  setTimeout(tick, 2 * 60 * 1000);
+  setInterval(tick, INTERVAL_MS);
+  console.log(`[AnalysisRetry] scheduler on — every ${Math.round(INTERVAL_MS / 60000)} min, batch ${_config.BATCH}, max ${_config.MAX_ANALYSIS_ATTEMPTS} attempts`);
+};
+
 const startGrievanceScheduler = () => {
   const intervalMs = Math.max(60000, (Number(process.env.GRIEVANCE_INTERVAL_MIN) || 10) * 60 * 1000);
   const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
@@ -797,6 +861,33 @@ const startServer = async () => {
       'tenant databases get their collections and indexes from provisioning.');
   }
 
+  /**
+   * Resolve each tenant's display-gate legacy line.
+   *
+   * The gate hides a record until the pipeline has scored it, but only once it knows
+   * which records predate it — and that line is written once per tenant and read back
+   * on every later boot, so a restart cannot release pending records as "history"
+   * (see config/displayGate.js).
+   *
+   * Per tenant, because each tenant's database has its own history. Without this the
+   * sync gates find no line, fail open, and the feature silently does nothing.
+   *
+   * Never fatal: a tenant whose line cannot be resolved simply shows everything,
+   * which is the same direction the gate fails in everywhere else.
+   */
+  try {
+    const { initDisplayGate } = require('./config/displayGate');
+    const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+    const tenants = await getActiveTenants();
+    if (tenants.length) {
+      await forEachTenant(tenants, () => initDisplayGate());
+    } else {
+      await initDisplayGate();
+    }
+  } catch (err) {
+    console.error(`[Server] display gate init skipped: ${err.message}`);
+  }
+
   // Start Monitoring Service OR temp content processor (engine mode)
   const useEngine = String(process.env.USE_ENGINE || 'false').toLowerCase() === 'true';
   if (useEngine) {
@@ -833,6 +924,16 @@ const startServer = async () => {
   // ignored that config, so it is intentionally no longer started here.
   // (Engine mode handles events via the external engine.)
   // startEventScanner();
+
+  /**
+   * Re-analyse records whose scoring did not complete.
+   *
+   * Runs in BOTH legacy and engine mode, unlike the grievance fetch above: the
+   * display gate hides an unscored record whichever component ingested it, so the
+   * sweep that releases it has to run in both too. Skipping it in engine mode would
+   * leave those records hidden indefinitely.
+   */
+  startAnalysisRetryScheduler();
 
   // Start Engager Analysis Auto-Queue (every 15 minutes)
   startEngagerAutoQueue();

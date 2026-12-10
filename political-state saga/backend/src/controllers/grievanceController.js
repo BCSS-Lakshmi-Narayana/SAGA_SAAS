@@ -6,6 +6,7 @@ const { extractAndSaveLocation } = require('../services/grievanceService');
 const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const { generateComplaintCode } = require('../services/complaintCodeService');
 const { withTenant } = require('../utils/tenantFilter');
+const { grievanceGate, applyGate } = require('../config/displayGate');
 const { buildStanceFilter } = require('../utils/stanceFilter');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { logHistory } = require('../services/historyLogService');
@@ -869,6 +870,20 @@ const getGrievances = async (req, res) => {
             'detected_location.constituency': 1,
             is_active: 1
         };
+
+        /**
+         * Display gate: a mention stays hidden until the pipeline has scored it, so a
+         * card never appears blank and then silently changes a minute later.
+         *
+         * Applied to findQuery HERE — after the cursor logic has finished rewriting
+         * $or/$and, and before stanceFacetQuery is derived from it — so the list, the
+         * total and the pill counts all describe the same set. Gating only the list
+         * would leave the counts describing a larger one.
+         *
+         * grievanceGate() returns null when the gate is off or this tenant's line has
+         * not resolved yet, and applyGate then changes nothing.
+         */
+        Object.assign(findQuery, applyGate(findQuery, grievanceGate()));
 
         /* The list filter minus the stance facet - see the aggregate below. */
         const stanceFacetQuery = { ...findQuery };
