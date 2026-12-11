@@ -235,7 +235,7 @@ const PlatformsManager = ({ tenantId, type }) => {
               autoComplete="off"
               value={draft.client_code || ''}
               onChange={(e) => setDraft((d) => ({ ...d, client_code: e.target.value }))}
-              placeholder={cfg?.client_code_set ? '•••••••• (leave blank to keep)' : 'e.g. SOC-EYE-001'}
+              placeholder={cfg?.client_code_set ? '•••••••• (leave blank to keep)' : 'Paste the client code from BluGate'}
               className="mt-1 w-full text-sm px-3 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-1"
             />
           </label>
@@ -249,7 +249,7 @@ const PlatformsManager = ({ tenantId, type }) => {
             type="text"
             value={draft.base_url ?? (cfg?.base_url || '')}
             onChange={(e) => setDraft((d) => ({ ...d, base_url: e.target.value }))}
-            placeholder="https://blugate.blurasaga.com"
+            placeholder="Leave blank to use the default gateway"
             className="mt-1 w-full text-sm px-3 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-1"
           />
         </label>

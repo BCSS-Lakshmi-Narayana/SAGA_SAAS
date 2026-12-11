@@ -142,8 +142,8 @@ const searchProfiles = async (req, res) => {
 
         res.json(Array.isArray(results) ? results : []);
     } catch (error) {
-        const status = error?.response?.status;
-        if (status === 429 || error?.code === 'FB_RAPIDAPI_COOLDOWN') {
+        const status = error?.response?.status || error?.status;
+        if (status === 429 || rapidApiFacebookService.isFacebookRateLimited(error)) {
             return res.status(429).json({
                 error: 'Search is temporarily rate limited. Please retry later.',
                 retryAfterSeconds: getRetryAfterSeconds(error)
@@ -191,8 +191,8 @@ const searchContent = async (req, res) => {
 
         res.json(Array.isArray(results) ? results : []);
     } catch (error) {
-        const status = error?.response?.status;
-        if (status === 429 || error?.code === 'FB_RAPIDAPI_COOLDOWN') {
+        const status = error?.response?.status || error?.status;
+        if (status === 429 || rapidApiFacebookService.isFacebookRateLimited(error)) {
             return res.status(429).json({
                 error: 'Search is temporarily rate limited. Please retry later.',
                 retryAfterSeconds: getRetryAfterSeconds(error)
@@ -1060,7 +1060,7 @@ async function fetchPostByUrl(req, res) {
                 }
             }
             // If still not found, try scraping
-            if (!tweet && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+            if (!tweet && (!(await rapidApiXService.isXConfigured()) && !process.env.X_BEARER_TOKEN)) {
                 try {
                     const { scrapeProfile, getHealthyAccount } = require('../services/scraperService');
                     if (authorHandle) {

@@ -73,7 +73,8 @@ async function main() {
   if (totalIngested === 0 && totalScanned > 0) {
     console.log('ℹ️  All scanned content already existed in DB (no new posts this run).');
   } else if (totalScanned === 0) {
-    console.log('⚠️  No posts were scanned. Check RAPIDAPI_KEY and RAPIDAPI_HOST in .env');
+    console.log('⚠️  No posts were scanned. Check this tenant\'s BluGate credentials:');
+    console.log('    node scripts/check_platform_apis.js <tenant-slug>');
   }
 
   await mongoose.disconnect();

@@ -166,6 +166,7 @@ const grievanceController = require('./grievanceController');
 const settingsController = require('./settingsController');
 const alertThresholdController = require('./alertThresholdController');
 const rbacController = require('./rbacController');
+const blugateConfigController = require('./blugateConfigController');
 const authController = require('./authController');
 const Source = require('../models/Source');
 const { withTenant } = require('../utils/tenantFilter');
@@ -1596,6 +1597,67 @@ const superAdminController = {
       return sourceController.scanNow(req, res);
     } catch (error) {
       console.error('[scanTenantProfile]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // ── BluGate credentials ────────────────────────────────────────────────
+  // BluGate issues ONE API key + client code per tenant; the same pair serves
+  // every platform. Stored in the tenant's own database, write-only over the
+  // wire: responses say whether a credential is set, never what it is.
+  //
+  // Reached only from here, never from a tenant-facing route. These are
+  // provisioned centrally — a tenant admin has no business reading or rotating
+  // the key that meters their own quota.
+  //
+  // The tenant's DATABASE is already in scope: router.param('tenantId') entered
+  // it around next(), so blugateConfigController reads and writes the row in
+  // that tenant's own database without being told which one.
+
+  // GET /api/super-admin/tenants/:tenantId/blugate
+  getTenantBlugate: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return blugateConfigController.get(req, res);
+    } catch (error) {
+      console.error('[getTenantBlugate]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // PUT /api/super-admin/tenants/:tenantId/blugate
+  updateTenantBlugate: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return blugateConfigController.upsert(req, res);
+    } catch (error) {
+      console.error('[updateTenantBlugate]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // DELETE /api/super-admin/tenants/:tenantId/blugate
+  deleteTenantBlugate: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return blugateConfigController.remove(req, res);
+    } catch (error) {
+      console.error('[deleteTenantBlugate]', error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // POST /api/super-admin/tenants/:tenantId/blugate/test/:slug
+  testTenantBlugate: async (req, res) => {
+    try {
+      const tenant = await actAsTenant(req, req.params.tenantId);
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+      return blugateConfigController.test(req, res);
+    } catch (error) {
+      console.error('[testTenantBlugate]', error);
       res.status(500).json({ message: error.message });
     }
   },

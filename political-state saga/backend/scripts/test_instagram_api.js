@@ -1,165 +1,138 @@
+#!/usr/bin/env node
 /**
- * Diagnostic script to test Instagram RapidAPI integration end-to-end.
- * Run: node backend/scripts/test_instagram_api.js [username]
- * Example: node backend/scripts/test_instagram_api.js hyderabaddailynews
+ * Diagnostic: Instagram through BluGate, for ONE tenant.
+ *
+ *     node scripts/test_instagram_api.js <tenant-slug-or-id> [username]
+ *     node scripts/test_instagram_api.js                       <- lists tenants
+ *
+ * WHY IT TAKES A TENANT
+ * ---------------------
+ * It used to read `RAPIDAPI_INSTAGRAM_KEY` from .env and call instagram120
+ * directly, so it gave the same answer for everyone. The credential now lives
+ * encrypted in each tenant's own database and is resolved per request, which
+ * means this check only means anything inside a tenant scope. Run without
+ * arguments to see the slugs.
+ *
+ * PRINTS NO CREDENTIALS — not the key, not the client code, not a prefix of
+ * either. What it reports is whether the gateway accepted the call.
+ *
+ * SPENDS REAL QUOTA: three metered calls per run (profile, posts, stories).
  */
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+const mongoose = require('mongoose');
 
-// Use command line arg or default
-const TEST_USERNAME = process.argv[2] || 'hyderabaddailynews';
+const ARG_TENANT = process.argv[2] || '';
+const TEST_USERNAME = process.argv[3] || 'hyderabaddailynews';
 
-async function main() {
-  console.log('=== Instagram RapidAPI Diagnostic ===\n');
-  console.log(`Testing with username: @${TEST_USERNAME}\n`);
+// Keep the output readable: a provider payload is thousands of characters.
+const preview = (value, max = 400) => {
+  const s = JSON.stringify(value);
+  if (!s) return String(value);
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+};
 
-  // 1. Check env vars
-  const keysStr = process.env.RAPIDAPI_INSTAGRAM_KEYS || process.env.RAPIDAPI_INSTAGRAM_KEY || process.env.RAPIDAPI_KEY || '';
-  const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
-  const host = process.env.RAPIDAPI_INSTAGRAM_HOST || 'instagram120.p.rapidapi.com';
+const shapeOf = (value) => {
+  if (value === null || value === undefined) return String(value);
+  if (Array.isArray(value)) return `array(${value.length})`;
+  if (typeof value !== 'object') return typeof value;
+  return `object{${Object.keys(value).join(', ')}}`;
+};
 
-  console.log(`[1] RAPIDAPI_INSTAGRAM_KEYS: ${keys.length} keys found`);
-  console.log(`[1] RAPIDAPI_INSTAGRAM_HOST: ${host}`);
-  keys.forEach((k, i) => console.log(`    Key ${i}: ${k.substring(0, 10)}...${k.substring(k.length - 6)} (len=${k.length})`));
+(async () => {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) throw new Error('MONGODB_URI is not set');
 
-  if (keys.length === 0) {
-    console.error('\n❌ FATAL: No Instagram RapidAPI keys found in env. Cannot proceed.');
-    process.exit(1);
+  // mongoose.connect, not createConnection: models/Tenant.js registers on the
+  // default connection and the lookup has to go through the model so its
+  // OWNED_TYPES scoping applies.
+  await mongoose.connect(uri, process.env.DB_NAME ? { dbName: process.env.DB_NAME } : undefined);
+
+  const Tenant = require('../src/models/Tenant');
+  const { runWithTenant } = require('../src/config/tenantContext');
+  const { forTenant } = require('../src/config/tenantConnections');
+  const blugate = require('../src/services/blugate');
+  const ig = require('../src/services/rapidApiInstagramService');
+
+  const tenants = await Tenant.find({ type: { $in: Tenant.OWNED_TYPES } })
+    .select('id slug name type').lean();
+
+  if (!ARG_TENANT) {
+    console.log('Pass a tenant. Owned tenants:\n');
+    tenants.forEach((t) => console.log(`  ${t.slug || '(no slug)'}\t${t.id}\t${t.name || ''}`));
+    console.log(`\n  node scripts/test_instagram_api.js ${tenants[0]?.slug || '<slug>'} ${TEST_USERNAME}`);
+    await mongoose.disconnect();
+    return;
   }
 
-  // 2. Test raw API call with first key
-  const axios = require('axios');
-  const key = keys[0];
+  const needle = ARG_TENANT.toLowerCase();
+  const tenant = tenants.find((t) => String(t.slug || '').toLowerCase() === needle)
+    || tenants.find((t) => String(t.id || '').toLowerCase() === needle);
 
-  console.log(`\n[2] Testing raw POST to https://${host}/api/instagram/userInfo with key ${key.substring(0, 10)}...`);
-  try {
-    const resp = await axios.post(`https://${host}/api/instagram/userInfo`, { username: TEST_USERNAME }, {
-      headers: {
-        'x-rapidapi-key': key,
-        'x-rapidapi-host': host,
-        'Content-Type': 'application/json'
-      },
-      timeout: 30000
-    });
-    console.log(`    Status: ${resp.status}`);
-    console.log(`    Data keys: ${Object.keys(resp.data || {}).join(', ')}`);
-    const dataStr = JSON.stringify(resp.data).substring(0, 500);
-    console.log(`    Data preview: ${dataStr}`);
-  } catch (err) {
-    console.error(`    ❌ Error: ${err.response?.status} — ${JSON.stringify(err.response?.data || err.message).substring(0, 300)}`);
+  if (!tenant) {
+    console.error(`❌ No owned tenant matches "${ARG_TENANT}". Run with no arguments to list them.`);
+    await mongoose.disconnect();
+    process.exitCode = 1;
+    return;
   }
 
-  // 3. Test posts endpoint
-  console.log(`\n[3] Testing raw POST to https://${host}/api/instagram/posts with key ${key.substring(0, 10)}...`);
-  try {
-    const resp = await axios.post(`https://${host}/api/instagram/posts`, { username: TEST_USERNAME }, {
-      headers: {
-        'x-rapidapi-key': key,
-        'x-rapidapi-host': host,
-        'Content-Type': 'application/json'
-      },
-      timeout: 30000
-    });
-    console.log(`    Status: ${resp.status}`);
-    console.log(`    Data keys: ${Object.keys(resp.data || {}).join(', ')}`);
-    const dataStr = JSON.stringify(resp.data).substring(0, 500);
-    console.log(`    Data preview: ${dataStr}`);
-  } catch (err) {
-    console.error(`    ❌ Error: ${err.response?.status} — ${JSON.stringify(err.response?.data || err.message).substring(0, 300)}`);
-  }
+  console.log('=== Instagram via BluGate — diagnostic ===');
+  console.log(`tenant:   ${tenant.slug || tenant.id} (${tenant.name || 'unnamed'})`);
+  console.log(`username: @${TEST_USERNAME}`);
+  console.log(`transport: ${preview(blugate.transport())}\n`);
 
-  // 4. Test through the service module
-  console.log(`\n[4] Testing via rapidApiInstagramService.fetchUserProfile('${TEST_USERNAME}')...`);
-  try {
-    const svc = require('../src/services/rapidApiInstagramService');
-    const profile = await svc.fetchUserProfile(TEST_USERNAME);
-    if (profile) {
-      console.log(`    ✅ Profile received. Keys: ${Object.keys(profile).join(', ')}`);
-      console.log(`    Preview: ${JSON.stringify(profile).substring(0, 500)}`);
-    } else {
-      console.log(`    ⚠️ Profile returned null`);
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+    // [1] Configuration. A false here is the answer, not a failure of the
+    // script: it means no one has entered this tenant's BluGate credentials.
+    const configured = await ig.isInstagramConfigured();
+    console.log(`[1] configured for this tenant: ${configured}`);
+    if (!configured) {
+      console.log('    → Super admin → Tenants → BluGate Keys: set the API key and client code.');
+      console.log('    Skipping the live calls; they would fail closed.');
+      return;
     }
-  } catch (err) {
-    console.error(`    ❌ Service error: ${err.message}`);
-  }
 
-  console.log(`\n[5] Testing via rapidApiInstagramService.fetchUserPosts('${TEST_USERNAME}')...`);
-  try {
-    const svc = require('../src/services/rapidApiInstagramService');
-    const posts = await svc.fetchUserPosts(TEST_USERNAME);
-    if (posts) {
-      console.log(`    ✅ Posts received. Type: ${typeof posts}, Keys: ${Object.keys(posts).join(', ')}`);
-      console.log(`    Preview: ${JSON.stringify(posts).substring(0, 500)}`);
-    } else {
-      console.log(`    ⚠️ Posts returned null`);
+    // [2] Profile.
+    console.log('\n[2] fetchUserProfile');
+    try {
+      const profile = await ig.fetchUserProfile(TEST_USERNAME);
+      console.log(`    shape: ${shapeOf(profile)}`);
+      console.log(`    data:  ${preview(profile)}`);
+    } catch (err) {
+      console.error(`    ❌ ${err.code || ''} ${err.message}`);
     }
-  } catch (err) {
-    console.error(`    ❌ Service error: ${err.message}`);
-  }
 
-  // 5.5. Test Stories endpoint
-  console.log(`\n[5.5] Testing via rapidApiInstagramService.fetchUserStories('${TEST_USERNAME}')...`);
-  try {
-    const svc = require('../src/services/rapidApiInstagramService');
-    const stories = await svc.fetchUserStories(TEST_USERNAME);
-    if (stories) {
-      console.log(`    ✅ Stories received. Type: ${typeof stories}, Keys: ${Object.keys(stories).join(', ')}`);
-      console.log(`    Preview: ${JSON.stringify(stories).substring(0, 800)}`);
-      
-      // Try to extract story items - handle case where result is directly an array
-      const data = stories?.data?.data || stories?.data || stories?.result || stories;
-      let items = [];
-      
-      if (Array.isArray(data)) {
-        items = data;
-      } else {
-        const candidates = [
-          data?.reel?.items,
-          data?.reels_media?.[0]?.items,
-          data?.stories,
-          data?.data?.stories,
-          data?.items,
-          data?.story?.items
-        ];
-        items = candidates.find(Array.isArray) || [];
+    // [3] Posts. The provider changed with the BluGate migration, so the
+    // KEY NAMES in this payload are what the monitor's parsers depend on.
+    console.log('\n[3] fetchUserPosts');
+    try {
+      const posts = await ig.fetchUserPosts(TEST_USERNAME);
+      console.log(`    shape: ${shapeOf(posts)}`);
+      const edges = posts?.result?.edges || posts?.edges || posts?.items
+        || (Array.isArray(posts) ? posts : []);
+      console.log(`    extractable items: ${Array.isArray(edges) ? edges.length : 'none'}`);
+      if (Array.isArray(edges) && edges.length) {
+        console.log(`    first item: ${shapeOf(edges[0]?.node || edges[0])}`);
       }
-      
-      console.log(`    📖 Extracted ${items.length} story items`);
-      if (items.length > 0) {
-        const sample = items[0];
-        const storyId = sample.id || sample.pk || sample.media_id;
-        console.log(`    Sample story: id=${storyId}, taken_at=${sample.taken_at}`);
-        const storyUrl = `https://www.instagram.com/stories/${TEST_USERNAME}/${storyId}/`;
-        console.log(`    Story URL: ${storyUrl}`);
-        
-        // Show media info
-        if (sample.image_versions2?.candidates?.[0]) {
-          console.log(`    Has image: ✅`);
-        }
-        if (sample.video_versions?.[0]) {
-          console.log(`    Has video: ✅`);
-        }
-      }
-    } else {
-      console.log(`    ⚠️ Stories returned null (user may have no active stories)`);
+    } catch (err) {
+      console.error(`    ❌ ${err.code || ''} ${err.message}`);
     }
-  } catch (err) {
-    console.error(`    ❌ Service error: ${err.message}`);
-  }
 
-  // 6. Key health status
-  console.log('\n[6] Key health after tests:');
-  try {
-    const svc = require('../src/services/rapidApiInstagramService');
-    const health = svc.getKeyHealthStatus();
-    console.table(health);
-  } catch (err) {
-    console.error(`    Error: ${err.message}`);
-  }
+    // [4] Stories. Expected to be thin or empty — the account may simply have
+    // none active, which is not the same as the endpoint being broken.
+    console.log('\n[4] fetchUserStories');
+    try {
+      const stories = await ig.fetchUserStories(TEST_USERNAME);
+      console.log(`    shape: ${shapeOf(stories)}`);
+      console.log(`    data:  ${preview(stories, 200)}`);
+    } catch (err) {
+      console.error(`    ❌ ${err.code || ''} ${err.message}`);
+    }
+  });
 
-  console.log('\n=== Diagnostic Complete ===');
-}
-
-main().catch(err => {
-  console.error('Diagnostic failed:', err);
+  console.log('\n=== done ===');
+  await mongoose.disconnect();
+})().catch(async (err) => {
+  console.error('Diagnostic failed:', err.message);
+  try { await mongoose.disconnect(); } catch { /* already down */ }
   process.exit(1);
 });

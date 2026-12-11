@@ -1052,7 +1052,7 @@ const FacebookMonitor = () => {
                                                     </div>
                                                     <div>
                                                         <p className="font-medium text-sm">Facebook Scraper API</p>
-                                                        <p className="text-xs text-muted-foreground">RapidAPI (Facebook Scraper 3)</p>
+                                                        <p className="text-xs text-muted-foreground">BluGate (Facebook Scraper 3)</p>
                                                     </div>
                                                 </div>
                                                 <Badge variant="outline" className="text-green-600 border-green-200 bg-green-50">Operational</Badge>

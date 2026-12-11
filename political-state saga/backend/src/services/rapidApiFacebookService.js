@@ -1,14 +1,14 @@
-const axios = require('axios');
+const blugate = require('./blugate');
 
-const FACEBOOK_DEFAULT_HOST = 'facebook-scraper3.p.rapidapi.com';
-
-// Simple in-memory throttling + key rotation to handle RapidAPI 429s gracefully.
+// The key pool, its round-robin index and the per-key cooldown map lived here.
+// All three went with the rotation itself — see rapidGet below.
+//
+// What remains is the page-id cache, which is NOT credential state: it maps a
+// public Facebook URL or slug to the numeric id the provider returns for it, so
+// repeated scans of the same page skip a /search/pages call. Process-wide on
+// purpose and safe to share — the mapping is public and identical for every
+// tenant — but it is deliberately the only thing left in here.
 const fbState = {
-    keys: null,
-    keyIndex: 0,
-    cooldownUntilByKey: new Map(),
-    lastCooldownLogAt: 0,
-    // Cache page_id resolution so we don't repeatedly call /search/pages for the same URL/slug
     pageIdCache: new Map()
 };
 
@@ -85,100 +85,43 @@ const setCachedResolvedPageId = (cacheKey, id) => {
     fbState.pageIdCache.set(cacheKey, { id, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
 };
 
-const getFacebookRapidApiHost = () => {
-    return process.env.RAPIDAPI_FACEBOOK_HOST || FACEBOOK_DEFAULT_HOST;
-};
-
-const parseFacebookRapidApiKeys = () => {
-    // Priority:
-    // 1) RAPIDAPI_FACEBOOK_KEYS (comma-separated)
-    // 2) RAPIDAPI_FACEBOOK_KEY (may also be comma-separated)
-    // 3) RAPIDAPI_KEY (legacy/shared)
-    const multi = (process.env.RAPIDAPI_FACEBOOK_KEYS || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (multi.length > 0) return multi;
-    const single = (process.env.RAPIDAPI_FACEBOOK_KEY || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (single.length > 0) return single;
-    if (process.env.RAPIDAPI_KEY) return [process.env.RAPIDAPI_KEY.trim()];
-    return [];
-};
-
-const getCooldownSeconds = () => {
-    const v = Number(process.env.RAPIDAPI_FACEBOOK_COOLDOWN_SECONDS);
-    return Number.isFinite(v) && v > 0 ? v : 90;
-};
-
-const pickUsableKey = () => {
-    if (!fbState.keys) fbState.keys = parseFacebookRapidApiKeys();
-    if (!fbState.keys || fbState.keys.length === 0) {
-        throw new Error('Facebook RapidAPI key is not configured (set RAPIDAPI_FACEBOOK_KEY or RAPIDAPI_FACEBOOK_KEYS, or RAPIDAPI_KEY)');
-    }
-
-    const now = Date.now();
-    const n = fbState.keys.length;
-
-    for (let i = 0; i < n; i++) {
-        const idx = (fbState.keyIndex + i) % n;
-        const key = fbState.keys[idx];
-        const until = fbState.cooldownUntilByKey.get(key) || 0;
-        if (now >= until) {
-            fbState.keyIndex = idx;
-            return key;
-        }
-    }
-
-    // All keys are cooling down.
-    const nextReady = Math.min(...fbState.keys.map(k => fbState.cooldownUntilByKey.get(k) || 0));
-    const secondsLeft = Math.max(1, Math.ceil((nextReady - now) / 1000));
-
-    // Log at most once per 30s to avoid spam.
-    if (now - fbState.lastCooldownLogAt > 30000) {
-        fbState.lastCooldownLogAt = now;
-        console.warn(`[Facebook] RapidAPI rate limited. Cooling down ~${secondsLeft}s (all keys).`);
-    }
-
-    const err = new Error('Facebook RapidAPI in cooldown (429)');
-    err.code = 'FB_RAPIDAPI_COOLDOWN';
-    err.retryAfterSeconds = secondsLeft;
-    throw err;
-};
-
-const markKeyRateLimited = (key, retryAfterSeconds) => {
-    const seconds = Math.max(1, Number(retryAfterSeconds) || getCooldownSeconds());
-    fbState.cooldownUntilByKey.set(key, Date.now() + seconds * 1000);
-
-    // Rotate to next key for the next attempt.
-    if (fbState.keys && fbState.keys.length > 1) {
-        fbState.keyIndex = (fbState.keyIndex + 1) % fbState.keys.length;
-    }
-
-    console.warn(`[Facebook] RapidAPI 429. Cooling down key for ${seconds}s.`);
-};
-
+/**
+ * Every Facebook request this service makes.
+ *
+ * The transport is BluGate, which fronts the same upstream provider this file
+ * already used (facebook-scraper3) and returns its payload unchanged — so every
+ * parser below sees the shapes it was written against and nothing downstream
+ * needed re-verifying for Facebook.
+ *
+ * WHAT WAS REMOVED
+ * ----------------
+ * A multi-key rotation pool: RAPIDAPI_FACEBOOK_KEYS / RAPIDAPI_FACEBOOK_KEY /
+ * RAPIDAPI_KEY, a per-key cooldown map, and a 403 "not subscribed" walk to the
+ * next key. All of it existed to stretch quota across several environment keys,
+ * and all of it was PROCESS-WIDE: the pool, the cooldowns and the round-robin
+ * index were shared by every tenant, so one tenant's scanning put another's
+ * requests into cooldown. BluGate meters each tenant's own quota, so there is
+ * one credential here and nothing to rotate between.
+ *
+ * A 429 is now a plain backoff rather than a key swap.
+ */
 const rapidGet = async (path, params, _attempt = 0) => {
-    const key = pickUsableKey();
-    const host = getFacebookRapidApiHost();
+    const MAX_RETRIES = 2;
     try {
-        return await axios.get(`https://${host}${path}`, {
-            params,
-            headers: {
-                'x-rapidapi-key': key,
-                'x-rapidapi-host': host
-            },
-            timeout: 20000
-        });
+        const data = await blugate.callByPath('facebook', path, params || {}, { timeout: 20000 });
+        // Call sites read `response.data`, the axios shape they were written
+        // against, so the envelope is kept and none of them changed.
+        return { data, status: 200 };
     } catch (error) {
-        const status = error?.response?.status;
-        const msg = String(error?.response?.data?.message || '').toLowerCase();
+        const status = error.status || error?.response?.status;
 
-        if (status === 429) {
-            const ra = error?.response?.headers?.['retry-after'];
-            markKeyRateLimited(key, ra);
-        }
+        // Neither will fix itself on a retry.
+        if (error.code === 'BLUGATE_NOT_CONFIGURED' || error.code === 'ENDPOINT_UNSUPPORTED') throw error;
 
-        // 403 "not subscribed" — permanently skip this key and retry with next
-        if (status === 403 && msg.includes('not subscribed') && _attempt < 3) {
-            console.warn(`[Facebook] Key ${key.substring(0, 8)}... not subscribed. Trying next key.`);
-            markKeyRateLimited(key, 86400); // cooldown for 24h
+        if (status === 429 && _attempt < MAX_RETRIES) {
+            const waitMs = 2000 * (_attempt + 1);
+            console.warn(`[BluGate:Facebook] 429 on ${path} — backing off ${waitMs / 1000}s`);
+            await new Promise((r) => setTimeout(r, waitMs));
             return rapidGet(path, params, _attempt + 1);
         }
 
@@ -186,7 +129,28 @@ const rapidGet = async (path, params, _attempt = 0) => {
     }
 };
 
-// NOTE: headers are now handled in rapidGet(), so we can rotate keys and cooldown on 429.
+/**
+ * Did this failure mean "slow down" rather than "broken"?
+ *
+ * Checked in several places below to decide between giving up on a source and
+ * aborting the cycle. It has to accept three shapes, which is why it is one
+ * function rather than an inline test repeated nine times:
+ *
+ *   • `error.status`          — what BluGate sets on a formatted gateway error
+ *   • `error.response.status` — the raw axios shape, still present underneath
+ *   • FB_RAPIDAPI_COOLDOWN    — the old local key-pool cooldown
+ *
+ * The third is kept deliberately even though nothing raises it now: the code is
+ * still matched in monitorService, and dropping it here while leaving it there
+ * would make one side of the same decision quietly stop agreeing with the other.
+ */
+const isFacebookRateLimited = (error) =>
+    error?.code === 'FB_RAPIDAPI_COOLDOWN' ||
+    error?.status === 429 ||
+    error?.response?.status === 429;
+
+/** Can Facebook be scanned for the tenant in scope? */
+const isFacebookConfigured = () => blugate.isConfigured('facebook');
 
 const resolveUsablePageId = async (pageIdOrUrl) => {
     const input = String(pageIdOrUrl || '').trim();
@@ -254,7 +218,7 @@ const fetchPageDetails = async (pageIdOrUrl, options = {}) => {
             likes: best.likes_count || 0
         };
     } catch (error) {
-        if (options?.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+        if (options?.throwOnCooldown && (isFacebookRateLimited(error))) {
             throw error;
         }
         if (error?.code === 'FB_RAPIDAPI_COOLDOWN') return null;
@@ -314,7 +278,7 @@ const fetchPagePosts = async (pageIdOrUrl, limit = 10, pageName = null, options 
         }));
 
     } catch (error) {
-        if (options?.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+        if (options?.throwOnCooldown && (isFacebookRateLimited(error))) {
             throw error;
         }
         if (error?.code === 'FB_RAPIDAPI_COOLDOWN') return [];
@@ -351,7 +315,7 @@ const fetchPostComments = async (postId, limit = 20, options = {}) => {
         }));
 
     } catch (error) {
-        if (options?.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+        if (options?.throwOnCooldown && (isFacebookRateLimited(error))) {
             throw error;
         }
         if (error.response?.status === 404) return [];
@@ -383,7 +347,7 @@ const searchPages = async (query, options = {}) => {
         }));
 
     } catch (error) {
-        if (options?.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+        if (options?.throwOnCooldown && (isFacebookRateLimited(error))) {
             throw error;
         }
         if (error?.code === 'FB_RAPIDAPI_COOLDOWN') return [];
@@ -462,7 +426,7 @@ const searchPosts = async (query, limit = 40, options = {}) => {
         });
 
     } catch (error) {
-        if (options?.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+        if (options?.throwOnCooldown && (isFacebookRateLimited(error))) {
             throw error;
         }
         if (error?.code === 'FB_RAPIDAPI_COOLDOWN') return [];
@@ -472,6 +436,8 @@ const searchPosts = async (query, limit = 40, options = {}) => {
 };
 
 module.exports = {
+    isFacebookConfigured,
+    isFacebookRateLimited,
     fetchPageDetails,
     fetchPagePosts,
     fetchPostComments,

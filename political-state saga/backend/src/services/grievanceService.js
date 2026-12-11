@@ -10,6 +10,7 @@ const { markAnalysisPending, markAnalysisComplete } = require('./analysisRetrySe
 const rapidApiFacebookService = require('./rapidApiFacebookService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const rapidApiXService = require('./rapidApiXService');
+const blugate = require('./blugate');
 const youtubeService = require('./youtube.service');
 const { archiveTwitterMedia } = require('./contentS3Service');
 const { generateComplaintCode } = require('./complaintCodeService');
@@ -721,19 +722,20 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
  * Handles fetching mentions from X, processing grievances, and generating reports
  */
 
-const getRapidApiHeaders = () => {
-    const apiKey = process.env.RAPIDAPI_KEY;
-    const apiHost = process.env.RAPIDAPI_HOST;
-
-    if (!apiKey || !apiHost) {
-        throw new Error('RAPIDAPI_KEY or RAPIDAPI_HOST is not configured');
-    }
-
-    return {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-    };
-};
+/**
+ * Every X call this service makes, through BluGate.
+ *
+ * It used to build `x-rapidapi-key` / `x-rapidapi-host` headers from the
+ * environment in `getRapidApiHeaders` and hit `https://${RAPIDAPI_HOST}` at five
+ * places. That was a second X transport alongside rapidApiXService's, with its
+ * own credential source — so a tenant whose key was configured for one was not
+ * necessarily configured for the other, and nothing metered the two together.
+ *
+ * Keeps the axios `{ data }` envelope, so the parsers below read unchanged.
+ */
+const rapidGetX = async (path, params = {}) => ({
+    data: await blugate.callByPath('x', path, params, { timeout: 90000 })
+});
 
 /**
  * Check if text contains any of the provided keywords (case-insensitive, NFKC normalized).
@@ -990,16 +992,15 @@ const fetchTweetById = async (tweetId, cache = null) => {
     const endpointAttempts = [
         { path: '/tweet', params: { id: key } },
         { path: '/tweet', params: { tweet_id: key } },
-        { path: '/tweet-details', params: { id: key } },
-        { path: '/tweet-details', params: { tweet_id: key } }
+        // Was '/tweet-details', which the gateway does not expose. '/tweet-v2'
+        // is the provider's current route for one post by id.
+        { path: '/tweet-v2', params: { id: key } },
+        { path: '/tweet-v2', params: { tweet_id: key } }
     ];
 
     for (const attempt of endpointAttempts) {
         try {
-            const res = await axios.get(`https://${process.env.RAPIDAPI_HOST}${attempt.path}`, {
-                params: attempt.params,
-                headers: getRapidApiHeaders()
-            });
+            const res = await rapidGetX(attempt.path, attempt.params);
 
             const tweetResult = res.data?.result?.tweet ||
                 res.data?.result?.tweet_results?.result ||
@@ -1017,10 +1018,7 @@ const fetchTweetById = async (tweetId, cache = null) => {
     if (!snapshot) {
         try {
             const searchQuery = `url:\"/status/${key}\"`;
-            const res = await axios.get(`https://${process.env.RAPIDAPI_HOST}/search`, {
-                params: { query: searchQuery, type: 'Latest', count: 10 },
-                headers: getRapidApiHeaders()
-            });
+            const res = await rapidGetX('/search', { query: searchQuery, type: 'Latest', count: 10 });
 
             const entries = getTimelineEntriesFromSearchResponse(res.data);
             for (const entry of entries) {
@@ -1055,10 +1053,7 @@ const fetchUserProfile = async (handle) => {
     try {
         const cleanHandle = handle.replace('@', '').trim();
 
-        const userResponse = await axios.get(`https://${process.env.RAPIDAPI_HOST}/user`, {
-            params: { username: cleanHandle },
-            headers: getRapidApiHeaders()
-        });
+        const userResponse = await rapidGetX('/user', { username: cleanHandle });
 
         let result = null;
         if (userResponse.data?.result?.data?.user?.result) {
@@ -1131,13 +1126,10 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
 
 
 
-        const response = await axios.get(`https://${process.env.RAPIDAPI_HOST}/search`, {
-            params: {
-                query: searchQuery,
-                type: 'Latest',
-                count: adjustedLimit
-            },
-            headers: getRapidApiHeaders()
+        const response = await rapidGetX('/search', {
+            query: searchQuery,
+            type: 'Latest',
+            count: adjustedLimit
         });
 
 
@@ -2048,10 +2040,7 @@ const generateKeywordVariants = (keyword) => {
 const searchXByKeyword = async (query, limit = 50) => {
     try {
         if (!query.trim()) return [];
-        const response = await axios.get(`https://${process.env.RAPIDAPI_HOST}/search`, {
-            params: { query: query.trim(), type: 'Latest', count: Math.min(100, limit) },
-            headers: getRapidApiHeaders()
-        });
+        const response = await rapidGetX('/search', { query: query.trim(), type: 'Latest', count: Math.min(100, limit) });
 
         const instructions = response.data?.result?.timeline?.instructions ||
             response.data?.timeline?.instructions ||

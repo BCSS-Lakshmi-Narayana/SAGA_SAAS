@@ -1,386 +1,258 @@
-const axios = require('axios');
-
-const INSTAGRAM_DEFAULT_HOST = 'instagram120.p.rapidapi.com';
-
-// ─── Key Health Tracking (single-key mode) ────────────────────────────────
-// We keep lightweight health state even in single-key mode so transient
-// failures can still use the same backoff/cooldown behavior.
-const keyHealth = new Map(); // key-string → { cooldownUntil, failures, lastUsed, totalCalls }
-
-const getInstagramRapidApiKeys = () => {
-    const primaryKey = String(process.env.RAPIDAPI_INSTAGRAM_KEY || '').trim();
-    if (primaryKey) return [primaryKey];
-
-    // Backward compatibility: if legacy comma-separated keys are present,
-    // use only the first key in single-key mode.
-    const legacyKeysStr = String(process.env.RAPIDAPI_INSTAGRAM_KEYS || process.env.RAPIDAPI_KEY || '');
-    const firstLegacyKey = legacyKeysStr.split(',').map(k => k.trim()).find(Boolean);
-    return firstLegacyKey ? [firstLegacyKey] : [];
-};
-
-const getInstagramRapidApiHost = () => {
-    return process.env.RAPIDAPI_INSTAGRAM_HOST || INSTAGRAM_DEFAULT_HOST;
-};
-
-// ─── Key Health Helpers ────────────────────────────────────────────────────
-const getKeyState = (key) => {
-    if (!keyHealth.has(key)) {
-        keyHealth.set(key, { cooldownUntil: 0, failures: 0, lastUsed: 0, totalCalls: 0 });
-    }
-    return keyHealth.get(key);
-};
-
-const isKeyAvailable = (key) => {
-    const state = getKeyState(key);
-    return Date.now() >= state.cooldownUntil;
-};
-
-const markKeySuccess = (key) => {
-    const state = getKeyState(key);
-    state.failures = 0;
-    state.lastUsed = Date.now();
-    state.totalCalls++;
-};
-
-const markKeyFailed = (key, isRateLimit = false) => {
-    const state = getKeyState(key);
-    state.failures++;
-    state.lastUsed = Date.now();
-    state.totalCalls++;
-
-    if (isRateLimit) {
-        // Exponential cooldown: 60s, 120s, 240s, max 10min
-        const cooldownMs = Math.min(60000 * Math.pow(2, state.failures - 1), 600000);
-        state.cooldownUntil = Date.now() + cooldownMs;
-        console.warn(`[Instagram] 🔑 Key ${key.substring(0, 8)}... rate-limited. Cooldown ${Math.round(cooldownMs / 1000)}s (failure #${state.failures})`);
-    } else {
-        // Non-rate-limit errors get a shorter cooldown
-        const cooldownMs = Math.min(10000 * state.failures, 120000);
-        state.cooldownUntil = Date.now() + cooldownMs;
-    }
-};
+const blugate = require('./blugate');
 
 /**
- * Pick the best available key. Prioritizes keys that:
- *  1. Are NOT in cooldown
- *  2. Have the fewest recent failures
- *  3. Were least recently used (spread load)
+ * Instagram, routed through BluGate.
+ *
+ * THE PROVIDER CHANGED WITH THIS MIGRATION
+ * ----------------------------------------
+ * This service used to call instagram120 directly with a RapidAPI key held in
+ * `RAPIDAPI_INSTAGRAM_KEY`. BluGate fronts ig-downloader instead, so two things
+ * moved at once:
+ *
+ *  1. The paths lost their `/api/instagram` prefix here — the gateway's endpoint
+ *     map adds it (`pathPrefix`), so a path written with it would be sent twice.
+ *  2. The endpoint NAMES line up (/userInfo, /posts, /stories, /mediaByShortcode)
+ *     but the response BODIES are the new provider's. The parsers below are the
+ *     ones police already runs against ig-downloader, not the instagram120 ones
+ *     that used to live here, which is why they read more fields per value.
+ *
+ * Every endpoint the gateway exposes takes its arguments in a POST body, so the
+ * GET/POST distinction in the old call sites collapsed — see `rapidGet`.
+ *
+ * There is no key pool, no cooldown map and no key health here any more. The
+ * credential belongs to the tenant, is held encrypted in its own database and is
+ * resolved per request by the gateway client; an unconfigured tenant fails closed
+ * rather than borrowing a shared env key.
  */
-const pickBestKey = () => {
-    const keys = getInstagramRapidApiKeys();
-    if (keys.length === 0) return null;
 
-    // First pass: find all available keys (not in cooldown)
-    const available = keys.filter(k => isKeyAvailable(k));
+// ─── Request pacing ────────────────────────────────────────────────────────
+// The gateway meters quota, but pacing still keeps one busy source from
+// crowding out the rest of a monitor cycle. Process-wide, like the old gap.
+let igLastRequestTime = 0;
+const IG_MIN_REQUEST_GAP_MS = Number(process.env.RAPIDAPI_IG_MIN_GAP_MS) || 500;
 
-    if (available.length > 0) {
-        // Sort by failures ASC, then lastUsed ASC (least recently used first)
-        available.sort((a, b) => {
-            const sa = getKeyState(a);
-            const sb = getKeyState(b);
-            if (sa.failures !== sb.failures) return sa.failures - sb.failures;
-            return sa.lastUsed - sb.lastUsed;
-        });
-        return available[0];
-    }
+// Normalize an Instagram location object (may live on the post root, in
+// `location`, `location_info`, or `place.location`) into our Content schema shape.
+const extractInstagramLocation = (post) => {
+    if (!post || typeof post !== 'object') return null;
+    const candidates = [
+        post.location,
+        post.location_info,
+        post.place?.location,
+        post.place
+    ].filter((c) => c && typeof c === 'object');
 
-    // All keys in cooldown — pick the one whose cooldown expires soonest
-    const sorted = [...keys].sort((a, b) => {
-        return getKeyState(a).cooldownUntil - getKeyState(b).cooldownUntil;
-    });
-
-    const soonest = sorted[0];
-    const waitMs = getKeyState(soonest).cooldownUntil - Date.now();
-    console.warn(`[Instagram] ⚠️ All keys in cooldown. Nearest available in ${Math.round(waitMs / 1000)}s (key ${soonest.substring(0, 8)}...)`);
-    return soonest;
-};
-
-/**
- * Get a status summary of all keys (useful for debugging / health endpoint).
- */
-const getKeyHealthStatus = () => {
-    const keys = getInstagramRapidApiKeys();
-    return keys.map((k, i) => {
-        const state = getKeyState(k);
-        const available = isKeyAvailable(k);
+    for (const loc of candidates) {
+        const name = loc.name || loc.short_name || loc.title || null;
+        if (!name) continue;
+        const lat = typeof loc.lat === 'number'
+            ? loc.lat
+            : (typeof loc.latitude === 'number' ? loc.latitude : null);
+        const lng = typeof loc.lng === 'number'
+            ? loc.lng
+            : (typeof loc.longitude === 'number' ? loc.longitude : null);
         return {
-            index: i,
-            key: k.substring(0, 8) + '...',
-            available,
-            failures: state.failures,
-            totalCalls: state.totalCalls,
-            cooldownRemaining: available ? 0 : Math.round((state.cooldownUntil - Date.now()) / 1000)
+            name,
+            address: loc.address || loc.street_address || null,
+            city: loc.city || loc.city_name || null,
+            country: loc.country || loc.country_name || null,
+            lat,
+            lng,
+            place_id: loc.pk ? String(loc.pk) : (loc.id ? String(loc.id) : null),
+            source: 'instagram_post'
         };
-    });
+    }
+    return null;
 };
 
-// ─── Core Request Function (single-key mode) ───────────────────────────────
+// ─── Core request ──────────────────────────────────────────────────────────
+/**
+ * One Instagram call through the gateway.
+ *
+ * Keeps the axios-shaped `{ data }` envelope the call sites below were written
+ * against, so only the transport changed and not the eight public methods.
+ */
 const rapidPost = async (path, data, _retryCount = 0) => {
-    const keys = getInstagramRapidApiKeys();
-    if (keys.length === 0) throw new Error('No RapidAPI Instagram keys configured');
-
-    const maxRetries = 2; // single key + one retry for transient errors
-    if (_retryCount >= maxRetries) {
-        throw new Error(`[Instagram] Request failed after ${_retryCount} retries for ${path}`);
-    }
-
-    const key = pickBestKey();
-    if (!key) throw new Error('[Instagram] No API keys available');
-
-    const host = getInstagramRapidApiHost();
-
-    // If key is still in cooldown, wait for it (short sleep)
-    const state = getKeyState(key);
-    if (Date.now() < state.cooldownUntil) {
-        const waitMs = state.cooldownUntil - Date.now();
-        if (waitMs > 0 && waitMs <= 30000) {
-            //console.log(`[Instagram] Waiting ${Math.round(waitMs / 1000)}s for key ${key.substring(0, 8)}... cooldown`);
-            await new Promise(r => setTimeout(r, waitMs));
-        }
-    }
-
+    const MAX_RETRIES = 2;
     try {
-        const response = await axios.post(`https://${host}${path}`, data, {
-            headers: {
-                'x-rapidapi-key': key,
-                'x-rapidapi-host': host,
-                'Content-Type': 'application/json'
-            },
-            timeout: 30000 // 30s timeout
-        });
+        const gap = Date.now() - igLastRequestTime;
+        if (gap < IG_MIN_REQUEST_GAP_MS) {
+            await new Promise((r) => setTimeout(r, IG_MIN_REQUEST_GAP_MS - gap));
+        }
+        igLastRequestTime = Date.now();
 
-        markKeySuccess(key);
-        return response;
+        return { data: await blugate.callByPath('instagram', path, data, { timeout: 30000 }), status: 200 };
     } catch (error) {
-        const status = error.response?.status;
-        const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
+        // Not transient: no credential for this tenant, or a path the gateway
+        // does not expose. Retrying either one just burns the cycle's time, and
+        // the endpoint loops below need the failure to come back fast so they
+        // can move to the next candidate.
+        if (error.code === 'BLUGATE_NOT_CONFIGURED' || error.code === 'ENDPOINT_UNSUPPORTED') throw error;
 
-        // Identify rate-limit scenarios
-        const isRateLimit = status === 429 ||
-            (status === 403 && (msg.includes('quota') || msg.includes('limit') || msg.includes('exceeded') || msg.includes('rate'))) ||
-            msg.includes('too many requests') ||
-            msg.includes('rate limit');
-
-        // Identify 'not subscribed' — key is invalid for this API, skip to next key
-        const isNotSubscribed = status === 403 && (msg.includes('not subscribed') || msg.includes('subscription'));
-
-        // Identify server errors (worth retrying with same or different key)
-        const isServerError = status >= 500 && status < 600;
-
-        if (isRateLimit) {
-            markKeyFailed(key, true);
-            console.warn(`[Instagram] 🔄 Rate limited on key ${key.substring(0, 8)}... Retrying... (attempt ${_retryCount + 1}/${maxRetries})`);
+        const status = error.status || error?.response?.status;
+        if (status === 429 && _retryCount < MAX_RETRIES) {
+            const waitMs = 2000 * (_retryCount + 1);
+            console.warn(`[BluGate:Instagram] 429 on ${path} — backing off ${waitMs / 1000}s`);
+            await new Promise((r) => setTimeout(r, waitMs));
             return rapidPost(path, data, _retryCount + 1);
         }
-
-        if (isNotSubscribed) {
-            markKeyFailed(key, false);
-            throw new Error('[Instagram] RapidAPI key is not subscribed to the configured Instagram API host.');
-        }
-
-        if (isServerError) {
-            markKeyFailed(key, false);
-            console.warn(`[Instagram] 🔄 Server error ${status} on key ${key.substring(0, 8)}... Retrying... (attempt ${_retryCount + 1}/${maxRetries})`);
-            // Brief delay before retry on server error
-            await new Promise(r => setTimeout(r, 2000));
-            return rapidPost(path, data, _retryCount + 1);
-        }
-
-        // 404 = endpoint doesn't exist — not a key issue, don't penalise the key
-        if (status === 404) {
-            console.error(`[Instagram] RapidAPI Error (${path}): ${status} — Endpoint '${path}' does not exist`);
-            throw error;
-        }
-
-        // Non-recoverable error (4xx other than 429/403-rate/404) — don't retry
-        markKeyFailed(key, false);
-        console.error(`[Instagram] RapidAPI Error (${path}): ${status} — ${error.response?.data?.message || error.message}`);
         throw error;
     }
 };
 
-// ─── Convenience GET wrapper (some endpoints use GET) ──────────────────────
-const rapidGet = async (path, params = {}, _retryCount = 0) => {
-    const keys = getInstagramRapidApiKeys();
-    if (keys.length === 0) throw new Error('No RapidAPI Instagram keys configured');
-
-    const maxRetries = 2;
-    if (_retryCount >= maxRetries) {
-        throw new Error(`[Instagram] GET request failed after ${_retryCount} retries for ${path}`);
-    }
-
-    const key = pickBestKey();
-    if (!key) throw new Error('[Instagram] No API keys available');
-
-    const host = getInstagramRapidApiHost();
-
-    const state = getKeyState(key);
-    if (Date.now() < state.cooldownUntil) {
-        const waitMs = state.cooldownUntil - Date.now();
-        if (waitMs > 0 && waitMs <= 30000) {
-            //console.log(`[Instagram] Waiting ${Math.round(waitMs / 1000)}s for key ${key.substring(0, 8)}... cooldown`);
-            await new Promise(r => setTimeout(r, waitMs));
-        }
-    }
-
-    try {
-        const response = await axios.get(`https://${host}${path}`, {
-            params,
-            headers: {
-                'x-rapidapi-key': key,
-                'x-rapidapi-host': host
-            },
-            timeout: 30000
-        });
-
-        markKeySuccess(key);
-        return response;
-    } catch (error) {
-        const status = error.response?.status;
-        const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
-
-        const isRateLimit = status === 429 ||
-            (status === 403 && (msg.includes('quota') || msg.includes('limit') || msg.includes('exceeded') || msg.includes('rate'))) ||
-            msg.includes('too many requests') || msg.includes('rate limit');
-
-        const isNotSubscribed = status === 403 && (msg.includes('not subscribed') || msg.includes('subscription'));
-
-        const isServerError = status >= 500 && status < 600;
-
-        if (isRateLimit) {
-            markKeyFailed(key, true);
-            //console.warn(`[Instagram] 🔄 GET Rate limited. Rotating... (attempt ${_retryCount + 1}/${maxRetries})`);
-            return rapidGet(path, params, _retryCount + 1);
-        }
-
-        if (isNotSubscribed) {
-            markKeyFailed(key, false);
-            throw new Error('[Instagram] RapidAPI key is not subscribed to the configured Instagram API host.');
-        }
-
-        if (isServerError) {
-            markKeyFailed(key, false);
-            await new Promise(r => setTimeout(r, 2000));
-            return rapidGet(path, params, _retryCount + 1);
-        }
-
-        // 404 = endpoint doesn't exist — not a key issue
-        if (status === 404) {
-            throw error;
-        }
-
-        markKeyFailed(key, false);
-        throw error;
-    }
-};
+// ig-downloader takes its arguments in the body on every endpoint, so a GET is
+// expressed as the same POST. Kept as a separate name because call sites still
+// distinguish the two and that distinction may return with another provider.
+const rapidGet = async (path, params = {}, _retryCount = 0) => rapidPost(path, params, _retryCount);
 
 // ─── Public API Methods ────────────────────────────────────────────────────
 
 /**
  * Fetch latest posts for a given username.
- * Includes fallback: if POST /api/instagram/posts fails, tries alternative endpoints.
  */
 const fetchUserPosts = async (username, maxId = "") => {
+    // One endpoint, not three. The old list's other two paths
+    // (/user/posts, /media) are not in the gateway's map, so they could only
+    // ever return ENDPOINT_UNSUPPORTED.
     const endpoints = [
-        { method: 'POST', path: '/api/instagram/posts', data: { username, maxId } },
-        { method: 'POST', path: '/api/instagram/user/posts', data: { username, maxId } },
-        { method: 'POST', path: '/api/instagram/media', data: { username } }
+        { method: 'POST', path: '/posts', data: { username, maxId } }
     ];
 
     for (const ep of endpoints) {
         try {
-            //console.log(`[Instagram] Fetching posts for ${username} via ${ep.method} ${ep.path}`);
             const response = ep.method === 'POST'
                 ? await rapidPost(ep.path, ep.data)
                 : await rapidGet(ep.path, ep.data);
 
             if (response?.data) {
-                //console.log(`[Instagram] ✅ Posts fetched for ${username} via ${ep.path}`);
                 return response.data;
             }
         } catch (error) {
-            //console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username}: ${error.message}`);
-            // Continue to next endpoint
+            console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username}: ${error.message}`);
         }
     }
 
-    //console.error(`[Instagram] ❌ All endpoints failed for posts of ${username}`);
+    console.error(`[Instagram] ❌ All endpoints failed for posts of ${username}`);
     return null;
 };
 
 /**
  * Fetch profile information for a given username.
- * Multiple endpoint fallbacks.
  */
 const fetchUserProfile = async (username) => {
+    // /userInfo is the richer response; /profile is kept as a fallback because
+    // the gateway occasionally returns an empty result for the first.
     const endpoints = [
-        { method: 'POST', path: '/api/instagram/userInfo', data: { username } },
-        { method: 'POST', path: '/api/instagram/user/info', data: { username } },
-        { method: 'POST', path: '/api/instagram/profile', data: { username } }
+        { method: 'POST', path: '/userInfo', data: { username } },
+        { method: 'POST', path: '/profile', data: { username } }
     ];
 
     for (const ep of endpoints) {
         try {
-            //console.log(`[Instagram] Fetching profile for ${username} via ${ep.method} ${ep.path}`);
             const response = ep.method === 'POST'
                 ? await rapidPost(ep.path, ep.data)
                 : await rapidGet(ep.path, ep.data);
 
             if (response?.data) {
-                //console.log(`[Instagram] ✅ Profile fetched for ${username} via ${ep.path}`);
                 return response.data;
             }
         } catch (error) {
-            //console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username}: ${error.message}`);
+            console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username}: ${error.message}`);
         }
     }
 
-    //console.error(`[Instagram] ❌ All endpoints failed for profile of ${username}`);
+    console.error(`[Instagram] ❌ All endpoints failed for profile of ${username}`);
+    return null;
+};
+
+/**
+ * Fetch profile information for a given Instagram user id.
+ *
+ * Providers disagree on what the id field is called, so the variants below are
+ * the field NAMES tried against the two profile paths — five bodies, not the
+ * sixteen the police saga tries. Under this provider a GET and a POST are the
+ * same request, so the GET half of such a list would re-send each body a second
+ * time and spend the tenant's quota twice for one answer.
+ *
+ * Called only by platformIdentityService, and only after a username lookup has
+ * already failed, so the cost lands on handle renames rather than every scan.
+ */
+const fetchUserProfileById = async (userId) => {
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId) return null;
+
+    const idFields = ['userId', 'user_id', 'id'];
+    const endpoints = [
+        ...idFields.map((f) => ({ path: '/userInfo', data: { [f]: cleanUserId } })),
+        ...idFields.map((f) => ({ path: '/profile', data: { [f]: cleanUserId } }))
+    ];
+
+    for (const ep of endpoints) {
+        try {
+            const response = await rapidPost(ep.path, ep.data);
+            if (!response?.data) continue;
+
+            // Structural check, so an "unknown user" envelope is not mistaken
+            // for a profile just because the call returned 200.
+            const payload = response.data;
+            const resultArr = payload.result || payload.results;
+            const user = Array.isArray(resultArr)
+                ? (resultArr[0]?.user || resultArr[0])
+                : (payload.data || payload.user || payload);
+
+            const maybeId = String(user?.pk || user?.pk_id || user?.id || '').trim();
+            const maybeHandle = String(user?.username || '').trim();
+
+            if (maybeId || maybeHandle) return payload;
+        } catch (error) {
+            // A missing credential will fail the same way on every variant.
+            if (error.code === 'BLUGATE_NOT_CONFIGURED') throw error;
+        }
+    }
+
     return null;
 };
 
 /**
  * Fetch stories for a given username.
  * Stories are ephemeral (24h) so we need to poll regularly.
+ *
+ * NOTE — police disables this entirely. It stays live here because this saga's
+ * monitor has a story-ingestion step that runs every cycle, and the gateway does
+ * expose /stories and /highlights; turning it off would have removed a working
+ * feature under cover of a transport change. If the provider returns nothing the
+ * caller's existing empty handling covers it.
  */
 const fetchUserStories = async (username) => {
     const endpoints = [
-        { method: 'POST', path: '/api/instagram/stories', data: { username } },
-        { method: 'POST', path: '/api/instagram/user/stories', data: { username } },
-        { method: 'POST', path: '/api/instagram/story', data: { username } },
-        { method: 'POST', path: '/api/instagram/highlights', data: { username } }
+        { method: 'POST', path: '/stories', data: { username } },
+        { method: 'POST', path: '/highlights', data: { username } }
     ];
 
     for (const ep of endpoints) {
         try {
-            //console.log(`[Instagram] Fetching stories for ${username} via ${ep.method} ${ep.path}`);
             const response = ep.method === 'POST'
                 ? await rapidPost(ep.path, ep.data)
                 : await rapidGet(ep.path, ep.data);
 
             if (response?.data) {
-                //console.log(`[Instagram] ✅ Stories fetched for ${username} via ${ep.path}`);
                 return response.data;
             }
         } catch (error) {
-            //console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username} stories: ${error.message}`);
-            // Continue to next endpoint
+            console.warn(`[Instagram] ⚠️ ${ep.path} failed for ${username} stories: ${error.message}`);
         }
     }
 
-    //console.error(`[Instagram] ❌ All endpoints failed for stories of ${username}`);
     return null;
 };
 
 /**
  * Fetch detailed information for a specific Instagram post/reel.
- * Multiple fallback strategies: shortcode-based, then URL-based.
  */
 const fetchInstagramPostDetail = async (shortcode) => {
     const endpoints = [
-        { method: 'POST', path: '/api/instagram/postInfo', data: { shortcode } },
-        { method: 'POST', path: '/api/instagram/post/info', data: { shortcode } },
-        { method: 'POST', path: '/api/instagram/media/info', data: { shortcode } }
+        { method: 'POST', path: '/mediaByShortcode', data: { shortcode } },
+        { method: 'POST', path: '/reels', data: { shortcode } }
     ];
 
     for (const ep of endpoints) {
@@ -392,6 +264,27 @@ const fetchInstagramPostDetail = async (shortcode) => {
             const data = response?.data?.data || response?.data;
             if (!data) continue;
 
+            // Normalize one provider media item into { url, type }.
+            // The old code passed `carousel_media` through raw, which gave the
+            // alert viewer an array of provider objects with no `url` on them —
+            // a multi-image post rendered blank.
+            const normApiMedia = (item) => {
+                if (!item) return null;
+                const isVideo = item.media_type === 2 || Array.isArray(item.video_versions);
+                const url = isVideo
+                    ? (item.video_versions?.[0]?.url || item.image_versions2?.candidates?.[0]?.url)
+                    : item.image_versions2?.candidates?.[0]?.url;
+                return url ? { url, type: isVideo ? 'video' : 'photo' } : null;
+            };
+
+            let mediaArr = [];
+            if (Array.isArray(data.carousel_media) && data.carousel_media.length) {
+                mediaArr = data.carousel_media.map(normApiMedia).filter(Boolean);
+            } else {
+                const single = normApiMedia(data);
+                if (single) mediaArr = [single];
+            }
+
             return {
                 id: data.id || shortcode,
                 text: data.caption?.text || data.text || '',
@@ -399,7 +292,8 @@ const fetchInstagramPostDetail = async (shortcode) => {
                 author_handle: data.user?.username || data.owner?.username || 'instagram',
                 author_avatar: data.user?.profile_pic_url || data.owner?.profile_pic_url || '',
                 created_at: data.taken_at ? new Date(data.taken_at * 1000) : new Date(),
-                media: data.carousel_media || (data.image_versions2 ? [{ url: data.image_versions2.candidates?.[0]?.url, type: 'photo' }] : []),
+                media: mediaArr,
+                location: extractInstagramLocation(data),
                 metrics: {
                     likes: data.like_count || 0,
                     comments: data.comment_count || 0,
@@ -407,23 +301,79 @@ const fetchInstagramPostDetail = async (shortcode) => {
                 }
             };
         } catch (error) {
-            //console.warn(`[Instagram] ⚠️ Post detail ${ep.path} failed for ${shortcode}: ${error.message}`);
+            console.warn(`[Instagram] ⚠️ Post detail ${ep.path} failed for ${shortcode}: ${error.message}`);
         }
     }
 
-    //console.error(`[Instagram] ❌ All endpoints failed for post detail ${shortcode}`);
     return null;
 };
 
 /**
+ * Infer a profile's canonical username from the links endpoint.
+ * This helps when the profile endpoints are stale right after a rename.
+ */
+const inferUsernameFromProfileUrl = async (identifierOrUrl) => {
+    const raw = String(identifierOrUrl || '').trim();
+    if (!raw) return null;
+
+    const profileUrl = /^https?:\/\//i.test(raw)
+        ? raw
+        : `https://www.instagram.com/${raw.replace(/^@/, '')}/`;
+
+    try {
+        const response = await rapidPost('/links', { url: profileUrl });
+
+        const rows = Array.isArray(response?.data?.result)
+            ? response.data.result
+            : (Array.isArray(response?.data) ? response.data : []);
+
+        if (!rows.length) return null;
+
+        // Prefer an explicit username from the sourceUrl query param.
+        for (const row of rows) {
+            const sourceUrl = String(row?.meta?.sourceUrl || '').trim();
+            if (!sourceUrl) continue;
+            try {
+                const u = new URL(sourceUrl);
+                const username = String(u.searchParams.get('username') || '').trim().replace(/^@/, '').toLowerCase();
+                if (username) return username;
+            } catch {
+                // ignore a malformed sourceUrl
+            }
+        }
+
+        // Fallback: the most frequent meta.username value.
+        const counts = new Map();
+        for (const row of rows) {
+            const name = String(row?.meta?.username || '').trim().replace(/^@/, '').toLowerCase();
+            if (!name) continue;
+            counts.set(name, (counts.get(name) || 0) + 1);
+        }
+
+        let best = null;
+        let bestCount = 0;
+        for (const [name, count] of counts.entries()) {
+            if (count > bestCount) {
+                best = name;
+                bestCount = count;
+            }
+        }
+
+        return best;
+    } catch (error) {
+        console.warn(`[Instagram] ⚠️ /links failed for ${profileUrl}: ${error.message}`);
+        return null;
+    }
+};
+
+/**
  * Search Instagram users by query.
- * Tries dedicated search endpoints, falls back to direct profile lookup.
+ * The provider has no user search — only a direct profile lookup.
  */
 const searchUsers = async (query) => {
     const cleanQuery = String(query || '').trim().replace(/^@/, '');
     if (!cleanQuery) return [];
 
-    // instagram120 API has no search endpoint — only direct profile lookup
     try {
         const profileData = await fetchUserProfile(cleanQuery);
         if (profileData) {
@@ -456,13 +406,24 @@ const searchUsers = async (query) => {
 
 /**
  * Search Instagram posts by keyword.
- * Tries hashtag/tag search endpoints, which is the closest to keyword search on Instagram.
+ *
+ * The provider has no keyword or hashtag search, so the only thing a query can
+ * resolve to is a username. A phrase with spaces or invalid handle characters
+ * cannot be one, and asking anyway spends a metered call to be told so.
  */
 const searchPosts = async (query, limit = 20) => {
-    const cleanQuery = String(query || '').trim().replace(/^#/, '');
+    const rawQuery = String(query || '').trim();
+    // Strip the quotes the event monitor wraps around multi-word phrases.
+    const unquoted = rawQuery.replace(/^"|"$/g, '').trim();
+    const cleanQuery = unquoted.replace(/^#/, '');
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
     if (!cleanQuery) return [];
 
-    // instagram120 API has no hashtag/search endpoint — fetch posts from the user matching the query
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(cleanQuery)) {
+        console.log(`[Instagram] Skipping unsupported keyword query "${rawQuery}" — no general search endpoint`);
+        return [];
+    }
+
     try {
         const rawPosts = await fetchUserPosts(cleanQuery);
         if (!rawPosts) return [];
@@ -471,7 +432,7 @@ const searchPosts = async (query, limit = 20) => {
         const edges = rawPosts.result?.edges || rawPosts.edges || rawPosts.items || (Array.isArray(rawPosts) ? rawPosts : []);
         if (!Array.isArray(edges) || edges.length === 0) return [];
 
-        const normalized = edges.slice(0, limit).map(p => {
+        const normalized = edges.slice(0, safeLimit).map(p => {
             const node = p.node || p;
             return {
                 id: node.id || node.pk || node.code || node.shortcode || '',
@@ -509,13 +470,26 @@ const searchPosts = async (query, limit = 20) => {
     return [];
 };
 
+/**
+ * Whether Instagram is usable for the tenant in scope. ASYNC — it reads the
+ * tenant's stored BluGate configuration.
+ *
+ * This replaces `getInstagramRapidApiKeys`, which answered the same question by
+ * reading an env var and so gave every tenant the same answer. The authoritative
+ * check is the gateway call itself, which fails closed; this only exists so the
+ * monitor can skip a scan quietly and the manual-scan endpoints can say why.
+ */
+const isInstagramConfigured = async () => blugate.isConfigured('instagram');
+
 module.exports = {
     fetchUserPosts,
     fetchUserStories,
     fetchUserProfile,
+    fetchUserProfileById,
+    inferUsernameFromProfileUrl,
     fetchInstagramPostDetail,
     searchUsers,
     searchPosts,
-    getKeyHealthStatus,
-    getInstagramRapidApiKeys
+    isInstagramConfigured,
+    extractInstagramLocation
 };

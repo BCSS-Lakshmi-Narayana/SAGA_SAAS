@@ -1,63 +1,68 @@
-const axios = require('axios');
 const { adaptXPayload } = require('../utils/xLegacyAdapter');
 const { responseLooksDoubleEncoded } = require('../utils/textEncoding');
+const blugate = require('./blugate');
 
-const getRapidApiHeaders = () => {
-    const apiKey = process.env.RAPIDAPI_KEY;
-    const apiHost = process.env.RAPIDAPI_HOST;
+/**
+ * Every X request this service makes.
+ *
+ * The transport is BluGate: it holds the upstream twitter241 credentials, meters
+ * each tenant's usage, and returns the provider payload unchanged — so every
+ * parser below still sees exactly the shapes it saw when this service called
+ * RapidAPI directly. twitter241 is the same provider this file used before, so
+ * nothing downstream had to be re-verified for X.
+ *
+ * Callers pass `endpoint` ('user-tweets', '/search'); the path is resolved
+ * against the BluGate endpoint catalogue, so no provider URL and no API key is
+ * spelled out here or at any call site.
+ *
+ * WHAT WAS REMOVED, AND WHY IT CANNOT COME BACK
+ * ---------------------------------------------
+ * This function used to read RAPIDAPI_TWITTER_KEY / RAPIDAPI_X_KEY / RAPIDAPI_KEY
+ * from the environment and, on a retry, ROTATE to GOOGLE_AI_MODE_RAPIDAPI_KEY.
+ * Both are gone:
+ *
+ *   • A process-wide env key is the same key for every tenant, so one tenant's
+ *     scanning spent another's quota. Per-tenant credentials are the entire
+ *     point of the gateway.
+ *   • Key rotation answered 'this key is exhausted'. BluGate meters quota per
+ *     tenant centrally, so there is no second key here to rotate to — a 429 is
+ *     now a signal to back off, which the retry below already does.
+ *   • It also logged the first ten characters of the live API key on EVERY
+ *     request. There is no key here to leak now.
+ *
+ * `config.forceSecondary` is still accepted and ignored, so the call sites that
+ * pass it did not have to change; there is no secondary key to force.
+ *
+ * Retries are kept: BluGate meters quota, but a 429 or a network blip still
+ * benefits from backing off rather than hammering the gateway once per source.
+ */
 
-    if (!apiKey || !apiHost) {
-        throw new Error('RAPIDAPI_KEY or RAPIDAPI_HOST is not configured');
-    }
-
-    return {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-    };
+/** The endpoint path a call site asked for, however it expressed it. */
+const endpointOf = (config) => {
+    if (config.endpoint) return String(config.endpoint);
+    // Legacy shape: a full provider URL. Only the path is meaningful now, and
+    // the host in it was built from an env var that no longer has a value.
+    const raw = String(config.url || '');
+    try { return new URL(raw).pathname; } catch (_) { return raw; }
 };
-
-
 const rapidRequestX = async (config, retryCount = 0) => {
     const maxRetries = 2; // Allow up to 2 retries (3 attempts total)
     const baseDelay = 5000; // 5 seconds base delay for 429s
-
-    // Prioritize dedicated Twitter/X project keys if they exist in env
-    let apiKey = (process.env.RAPIDAPI_TWITTER_KEY || process.env.RAPIDAPI_X_KEY || process.env.RAPIDAPI_KEY || '').trim();
-    let apiHost = (process.env.RAPIDAPI_TWITTER_HOST || process.env.RAPIDAPI_X_HOST || process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
-
-    // ROTATION LOGIC: If first attempt failed, or explicitly forced
-    if ((retryCount > 0 || config.forceSecondary) && process.env.GOOGLE_AI_MODE_RAPIDAPI_KEY) {
-        if (config.forceSecondary && retryCount === 0) {
-            console.warn(`[RapidAPI] 🔄 FORCED secondary key (GOOGLE_AI_MODE_RAPIDAPI_KEY)...`);
-        } else {
-            console.warn(`[RapidAPI] 🔄 (Attempt ${retryCount + 1}) Rotating to secondary key (GOOGLE_AI_MODE_RAPIDAPI_KEY)...`);
-        }
-        apiKey = (process.env.GOOGLE_AI_MODE_RAPIDAPI_KEY || '').trim();
-    }
-
-    // FAILSAFE: Only block if it's explicitly known to be wrong and we have a better fallback
-    // (User's snippet shows they are using a key starting with 41d35abfb for X, so we MUST allow it)
-
-
-    // DEBUG: Log credentials to identify 403 cause
-    console.log(`[RapidAPI DEBUG] Key: ${apiKey.substring(0, 10)}... Host: ${apiHost}`);
+    const endpoint = endpointOf(config);
 
     try {
-        const response = await axios({
-            ...config,
-            headers: {
-                ...config.headers,
-                'x-rapidapi-key': apiKey,
-                'x-rapidapi-host': apiHost
-            },
-            timeout: 90000 // 90s timeout (API calls can take 25-30s under load)
+        const data = await blugate.callByPath('x', endpoint, config.params || {}, {
+            timeout: 90000, // gateway calls can take 25-30s under load
         });
+        // The call sites read `response.data` — the axios shape they were written
+        // against — so keeping the envelope meant none of them had to change.
+        const response = { data, status: 200 };
 
         /**
          * Every X response passes through here, and only here.
          *
-         * This is the file's single axios call: 12 call sites reach it directly and
-         * two more via rapidGet, so this is the one place that can normalise a
+         * This is the file's single outbound call: 12 call sites reach it directly
+         * and two more via rapidGet, so this is the one place that can normalise a
          * response for all of them. Doing it at each parse site instead would mean
          * ~55 edits and a new one every time a field is read.
          *
@@ -69,53 +74,62 @@ const rapidRequestX = async (config, retryCount = 0) => {
          *     — so there is nothing to repair downstream. The only fix is to not keep
          *     it: re-request, which comes back clean. Detected on the whole payload
          *     because the provider mangles all of a response or none of it.
+         *     Still needed under BluGate: the gateway passes the provider's bytes
+         *     through unchanged, so it passes this through too.
          *
          *  2. NEW LAYOUT. From 3 Dec 2026 the search endpoint returns a new shape.
          *     The parsers below read the old one, so an unadapted response yields no
          *     posts at all, silently. adaptXPayload rewrites it in place and leaves
          *     an already-old response untouched.
          */
-        if (response && response.data) {
+        if (response.data) {
             if (responseLooksDoubleEncoded(response.data)) {
                 if (retryCount < maxRetries) {
-                    console.warn(`[RapidAPI] 🔤 Garbled response (UTF-8 read as Windows-1252). Re-requesting... (attempt ${retryCount + 1}/${maxRetries})`);
+                    console.warn(`[BluGate:X] 🔤 Garbled response (UTF-8 read as Windows-1252). Re-requesting... (attempt ${retryCount + 1}/${maxRetries})`);
                     await new Promise(r => setTimeout(r, 1000));
                     return rapidRequestX(config, retryCount + 1);
                 }
                 // Out of retries. Returned rather than thrown: a garbled response still
                 // carries usable ids, counts and timestamps, and the write path protects
                 // stored text (preferCleanText keeps a clean copy over a corrupt one).
-                console.error('[RapidAPI] 🔤 Response still garbled after retries — text from this batch may be unusable.');
+                console.error('[BluGate:X] 🔤 Response still garbled after retries — text from this batch may be unusable.');
             }
             adaptXPayload(response.data);
         }
 
         return response;
     } catch (error) {
-        const status = error.response?.status;
-        const msg = String(error.response?.data?.message || error.response?.data?.error || error.message || '').toLowerCase();
+        const status = error.status || error.response?.status;
+        const msg = String(error.message || '').toLowerCase();
+
+        // Neither a missing credential nor an endpoint the gateway does not carry
+        // will fix itself on a retry. Surfaced immediately rather than burning the
+        // backoff budget — and fetchTweetDetail's attempt loop relies on an
+        // unsupported endpoint failing fast so it can try the next one.
+        if (error.code === 'BLUGATE_NOT_CONFIGURED' || error.code === 'ENDPOINT_UNSUPPORTED') {
+            throw error;
+        }
 
         // 429 (Rate Limit) - Always retry with backoff
         if (status === 429 && retryCount < maxRetries) {
             const delay = baseDelay * (retryCount + 1);
-            console.warn(`[RapidAPI] ⏳ Rate limited (429). Retrying in ${delay / 1000}s... (attempt ${retryCount + 1}/${maxRetries})`);
+            console.warn(`[BluGate:X] ⏳ Rate limited (429). Retrying in ${delay / 1000}s... (attempt ${retryCount + 1}/${maxRetries})`);
             await new Promise(r => setTimeout(r, delay));
             return rapidRequestX(config, retryCount + 1);
         }
 
-        if (status !== 200) {
-            console.error(`[RapidAPI] ❌ Request failed (${status}): ${msg}. Response Body:`, JSON.stringify(error.response?.data || 'No body'));
+        if (status && status !== 200) {
+            console.error(`[BluGate:X] ❌ ${endpoint} failed (${status}): ${msg}`);
         }
 
         throw error;
     }
 };
-
 const rapidGet = async (path, params = {}, options = {}) => {
     const cleanPath = String(path || '').replace(/^\/+/, '');
     const response = await rapidRequestX({
         method: 'get',
-        url: `https://${process.env.RAPIDAPI_HOST}/${cleanPath}`,
+        endpoint: cleanPath,
         params,
         forceSecondary: options.forceSecondary
     });
@@ -218,7 +232,7 @@ const fetchUserProfile = async (handle) => {
 
         const userResponse = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/user`,
+            endpoint: '/user',
             params: { username: cleanHandle }
         });
 
@@ -270,7 +284,7 @@ const fetchUserTweets = async (handle, limit = 20) => {
         if (!userId) {
             const userResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/user`,
+                endpoint: '/user',
                 params: { username: cleanHandle }
             });
 
@@ -316,7 +330,7 @@ const fetchUserTweets = async (handle, limit = 20) => {
 
         const tweetsResponse = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/user-tweets`,
+            endpoint: '/user-tweets',
             params: { user: userId, count: limit }
         });
 
@@ -465,7 +479,7 @@ const searchUsers = async (query) => {
         try {
             const searchResponse = await rapidRequestX({
                 method: 'get',
-                url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                endpoint: '/search',
                 params: {
                     query: cleanQuery,
                     type: 'People',
@@ -494,7 +508,7 @@ const searchUsers = async (query) => {
         // Fallback: Try exact username lookup
         const response = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/user`,
+            endpoint: '/user',
             params: { username: cleanQuery }
         });
 
@@ -986,7 +1000,7 @@ const searchTweets = async (query, since = null) => {
         // Try Top results first for better relevance
         const response = await rapidRequestX({
             method: 'get',
-            url: `https://${process.env.RAPIDAPI_HOST}/search`,
+            endpoint: '/search',
             params: { query: `${query} since:${sinceDate}`, type: 'Top', count: 40 }
         });
 
@@ -997,7 +1011,7 @@ const searchTweets = async (query, since = null) => {
             try {
                 const latestResp = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                    endpoint: '/search',
                     params: { query: `${query} since:${sinceDate}`, type: 'Latest', count: 40 }
                 });
                 const latestTweets = extractTweets(latestResp.data);
@@ -1016,7 +1030,7 @@ const searchTweets = async (query, since = null) => {
             try {
                 const noDateResp = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                    endpoint: '/search',
                     params: { query, type: 'Top', count: 40 }
                 });
                 tweets = extractTweets(noDateResp.data);
@@ -1063,7 +1077,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
             try {
                 const response = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}${attempt.path}`,
+                    endpoint: attempt.path,
                     params: attempt.params,
                     forceSecondary: options.forceSecondary
                 });
@@ -1113,7 +1127,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                 // Search for the ID directly which is very reliable for many APIs
                 const searchRes = await rapidRequestX({
                     method: 'get',
-                    url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                    endpoint: '/search',
                     params: { query: searchQuery, type: 'Latest', count: 10 },
                     forceSecondary: options.forceSecondary
                 });
@@ -1176,7 +1190,7 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                     log(`Specific URL search failed for ${key}, trying keyword search fallback (count: 20)...`);
                     const broadRes = await rapidRequestX({
                         method: 'get',
-                        url: `https://${process.env.RAPIDAPI_HOST}/search`,
+                        endpoint: '/search',
                         params: { query: key, type: 'Latest', count: 20 },
                         forceSecondary: options.forceSecondary
                     });
@@ -1198,11 +1212,11 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
             }
         }
 
-        // 3. Final Fallback: Retry with secondary key if enabled and no data yet
-        if (!tweetData && process.env.GOOGLE_AI_MODE_RAPIDAPI_KEY && !options.forceSecondary) {
-            log(`Still no data. Retrying entire flow with GOOGLE_AI_MODE_RAPIDAPI_KEY...`);
-            return await fetchTweetDetail(tweetId, { ...options, forceSecondary: true });
-        }
+        // The third fallback used to be "run the whole flow again on the secondary
+        // RapidAPI key". Removed with the key rotation itself: under BluGate there
+        // is one credential per tenant and the gateway meters it, so re-running
+        // every endpoint attempt a second time would spend that tenant's quota
+        // twice to ask questions already answered.
 
         if (!tweetData) return null;
 
@@ -1215,8 +1229,20 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
     }
 };
 
+/**
+ * Can X be scanned for the tenant in scope?
+ *
+ * monitorService used to answer this with `!!process.env.RAPIDAPI_KEY`, which is
+ * the wrong question once credentials are per tenant: it answers for the whole
+ * process, so a tenant with no key of its own looked configured because some
+ * other tenant's key was in the environment — and the scan then failed per
+ * source instead of being skipped once.
+ */
+const isXConfigured = () => blugate.isConfigured('x');
+
 module.exports = {
     rapidGet,
+    isXConfigured,
     fetchUserTweets,
     fetchAllUserTweetsSince,
     fetchTweetRetweeters,

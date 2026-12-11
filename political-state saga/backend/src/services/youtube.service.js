@@ -1,22 +1,54 @@
-const { google } = require('googleapis');
 const moment = require('moment');
+const blugate = require('./blugate');
+
+/**
+ * A stand-in for the googleapis YouTube client, backed by BluGate.
+ *
+ * BluGate fronts the YouTube Data API v3 and holds the API key for each tenant,
+ * so the key no longer comes from `YOUTUBE_API_KEY` in the environment —
+ * one shared key for every tenant, which is what the old `getClient()` read.
+ * Presenting the same `.<resource>.list({...})` shape the googleapis client had
+ * means none of the methods below changed: they still pass `part: [...]`, read
+ * `response.data.items`, and parse exactly the payloads they always did.
+ *
+ * The REST API takes repeated parameters as comma-separated strings where the
+ * client library accepted arrays, so arrays are joined here rather than at each
+ * of the call sites.
+ */
+const buildYouTubeClient = () => {
+    const toParams = (options = {}) => {
+        const params = {};
+        for (const [key, value] of Object.entries(options)) {
+            if (value === undefined || value === null) continue;
+            params[key] = Array.isArray(value) ? value.join(',') : value;
+        }
+        return params;
+    };
+    // The googleapis client resolves to { data }, and every caller reads
+    // response.data.items — so preserve that envelope.
+    const resource = (endpointKey) => ({
+        list: async (options) => ({ data: await blugate.youtube(endpointKey, toParams(options)) }),
+    });
+    return {
+        channels: resource('CHANNELS'),
+        search: resource('SEARCH'),
+        videos: resource('VIDEOS'),
+        playlistItems: resource('PLAYLIST_ITEMS'),
+        commentThreads: resource('COMMENT_THREADS'),
+    };
+};
 
 class YouTubeService {
     constructor() {
+        this.youtube = buildYouTubeClient();
         this.quotaUsed = 0;
         this.quotaLimit = 10000; // Default daily limit
     }
 
+    // Kept so the call sites below read unchanged. The client is stateless —
+    // the credential is resolved per request, inside the tenant scope.
     getClient() {
-        const apiKey = String(process.env.YOUTUBE_API_KEY || '').trim();
-        if (!apiKey) {
-            throw new Error('YOUTUBE_API_KEY is not configured');
-        }
-
-        return google.youtube({
-            version: 'v3',
-            auth: apiKey
-        });
+        return this.youtube;
     }
 
     // --- Channel Methods ---
@@ -213,3 +245,15 @@ class YouTubeService {
 }
 
 module.exports = new YouTubeService();
+
+// Exposed so any module that used to construct its own googleapis client can
+// use this one instead of reaching for an env key.
+module.exports.buildYouTubeClient = buildYouTubeClient;
+
+/**
+ * Whether YouTube is usable for the tenant in scope. ASYNC.
+ *
+ * Replaces the `settings.youtube_api_key || process.env.YOUTUBE_API_KEY` test
+ * the monitor used as its gate, which answered for the whole process.
+ */
+module.exports.isYoutubeConfigured = async () => blugate.isConfigured('youtube');
