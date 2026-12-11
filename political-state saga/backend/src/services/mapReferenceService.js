@@ -67,7 +67,7 @@ function getStateGeojson(slug) {
 
 /**
  * Lightweight dropdown index for a state, built from the GeoJSON properties:
- *   { state, slug, districts:[...], pcs:[ { pc_no, pc_name, ac_count, acs:[ {ac_no, ac_name, district, ac_key} ] } ] }
+ *   { state, slug, districts:[...], pcs:[ { pc_no, pc_name, ac_count, acs:[ {ac_no, ac_name, district, ac_key, lok_sabha} ] } ] }
  * Cached after first build.
  */
 function getStateIndex(slug) {
@@ -93,6 +93,11 @@ function getStateIndex(slug) {
       ac_name: acName || '(unnamed)',
       ac_key: normAC(acName),
       district,
+      // The parent PC, stamped on the CHILD as well as being the grouping key.
+      // Both resolvers below flatten `pcs` into a plain AC list and lose the
+      // parent, so without this the Lok Sabha a segment belongs to would have
+      // to be re-derived from the geojson a second time.
+      lok_sabha: pcName,
     });
   }
 
@@ -131,7 +136,7 @@ function getStateVillages(slug) {
  * @param {string} slug   state slug
  * @param {('pc'|'ac')} level   'pc' = MP seat (all ACs in the PC), 'ac' = MLA (single AC)
  * @param {string} value  pc_name (for level 'pc') or ac_name/ac_key (for level 'ac')
- * Returns { state, level, label, assembly_segments:[{name, district, ac_no}], villages_by_ac:{ac_key:[...]}, ac_keys:[...] }
+ * Returns { state, level, label, assembly_segments:[{name, district, ac_no, lok_sabha}], villages_by_ac:{ac_key:[...]}, ac_keys:[...] }
  */
 function resolveConstituency(slug, level, value) {
   slug = safeSlug(slug);
@@ -164,6 +169,7 @@ function resolveConstituency(slug, level, value) {
     district: ac.district,
     ac_no: ac.ac_no,
     aliases: [ac.ac_name],
+    lok_sabha: ac.lok_sabha || '',
   }));
 
   const villages_by_ac = {};
@@ -207,6 +213,7 @@ function resolveStatewide(slug) {
     district: ac.district,
     ac_no: ac.ac_no,
     aliases: [ac.ac_name],
+    lok_sabha: ac.lok_sabha || '',
   }));
 
   const villages_by_ac = {};

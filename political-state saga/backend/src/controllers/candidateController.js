@@ -50,7 +50,8 @@ const buildConstituency = (stateSlug, level, value, homeValue) => {
     name: seg.name,
     district: seg.district,
     aliases: seg.aliases || [seg.name],
-    villages: resolved.villages_by_ac?.[resolved.ac_keys?.[i]] || []
+    villages: resolved.villages_by_ac?.[resolved.ac_keys?.[i]] || [],
+    lok_sabha: seg.lok_sabha || ''
   }));
   return {
     state_slug: resolved.state_slug,

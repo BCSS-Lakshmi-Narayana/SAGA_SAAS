@@ -258,12 +258,41 @@ const tenantSchema = new mongoose.Schema(
       city_to_district_map: mongoose.Schema.Types.Mixed,
       districts: [String],
       constituencies: [String],
+      /**
+       * The constituency master. ONE PLACE, not a parallel collection: the
+       * Karnataka clone keeps a separate `ConstituencyMaster` document per AC,
+       * which would make this a second source of truth for the same segment
+       * names that `/api/map-reference` and the location classifier already read
+       * from here — and its MLA/MP columns would be a THIRD copy of the roster
+       * that lives in `politicalentities`. So the extra tiers were added here.
+       *
+       * `name`, `district`, `aliases` and `villages` are generated at onboarding
+       * from the bundled state map (see services/mapReferenceService). `mandals`
+       * and `keywords` are not in that map and are operator-supplied.
+       */
       assembly_segments: [{
         name: String,
         district: String,
         aliases: [String],
         // Villages/towns inside this AC (from SHRUG) — the tagging detection vocabulary
-        villages: [String]
+        villages: [String],
+        // Parent Lok Sabha (parliamentary) constituency, from the map's PC_NAME.
+        // Stored on the SEGMENT, never on each located row: a PC is derived from
+        // its AC at read time, so a boundary redraw is one config edit rather
+        // than a backfill across every grievance, alert and article.
+        lok_sabha: String,
+        // Mandals/taluks inside this AC. A tier between village and AC: a post
+        // naming a mandal places more precisely than one naming only the AC, and
+        // the map data carries no mandal layer, so these are entered by hand.
+        mandals: [{
+          name: String,
+          aliases: [String]
+        }],
+        // Free-form tokens that imply this AC without being a place name in it —
+        // 'TTD' and 'Tirumala' for Tirupati, a famous local institution, a river.
+        // Matched LAST and at lower confidence than any real place name, because
+        // the list is unbounded and operator-written.
+        keywords: [String]
       }],
       generic_location_terms: [String],
       primary_locations: [String],

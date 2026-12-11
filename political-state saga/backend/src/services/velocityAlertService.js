@@ -237,6 +237,9 @@ const checkAndCreateVelocityAlerts = async (content, settings) => {
             velocity_data: velocityData,
             // Stance verdict for the post, so a velocity alert is readable through
             // labels.js like any other. Undefined when never classified (RULE 2).
+            // Where the post happened, so the alert joins the per-constituency
+            // rollups. Copied, never re-matched — see Alert.detected_location.
+            detected_location: content.detected_location || undefined,
             political: content.political || undefined,
             threat_details: {
                 intent: content.threat_intent || 'Viral Surge',
@@ -321,6 +324,10 @@ const createNewPostAlert = async (content, settings) => {
         const alert = new Alert({
             tenant_id: content.tenant_id,
             content_id: content.id,
+            // Where the post happened — see Alert.detected_location. A new-post
+            // alert often fires BEFORE the location pass has run, so this is
+            // frequently undefined here; the backfill script fills those in.
+            detected_location: content.detected_location || undefined,
             alert_type: 'new_post',
             priority: 'LOW',
             risk_level: riskLevel, // Inherit or default to low

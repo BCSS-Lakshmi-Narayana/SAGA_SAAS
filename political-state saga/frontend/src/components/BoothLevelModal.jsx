@@ -6,6 +6,7 @@ import {
   ArrowUpDown, X, Vote, Sparkles,
 } from 'lucide-react';
 import api from '../lib/api';
+import BoothDrillDown from './BoothDrillDown';
 
 /* Panel width per breakpoint. Below `sm` the panel goes full-width and
    overlays instead of pushing — there simply isn't room to shrink into. */
@@ -164,7 +165,7 @@ const SORT_OPTIONS = [
   { key: 'locality', label: 'Locality A-Z' },
 ];
 
-const BoothCard = ({ booth, index }) => {
+const BoothCard = ({ booth, index, selected, onSelect }) => {
   const total = booth.electors_total || 0;
   const tg = booth.electors_third_gender;
   const unc = booth.electors_unclassified || 0;
@@ -180,7 +181,14 @@ const BoothCard = ({ booth, index }) => {
       exit={{ opacity: 0, scale: 0.96 }}
       transition={{ duration: 0.25, delay: Math.min(index * 0.02, 0.3) }}
       whileHover={{ y: -2, boxShadow: '0 8px 20px -6px rgba(15,23,42,0.12)' }}
-      className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-col gap-2.5"
+      onClick={onSelect}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect?.(); } }
+      }
+      title="Open this booth's electors and sentiment"
+      className={`rounded-xl border bg-white p-3.5 flex flex-col gap-2.5 cursor-pointer transition-colors
+        ${selected ? 'border-violet-400 ring-2 ring-violet-100' : 'border-slate-200 hover:border-violet-200'}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -242,6 +250,10 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
   // Which assembly segment to show. '' lets the server pick the first one that
   // holds a roll — a state/MP tenant opens this on an AREA name, not an AC.
   const [seatKey, setSeatKey] = useState('');
+  // Which booth's drill-down is open. Cleared whenever the seat or year
+  // changes, or the panel would show part 42 of the roll it was opened from
+  // under the heading of a different one.
+  const [openPart, setOpenPart] = useState(null);
   // Which electoral roll. '' = newest retained year. Rolls are kept per year, so
   // a seat can hold 2024 and 2025 side by side.
   const [year, setYear] = useState('');
@@ -277,6 +289,14 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
 
   // A different constituency invalidates the chosen segment and year.
   useEffect(() => { setSeatKey(''); setYear(''); }, [constituency]);
+  /**
+   * Close the drill-down whenever the seat, the year or the constituency
+   * changes. The panel is keyed on a part NUMBER, and part 42 exists in every
+   * seat and every year — so leaving it open would relabel another roll's booth
+   * with the heading of the one it was opened from, and the names inside would
+   * look like a plausible answer to a question nobody asked.
+   */
+  useEffect(() => { setOpenPart(null); }, [constituency, seatKey, year]);
 
   useEffect(() => {
     if (!open || !constituency) return;
@@ -623,7 +643,29 @@ const BoothLevelModal = ({ open, onClose, constituency, constituencyDisplayName 
                   <div className={`grid gap-3 ${(panelWidth || 0) >= 420 || !panelWidth ? 'grid-cols-2' : 'grid-cols-1'}`}>
                     <AnimatePresence mode="popLayout">
                       {filtered.map((b, i) => (
-                        <BoothCard key={b.part} booth={b} index={i} />
+                        <React.Fragment key={b.part}>
+                          <BoothCard
+                            booth={b}
+                            index={i}
+                            selected={openPart === b.part}
+                            onSelect={() => setOpenPart((cur) => (cur === b.part ? null : b.part))}
+                          />
+                          {openPart === b.part && (
+                            <div className="col-span-full">
+                              <BoothDrillDown
+                                constituency={constituency}
+                                part={b.part}
+                                /* The seat ACTUALLY on screen, not the URL name: the
+                                   URL can be an area, and the booth endpoints refuse
+                                   to guess which of its seats was meant. */
+                                ac={data?.selected_seat || data?.constituency || ''}
+                                year={data?.roll_year ?? ''}
+                                locality={b.locality || b.polling_station}
+                                onClose={() => setOpenPart(null)}
+                              />
+                            </div>
+                          )}
+                        </React.Fragment>
                       ))}
                     </AnimatePresence>
                   </div>

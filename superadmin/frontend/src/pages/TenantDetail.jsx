@@ -24,6 +24,7 @@ import TenantConfigCard from '../components/TenantConfigCard';
 import TenantAccountCard from '../components/TenantAccountCard';
 import BrandingManager from '../components/BrandingManager';
 import TenantMapCard from '../components/TenantMapCard';
+import SegmentVocabularyCard from '../components/SegmentVocabularyCard';
 import TenantPromptsCard from '../components/TenantPromptsCard';
 import { useRegisterRefresh } from '../components/PageRefresh';
 
@@ -428,6 +429,12 @@ const TenantDetail = () => {
               </div>
               {type === 'political' && (
                 <TenantMapCard tenant={tenant} type={type} onSaved={load} showToast={showToast} />
+              )}
+              {/* Also for 'state': a whole-state tenant has the most assembly
+                  segments of anybody, so it needs this most — unlike the map
+                  card above, which assigns a single seat. */}
+              {(type === 'political' || type === 'state') && (
+                <SegmentVocabularyCard tenant={tenant} type={type} showToast={showToast} />
               )}
               {/* AI Prompts moved to its own "AI Prompts" sub-tab (see below). */}
               <BrandingManager tenant={tenant} type={type} apiBase={base} onSaved={load} showToast={showToast} />

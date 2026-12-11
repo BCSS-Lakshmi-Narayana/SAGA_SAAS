@@ -172,7 +172,8 @@ const normSeat = (s) => String(s || '')
 const buildSeatFilter = (req, seatName) => {
   const cfg = req.tenant?.location_config || {};
   const ownSeat = cfg.selected_constituency || cfg.region_name || '';
-  const segments = (Array.isArray(cfg.assembly_segments) ? cfg.assembly_segments : [])
+  const rawSegments = Array.isArray(cfg.assembly_segments) ? cfg.assembly_segments : [];
+  const segments = rawSegments
     .map((s) => (typeof s === 'string' ? s : s?.name))
     .filter(Boolean);
 
@@ -184,6 +185,24 @@ const buildSeatFilter = (req, seatName) => {
   if (isOwnSeat && segments.length) {
     return { $in: segments.map(seatNameMatch) };
   }
+
+  /**
+   * ANY Lok Sabha seat, not just the tenant's own: expand it to the assembly
+   * segments `location_config` says sit inside it.
+   *
+   * Before `assembly_segments[].lok_sabha` was carried through from the map,
+   * only the branch above could do this, and only for the one PC a tenant was
+   * onboarded on. A statewide tenant asking for any OTHER PC fell through to
+   * the exact-name match below, which can never hit: the tagger writes the
+   * ASSEMBLY segment into `detected_location.constituency`, never the PC, so
+   * the query returned an empty result rather than that PC's numbers.
+   */
+  const inPc = rawSegments
+    .filter((s) => s && typeof s === 'object' && s.lok_sabha && normSeat(s.lok_sabha) === normSeat(seatName))
+    .map((s) => s.name)
+    .filter(Boolean);
+  if (inPc.length) return { $in: inPc.map(seatNameMatch) };
+
   // Any other seat: match that one constituency by name. resolveSeat has already
   // canonicalised the spelling against the tenant's own geography.
   return seatNameMatch(seatName);
@@ -236,7 +255,7 @@ const SENTIMENT_BUCKET = (idx, total) => {
  */
 const getLeaderboard = async (req, res) => {
   try {
-    const { party, alliance, district, sort = 'negative', order, days, limit } = req.query;
+    const { party, alliance, district, lok_sabha: lokSabha, sort = 'negative', order, days, limit } = req.query;
 
     // Two callers want two different rosters from the same aggregation:
     //   'candidates' (default) — one row per tracked candidate. What the
@@ -254,7 +273,10 @@ const getLeaderboard = async (req, res) => {
     // click on the tab shares a single computation.
     // v3: rows gained position/constituency_level/seats_covered and now sum a
     // candidate's stats across every segment their seat covers.
-    let rows = await cached(`consint:leaderboard:v3:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
+    // v4: rows gained lok_sabha, and `?lok_sabha=` FILTERS on it — a cached v3
+    // payload has no such field, so without the bump that filter would drop
+    // every row for a full TTL and read as "this PC has no seats".
+    let rows = await cached(`consint:leaderboard:v4:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${winKey(days)}:${rosterMode}`, CACHE_TTL, async () => {
       const agg = await Grievance.aggregate([
         { $match: await buildBaseMatch(req, days) },
         {
@@ -311,7 +333,7 @@ const getLeaderboard = async (req, res) => {
           // user whose assignment matches no configured seat gets nothing, not
           // whatever seats happen to appear in the data.
           : (userSeats.unrestricted
-            ? agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '' }))
+            ? agg.map((r) => ({ key: normalizeConstituencyKey(r._id), name: r._id, district: '', lokSabha: '' }))
             : []))
         : candidates.map((c) => {
           const rawName = c.constituency?.selected_constituency || '';
@@ -321,6 +343,7 @@ const getLeaderboard = async (req, res) => {
             key,
             name: seat?.name || rawName,
             district: seat?.district || '',
+            lokSabha: seat?.lokSabha || '',
             candidate: c,
             // An MP's or CM's mentions live under their assembly segments, not
             // under their own seat name — aggregate over all of them.
@@ -341,6 +364,9 @@ const getLeaderboard = async (req, res) => {
           constituency: seat.name,
           key: seat.key,
           district: seat.district || null,
+          // The parent Lok Sabha, derived from location_config — null, never a
+          // guess, for a tenant onboarded before the PC was carried through.
+          lok_sabha: seat.lokSabha || null,
           // Lets the dashboard pin leadership and open a statewide leader on
           // their own seat rather than on the state as a whole.
           position: cand?.position || null,
@@ -367,6 +393,10 @@ const getLeaderboard = async (req, res) => {
 
     // Filters
     if (district) rows = rows.filter((r) => normalizeConstituencyKey(r.district) === normalizeConstituencyKey(district));
+    // Roll the board up to one parliamentary seat. Drops rows with no PC rather
+    // than keeping them: an unplaced seat is not evidence it belongs to the PC
+    // that was asked for.
+    if (lokSabha) rows = rows.filter((r) => r.lok_sabha && normalizeConstituencyKey(r.lok_sabha) === normalizeConstituencyKey(lokSabha));
     if (party) rows = rows.filter((r) => String(r.party).toUpperCase() === String(party).toUpperCase());
     if (alliance) rows = rows.filter((r) => String(r.alliance).toUpperCase() === String(alliance).toUpperCase());
 
@@ -1016,4 +1046,8 @@ module.exports = {
   getConstituencyDetail,
   getConstituencyNarrative,
   getComparison,
+  // Exposed for tests only — buildSeatFilter decides whether a requested name
+  // is matched exactly or expanded into the assembly segments of a PC, and
+  // getting that wrong returns an empty board rather than an error.
+  __private: { buildSeatFilter, normSeat },
 };
