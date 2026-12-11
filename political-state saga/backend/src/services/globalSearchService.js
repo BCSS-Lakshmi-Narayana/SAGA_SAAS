@@ -56,7 +56,7 @@ class GlobalSearchService {
                 xError = e;
             }
         }
-        if ((!xResults || xResults.length === 0) && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+        if ((!xResults || xResults.length === 0) && (!(await rapidApiXService.isXConfigured()) && !process.env.X_BEARER_TOKEN)) {
             try {
                 const { scrapeProfile, getHealthyAccount } = require('./scraperService');
                 const account = await getHealthyAccount();
@@ -116,7 +116,7 @@ class GlobalSearchService {
                 xError = e;
             }
         }
-        if ((!xResults || xResults.length === 0) && (!process.env.RAPIDAPI_KEY && !process.env.X_BEARER_TOKEN)) {
+        if ((!xResults || xResults.length === 0) && (!(await rapidApiXService.isXConfigured()) && !process.env.X_BEARER_TOKEN)) {
             try {
                 const { scrapeProfile, getHealthyAccount } = require('./scraperService');
                 const account = await getHealthyAccount();

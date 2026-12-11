@@ -57,6 +57,16 @@ router.get('/tenants/:tenantId/activity', superAdminController.getTenantActivity
 router.put('/tenants/:tenantId', superAdminController.updateTenant);
 router.put('/tenants/:tenantId/account', superAdminController.updateTenantPrimaryAccount);
 router.put('/tenants/:tenantId/location', superAdminController.updateTenantLocation);
+
+// Tenant BluGate credentials. One API key + client code per tenant, shared by
+// every platform, stored encrypted in that tenant's own database. Write-only —
+// reads report "set / not set" only, so a key never reaches a browser or a
+// proxy log. The test route spends one real gateway call on purpose: a wrong
+// key is otherwise found hours later by a monitoring cycle failing quietly.
+router.get('/tenants/:tenantId/blugate', superAdminController.getTenantBlugate);
+router.put('/tenants/:tenantId/blugate', superAdminController.updateTenantBlugate);
+router.delete('/tenants/:tenantId/blugate', superAdminController.deleteTenantBlugate);
+router.post('/tenants/:tenantId/blugate/test/:slug', superAdminController.testTenantBlugate);
 // The two parts of the constituency master the bundled map cannot supply:
 // mandals/taluks and free-form AC keywords. Everything else on a segment is
 // map-derived. Behind the same service-key guard as every route in this file.

@@ -1,5 +1,7 @@
 const axios = require('axios');
 const Settings = require('../models/Settings');
+const { isYoutubeConfigured } = require('./youtube.service');
+const blugate = require('./blugate');
 
 const searchGlobal = async (username) => {
     const results = [];
@@ -30,22 +32,20 @@ const searchGlobal = async (username) => {
         if (err.response && err.response.status !== 404) console.error('Reddit search error:', err.message);
     }
 
-    // 2. YouTube
-    if (settings && settings.youtube_api_key) {
+    // 2. YouTube — through BluGate, which holds this tenant's key. The old call
+    // put `settings.youtube_api_key` straight into a googleapis.com query string.
+    if (await isYoutubeConfigured()) {
         try {
-            // Use 'search' endpoint instead of 'channels' to find multiple
-            const ytRes = await axios.get(`https://www.googleapis.com/youtube/v3/search`, {
-                params: {
-                    part: 'snippet',
-                    q: username,
-                    type: 'channel',
-                    maxResults: 5,
-                    key: settings.youtube_api_key
-                }
+            // 'search' rather than 'channels', to find more than one
+            const ytData = await blugate.youtube('SEARCH', {
+                part: 'snippet',
+                q: username,
+                type: 'channel',
+                maxResults: 5
             });
 
-            if (ytRes.data.items) {
-                ytRes.data.items.forEach(item => {
+            if (ytData && ytData.items) {
+                ytData.items.forEach(item => {
                     results.push({
                         platform: 'YouTube',
                         exists: true,

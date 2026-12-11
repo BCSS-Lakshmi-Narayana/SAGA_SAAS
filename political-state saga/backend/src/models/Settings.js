@@ -52,15 +52,28 @@ const settingsSchema = new mongoose.Schema({
   alert_emails: [{
     type: String
   }],
+  // DEAD FIELDS — DO NOT WIRE THESE UP AGAIN.
+  // -----------------------------------------
+  // x, instagram, facebook and youtube all go through BluGate now, which holds
+  // each tenant's credential ENCRYPTED in its own `blugate_config` record (see
+  // models/BlugateConfig.js) and resolves it per request. Nothing reads the five
+  // fields below, and no screen writes them.
+  //
+  // They are kept in the schema only so an existing document is not silently
+  // reshaped by a save. Anything a tenant stored here is PLAINTEXT, so clearing
+  // them with a one-time $unset is worth doing — a deletion, hence not done as
+  // part of this change.
+  //
+  // x_bearer_token and facebook_access_token are NOT dead: they belong to the
+  // platforms' own official APIs, which are separate fallback transports.
   youtube_api_key: { type: String },
-  x_bearer_token: { type: String },
-  facebook_access_token: { type: String },
-  // RapidAPI key used for certain integrations (e.g., Facebook scraper, X via RapidAPI)
   rapidapi_key: { type: String },
-  // Instagram-specific RapidAPI configuration (single-key mode; legacy multi-key field retained)
   rapidapi_instagram_key: { type: String },
   rapidapi_instagram_keys: { type: String },
   rapidapi_instagram_host: { type: String },
+
+  x_bearer_token: { type: String },
+  facebook_access_token: { type: String },
   telegram_session: { type: String },
 
   /**

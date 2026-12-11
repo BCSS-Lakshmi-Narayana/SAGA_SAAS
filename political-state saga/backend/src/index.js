@@ -14,14 +14,10 @@ const Source = require('./models/Source');
 const Content = require('./models/Content');
 const GrievanceSource = require('./models/GrievanceSource');
 const Keyword = require('./models/Keyword');
-const { google } = require('googleapis');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const { buildEmailLookup, normalizeEmail, normalizeRole } = require('./utils/authIdentity');
-const Alert = require('./models/Alert');
-const Report = require('./models/Report');
-const cacheService = require('./services/cacheService');
 const { registerWorker } = require('./workers/trendsWorker');
 const { initTrendsQueue } = require('./queues/trendsQueue');
 const tenantMiddleware = require('./middleware/tenantMiddleware');
@@ -250,8 +246,11 @@ const createDefaultSettings = async () => {
 const seedSources = async () => {
   try {
     const sourcesList = require('./data/sources_list.json');
-    const apiKey = process.env.YOUTUBE_API_KEY;
-    const youtube = apiKey ? google.youtube({ version: 'v3', auth: apiKey }) : null;
+    // Through BluGate like every other YouTube call. NOTE: this seeder's only
+    // call site is commented out, and it would run at boot with no tenant in
+    // scope, so the handle-resolution block below fails closed and leaves the
+    // identifier as written — which is what it already did without an env key.
+    const youtube = require('./services/youtube.service').buildYouTubeClient();
 
     //console.log(`Seeding ${sourcesList.length} sources...`);
 
@@ -724,104 +723,6 @@ const runAvailabilityCheckOnce = async () => {
   }
 };
 
-// ─── Cache Warming Functions ──────────────────────────────────────────────────
-
-const warmGatedAlertIdsCache = async () => {
-  try {
-    const gatedAlertIds = await Alert.find(
-      {},
-      { id: 1 }
-    ).lean().exec();
-    const alertIdArray = gatedAlertIds.map(a => a.id);
-    await cacheService.set('gated:alert:ids:v1', alertIdArray, 300); // 5 minutes
-    console.log(`[CacheWarmup] Gated alert IDs cached: ${alertIdArray.length} alerts`);
-    return alertIdArray.length;
-  } catch (err) {
-    console.error('[CacheWarmup] Failed to warm gated alert IDs cache:', err.message);
-    return 0;
-  }
-};
-
-const warmProfilesCache = async () => {
-  try {
-    // Get all gated alert IDs (use cache if available, otherwise query)
-    let gatedAlertIds = [];
-    try {
-      const cached = await cacheService.get('gated:alert:ids:v1');
-      if (cached) {
-        gatedAlertIds = cached;
-      }
-    } catch (_) {
-      // ignore cache miss, will query DB
-    }
-
-    if (gatedAlertIds.length === 0) {
-      const alertDocs = await Alert.find(
-        {},
-        { id: 1 }
-      ).lean().exec();
-      gatedAlertIds = alertDocs.map(a => a.id);
-    }
-
-    if (gatedAlertIds.length === 0) {
-      console.log('[CacheWarmup] No gated alerts found, skipping profiles cache warming');
-      return 0;
-    }
-
-    console.log(`[CacheWarmup] Looking for reports with ${gatedAlertIds.length} gated alert IDs...`);
-
-    // Get all reports with gated alert IDs
-    const allReports = await Report.find({
-      alert_id: { $in: gatedAlertIds }
-    }).lean().exec();
-
-    console.log(`[CacheWarmup] Found ${allReports ? allReports.length : 0} reports in DB`);
-
-    // Debug: Check total reports in collection
-    const totalReportsInDb = await Report.countDocuments();
-    console.log(`[CacheWarmup] Total reports in collection: ${totalReportsInDb}`);
-
-    if (!allReports || allReports.length === 0) {
-      console.log('[CacheWarmup] No reports match gated alert IDs - check if alert_id references are correct');
-      return 0;
-    }
-
-    // Group by handle in JavaScript
-    const profileMap = new Map();
-    allReports.forEach(report => {
-      const handle = report.target_user_details?.handle;
-      if (!handle) return;
-
-      if (!profileMap.has(handle)) {
-        profileMap.set(handle, {
-          handle,
-          name: report.target_user_details?.name,
-          avatar_url: report.target_user_details?.avatar_url,
-          alertCount: 0,
-          latestAlert: report.generated_at
-        });
-      }
-      const profile = profileMap.get(handle);
-      profile.alertCount++;
-      if (new Date(report.generated_at) > new Date(profile.latestAlert)) {
-        profile.latestAlert = report.generated_at;
-      }
-    });
-
-    // Sort by alert count descending
-    const sortedProfiles = Array.from(profileMap.values())
-      .sort((a, b) => b.alertCount - a.alertCount || new Date(b.latestAlert) - new Date(a.latestAlert));
-
-    // Cache for 1 HOUR (3600 seconds)
-    await cacheService.set('profiles:all:grouped:v1', sortedProfiles, 3600);
-    console.log(`[CacheWarmup] Profiles cache warmed: ${sortedProfiles.length} unique profiles from ${allReports.length} reports`);
-    return sortedProfiles.length;
-  } catch (err) {
-    console.error('[CacheWarmup] Failed to warm profiles cache:', err.message);
-    return 0;
-  }
-};
-
 const startServer = async () => {
   // Connect to database
   await connectDB();
@@ -959,19 +860,20 @@ const startServer = async () => {
 
   const PORT = process.env.PORT || 8000;
 
-  // Listen FIRST so the port is open immediately — the cache warm-up runs in
-  // the background and does not block incoming requests.
+  // A background cache warm-up used to run from inside this callback, which is
+  // why the port is opened before anything else here. It was removed: it queried
+  // Alert and Report with no tenant in scope (impossible under
+  // TENANT_DB_MODE=per-tenant, and the wrong database under any other mode), and
+  // the two keys it wrote were read by nothing — the real consumers in
+  // reportService use `…:tenant=<id>` keys and compute both values on a miss.
+  // It also used a looser definition of a "gated" alert than reportService does,
+  // so pointing it at the real keys would have served a wrong cached answer
+  // rather than no answer. Nothing replaced it; it was never doing any work.
   app.listen(PORT, () => {
     console.log(`╔══════════════════════════════════════════════════════════╗`);
     console.log(`║  SAGA · Political & State Social Media Intelligence      ║`);
     console.log(`║  Social Media Intelligence backend listening on :${String(PORT).padEnd(6)}║`);
     console.log(`╚══════════════════════════════════════════════════════════╝`);
-
-    // Warm up caches in the background after the port is open
-    console.log('[Server] Warming up caches in background...');
-    Promise.all([warmGatedAlertIdsCache(), warmProfilesCache()]).catch((err) => {
-      console.error('[CacheWarmup] Background warm-up error:', err.message);
-    });
   });
 };
 

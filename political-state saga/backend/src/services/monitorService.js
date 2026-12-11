@@ -1,5 +1,4 @@
 const { v4: uuidv4 } = require('uuid');
-const { google } = require('googleapis');
 const { TwitterApi } = require('twitter-api-v2');
 const Source = require('../models/Source');
 const Content = require('../models/Content');
@@ -335,12 +334,11 @@ const extractAndFetchUrlContent = async (text) => {
   }
 };
 
-const monitorYoutubeSource = async (source, apiKey) => {
+// `apiKey` is gone from the signature: the credential is the tenant's, resolved
+// per request by the gateway, so there is nothing for a caller to pass down.
+const monitorYoutubeSource = async (source) => {
   try {
-    const youtube = google.youtube({
-      version: 'v3',
-      auth: apiKey
-    });
+    const youtube = require('./youtube.service').buildYouTubeClient();
 
     // Get latest videos
     const response = await youtube.search.list({
@@ -480,7 +478,11 @@ const { scrapeProfile, getHealthyAccount } = require('./scraperService');
 const monitorXSource = async (source, options = {}) => {
   try {
     let tweets = [];
-    const useRapidApi = !!process.env.RAPIDAPI_KEY;
+    // Asks the tenant's own BluGate configuration, not an env var. The old
+    // `!!process.env.RAPIDAPI_KEY` was the same answer for every tenant, so a
+    // tenant with no credentials of its own still took this branch and spent
+    // whichever key happened to be in the environment.
+    const useRapidApi = await rapidApiXService.isXConfigured();
     const useOfficialApi = !!process.env.X_BEARER_TOKEN;
 
     let userData = null;
@@ -721,9 +723,10 @@ const monitorXSource = async (source, options = {}) => {
 
 const monitorInstagramSource = async (source, accessToken) => {
   try {
-    const igKeys = rapidApiInstagramService.getInstagramRapidApiKeys();
-    if (!igKeys || igKeys.length === 0) {
-      console.warn('[Instagram Monitor] ⚠️ No RapidAPI Instagram keys configured. Skipping scan.');
+    // Reads the tenant's stored BluGate config, not an env var — so a tenant
+    // without credentials is skipped while the others in the cycle still run.
+    if (!(await rapidApiInstagramService.isInstagramConfigured())) {
+      console.warn('[Instagram Monitor] ⚠️ Instagram not configured for this tenant via BluGate. Skipping scan.');
       await Source.findOneAndUpdate({ id: source.id }, { last_checked: new Date() });
       return [];
     }
@@ -1521,7 +1524,7 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
     return newContent;
 
   } catch (error) {
-    if (options.throwOnCooldown && (error?.code === 'FB_RAPIDAPI_COOLDOWN' || error?.response?.status === 429)) {
+    if (options.throwOnCooldown && rapidApiFacebookService.isFacebookRateLimited(error)) {
       throw error;
     }
     // Was silenced, which made a failing Facebook source indistinguishable from one
@@ -1557,28 +1560,40 @@ const scanSourceOnce = async (source, options = {}) => {
   const settings = ctx?.settings || await Settings.findOne({ id: 'global_settings' });
   if (!settings) throw new Error('Settings not found');
 
-  const youtubeApiKey = settings.youtube_api_key || process.env.YOUTUBE_API_KEY;
   const xBearerToken = process.env.X_BEARER_TOKEN || settings.x_bearer_token;
   const fbAccessToken = settings.facebook_access_token || process.env.FACEBOOK_ACCESS_TOKEN;
-  const rapidApiKey = process.env.RAPIDAPI_KEY || settings.rapidapi_key;
-  const rapidApiInstagramKey = settings.rapidapi_instagram_key || process.env.RAPIDAPI_INSTAGRAM_KEY;
-  const rapidApiInstagramKeys = settings.rapidapi_instagram_keys || process.env.RAPIDAPI_INSTAGRAM_KEYS;
-  const rapidApiInstagramHost = settings.rapidapi_instagram_host || process.env.RAPIDAPI_INSTAGRAM_HOST;
 
-  // Some services read from process.env; keep env in sync with DB settings.
-  if (youtubeApiKey) process.env.YOUTUBE_API_KEY = youtubeApiKey;
+  // THE PLATFORM KEYS USED TO BE COPIED INTO process.env HERE.
+  // ---------------------------------------------------------
+  // Six writes lived here — YOUTUBE_API_KEY, RAPIDAPI_KEY and
+  // RAPIDAPI_INSTAGRAM_KEY/_KEYS/_HOST — taking each tenant's own credentials
+  // out of its settings document and into process-wide globals. Up to three
+  // tenants are scanned CONCURRENTLY (tenantWorkerPool), so whichever one
+  // reached this line last owned the environment for all of them: tenant A's
+  // scan could be billed to tenant B's key, and a tenant with no key of its own
+  // silently inherited the previous tenant's.
+  //
+  // Nothing reads those variables for x, instagram, facebook or youtube any
+  // more. The credential is resolved per request from the tenant's own BluGate
+  // configuration, inside the tenant scope the pipeline already establishes, so
+  // there is nowhere for it to leak to.
+  //
+  // X_BEARER_TOKEN stays: it belongs to the official X API, a separate fallback
+  // transport that does not go through the gateway. It is the last of these
+  // writes, and the same concurrency caveat still applies to it.
   if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
-  if (rapidApiKey) process.env.RAPIDAPI_KEY = rapidApiKey;
-  if (rapidApiInstagramKey) process.env.RAPIDAPI_INSTAGRAM_KEY = rapidApiInstagramKey;
-  if (rapidApiInstagramKeys) process.env.RAPIDAPI_INSTAGRAM_KEYS = rapidApiInstagramKeys;
-  if (rapidApiInstagramHost) process.env.RAPIDAPI_INSTAGRAM_HOST = rapidApiInstagramHost;
 
   // Tenant keywords when context is present; else legacy global keywords.
   const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ is_active: true });
 
   let newContent = [];
-  if (source.platform === 'youtube' && youtubeApiKey) {
-    newContent = await monitorYoutubeSource(source, youtubeApiKey, options);
+  // `options` is NOT passed on: this call read
+  // `monitorYoutubeSource(source, youtubeApiKey, options)` against a two-argument
+  // function, so the third argument has always been dropped and the YouTube
+  // monitor has never honoured a scan option. Left as it behaves rather than
+  // quietly wired up — threading options in would change what a scan fetches.
+  if (source.platform === 'youtube' && await require('./youtube.service').isYoutubeConfigured()) {
+    newContent = await monitorYoutubeSource(source);
   } else if (source.platform === 'x') {
     newContent = await monitorXSource(source, options);
   } else if (source.platform === 'instagram') {
@@ -2430,16 +2445,19 @@ const startAuxMonitorTasks = () => {
       // tenants, so the sweep now runs once per tenant, in that tenant's scope.
       const { forEachTenant } = require('../config/tenantContext');
       const { getActiveTenants } = require('./pipeline/tenantScheduler');
-      const doBackfill = process.env.RAPIDAPI_KEY
-        && Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS;
-      if (doBackfill) lastMediaBackfillAt = Date.now();
+      // Only the interval is decided out here. Whether a platform is usable is
+      // a per-tenant question now, and this code runs BEFORE forEachTenant, so
+      // there is no tenant in scope to ask — the check moved inside the sweep.
+      const dueForBackfill = Date.now() - lastMediaBackfillAt > MEDIA_BACKFILL_INTERVAL_MS;
+      if (dueForBackfill) lastMediaBackfillAt = Date.now();
 
       await forEachTenant(await getActiveTenants(), async () => {
         await autoArchiveEndedEvents();
-        if (doBackfill) {
-          await backfillRecentXMedia();
-          await backfillRecentInstagramMedia();
-        }
+        if (!dueForBackfill) return;
+        // Each platform gated on its own credentials: a tenant that has X but
+        // not Instagram should still get its X media backfilled.
+        if (await rapidApiXService.isXConfigured()) await backfillRecentXMedia();
+        if (await rapidApiInstagramService.isInstagramConfigured()) await backfillRecentInstagramMedia();
       });
     } catch (err) {
       console.error('[Monitor Aux] tick failed:', err.message);

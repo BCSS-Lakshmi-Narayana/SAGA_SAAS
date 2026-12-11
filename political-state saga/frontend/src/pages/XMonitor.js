@@ -1153,7 +1153,7 @@ const XMonitor = () => {
                                                     </div>
                                                     <div>
                                                         <p className="font-medium text-sm">X Data API</p>
-                                                        <p className="text-xs text-muted-foreground">RapidAPI (Twttr)</p>
+                                                        <p className="text-xs text-muted-foreground">BluGate (Twitter241)</p>
                                                     </div>
                                                 </div>
                                                 <Badge variant="outline" className="text-green-600 border-green-200 bg-green-50">Operational</Badge>

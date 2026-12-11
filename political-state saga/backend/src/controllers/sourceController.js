@@ -4,6 +4,7 @@ const { resolvePlatformIdentity } = require('../services/platformIdentityService
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
 const { withTenant } = require('../utils/tenantFilter');
+const rapidApiFacebookService = require('../services/rapidApiFacebookService');
 const cacheService = require('../services/cacheService');
 const {
   monitoringOwnershipFilter,
@@ -858,13 +859,12 @@ const scanNow = async (req, res) => {
       return res.status(404).json({ message: 'Source not found' });
     }
 
-    // Guard: Instagram requires RapidAPI keys.
+    // Guard: Instagram needs this tenant's BluGate credentials.
     if (source.platform === 'instagram') {
-      const { getInstagramRapidApiKeys } = require('../services/rapidApiInstagramService');
-      const keys = getInstagramRapidApiKeys();
-      if (!keys || keys.length === 0) {
+      const { isInstagramConfigured } = require('../services/rapidApiInstagramService');
+      if (!(await isInstagramConfigured())) {
         return res.status(400).json({
-          message: 'Instagram RapidAPI key is not configured. Please set RAPIDAPI_INSTAGRAM_KEY in .env or settings.'
+          message: 'Instagram is not configured for this tenant. A super admin sets the BluGate API key and client code under Tenants → BluGate Keys.'
         });
       }
     }
@@ -886,7 +886,7 @@ const scanNow = async (req, res) => {
     });
   } catch (error) {
     const status = error?.response?.status;
-    if (status === 429 || error?.code === 'FB_RAPIDAPI_COOLDOWN') {
+    if (status === 429 || rapidApiFacebookService.isFacebookRateLimited(error)) {
       return res.status(429).json({
         message: 'Facebook is temporarily rate limited. Please retry later.',
         retryAfterSeconds: getRetryAfterSeconds(error)
@@ -907,11 +907,10 @@ const scanAllSources = async (req, res) => {
     if (platform) query.platform = platform;
 
     if (platform === 'instagram') {
-      const { getInstagramRapidApiKeys } = require('../services/rapidApiInstagramService');
-      const keys = getInstagramRapidApiKeys();
-      if (!keys || keys.length === 0) {
+      const { isInstagramConfigured } = require('../services/rapidApiInstagramService');
+      if (!(await isInstagramConfigured())) {
         return res.status(400).json({
-          message: 'Instagram RapidAPI key is not configured. Please set RAPIDAPI_INSTAGRAM_KEY in .env or settings.'
+          message: 'Instagram is not configured for this tenant. A super admin sets the BluGate API key and client code under Tenants → BluGate Keys.'
         });
       }
     }
