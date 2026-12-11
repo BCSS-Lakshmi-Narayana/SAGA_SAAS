@@ -32,7 +32,12 @@
     "pipeline:alerts:dry": "node scripts/alerts_to_mentions.js --dry-run",
     "check:apis": "node scripts/check_platform_apis.js",
     "backfill-alert-published-at": "node src/scripts/backfill-alert-published-at.js",
-    "backfill-matched-keywords": "node src/scripts/backfill-matched-keywords.js"
+    "backfill:alert-location:dry": "node src/scripts/backfill-alert-detected-location.js --dry-run",
+    "backfill:alert-location": "node src/scripts/backfill-alert-detected-location.js",
+    "backfill:lok-sabha:dry": "node src/scripts/backfill-segment-lok-sabha.js --dry-run",
+    "backfill:lok-sabha": "node src/scripts/backfill-segment-lok-sabha.js",
+    "backfill-matched-keywords": "node src/scripts/backfill-matched-keywords.js",
+    "test:e2e": "node --test tests/e2e/*.e2e.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.983.0",

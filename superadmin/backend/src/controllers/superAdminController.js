@@ -1872,6 +1872,58 @@ const superAdminController = {
     }
   },
 
+  /**
+   * GET  /api/tenants/:tenantId/:type/segment-vocabulary
+   * PUT  /api/tenants/:tenantId/:type/segment-vocabulary
+   *
+   * Mandals/taluks and free-form AC keywords — the two parts of the
+   * constituency master the bundled map cannot supply.
+   *
+   * Allows BOTH 'political' and 'state', unlike updateTenantLocation above.
+   * That route rebuilds a config from a single-seat map pick, which is
+   * meaningless for a whole-state tenant; this one edits the vocabulary of one
+   * segment, and a state tenant has the most segments of anybody — refusing it
+   * would lock the feature out of exactly the tenants that need it.
+   */
+  listSegmentVocabulary: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Segment vocabulary applies to political and state tenants only' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/segment-vocabulary`;
+      const r = await axios.get(endpoint, { headers: svcHeaders(), timeout: 15000 });
+      res.json({ ok: true, ...r.data, system: type });
+    } catch (error) {
+      console.error('[listSegmentVocabulary]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
+  updateSegmentVocabulary: async (req, res) => {
+    try {
+      const { tenantId, type } = req.params;
+      if (!['political', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Segment vocabulary applies to political and state tenants only' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}/segment-vocabulary`;
+      const r = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 15000 });
+      // No mirror update: the mirror holds location_config for the map picker,
+      // and this endpoint returns one segment, not the whole config — writing a
+      // partial object there would blank the other seats in the mirror.
+      res.json({ ok: true, ...r.data, system: type });
+    } catch (error) {
+      console.error('[updateSegmentVocabulary]', error.response?.data || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
   // GET /api/tenants/:tenantId/:type/default-prompts  (default AI prompts for the editor)
   getTenantDefaultPrompts: async (req, res) => {
     try {

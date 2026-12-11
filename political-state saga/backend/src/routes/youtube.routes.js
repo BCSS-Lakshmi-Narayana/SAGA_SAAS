@@ -319,7 +319,14 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
                         }
 
                         await Alert.create({
+                            // Alert.tenant_id is `required: true`, and this call
+                            // never set it — so every alert this route tried to
+                            // raise failed validation and no YouTube keyword
+                            // alert from this path has ever been written.
+                            tenant_id: newContent.tenant_id,
                             content_id: newContent.id,
+                            // Where the post happened — see Alert.detected_location.
+                            detected_location: newContent.detected_location || undefined,
                             analysis_id: analysisDoc.id,
                             risk_level: alertRiskLevel,
                             published_at: newContent.published_at || null,

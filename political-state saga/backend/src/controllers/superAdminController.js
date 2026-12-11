@@ -54,7 +54,15 @@ function buildLocationConfigFromSelection(sel) {
     const key = mapReference.normAC(seg.name);
     const villages = villagesByAc[key] || [];
     for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
-    return { name: seg.name, district: seg.district || '', aliases: [seg.name], villages };
+    // `mandals` and `keywords` are left unset, not set to []: the map carries no
+    // mandal layer, so they are operator-entered and the schema default applies.
+    return {
+      name: seg.name,
+      district: seg.district || '',
+      aliases: [seg.name],
+      villages,
+      lok_sabha: seg.lok_sabha || '',
+    };
   });
 
   return {
@@ -91,7 +99,15 @@ function buildStatewideLocationConfig(stateSlug) {
     const key = mapReference.normAC(seg.name);
     const villages = villagesByAc[key] || [];
     for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
-    return { name: seg.name, district: seg.district || '', aliases: [seg.name], villages };
+    // `mandals` and `keywords` are left unset, not set to []: the map carries no
+    // mandal layer, so they are operator-entered and the schema default applies.
+    return {
+      name: seg.name,
+      district: seg.district || '',
+      aliases: [seg.name],
+      villages,
+      lok_sabha: seg.lok_sabha || '',
+    };
   });
 
   return {
@@ -109,6 +125,40 @@ function buildStatewideLocationConfig(stateSlug) {
     city_to_district_map,
   };
 }
+/**
+ * Carry operator-entered segment vocabulary across a location_config rebuild.
+ *
+ * `name`, `district`, `aliases`, `villages` and `lok_sabha` all come from the
+ * bundled map and are regenerated correctly every time. `mandals` and
+ * `keywords` do not exist in the map — they are typed in by hand — so a map
+ * re-pick that assigned a freshly-built config would silently delete them, with
+ * no trace and no warning, and the classifier would quietly stop placing posts
+ * it had been placing the day before.
+ *
+ * Matched on the normalized segment NAME, because that is the only identifier
+ * both sides share; a seat that is no longer in the new selection drops its
+ * vocabulary along with the seat, which is correct.
+ */
+const carryOverSegmentVocabulary = (nextConfig, previousConfig) => {
+  const prev = Array.isArray(previousConfig?.assembly_segments) ? previousConfig.assembly_segments : [];
+  if (!prev.length || !Array.isArray(nextConfig?.assembly_segments)) return nextConfig;
+
+  const key = (v) => String(v || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9]+/g, '').trim();
+  const byName = new Map();
+  for (const seg of prev) {
+    const k = key(seg?.name);
+    if (k) byName.set(k, seg);
+  }
+
+  for (const seg of nextConfig.assembly_segments) {
+    const old = byName.get(key(seg.name));
+    if (!old) continue;
+    if (Array.isArray(old.mandals) && old.mandals.length) seg.mandals = old.mandals;
+    if (Array.isArray(old.keywords) && old.keywords.length) seg.keywords = old.keywords;
+  }
+  return nextConfig;
+};
+
 const eventController = require('./eventController');
 const candidateController = require('./candidateController');
 const boothImportController = require('./boothImportController');
@@ -885,7 +935,11 @@ const superAdminController = {
         const missingSegments = !(current?.location_config?.assembly_segments?.length);
         if (slugChanged || missingSegments) {
           const statewide = buildStatewideLocationConfig(update.state_config.state_slug);
-          if (statewide) update.location_config = statewide;
+          // Operator-entered mandals/keywords survive a state rebuild too. A
+          // genuine state change drops almost all of them (different seat
+          // names), which is right; `missingSegments` on the SAME state would
+          // otherwise discard a vocabulary that is still valid.
+          if (statewide) update.location_config = carryOverSegmentVocabulary(statewide, current?.location_config);
         }
       }
 
@@ -993,7 +1047,8 @@ const superAdminController = {
       const tenant = await Tenant.findOne({ id: tenantId });
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
 
-      tenant.location_config = location_config;
+      // Operator-entered mandals/keywords survive the rebuild — see above.
+      tenant.location_config = carryOverSegmentVocabulary(location_config, tenant.location_config);
       // keep the politician's profile region in sync with the map pick
       if (tenant.political_config) {
         tenant.political_config.constituency = location_config.region_name;
@@ -1018,6 +1073,164 @@ const superAdminController = {
     } catch (error) {
       console.error('[updateTenantLocation]', error);
       res.status(500).json({ message: error.message });
+    }
+  },
+
+  /**
+   * PUT /tenants/:tenantId/segment-vocabulary
+   * Body: { constituency, mandals: [{ name, aliases? }], keywords: [String] }
+   *
+   * The only writer for the two parts of the constituency master the bundled
+   * map cannot supply. Everything else on a segment is map-derived and is
+   * rebuilt from the map on every re-pick; these are typed in.
+   *
+   * REPLACES both lists for the named segment rather than merging, so removing
+   * a bad keyword is possible at all — a merge-only endpoint can add a term
+   * that places posts wrongly and never take it back.
+   *
+   * Scoped to ONE named segment per call. A whole-config PUT would let a stale
+   * client round-trip an old copy of every other seat's vocabulary back over
+   * the current one.
+   */
+  updateSegmentVocabulary: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const { constituency, mandals, keywords } = req.body || {};
+      if (!constituency || !String(constituency).trim()) {
+        return res.status(400).json({ message: 'constituency is required' });
+      }
+
+      const tenant = await Tenant.findOne({ id: tenantId });
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const segments = Array.isArray(tenant.location_config?.assembly_segments)
+        ? tenant.location_config.assembly_segments
+        : [];
+      const key = (v) => String(v || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9]+/g, '').trim();
+      const target = segments.find((sg) => key(sg?.name) === key(constituency));
+      if (!target) {
+        return res.status(404).json({
+          message: `"${constituency}" is not an assembly segment in this tenant's location config`,
+        });
+      }
+
+      // A term the classifier's normalizer reduces to nothing. `_normLoc` there
+      // and `key` here both keep only [a-z0-9], so a Telugu or Devanagari term
+      // normalizes to '' and is never put in the keyword/mandal index at all.
+      // It must be REFUSED rather than dropped: saved silently, it came back as
+      // an empty list with a 200, which reads as "the save did not work".
+      // (Posts are translated to English before classification, which is why the
+      // whole matcher is Latin-only — so transliterate, e.g. 'Tirumala'.)
+      const unmatchable = (arr) => (Array.isArray(arr) ? arr : [])
+        .map((v) => String((typeof v === 'string' ? v : v?.name) || '').trim())
+        .filter((t) => t.length > 0 && !key(t));
+
+      // Trim, drop blanks, de-duplicate. An empty array is a legitimate value
+      // (it clears the list); `undefined` means "leave this list alone".
+      const cleanList = (arr) => {
+        const out = [];
+        const seen = new Set();
+        for (const v of (Array.isArray(arr) ? arr : [])) {
+          const t = String(v || '').trim();
+          const k = key(t);
+          if (!t || !k || seen.has(k)) continue;
+          seen.add(k);
+          out.push(t);
+        }
+        return out;
+      };
+
+      if (mandals !== undefined) {
+        if (!Array.isArray(mandals)) return res.status(400).json({ message: 'mandals must be an array' });
+        const badM = unmatchable(mandals);
+        if (badM.length) {
+          return res.status(400).json({
+            message: `These mandal names cannot be matched — write them in English letters: ${badM.join(', ')}`,
+          });
+        }
+        const out = [];
+        const seen = new Set();
+        for (const m of mandals) {
+          const name = String((typeof m === 'string' ? m : m?.name) || '').trim();
+          const k = key(name);
+          if (!name || !k || seen.has(k)) continue;
+          seen.add(k);
+          out.push({ name, aliases: cleanList(typeof m === 'object' ? m?.aliases : []) });
+        }
+        target.mandals = out;
+      }
+
+      if (keywords !== undefined) {
+        if (!Array.isArray(keywords)) return res.status(400).json({ message: 'keywords must be an array' });
+        // Two characters matches far too much text to be a location signal, and
+        // the classifier's own single-token tier already refuses anything
+        // shorter than three — a rejected-at-entry term beats one that is
+        // accepted, listed in the UI, and silently never matches.
+        const tooShort = keywords.filter((k) => String(k || '').trim().length > 0 && String(k).trim().length < 3);
+        if (tooShort.length) {
+          return res.status(400).json({
+            message: `Keywords must be at least 3 characters: ${tooShort.join(', ')}`,
+          });
+        }
+
+        const badK = unmatchable(keywords);
+        if (badK.length) {
+          return res.status(400).json({
+            message: `These keywords cannot be matched — write them in English letters: ${badK.join(', ')}`,
+          });
+        }
+        target.keywords = cleanList(keywords);
+      }
+
+      tenant.markModified('location_config.assembly_segments');
+      tenant.updated_at = new Date();
+      await tenant.save();
+
+      // The classifier caches the built index per tenant; without this the new
+      // vocabulary does not take effect until the TTL happens to expire.
+      try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+      try { require('../services/tenantGeoService').invalidateTenantGeo(tenantId); } catch (e) { /* non-fatal */ }
+
+      return res.json({
+        ok: true,
+        constituency: target.name,
+        mandals: target.mandals || [],
+        keywords: target.keywords || [],
+      });
+    } catch (error) {
+      console.error('[updateSegmentVocabulary]', error);
+      return res.status(500).json({ message: error.message });
+    }
+  },
+
+  /**
+   * GET /tenants/:tenantId/segment-vocabulary
+   * The segment list with its operator vocabulary and map-derived PC, for the
+   * editor. Villages are EXCLUDED — they are the ~0.5MB tagging blob and the
+   * editor does not show them.
+   */
+  listSegmentVocabulary: async (req, res) => {
+    try {
+      const { tenantId } = req.params;
+      const tenant = await Tenant.findOne(
+        { id: tenantId },
+        { 'location_config.assembly_segments': 1, id: 1 },
+      ).lean();
+      if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
+
+      const segments = (tenant.location_config?.assembly_segments || []).map((sg) => ({
+        name: sg.name,
+        district: sg.district || '',
+        lok_sabha: sg.lok_sabha || '',
+        mandals: sg.mandals || [],
+        keywords: sg.keywords || [],
+        village_count: Array.isArray(sg.villages) ? sg.villages.length : 0,
+      }));
+
+      return res.json({ ok: true, segments, segment_count: segments.length });
+    } catch (error) {
+      console.error('[listSegmentVocabulary]', error);
+      return res.status(500).json({ message: error.message });
     }
   },
 

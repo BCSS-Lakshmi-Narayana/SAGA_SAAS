@@ -196,6 +196,42 @@ const alertSchema = new mongoose.Schema({
     processed_at: { type: Date,   default: null }
   },
   /**
+   * Where the post this alert is about happened — COPIED FROM
+   * Content.detected_location when the alert is raised, exactly as `political`
+   * below is, and deliberately never re-classified here.
+   *
+   * THE BUG THIS FIXES: controllers/leaderPopularityController unions
+   * Grievance + Alert + NewsArticle and matches every arm on
+   * `detected_location.constituency`. Grievances are placed at ingest and
+   * articles by rssAnalysisService, but alerts had no such field at all — so
+   * the alerts arm of that union returned zero rows for every constituency,
+   * every time, while reporting a successful aggregation.
+   *
+   * Copied rather than re-matched because the alert's post has already been
+   * through the classifier: re-running it would spend a second translation /
+   * lookup to answer a question already answered, and any drift between the two
+   * runs would put an alert in a different constituency from the very post it
+   * is about.
+   *
+   * Same six fields as Content.detected_location and nothing more. `confidence`
+   * and `source` are NOT mirrored from NewsArticle's wider shape, because
+   * Content does not persist them — the fields would be permanently empty here
+   * and read as "no confidence" rather than "not recorded".
+   *
+   * Absent on alerts raised from a post the location pass never saw (velocity
+   * spikes on unanalysed content). An empty constituency means UNPLACED, never
+   * "not in a constituency".
+   */
+  detected_location: {
+    location_found: { type: Boolean, default: false },
+    district: { type: String, default: '' },
+    city: { type: String, default: '' },
+    state: { type: String, default: '' },
+    constituency: { type: String, default: '' },
+    keyword_matched: { type: String, default: '' },
+  },
+
+  /**
    * The target-aware verdict for the post this alert is about, copied from
    * Content.political when the alert is raised.
    *
@@ -331,6 +367,9 @@ alertSchema.index({ created_at: -1, id: -1 });
 alertSchema.index({ status: 1, created_at: -1, id: -1 });
 
 // ─── Lookup / join indexes ───
+// leaderPopularityController matches on this field for every constituency it
+// reports, and the backfill script scans for rows that still lack it.
+alertSchema.index({ 'detected_location.constituency': 1 });
 alertSchema.index({ content_id: 1 });
 alertSchema.index({ content_ref_id: 1 });
 alertSchema.index({ source_id: 1 });

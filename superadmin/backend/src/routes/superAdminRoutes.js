@@ -36,6 +36,10 @@ router.get('/tenants/:tenantId/:type/activity', superAdminController.getTenantAc
 router.put('/tenants/:tenantId/:type', canManage, superAdminController.updateTenant);
 router.put('/tenants/:tenantId/:type/account', canManage, superAdminController.updateTenantPrimaryAccount);
 router.put('/tenants/:tenantId/:type/location', canManage, superAdminController.updateTenantLocation);
+// Mandals/taluks + free-form AC keywords (the operator-entered half of the
+// constituency master). Political AND state tenants, unlike /location above.
+router.get('/tenants/:tenantId/:type/segment-vocabulary', canManage, superAdminController.listSegmentVocabulary);
+router.put('/tenants/:tenantId/:type/segment-vocabulary', canManage, superAdminController.updateSegmentVocabulary);
 router.get('/tenants/:tenantId/:type/default-prompts', superAdminController.getTenantDefaultPrompts);
 router.post('/tenants/:tenantId/:type/branding-upload', canManage, superAdminController.uploadTenantBranding);
 // Read-only image proxy — branding urls are relative to the tenant's saga backend.

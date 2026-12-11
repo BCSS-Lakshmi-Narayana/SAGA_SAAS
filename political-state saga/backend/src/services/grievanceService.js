@@ -91,7 +91,7 @@ const _VILLAGE_STOPWORDS = new Set([
     'gram', 'village', 'mandal', 'district', 'state', 'india'
 ]);
 
-const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acList: [], acByKey: new Map(), villageIndex: new Map(), stateName: '', regionName: '', defaultDistrict: '' };
+const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acList: [], acByKey: new Map(), villageIndex: new Map(), mandalIndex: new Map(), keywordIndex: new Map(), lokSabhaByAc: new Map(), stateName: '', regionName: '', defaultDistrict: '' };
 
 // Build the tenant's DYNAMIC location matcher from location_config.assembly_segments
 // (set by the super-admin map picker). No hardcoded region.
@@ -114,14 +114,21 @@ const buildTenantLocationConfig = async (tenantId) => {
         if (segments.length) {
             const acByKey = new Map();
             const villageIndex = new Map();
+            const mandalIndex = new Map();
+            const keywordIndex = new Map();
+            const lokSabhaByAc = new Map();
             const acNames = [];
             const acList = [];
             for (const s of segments) {
                 if (!s.name) continue;
                 const ac = s.name;
                 const district = s.district || '';
+                const lokSabha = s.lok_sabha || '';
                 acNames.push(ac);
-                acList.push({ ac, district });
+                acList.push({ ac, district, lok_sabha: lokSabha });
+                // AC -> parent PC, so a report can group seats by Lok Sabha without
+                // the PC ever being written onto an individual grievance or alert.
+                if (lokSabha) lokSabhaByAc.set(_normLoc(ac), lokSabha);
                 const aliases = (Array.isArray(s.aliases) && s.aliases.length) ? s.aliases : [ac];
                 for (const a of [ac, ...aliases]) {
                     const k = _normLoc(a);
@@ -131,6 +138,22 @@ const buildTenantLocationConfig = async (tenantId) => {
                     const k = _normLoc(v);
                     if (k && !villageIndex.has(k)) villageIndex.set(k, { ac, district, village: v });
                 }
+                // Mandals/taluks: a name AND its aliases both resolve to the AC.
+                for (const m of (Array.isArray(s.mandals) ? s.mandals : [])) {
+                    const names = [m?.name, ...(Array.isArray(m?.aliases) ? m.aliases : [])].filter(Boolean);
+                    for (const n of names) {
+                        const k = _normLoc(n);
+                        if (k && !mandalIndex.has(k)) mandalIndex.set(k, { ac, district, mandal: m.name || n });
+                    }
+                }
+                // Operator-written tokens. `first one wins` on a collision, same as
+                // villages — two ACs claiming 'TTD' is a config error, and silently
+                // preferring the later segment would make placement depend on the
+                // order the map happened to enumerate seats in.
+                for (const kw of (Array.isArray(s.keywords) ? s.keywords : [])) {
+                    const k = _normLoc(kw);
+                    if (k && !keywordIndex.has(k)) keywordIndex.set(k, { ac, district, keyword: kw });
+                }
             }
             cfg = {
                 hasConfig: acNames.length > 0,
@@ -138,6 +161,9 @@ const buildTenantLocationConfig = async (tenantId) => {
                 acList,
                 acByKey,
                 villageIndex,
+                mandalIndex,
+                keywordIndex,
+                lokSabhaByAc,
                 stateName: lc.state_name || '',
                 regionName: lc.region_name || '',
                 defaultDistrict: (Array.isArray(lc.districts) && lc.districts[0]) || lc.region_name || ''
@@ -237,7 +263,26 @@ const matchConstituencyInText = (text, cfg) => {
             }
         }
     }
-    // 2) AC name / alias match
+    // 2) Mandal / taluk match -> its AC. Between village and AC: more specific
+    //    than the seat name, less specific than a single village.
+    //    Optional-chained because a cfg cached by a process that started before
+    //    these tiers existed has no such Map, and reading .get on undefined
+    //    would turn a missing tier into a thrown classification.
+    for (let n = 3; n >= 1; n--) {
+        for (let i = 0; i + n <= words.length; i++) {
+            const gram = words.slice(i, i + n).join(' ');
+            if (n === 1 && (gram.length < 4 || _VILLAGE_STOPWORDS.has(gram))) continue;
+            const hit = cfg.mandalIndex?.get(gram);
+            if (hit) {
+                return {
+                    constituency: hit.ac, district: hit.district || null,
+                    city: _titleCase(hit.mandal || gram), keyword_matched: gram,
+                    confidence: 0.93, source: 'mandal_match'
+                };
+            }
+        }
+    }
+    // 3) AC name / alias match
     for (let n = 3; n >= 1; n--) {
         for (let i = 0; i + n <= words.length; i++) {
             const gram = words.slice(i, i + n).join(' ');
@@ -252,7 +297,35 @@ const matchConstituencyInText = (text, cfg) => {
             }
         }
     }
+    // 4) Operator keyword match. LAST and lowest-confidence on purpose: the list
+    //    is free text with no map behind it, so a loose entry here must never
+    //    outrank a real place name. `city` is left EMPTY rather than echoing the
+    //    keyword — 'TTD' is not a city, and writing it into that field would put
+    //    an institution name on the map where a place belongs.
+    for (let n = 3; n >= 1; n--) {
+        for (let i = 0; i + n <= words.length; i++) {
+            const gram = words.slice(i, i + n).join(' ');
+            if (n === 1 && (gram.length < 3 || _VILLAGE_STOPWORDS.has(gram))) continue;
+            const hit = cfg.keywordIndex?.get(gram);
+            if (hit) {
+                return {
+                    constituency: hit.ac, district: hit.district || null,
+                    city: '', keyword_matched: hit.keyword || gram,
+                    confidence: 0.85, source: 'keyword_match'
+                };
+            }
+        }
+    }
     return null;
+};
+
+/**
+ * The Lok Sabha a constituency sits inside, or '' when the tenant's config does
+ * not say. Derived, never stored per row — see Tenant.location_config.
+ */
+const lokSabhaForConstituency = (cfg, constituency) => {
+    if (!constituency) return '';
+    return cfg?.lokSabhaByAc?.get(_normLoc(constituency)) || '';
 };
 
 // Detect the tenant's constituency from text, translating Telugu → English first
@@ -2541,6 +2614,7 @@ module.exports = {
     // tenant-scoped location config + matcher instead of duplicating the logic
     // or falling back to a static keyword list.
     buildTenantLocationConfig,
+    lokSabhaForConstituency,
     detectConstituencyFromText,
     fetchKeywordGrievances,
     createGrievanceFromPost,
@@ -2553,6 +2627,11 @@ module.exports = {
     getActiveKeywordsCached,
     __private: {
         archiveMentionMediaForStorage,
-        upsertXGrievancesForSource
+        upsertXGrievancesForSource,
+        // The offline matcher, exposed for tests only. It takes a cfg object and
+        // returns a verdict with no database and no network, so the tier order
+        // (village > mandal > AC > keyword) can be pinned directly instead of
+        // inferred from the shape of the source file.
+        matchConstituencyInText
     }
 };

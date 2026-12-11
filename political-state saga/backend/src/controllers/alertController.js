@@ -1355,6 +1355,10 @@ const investigateLink = async (req, res) => {
         content_ref_id: contentRecord?.id || null,
         source_id: existingSource?.id || null, // Link to source if monitored
         source_category: existingSource?.category || null,
+        // Where the post happened — see Alert.detected_location. Only present
+        // when the investigated URL already had a Content row that the location
+        // pass had reached; an on-demand investigation of a fresh URL has none.
+        detected_location: contentRecord?.detected_location || undefined,
         published_at: contentRecord?.published_at || metadata.published_at || null,
         title: metadata.title || metadata.text?.substring(0, 100) || 'Investigated Post',
         description: metadata.description || metadata.text || '',

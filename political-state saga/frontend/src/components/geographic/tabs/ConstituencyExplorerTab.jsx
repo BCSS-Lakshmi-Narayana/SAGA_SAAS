@@ -45,6 +45,7 @@ const ConstituencyExplorerTab = () => {
   const [selected, setSelected] = useState(null);
   const [subTab, setSubTab] = useState('overview');
   const [compareWith, setCompareWith] = useState('');
+  const [pc, setPc] = useState('');            // Lok Sabha filter ('' = all)
 
   const rows = useMemo(() => leaderboard?.data || [], [leaderboard]);
 
@@ -52,7 +53,21 @@ const ConstituencyExplorerTab = () => {
     if (!selected && rows.length) setSelected(rows[0].constituency);
   }, [rows, selected]);
 
-  const filtered = search ? rows.filter((r) => r.constituency.toLowerCase().includes(search.toLowerCase())) : rows;
+  /**
+   * The parliamentary tier, DERIVED from the rows the leaderboard already
+   * returned — `lok_sabha` comes from the tenant's own location_config, so a
+   * PC can never be offered here with no seats behind it. Seats with no PC are
+   * simply absent from the dropdown; they stay visible under 'All'.
+   */
+  const lokSabhas = useMemo(() => (
+    [...new Set(rows.map((r) => r.lok_sabha).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+  ), [rows]);
+
+  // Both filters, not either: a search inside a chosen PC must stay inside it.
+  const filtered = useMemo(() => rows.filter((r) => (
+    (!search || r.constituency.toLowerCase().includes(search.toLowerCase()))
+    && (!pc || r.lok_sabha === pc)
+  )), [rows, search, pc]);
 
   const { detail, narrative, loading: detailLoading } = useConstituencyDetail(selected, 90);
   const { data: comparison, loading: comparisonLoading } = useConstituencyComparison(selected, compareWith || null, 90);
@@ -63,7 +78,11 @@ const ConstituencyExplorerTab = () => {
         <div className="p-3 border-b border-slate-100">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-bold text-slate-800">Constituency Explorer</h3>
-            <span className="text-[10px] font-semibold text-slate-400">{rows.length} seats</span>
+            <span className="text-[10px] font-semibold text-slate-400">
+              {/* The filtered count, with the total alongside it — "12 seats"
+                  alone reads as the tenant having twelve. */}
+              {filtered.length === rows.length ? `${rows.length} seats` : `${filtered.length} of ${rows.length} seats`}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-yellow-500/30 focus-within:border-yellow-400 transition-all">
             <Search className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" />
@@ -75,6 +94,18 @@ const ConstituencyExplorerTab = () => {
               className="text-xs bg-transparent border-none outline-none w-full text-slate-700"
             />
           </div>
+          {/* Only when the tenant's config actually carries the tier. An empty
+              dropdown would read as "this state has no Lok Sabha seats". */}
+          {lokSabhas.length > 0 && (
+            <select
+              value={pc}
+              onChange={(e) => setPc(e.target.value)}
+              className="mt-2 w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-400 transition-all"
+            >
+              <option value="">All Lok Sabha seats</option>
+              {lokSabhas.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          )}
         </div>
         <div className="max-h-[620px] overflow-y-auto">
           {leaderboardLoading ? (
@@ -92,7 +123,14 @@ const ConstituencyExplorerTab = () => {
                 className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-50 last:border-0 text-left transition-colors relative ${selected === r.constituency ? 'bg-yellow-50' : 'hover:bg-slate-50'}`}
               >
                 {selected === r.constituency && <span className="absolute left-0 top-0 bottom-0 w-0.5 bg-yellow-600" />}
-                <span className={`text-xs font-semibold truncate ${selected === r.constituency ? 'text-yellow-800' : 'text-slate-700'}`}>{r.constituency}</span>
+                <span className="min-w-0">
+                  <span className={`block text-xs font-semibold truncate ${selected === r.constituency ? 'text-yellow-800' : 'text-slate-700'}`}>{r.constituency}</span>
+                  {/* Rendered only when present — an absent PC is unconfigured,
+                      not a seat outside every parliamentary constituency. */}
+                  {r.lok_sabha && (
+                    <span className="block text-[10px] text-slate-400 truncate">{r.lok_sabha}</span>
+                  )}
+                </span>
                 <BucketBadge bucket={r.bucket} />
               </button>
             ))

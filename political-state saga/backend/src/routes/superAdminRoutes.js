@@ -57,6 +57,11 @@ router.get('/tenants/:tenantId/activity', superAdminController.getTenantActivity
 router.put('/tenants/:tenantId', superAdminController.updateTenant);
 router.put('/tenants/:tenantId/account', superAdminController.updateTenantPrimaryAccount);
 router.put('/tenants/:tenantId/location', superAdminController.updateTenantLocation);
+// The two parts of the constituency master the bundled map cannot supply:
+// mandals/taluks and free-form AC keywords. Everything else on a segment is
+// map-derived. Behind the same service-key guard as every route in this file.
+router.get('/tenants/:tenantId/segment-vocabulary', superAdminController.listSegmentVocabulary);
+router.put('/tenants/:tenantId/segment-vocabulary', superAdminController.updateSegmentVocabulary);
 router.get('/tenants/:tenantId/default-prompts', superAdminController.getTenantDefaultPrompts);
 router.post('/tenants/:tenantId/branding-upload', superAdminController.uploadTenantBranding);
 router.put('/tenants/:tenantId/branding', superAdminController.updateTenantBranding);

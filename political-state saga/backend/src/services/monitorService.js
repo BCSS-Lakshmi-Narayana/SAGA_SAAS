@@ -1702,6 +1702,9 @@ const scanSourceOnce = async (source, options = {}) => {
       // The stance verdict for the post, so an alert can be read through
       // labels.js / lib/sentiment.js without a second lookup. Undefined when the
       // post was never politically classified (RULE 2 handles that case).
+      // Where the post happened, so the alert joins the per-constituency
+      // rollups. Copied, never re-matched — see Alert.detected_location.
+      detected_location: content.detected_location || undefined,
       political: content.political || undefined,
     };
 
@@ -2106,6 +2109,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       const alert = new Alert({
         content_id: content.id,
         candidate_id: content.candidate_id || null,
+        // Where the post happened — see Alert.detected_location. Undefined (not
+        // an empty object) when the post was never placed, so the schema default
+        // leaves `location_found: false` rather than asserting a blank location.
+        detected_location: content.detected_location || undefined,
         analysis_id: analysis.id,
         alert_type: hasKeywordMatch ? 'keyword_risk' : 'ai_risk',
         risk_level: alertRiskLevel,
@@ -2244,6 +2251,9 @@ const rescanContent = async (tenantId) => {
         source_category: contentSource?.category || null,
         matched_keywords: await matchConfiguredKeywords(content.text || content.scraped_content, keywords),
         matched_keywords_normalized: [], // deprecated, use matched_keywords instead
+        // Where the post happened, so the alert joins the per-constituency
+        // rollups. Copied, never re-matched — see Alert.detected_location.
+        detected_location: content.detected_location || undefined,
         // Stance verdict, so a rescan-produced alert reads like any other.
         political: content.political || undefined,
       };

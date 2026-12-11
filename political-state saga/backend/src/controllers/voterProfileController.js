@@ -21,6 +21,7 @@ const Candidate = require('../models/Candidate');
 const Booth = require('../models/Booth');
 const Voter = require('../models/Voter');
 const BoothRollImport = require('../models/BoothRollImport');
+const Grievance = require('../models/Grievance');
 const { resolveTenantSeats } = require('./boothImportController');
 const { withTenant } = require('../utils/tenantFilter');
 
@@ -502,4 +503,297 @@ const listVoterProfiles = async (req, res) => {
   }
 };
 
-module.exports = { listVoterProfiles, getVoterProfile, getBoothLevelData, compareBoothYears };
+/**
+ * Resolve a BOOTH-level request to exactly ONE seat.
+ *
+ * `:constituency` may name an AREA (a whole state, a PC) rather than a seat —
+ * `getBoothLevelData` handles that by falling back to `seats[0]` and telling the
+ * UI to render a seat picker. A booth request cannot do the same: part 42 exists
+ * in every seat, so silently picking the first one would answer with a DIFFERENT
+ * seat's booth and look entirely plausible. An area request must therefore name
+ * the seat in `?ac=`.
+ *
+ * Returns { error: {status, body} } or { seat, roll, all }.
+ */
+const resolveBoothRequest = async (req, decoded) => {
+  const { isSingleSeat, forbidden, seats } = await resolveRequestedSeats(req, decoded);
+  if (forbidden) {
+    return { error: { status: 403, body: { success: false, code: 'CONSTITUENCY_FORBIDDEN', message: 'You are not authorized to view this constituency' } } };
+  }
+
+  const askedAc = normalizeConstituencyKey(req.query.ac || '');
+  let seat;
+  if (isSingleSeat) {
+    [seat] = seats;
+  } else if (askedAc) {
+    seat = seats.find((x) => x.constituency_key === askedAc || normalizeConstituencyKey(x.constituency) === askedAc);
+    if (!seat) {
+      return { error: { status: 404, body: { success: false, message: `"${req.query.ac}" is not a constituency you can see in "${decoded}"` } } };
+    }
+  } else {
+    return {
+      error: {
+        status: 400,
+        body: {
+          success: false,
+          code: 'AC_REQUIRED',
+          message: `"${decoded}" covers more than one constituency — name one in ?ac= to read a booth`,
+          constituencies: seats.map((x) => x.constituency),
+        },
+      },
+    };
+  }
+  if (!seat) return { error: { status: 404, body: { success: false, message: `No constituency "${decoded}" for this tenant` } } };
+
+  // The SAME roll selection getBoothLevelData uses, so a booth's roster and the
+  // metrics shown beside it always come from one roll rather than two years.
+  const { byKey, all } = await committedRollsFor(req, [seat], req.query.year);
+  const roll = byKey.get(seat.constituency_key);
+  if (!roll) {
+    return { error: { status: 404, body: { success: false, message: `No committed roll for "${seat.constituency}"${req.query.year ? ` in ${req.query.year}` : ''}` } } };
+  }
+  return { seat, roll, all };
+};
+
+// Stored gender values behind each filter bucket. 'other' also catches
+// 'Unknown' so the buckets partition the roll exactly — a voter whose gender the
+// ECI export left blank must appear under some filter, not vanish from all four.
+const GENDER_FILTER = {
+  male: ['Male'],
+  female: ['Female'],
+  third: ['Third'],
+  other: ['Other', 'Unknown'],
+};
+
+/* GET /api/voter-profiles/:constituency/booths/:part/voters
+ *       ?page&pageSize&search&gender[&ac&year]
+ *
+ * The electors of one booth, paginated and searchable.
+ *
+ * The roll has been imported and stored since the booth importer shipped — ~250k
+ * rows per seat in `booth_voters` — and nothing served it. `getBoothLevelData`
+ * returns the BOOTH rows (part, locality, polling station, elector counts), which
+ * is booth metrics, not the roster.
+ *
+ * Search runs on the `name_lc` / `relation_lc` / `house_no_lc` twins the importer
+ * writes, NOT on `$toLower` of the live fields: the latter cannot use an index and
+ * would scan the booth on every keystroke.
+ */
+const getBoothVoters = async (req, res) => {
+  try {
+    const decoded = decodeURIComponent(req.params.constituency || '');
+    const part = Number(req.params.part);
+    if (!Number.isFinite(part)) {
+      return res.status(400).json({ success: false, message: 'part must be a number' });
+    }
+
+    const resolved = await resolveBoothRequest(req, decoded);
+    if (resolved.error) return res.status(resolved.error.status).json(resolved.error.body);
+    const { seat, roll } = resolved;
+
+    const booth = await Booth.findOne(withTenant(req, { import_id: roll.id, part }))
+      .select('-_id part locality polling_station electors_male electors_female electors_third_gender electors_unclassified electors_total metrics voter_count')
+      .lean();
+    if (!booth) {
+      return res.status(404).json({ success: false, message: `No booth ${part} in the ${roll.roll_year ?? 'current'} roll for "${seat.constituency}"` });
+    }
+
+    // Capped at 200: a booth is ~900 electors and an uncapped pageSize would let
+    // one request pull a whole seat's roll through this handler.
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const genderFilter = String(req.query.gender || '').trim().toLowerCase();
+
+    const filter = withTenant(req, { constituency_key: seat.constituency_key, import_id: roll.id, part });
+    if (search) {
+      const rx = new RegExp(escapeRegex(search));
+      filter.$or = [
+        { name_lc: rx },
+        { relation_lc: rx },
+        { house_no_lc: rx },
+        // voter_id is stored upper-case, so it needs its own case-insensitive term.
+        { voter_id: new RegExp(escapeRegex(search), 'i') },
+      ];
+    }
+    if (genderFilter && genderFilter !== 'all' && GENDER_FILTER[genderFilter]) {
+      filter.gender = { $in: GENDER_FILTER[genderFilter] };
+    }
+
+    const [total, voters] = await Promise.all([
+      Voter.countDocuments(filter),
+      Voter.find(filter)
+        .select('-_id sl voter_id name relation house_no age gender')
+        .sort({ sl: 1 })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .lean(),
+    ]);
+
+    const { metrics, voter_count: unfiltered, ...summary } = booth;
+    return res.json({
+      success: true,
+      constituency: seat.constituency,
+      key: seat.constituency_key,
+      roll_year: roll.roll_year ?? null,
+      part,
+      summary,
+      // Precomputed at import, never recomputed on a read.
+      metrics: metrics || null,
+      counts: metrics?.counts || null,
+      // Both totals, because they answer different questions: how many electors
+      // this booth has, and how many the current filter matched. One number
+      // labelled 'total' under an active search reads as the booth shrinking.
+      total_unfiltered: unfiltered || 0,
+      total,
+      page,
+      pageSize,
+      pages: Math.max(1, Math.ceil(total / pageSize)),
+      voters,
+    });
+  } catch (err) {
+    console.error('[voterProfile] booth-voters error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load booth voter list' });
+  }
+};
+
+/**
+ * Sentiment + top topics for one grievance $match.
+ *
+ * The vocabulary and the neutral/moderate union are copied EXACTLY from
+ * constituencyIntelligenceController's seat aggregation. A booth sits inside a
+ * seat, so if these two counted sentiment differently the booth figures would
+ * contradict the seat figures displayed directly above them.
+ */
+const aggregateBoothSentiment = async (match) => {
+  const [sent, topics] = await Promise.all([
+    Grievance.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
+          negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
+          // 'neutral' is canonical; rows written before D1b may carry 'moderate'.
+          neutral: { $sum: { $cond: [{ $in: ['$analysis.sentiment', ['neutral', 'moderate']] }, 1, 0] } },
+        },
+      },
+    ]),
+    Grievance.aggregate([
+      { $match: { ...match, 'analysis.campaign_topic': { $nin: [null, ''] } } },
+      { $group: { _id: '$analysis.campaign_topic', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $limit: 5 },
+    ]),
+  ]);
+  const row = sent[0] || { total: 0, positive: 0, negative: 0, neutral: 0 };
+  return {
+    total: row.total || 0,
+    positive: row.positive || 0,
+    negative: row.negative || 0,
+    neutral: row.neutral || 0,
+    topics: topics.map((t) => ({ topic: t._id, count: t.count })),
+  };
+};
+
+/* GET /api/voter-profiles/:constituency/booths/:part/sentiment?days[&ac&year]
+ *
+ * What people near one booth are saying.
+ *
+ * There is no booth id on a grievance and there never will be — posts are placed
+ * to a CONSTITUENCY (and, where a village matched, a city). So this matches the
+ * booth's LOCALITY name against `detected_location.city` and falls back to the
+ * whole seat when that finds nothing.
+ *
+ * `scope` in the response says which of the two actually ran, and it is the most
+ * important field here: a seat-wide figure presented as a booth figure is a
+ * confident wrong answer, and the two are indistinguishable without it. `none`
+ * means the booth has no locality to match on — not that sentiment is neutral.
+ */
+const getBoothSentiment = async (req, res) => {
+  try {
+    const decoded = decodeURIComponent(req.params.constituency || '');
+    const part = Number(req.params.part);
+    if (!Number.isFinite(part)) {
+      return res.status(400).json({ success: false, message: 'part must be a number' });
+    }
+
+    const resolved = await resolveBoothRequest(req, decoded);
+    if (resolved.error) return res.status(resolved.error.status).json(resolved.error.body);
+    const { seat, roll } = resolved;
+
+    // Summary row only — the voter roll is not touched for a sentiment read.
+    const booth = await Booth.findOne(withTenant(req, { import_id: roll.id, part }))
+      .select('-_id part locality polling_station electors_total')
+      .lean();
+    if (!booth) {
+      return res.status(404).json({ success: false, message: `No booth ${part} in the ${roll.roll_year ?? 'current'} roll for "${seat.constituency}"` });
+    }
+
+    const base = withTenant(req, {
+      is_active: true,
+      'detected_location.constituency': new RegExp(`^${escapeRegex(seat.constituency)}$`, 'i'),
+    });
+    const days = Number(req.query.days);
+    if (days > 0) base.post_date = { $gte: new Date(Date.now() - days * 86400000) };
+
+    // Tokens of 4+ characters, bracketed qualifiers ('(U)', '(Rural)') dropped.
+    // Shorter tokens match half a district: 'KR' or 'New' would pull in posts
+    // from everywhere and present them as this booth's.
+    const tokens = String(booth.locality || '')
+      .replace(/\([^)]*\)/g, ' ')
+      .split(/[^A-Za-z0-9]+/)
+      .filter((t) => t.length >= 4);
+
+    let scope = 'none';
+    let agg = null;
+    let matchedOn = '';
+
+    if (tokens.length) {
+      const rx = new RegExp(`(^|[^a-z0-9])(${tokens.map(escapeRegex).join('|')})([^a-z0-9]|$)`, 'i');
+      const local = await aggregateBoothSentiment({ ...base, 'detected_location.city': { $regex: rx } });
+      if (local.total > 0) {
+        agg = local;
+        scope = 'locality';
+        matchedOn = booth.locality;
+      }
+    }
+
+    if (!agg) {
+      // No post mentions this locality. The seat's own figure is still useful,
+      // but it is NOT this booth's — hence scope: 'constituency'.
+      agg = await aggregateBoothSentiment(base);
+      scope = 'constituency';
+      matchedOn = seat.constituency;
+    }
+
+    return res.json({
+      success: true,
+      constituency: seat.constituency,
+      key: seat.constituency_key,
+      roll_year: roll.roll_year ?? null,
+      part,
+      locality: booth.locality || '',
+      polling_station: booth.polling_station || '',
+      electors_total: booth.electors_total || 0,
+      // Which question was actually answered. Read this before the numbers.
+      scope,
+      matched_on: matchedOn,
+      days: days > 0 ? days : null,
+      ...agg,
+    });
+  } catch (err) {
+    console.error('[voterProfile] booth-sentiment error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load booth sentiment' });
+  }
+};
+
+module.exports = {
+  listVoterProfiles,
+  getVoterProfile,
+  getBoothLevelData,
+  compareBoothYears,
+  getBoothVoters,
+  getBoothSentiment,
+};
