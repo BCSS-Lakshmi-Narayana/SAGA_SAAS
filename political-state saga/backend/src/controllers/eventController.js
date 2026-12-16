@@ -8,6 +8,7 @@ const { generateEventKeywords } = require('../services/keywordGenService');
 const { withTenant } = require('../utils/tenantFilter');
 const tenantContextService = require('../services/pipeline/tenantContextService');
 const { ownRecordsFilter } = require('../services/userScopeService');
+const { resolveTenantLanguages, WILDCARD_CODE } = require('../services/tenantLanguageService');
 
 /**
  * Tenant filter plus, for a sub-user, "only what I created".
@@ -22,17 +23,23 @@ const eventScope = async (req, extra = {}) => ({
   ...extra
 });
 
-const normalizeEventPayload = (body) => {
+/**
+ * `allowedCodes` is the tenant's own provisioned language list, resolved by the
+ * caller (Super Admin -> Tenants -> Monitoring languages). No language list
+ * lives in this file: a tenant monitoring Marathi accepts `keywords_mr` with no
+ * edit here. The wildcard 'all' (scan every language) stays open to everyone.
+ */
+const normalizeEventPayload = (body, allowedCodes = []) => {
   const payload = { ...body };
+  const allowedLanguages = new Set([...allowedCodes, WILDCARD_CODE]);
 
   if (payload.start_date) payload.start_date = new Date(payload.start_date);
   if (payload.end_date) payload.end_date = new Date(payload.end_date);
 
   if (typeof payload.location === 'string') payload.location = payload.location.trim();
 
-  const normalizeKeywordInput = (value, fallbackLanguage = 'all') => {
+  const normalizeKeywordInput = (value, fallbackLanguage = WILDCARD_CODE) => {
     if (!value) return [];
-    const allowedLanguages = new Set(['en', 'hi', 'te', 'all']);
     const items = Array.isArray(value)
       ? value
       : String(value).split(/\n|,|;/g).map((s) => s.trim()).filter(Boolean);
@@ -53,11 +60,24 @@ const normalizeEventPayload = (body) => {
   };
 
   const keywordBuckets = [];
-  keywordBuckets.push(...normalizeKeywordInput(payload.keywords, 'all'));
-  keywordBuckets.push(...normalizeKeywordInput(payload.keywords_all, 'all'));
-  keywordBuckets.push(...normalizeKeywordInput(payload.keywords_en, 'en'));
-  keywordBuckets.push(...normalizeKeywordInput(payload.keywords_hi, 'hi'));
-  keywordBuckets.push(...normalizeKeywordInput(payload.keywords_te, 'te'));
+  keywordBuckets.push(...normalizeKeywordInput(payload.keywords, WILDCARD_CODE));
+  keywordBuckets.push(...normalizeKeywordInput(payload.keywords_all, WILDCARD_CODE));
+  // One bucket per language this client monitors, so the accepted keys follow
+  // the client's configuration instead of a fixed en/hi/te triple.
+  for (const code of allowedCodes) {
+    keywordBuckets.push(...normalizeKeywordInput(payload[`keywords_${code}`], code));
+  }
+
+  /*
+   * A `keywords_xx` bucket for a language the client does not monitor has no
+   * monitor to serve it, so it is reported rather than silently dropped --
+   * dropping would read to the user as "saved".
+   */
+  payload.unmonitored_keyword_languages = Object.keys(payload)
+    .filter((k) => /^keywords_[a-z-]{2,10}$/.test(k))
+    .map((k) => k.slice('keywords_'.length))
+    .filter((code) => code !== WILDCARD_CODE && !allowedLanguages.has(code))
+    .filter((code) => normalizeKeywordInput(payload[`keywords_${code}`], code).length > 0);
 
   if (keywordBuckets.length > 0) {
     const dedup = new Map();
@@ -109,7 +129,16 @@ const getEvent = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const createEvent = async (req, res) => {
   try {
-    const payload = normalizeEventPayload(req.body);
+    const { codes } = await resolveTenantLanguages(req.tenantId);
+    const payload = normalizeEventPayload(req.body, codes);
+
+    const unmonitored = payload.unmonitored_keyword_languages || [];
+    delete payload.unmonitored_keyword_languages;
+    if (unmonitored.length) {
+      return res.status(400).json({
+        message: `Not a monitoring language for this client: ${unmonitored.join(', ')}. Monitoring languages are set in Super Admin.`
+      });
+    }
 
     if (!payload.name) {
       return res.status(400).json({ message: 'name is required' });
@@ -146,7 +175,16 @@ const updateEvent = async (req, res) => {
     const existing = await Event.findOne(await eventScope(req, { id: req.params.id }));
     if (!existing) return res.status(404).json({ message: 'Event not found' });
 
-    const payload = normalizeEventPayload(req.body);
+    const { codes } = await resolveTenantLanguages(req.tenantId);
+    const payload = normalizeEventPayload(req.body, codes);
+
+    const unmonitored = payload.unmonitored_keyword_languages || [];
+    delete payload.unmonitored_keyword_languages;
+    if (unmonitored.length) {
+      return res.status(400).json({
+        message: `Not a monitoring language for this client: ${unmonitored.join(', ')}. Monitoring languages are set in Super Admin.`
+      });
+    }
 
     if (payload.start_date && payload.end_date && payload.end_date < payload.start_date) {
       return res.status(400).json({ message: 'end_date must be after start_date' });

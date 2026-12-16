@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../lib/api';
+import { useTenantLanguages, WILDCARD } from '../lib/tenantLanguages';
 import { Save, Plus, Trash2, TrendingUp, Wand2, Activity, ShieldAlert, Zap, Radio, MessageSquare, Youtube, Facebook, Instagram, Loader2, AlertTriangle } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Card } from '../components/ui/card';
@@ -57,7 +58,17 @@ const Settings = () => {
   const [settings, setSettings] = useState(null);
   const [keywords, setKeywords] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [newKeyword, setNewKeyword] = useState({ category: 'violence', language: 'en', keyword: '' });
+  // language starts empty: it is filled from this client's monitoring languages
+  // once they load, rather than assuming English.
+  const [newKeyword, setNewKeyword] = useState({ category: 'violence', language: '', keyword: '' });
+  const tenantLanguages = useTenantLanguages();
+
+  // Point the picker at this client's first language once the list arrives.
+  useEffect(() => {
+    if (!tenantLanguages.loading && tenantLanguages.codes.length) {
+      setNewKeyword((prev) => (prev.language ? prev : { ...prev, language: tenantLanguages.codes[0] }));
+    }
+  }, [tenantLanguages]);
   const [transliterationEnabled, setTransliterationEnabled] = useState(true);
   const [suggestions, setSuggestions] = useState([]);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -93,7 +104,10 @@ const Settings = () => {
       if (isSpace && words.length > 1) {
         const wordToConvert = words[words.length - 2];
         if (wordToConvert) {
-          const langCode = newKeyword.language === 'te' ? 'te-t-i0-und' : 'hi-t-i0-und';
+          // Google input-tools takes <lang>-t-i0-und for any language. The old
+          // ternary sent Hindi for everything that was not Telugu, so a Punjabi
+          // keyword came back in Devanagari.
+          const langCode = `${newKeyword.language}-t-i0-und`;
           try {
             const response = await fetch(
               `https://inputtools.google.com/request?text=${encodeURIComponent(wordToConvert)}&itc=${langCode}&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8`
@@ -111,7 +125,7 @@ const Settings = () => {
       }
 
       if (lastWord && lastWord.length > 0) {
-        const langCode = newKeyword.language === 'te' ? 'te-t-i0-und' : 'hi-t-i0-und';
+        const langCode = `${newKeyword.language}-t-i0-und`;
         try {
           const response = await fetch(
             `https://inputtools.google.com/request?text=${encodeURIComponent(lastWord)}&itc=${langCode}&num=5&cp=0&cs=1&ie=utf-8&oe=utf-8`
@@ -679,10 +693,11 @@ const Settings = () => {
                             <Select value={newKeyword.language} onValueChange={(v) => setNewKeyword({ ...newKeyword, language: v })}>
                               <SelectTrigger className="h-8 text-xs mt-1"><SelectValue /></SelectTrigger>
                               <SelectContent>
-                                <SelectItem value="en">English</SelectItem>
-                                <SelectItem value="hi">Hindi</SelectItem>
-                                <SelectItem value="te">Telugu</SelectItem>
-                                <SelectItem value="all">All</SelectItem>
+                                {/* This client's monitoring languages, set in Super Admin. */}
+                                {tenantLanguages.languages.map((l) => (
+                                  <SelectItem key={l.code} value={l.code}>{l.label}</SelectItem>
+                                ))}
+                                <SelectItem value={WILDCARD.code}>All</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>

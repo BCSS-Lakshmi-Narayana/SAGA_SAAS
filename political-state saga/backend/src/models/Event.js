@@ -7,7 +7,9 @@ const eventKeywordSchema = new mongoose.Schema(
     keyword: { type: String, required: true },
     language: {
       type: String,
-      enum: ['en', 'hi', 'te', 'all'],
+      // See Keyword.language — the tenant's configured list is the authority.
+      trim: true,
+      lowercase: true,
       default: 'all'
     }
   },

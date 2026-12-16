@@ -7,6 +7,7 @@ const {
 } = require('../services/userScopeService');
 const { createAuditLog } = require('../services/auditService');
 const { logHistory } = require('../services/historyLogService');
+const { isLanguageAllowed, labelFor } = require('../services/tenantLanguageService');
 
 // @desc    Get keywords
 // @route   GET /api/keywords
@@ -52,6 +53,24 @@ const createKeyword = async (req, res) => {
       return res.status(400).json({ message: 'Keyword text is required' });
     }
     if (!payload.category) payload.category = 'other';
+
+    /*
+     * The model used to carry a fourteen-code enum that was the same for every
+     * client. The permitted set is this tenant's own monitoring_languages, so it
+     * is checked here; 'all' passes for everyone (a keyword may span languages).
+     *
+     * An absent language means "not stated", so it becomes the wildcard rather
+     * than the model's 'en' default -- calling an unstated language English is
+     * the same guess this change exists to remove.
+     */
+    const code = String(payload.language || '').trim().toLowerCase() || 'all';
+    if (!(await isLanguageAllowed(req.tenantId, code, { allowWildcard: true }))) {
+      return res.status(400).json({
+        message: `${labelFor(code)} is not one of this client's monitoring languages. `
+          + 'Monitoring languages are set in Super Admin.',
+      });
+    }
+    payload.language = code;
 
     const keyword = await Keyword.create(payload);
 

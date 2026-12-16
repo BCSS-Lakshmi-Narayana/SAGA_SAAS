@@ -117,7 +117,20 @@ const newsArticleSchema = new mongoose.Schema({
   image_url:       { type: String, default: null },
   published_date:  { type: Date, default: Date.now },
   scraped_at:      { type: Date, default: Date.now },
-  language:        { type: String, enum: ['en', 'pa', 'hi', 'unknown'], default: 'en' },
+  /**
+   * Language code, from THIS TENANT'S configured list (services/tenantLanguageService).
+   *
+   * NO ENUM, deliberately. This carried ['en','pa','hi','unknown'] — Punjabi from an
+   * earlier clone and no Telugu — while the tenant's own `monitoring_languages`
+   * said otherwise. A fixed list in the schema can only contradict the client's
+   * configuration, and the contradiction is invisible: nothing in src/ CREATES a
+   * NewsArticle, so the ingester inserted 'te' rows outside mongoose and the
+   * validator never fired. Validation belongs at the API boundary, against the
+   * tenant's list, which is where it now happens.
+   *
+   * 'unknown' means detection failed and is NEVER rewritten to a real language.
+   */
+  language:        { type: String, default: 'en', trim: true, lowercase: true },
   category: {
     type: String,
     enum: ['crime', 'politics', 'development', 'agriculture', 'health', 'education', 'law_order', 'accident', 'sports', 'culture', 'general'],

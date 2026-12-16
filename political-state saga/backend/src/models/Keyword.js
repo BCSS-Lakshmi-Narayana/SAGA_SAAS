@@ -46,13 +46,21 @@ const keywordSchema = new mongoose.Schema({
     required: true
   },
   /**
-   * Monitoring languages. Broader than the original ['en','hi','te','all'] because tenants
-   * are per-state: a Karnataka tenant needs 'kn', and native-script keywords are where the
-   * coverage actually is — an English-only keyword set misses most of what is posted.
+   * Monitoring language, from THIS TENANT'S configured list
+   * (`state_config.monitoring_languages`, which Super Admin owns).
+   *
+   * The original ['en','hi','te','all'] could only ever be a guess at every client
+   * at once. Tenants are per-state and native-script keywords are where the
+   * coverage actually is — an English-only keyword set misses most of what is
+   * posted. 'all' stays permitted: a keyword may deliberately span languages.
    */
   language: {
     type: String,
-    enum: ['en', 'hi', 'te', 'kn', 'ta', 'ml', 'mr', 'bn', 'gu', 'pa', 'or', 'as', 'ur', 'hne', 'all'],
+    // No enum: the permitted set is this tenant's `monitoring_languages`, checked
+    // at the API boundary. A fourteen-code list here was the same for every
+    // client and disagreed with both NewsArticle's and Event's.
+    trim: true,
+    lowercase: true,
     default: 'en'
   },
   /**

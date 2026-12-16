@@ -9,7 +9,7 @@ import re
 import time
 import logging
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote_plus
 from typing import Optional, Tuple, List, Dict
 
 import feedparser
@@ -27,6 +27,14 @@ from political_config import (
 from DB.mongo_connect import get_db
 from DB.mongo_insert import upsert_article
 from DB.mongo_similarity import check_duplicate
+from tenant_languages import (
+    load_tenant_languages,
+    detect_script_language,
+    normalize_code,
+    primary_code,
+    label_for,
+    UNKNOWN_CODE,
+)
 
 
 # ── Tenant scope ──────────────────────────────────────────────────────────────
@@ -39,14 +47,27 @@ TENANT_ID = os.getenv('TENANT_ID', '').strip()
 
 # ── Load user-managed keywords from MongoDB ───────────────────────────────────
 
-def load_relevance_keywords() -> List[str]:
+# Keywords are read once per scrape cycle. get_relevance_score runs per ARTICLE,
+# and the previous version re-queried Mongo inside it — one round trip for every
+# entry of every feed.
+_keyword_cache = {'docs': None}
+
+
+def load_keyword_docs(force: bool = False) -> List[Dict]:
     """Load THIS tenant's active RSS keywords from the DB — fully dynamic and
     tenant-isolated.
 
     Scoped to TENANT_ID so one tenant never sees another's keywords. There is NO
     static fallback: if the tenant has added no keywords the engine simply has
     nothing to match (nothing is invented from a hardcoded config list).
+
+    Each row carries the language it is filed under, which is what lets the
+    keyword feeds be built in the right Google News edition.
     """
+    if not force and _keyword_cache['docs'] is not None:
+        return _keyword_cache['docs']
+
+    out: List[Dict] = []
     try:
         col = get_db()['rsskeywords']
         query = {}
@@ -55,11 +76,22 @@ def load_relevance_keywords() -> List[str]:
         else:
             print('[WARN] TENANT_ID not set — RSS keywords are NOT tenant-scoped. '
                   'Set TENANT_ID to isolate this engine to a single tenant.')
-        docs = list(col.find(query, {'keyword': 1, 'is_active': 1, '_id': 0}))
-        return [d['keyword'] for d in docs if d.get('is_active', True)]
+        docs = list(col.find(query, {'keyword': 1, 'language': 1, 'is_active': 1, '_id': 0}))
+        out = [
+            {'keyword': d['keyword'], 'language': normalize_code(d.get('language'))}
+            for d in docs if d.get('is_active', True) and d.get('keyword')
+        ]
     except Exception as e:
         print(f"[WARN] Could not load keywords from DB: {e}")
-        return []
+        out = []
+
+    _keyword_cache['docs'] = out
+    return out
+
+
+def load_relevance_keywords() -> List[str]:
+    """Just the terms — the name political_config documents as the live path."""
+    return [d['keyword'] for d in load_keyword_docs()]
 
 # Optional Cohere — only used when COHERE_API_KEY is set in .env.political
 _cohere_client = None
@@ -99,19 +131,66 @@ DEFAULT_IMAGE_URL = 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/41/F
 
 # ── Language detection ─────────────────────────────────────────────────────────
 
-def detect_language(text: str) -> str:
-    """Heuristic: count Telugu vs Devanagari vs Latin chars."""
-    if not text:
-        return 'en'
-    telugu     = len(re.findall(r'[ఀ-౿]', text))
-    devanagari = len(re.findall(r'[ऀ-ॿ]', text))
-    latin      = len(re.findall(r'[a-zA-Z]', text))
-    total = telugu + devanagari + latin or 1
-    if telugu / total > 0.1:
-        return 'te'
-    if devanagari / total > 0.1:
-        return 'hi'
-    return 'en'
+def detect_language(text: str, allowed_codes=('en',)) -> str:
+    """Which of THIS tenant's languages `text` is written in.
+
+    Script first, resolved against the client's own list — the same table and the
+    same answers as the app's tenantLanguageService, so a row the engine writes
+    and a row the app validates agree.
+
+    The previous version counted Telugu vs Devanagari vs Latin and nothing else,
+    so Gurmukhi, Tamil, Bengali, Gujarati, Odia and Malayalam every one returned
+    'en'. That is a WRONG label rather than a missing one: it files the article
+    behind the English filter, where nobody looking for Punjabi coverage finds it.
+
+    Latin text counts as English only when the client monitors English; with no
+    script and no English there is no basis for a claim, so it is 'unknown'.
+    """
+    allowed = [normalize_code(c) for c in allowed_codes if normalize_code(c)] or ['en']
+    by_script = detect_script_language(text, allowed)
+    if by_script == UNKNOWN_CODE:
+        return UNKNOWN_CODE
+    if by_script:
+        return by_script
+    return 'en' if 'en' in allowed else UNKNOWN_CODE
+
+
+def resolve_article_language(text: str, hint_lang: str, allowed) -> str:
+    """The language to file an article under, strongest evidence first.
+
+    1. The SCRIPT, when it belongs to one of this client's languages. A Hindi
+       feed carries English items and an English feed carries regional ones, so
+       the text outranks the feed's label.
+    2. 'unknown' when the script is identified but is none of theirs — we know
+       what it is NOT, which is enough to refuse to name it.
+    3. The feed's own label, when the client monitors that language. Eenadu does
+       not publish in English: a Latin headline in a Telugu feed is far more
+       likely transliterated Telugu than an English article.
+    4. English, if monitored. This is LAST on purpose. "The characters are Latin"
+       is not evidence of English — it is the absence of evidence — so it must
+       not outrank a real fact about the publication. (The old code put this
+       third and gated it on a title longer than 20 characters.)
+    """
+    allowed_codes = [normalize_code(c) for c in allowed]
+    by_script = detect_script_language(text, allowed_codes)
+    if by_script == UNKNOWN_CODE:
+        return UNKNOWN_CODE
+    if by_script:
+        return by_script
+    hint = normalize_code(hint_lang)
+    if hint in allowed_codes:
+        return hint
+    return 'en' if 'en' in allowed_codes else UNKNOWN_CODE
+
+
+def needs_translation(lang: str) -> bool:
+    """Should this article be sent for English translation?
+
+    Anything not already English. 'unknown' is excluded on purpose: the prompt
+    names the source language, and naming one we could not identify would put a
+    guess in front of the model.
+    """
+    return normalize_code(lang) not in ('en', UNKNOWN_CODE, '')
 
 
 # ── Political relevance ────────────────────────────────────────────────────────
@@ -335,7 +414,9 @@ def generate_english(title: str, summary: str, language: str) -> Tuple[str, str]
     if not _cohere_client:
         return title, summary
 
-    lang_label = {'te': 'Telugu', 'hi': 'Hindi'}.get(language, 'English')
+    # Any configured language, not a hardcoded Telugu/Hindi pair. An unnamed code
+    # falls back to its own uppercase form rather than to 'English'.
+    lang_label = label_for(language) or 'English'
     prompt = (
         f"The following is a news article in {lang_label} about Indian politics.\n\n"
         f"Title: {title}\n"
@@ -404,10 +485,13 @@ def is_article_url(url: str) -> bool:
 
 # ── Main per-feed processor ───────────────────────────────────────────────────
 
-def process_feed(feed_cfg: dict) -> int:
+def process_feed(feed_cfg: dict, allowed_codes=None) -> int:
+    # Default kept so a direct call (a one-off script, a REPL) still works; the
+    # scrape loop always passes the tenant's resolved list.
+    allowed = [normalize_code(c) for c in (allowed_codes or load_tenant_languages()['codes'])]
     url             = feed_cfg['url']
     source_name     = feed_cfg['source_name']
-    hint_lang       = feed_cfg.get('language', 'en')
+    hint_lang       = normalize_code(feed_cfg.get('language', 'en'))
     follow_redirect = feed_cfg.get('follow_redirect', False)
 
     print(f"\n[RSS] Fetching: {source_name} ({url})")
@@ -465,9 +549,9 @@ def process_feed(feed_cfg: dict) -> int:
             if not title:
                 continue
 
-            lang = detect_language(full_text) if hint_lang == 'en' else hint_lang
-            if hint_lang in ('hi', 'te') and detect_language(full_text) == 'en' and len(title) > 20:
-                lang = 'en'
+            # The old code hardcoded the hi/te pair and used a title-length
+            # guess; detection reads title+summary, which covers the same case.
+            lang = resolve_article_language(full_text, hint_lang, allowed)
 
             relevance_score, keywords_matched = get_relevance_score(full_text)
             if relevance_score < 1:
@@ -499,7 +583,7 @@ def process_feed(feed_cfg: dict) -> int:
             summary_english = summary
             is_translated   = False
 
-            if lang in ('te', 'hi'):
+            if needs_translation(lang):
                 title_english, summary_english = generate_english(title, summary, lang)
                 is_translated = True
 
@@ -540,12 +624,168 @@ def process_feed(feed_cfg: dict) -> int:
     return inserted
 
 
+# ── Per-language feeds ────────────────────────────────────────────────────────
+# The feed LIST stays hardcoded in political_config. What is dynamic is which of
+# those feeds run — a Telugu feed is wasted traffic for a client who does not
+# monitor Telugu — and the Google News searches built from the tenant's OWN
+# keywords, each in the edition of the language it is filed under. That last part
+# is what makes a Punjabi keyword return Punjabi articles, instead of English
+# articles that happen to mention Punjab.
+
+KEYWORD_FEED_WINDOW = os.getenv('KEYWORD_FEED_WINDOW', '30d').strip() or '30d'
+KEYWORDS_PER_FEED = max(1, int(os.getenv('KEYWORDS_PER_FEED', '6') or 6))
+# 0 = no cap. A cap exists because keyword feeds scale with what the tenant adds,
+# and every feed is an HTTP round trip inside a 15-minute cycle.
+MAX_KEYWORD_FEEDS = max(0, int(os.getenv('MAX_KEYWORD_FEEDS', '12') or 12))
+
+
+def google_news_locale(code: str) -> Tuple[str, str]:
+    """(hl, ceid) for a language code. English keeps the regional en-IN edition."""
+    c = normalize_code(code) or 'en'
+    if c == 'en':
+        return 'en-IN', 'IN:en'
+    return c, f'IN:{c}'
+
+
+def accept_language_header(allowed) -> str:
+    """Accept-Language from the client's own list, their first language first."""
+    codes = [normalize_code(c) for c in allowed if normalize_code(c)] or ['en']
+    parts, q = [], 1.0
+    for c in codes:
+        tag = 'en-IN,en' if c == 'en' else c
+        parts.append(tag if q >= 1.0 else f'{tag};q={q:.1f}')
+        q = max(0.5, q - 0.1)
+    return ','.join(parts)
+
+
+def group_keywords_by_language(docs, allowed) -> Dict[str, List[str]]:
+    """Keyword terms bucketed by the edition that should be searched for them."""
+    default = primary_code(allowed)
+    buckets: Dict[str, List[str]] = {}
+    for d in docs:
+        term = str(d.get('keyword') or '').strip()
+        if not term:
+            continue
+        code = normalize_code(d.get('language'))
+        if code in allowed:
+            bucket = code
+        else:
+            # 'all', blank, or a language since dropped from the client's config.
+            # The term's own SCRIPT is the best evidence available; failing that
+            # it goes to the default edition rather than being discarded.
+            by_script = detect_script_language(term, allowed)
+            bucket = by_script if by_script and by_script != UNKNOWN_CODE else default
+        buckets.setdefault(bucket, [])
+        if term not in buckets[bucket]:
+            buckets[bucket].append(term)
+    return buckets
+
+
+def build_keyword_feeds(allowed) -> List[dict]:
+    """One Google News feed per batch of this tenant's keywords, per language."""
+    docs = load_keyword_docs()
+    if not docs:
+        print('[FEEDS] This tenant has no RSS keywords — no keyword feeds built.')
+        return []
+
+    buckets = group_keywords_by_language(docs, allowed)
+    per_language: List[List[dict]] = []
+    for code in sorted(buckets):
+        terms = buckets[code]
+        hl, ceid = google_news_locale(code)
+        built = []
+        for i in range(0, len(terms), KEYWORDS_PER_FEED):
+            batch = terms[i:i + KEYWORDS_PER_FEED]
+            query = ' OR '.join(f'"{t}"' if ' ' in t else t for t in batch)
+            built.append({
+                'url': ('https://news.google.com/rss/search?q='
+                        f'{quote_plus(query)}+when:{KEYWORD_FEED_WINDOW}'
+                        f'&hl={hl}&gl=IN&ceid={ceid}'),
+                'source_name': f'Google News – {label_for(code)} keywords {len(built) + 1}',
+                'language': code,
+                'follow_redirect': True,
+            })
+        if built:
+            per_language.append(built)
+
+    # Interleave the languages so the cap below trims evenly. Concatenating them
+    # would mean a language late in the order never gets fetched at all.
+    feeds: List[dict] = []
+    for row in range(max((len(b) for b in per_language), default=0)):
+        for bucket in per_language:
+            if row < len(bucket):
+                feeds.append(bucket[row])
+
+    if MAX_KEYWORD_FEEDS and len(feeds) > MAX_KEYWORD_FEEDS:
+        dropped = len(feeds) - MAX_KEYWORD_FEEDS
+        print(f'[FEEDS] {len(feeds)} keyword feeds built, capped at {MAX_KEYWORD_FEEDS} — '
+              f'{dropped} not fetched this cycle. Raise MAX_KEYWORD_FEEDS to cover them.')
+        feeds = feeds[:MAX_KEYWORD_FEEDS]
+    return feeds
+
+
+def build_tenant_query_feeds(allowed) -> List[dict]:
+    """Feeds for the leader/seat terms in TENANT_NEWS_QUERIES, one per language.
+
+    These were built in political_config with a fixed &hl=en-IN, so a client's own
+    leader was only ever searched in the English edition. Built here instead,
+    because only this module knows which languages the tenant monitors.
+    """
+    window = os.getenv('TENANT_NEWS_WINDOW', '180d').strip() or '180d'
+    terms = [t.strip() for t in os.getenv('TENANT_NEWS_QUERIES', '').split(',') if t.strip()]
+    feeds = []
+    for term in terms:
+        for code in allowed:
+            hl, ceid = google_news_locale(code)
+            feeds.append({
+                'url': (f'https://news.google.com/rss/search?q={quote_plus(term)}'
+                        f'+when:{window}&hl={hl}&gl=IN&ceid={ceid}'),
+                'source_name': f'Google News – {term} ({label_for(code)})',
+                'language': code,
+                'follow_redirect': True,
+            })
+    return feeds
+
+
 # ── Run all feeds ─────────────────────────────────────────────────────────────
 
 def run_all_feeds() -> int:
+    # force=True: re-read at the top of every cycle, so a Super Admin change to
+    # monitoring_languages takes effect on the next scrape without a restart.
+    langs = load_tenant_languages(force=True)
+    allowed = langs['codes']
+    _keyword_cache['docs'] = None
+    print(f"[LANG] tenant={TENANT_ID or '(unscoped)'} languages={','.join(allowed)} "
+          f"(configured={langs['configured']}, source={langs['source']})")
+
+    # One place, so every request in the cycle asks for the client's languages.
+    HEADERS['Accept-Language'] = accept_language_header(allowed)
+
+    allowed_set = set(allowed)
+    static = [f for f in RSS_FEEDS if normalize_code(f.get('language', 'en')) in allowed_set]
+    if len(static) < len(RSS_FEEDS):
+        absent = sorted({
+            normalize_code(f.get('language', 'en')) for f in RSS_FEEDS
+            if normalize_code(f.get('language', 'en')) not in allowed_set
+        })
+        print(f'[FEEDS] {len(RSS_FEEDS) - len(static)} of {len(RSS_FEEDS)} configured feeds '
+              f"skipped — not this client's languages ({', '.join(absent)}).")
+
+    dynamic = build_tenant_query_feeds(allowed) + build_keyword_feeds(allowed)
+    feeds = static + dynamic
+
+    if not feeds:
+        print('[FEEDS] Nothing to fetch: no configured feed is in this client\'s languages '
+              'and the tenant has no keywords. Add keywords, or add '
+              f"{', '.join(allowed)} feeds to political_config.RSS_FEEDS.")
+        return 0
+
+    print(f'[FEEDS] {len(feeds)} feeds this cycle — {len(static)} configured, '
+          f'{len(dynamic)} built for this tenant.')
+
     total = 0
-    for feed_cfg in RSS_FEEDS:
-        total += process_feed(feed_cfg)
+    for feed_cfg in feeds:
+        total += process_feed(feed_cfg, allowed)
         time.sleep(1)
     print(f"\n[DONE] Total inserted this run: {total}")
     return total

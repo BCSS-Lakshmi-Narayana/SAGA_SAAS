@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api, { extractLocationsBatch } from '../lib/api';
+import { useTenantLanguages, WILDCARD } from '../lib/tenantLanguages';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import {
@@ -46,6 +47,8 @@ import { SuggestionPopup } from '../components/grievances/SuggestionPopup';
 import { SuggestionReports } from '../components/grievances/SuggestionReports';
 import GrievanceAnalysisModal from '../components/grievances/GrievanceAnalysisModal';
 import { RssNewsCard } from '../components/grievances/RssNewsCard';
+import WebArticlesLiveTab from '../components/grievances/WebArticlesLiveTab';
+import DistrictNewsPanel from '../components/grievances/DistrictNewsPanel';
 import { useRbac } from '../contexts/RbacContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
 import { useRegisterRefresh } from '../components/PageRefresh';
@@ -495,7 +498,10 @@ const Grievances = () => {
     const [trackedKeywordsLoading, setTrackedKeywordsLoading] = useState(false);
     const [newKeywordInput, setNewKeywordInput] = useState('');
     const [newKeywordCategory, setNewKeywordCategory] = useState('other');
-    const [newKeywordLang, setNewKeywordLang] = useState('en');
+    // Empty until this client's languages load. Defaulting to 'en' posted English
+    // for a client that may not monitor it; the backend now rejects that outright.
+    const [newKeywordLang, setNewKeywordLang] = useState('');
+    const tenantLanguages = useTenantLanguages();
     const [keywordSaving, setKeywordSaving] = useState(false);
     const [triggerFetchLoading, setTriggerFetchLoading] = useState(false);
 
@@ -535,6 +541,13 @@ const Grievances = () => {
             setKeywordSaving(false);
         }
     }, [newKeywordInput, newKeywordCategory, newKeywordLang, fetchTrackedKeywords]);
+
+    // Point the picker at this client's first language once the list arrives.
+    useEffect(() => {
+        if (!tenantLanguages.loading && !newKeywordLang && tenantLanguages.codes.length) {
+            setNewKeywordLang(tenantLanguages.codes[0]);
+        }
+    }, [tenantLanguages, newKeywordLang]);
 
     const handleDeleteKeyword = useCallback(async (id) => {
         if (!id) return;
@@ -637,7 +650,7 @@ const Grievances = () => {
     // Filter options derived from THIS tenant's actual articles (locations the
     // pipeline detected in the content + categories they were classified into).
     // Never a hardcoded district/category list.
-    const [rssFacets, setRssFacets] = useState({ locations: [], categories: [] });
+    const [rssFacets, setRssFacets] = useState({ locations: [], categories: [], constituencies: [] });
     const rssSearchTimer = useRef(null);
     const rssPollTimer   = useRef(null);
     const rssLatestIdRef = useRef(null);
@@ -658,10 +671,6 @@ const Grievances = () => {
     const [isAddRssKeywordOpen, setIsAddRssKeywordOpen] = useState(false);
     const [rssKeywordError, setRssKeywordError] = useState('');
     const [rssKeywordSuccess, setRssKeywordSuccess] = useState('');
-    const [isAddRssLanguageOpen, setIsAddRssLanguageOpen] = useState(false);
-    const [newRssLanguageName, setNewRssLanguageName] = useState('');
-    const [newRssLanguageCode, setNewRssLanguageCode] = useState('');
-    const [rssLanguageError, setRssLanguageError] = useState('');
 
     const fetchRssKeywords = useCallback(async () => {
         setRssKeywordsLoading(true);
@@ -708,42 +717,6 @@ const Grievances = () => {
         }
     };
 
-    const handleAddRssLanguage = async (e) => {
-        e.preventDefault();
-        const name = newRssLanguageName.trim();
-        if (!name) return;
-        setRssLanguageError('');
-        try {
-            const res = await api.post('/news/languages', { name, code: newRssLanguageCode.trim() });
-            setNewRssLanguageName('');
-            setNewRssLanguageCode('');
-            toast.success(`Added language: "${name}"`);
-            setIsAddRssLanguageOpen(false);
-            await fetchRssLanguages();
-            // Point the keyword form at the language just added, for convenience.
-            if (res.data?.code) setNewRssKeywordLang(res.data.code);
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Failed to add language.';
-            setRssLanguageError(errMsg);
-            toast.error(errMsg);
-        }
-    };
-
-    const handleDeleteRssLanguage = useCallback(async (lang) => {
-        const count = rssKeywords.filter(k => k.language === lang.code).length;
-        const msg = count > 0
-            ? `Delete the "${lang.label}" language and its ${count} keyword${count === 1 ? '' : 's'}? This cannot be undone.`
-            : `Delete the "${lang.label}" language?`;
-        if (!window.confirm(msg)) return;
-        try {
-            await api.delete(`/news/languages/${encodeURIComponent(lang.code)}`);
-            await Promise.all([fetchRssLanguages(), fetchRssKeywords()]);
-            toast.success(`Language "${lang.label}" removed`);
-        } catch (err) {
-            toast.error(err?.response?.data?.message || 'Failed to delete language');
-        }
-    }, [rssKeywords, fetchRssLanguages, fetchRssKeywords]);
-
     const handleDeleteRssKeyword = async (kw) => {
         if (!window.confirm(`Delete the keyword "${kw.keyword}"?`)) return;
         try {
@@ -757,7 +730,9 @@ const Grievances = () => {
 
     // Load keywords + languages whenever the RSS "Keywords" sub-tab is opened.
     useEffect(() => {
-        if (navbarPlatform === 'rss' && rssSubTab === 'keywords') {
+        // The Live view offers this tenant's keywords as quick searches, so it
+        // needs them loaded too — not only the Keywords panel that edits them.
+        if (navbarPlatform === 'rss' && (rssSubTab === 'keywords' || rssSubTab === 'live')) {
             fetchRssKeywords();
             fetchRssLanguages();
         }
@@ -1161,9 +1136,12 @@ const Grievances = () => {
             setRssFacets({
                 locations: Array.isArray(res.data?.locations) ? res.data.locations : [],
                 categories: Array.isArray(res.data?.categories) ? res.data.categories : [],
+                // Seats alone — the district panel maps a seat to its district and
+                // cannot take a district name. See GET /news/facets.
+                constituencies: Array.isArray(res.data?.constituencies) ? res.data.constituencies : [],
             });
         } catch (err) {
-            setRssFacets({ locations: [], categories: [] });
+            setRssFacets({ locations: [], categories: [], constituencies: [] });
         }
     }, []);
 
@@ -2203,21 +2181,23 @@ const Grievances = () => {
                                 <option value="threat">Threat</option>
                                 <option value="violence">Violence</option>
                             </select>
+                            {/* This client's monitoring languages, set in Super Admin. */}
                             <select
                                 value={newKeywordLang}
                                 onChange={(e) => setNewKeywordLang(e.target.value)}
-                                disabled={keywordSaving}
+                                disabled={keywordSaving || tenantLanguages.loading}
                                 className="bg-white border border-slate-200 rounded-md px-2 py-2 text-xs"
                             >
-                                <option value="en">EN</option>
-                                <option value="te">TE</option>
-                                <option value="hi">HI</option>
-                                <option value="all">All</option>
+                                {tenantLanguages.loading && <option value="">…</option>}
+                                {tenantLanguages.languages.map((l) => (
+                                    <option key={l.code} value={l.code}>{l.code.toUpperCase()}</option>
+                                ))}
+                                <option value={WILDCARD.code}>All</option>
                             </select>
                             <Button
                                 size="sm"
                                 onClick={handleAddKeyword}
-                                disabled={keywordSaving || !newKeywordInput.trim()}
+                                disabled={keywordSaving || !newKeywordInput.trim() || !newKeywordLang}
                                 className="gap-1 bg-orange-600 hover:bg-orange-700 text-white"
                             >
                                 {keywordSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
@@ -2573,6 +2553,20 @@ const Grievances = () => {
                         </button>
                         <button
                             type="button"
+                            onClick={() => setRssSubTab('live')}
+                            className={`pb-2 text-xs font-semibold border-b-2 transition-all ${rssSubTab === 'live' ? 'border-violet-600 text-violet-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+                        >
+                            Live Search
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setRssSubTab('district')}
+                            className={`pb-2 text-xs font-semibold border-b-2 transition-all ${rssSubTab === 'district' ? 'border-violet-600 text-violet-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
+                        >
+                            District Coverage
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => setRssSubTab('keywords')}
                             className={`pb-2 text-xs font-semibold border-b-2 transition-all ${rssSubTab === 'keywords' ? 'border-violet-600 text-violet-600' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
                         >
@@ -2580,20 +2574,32 @@ const Grievances = () => {
                         </button>
                     </div>
 
+                    {/* ── Live Search — on-demand web search, nothing stored ── */}
+                    {rssSubTab === 'live' && (
+                        <WebArticlesLiveTab suggestions={rssKeywords.map((k) => k.keyword)} />
+                    )}
+
+                    {/* ── District Coverage — which papers cover a seat’s district ── */}
+                    {rssSubTab === 'district' && (
+                        <DistrictNewsPanel
+                            constituencies={rssFacets.constituencies}
+                            canDelete={rssCanDelete}
+                            onReadMore={(a) => setRssReadArticle(a)}
+                        />
+                    )}
+
                     {/* ── Keywords panel — inline chips grouped by language ── */}
                     {rssSubTab === 'keywords' && (
                         <div className="bg-white border border-slate-200 rounded-xl p-5 md:p-6 space-y-6">
                             <div className="flex justify-between items-center pb-4 border-b border-slate-100">
                                 <h3 className="text-base font-bold text-slate-800">Keywords</h3>
+                                {/*
+                                  * "+ Language" and "Remove language" are gone: the monitoring
+                                  * languages are the client's own configuration, owned by Super
+                                  * Admin, and the API now refuses to change them from here.
+                                  * Leaving the buttons would offer an action that always fails.
+                                  */}
                                 <div className="flex gap-2">
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        onClick={() => { setRssLanguageError(''); setNewRssLanguageName(''); setNewRssLanguageCode(''); setIsAddRssLanguageOpen(true); }}
-                                        className="border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold text-xs flex items-center gap-1"
-                                    >
-                                        <span className="text-sm font-light">+</span> Language
-                                    </Button>
                                     <Button
                                         type="button"
                                         onClick={() => { setRssKeywordError(''); setRssKeywordSuccess(''); setNewRssKeyword(''); setNewRssKeywordLang(rssLanguages[0]?.code || 'en'); setIsAddRssKeywordOpen(true); }}
@@ -2610,7 +2616,7 @@ const Grievances = () => {
                                         <Loader2 className="h-4 w-4 animate-spin text-violet-600" /> Loading keywords...
                                     </div>
                                 ) : rssLanguages.length === 0 ? (
-                                    <div className="text-xs text-slate-400 italic py-4">No languages configured yet. Use “+ Language” to add one.</div>
+                                    <div className="text-xs text-slate-400 italic py-4">No monitoring languages are configured for this client yet. An administrator sets them in Super Admin.</div>
                                 ) : (
                                     <div className="space-y-6">
                                         {rssLanguages.map((lang, idx) => {
@@ -2629,14 +2635,6 @@ const Grievances = () => {
                                                     <div className="flex items-center gap-2 mb-2">
                                                         <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{lang.label} Keywords</h4>
                                                         <span className="text-[10px] text-slate-300">({langKeywords.length})</span>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleDeleteRssLanguage(lang)}
-                                                            title={`Delete language "${lang.label}"`}
-                                                            className="ml-auto text-[10px] font-semibold text-slate-400 hover:text-red-600 inline-flex items-center gap-1 focus:outline-none"
-                                                        >
-                                                            <span className="font-bold">&times;</span> Remove language
-                                                        </button>
                                                     </div>
                                                     <div className="flex flex-wrap gap-2">
                                                         {langKeywords.map((kw) => (
@@ -2958,51 +2956,6 @@ const Grievances = () => {
                         </DialogContent>
                     </Dialog>
 
-                    <Dialog open={isAddRssLanguageOpen} onOpenChange={setIsAddRssLanguageOpen}>
-                        <DialogContent className="sm:max-w-md">
-                            <DialogHeader>
-                                <DialogTitle>Add Language</DialogTitle>
-                                <DialogDescription>
-                                    Add a language bucket that keywords can be grouped under. It appears in the keyword form and as its own section.
-                                </DialogDescription>
-                            </DialogHeader>
-                            <form onSubmit={handleAddRssLanguage} className="space-y-4">
-                                <div className="space-y-3">
-                                    <div>
-                                        <label className="text-xs font-semibold text-slate-600 block mb-1">Language Name</label>
-                                        <input
-                                            type="text"
-                                            placeholder="e.g. Hindi"
-                                            value={newRssLanguageName}
-                                            onChange={(e) => setNewRssLanguageName(e.target.value)}
-                                            className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
-                                            required
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="text-xs font-semibold text-slate-600 block mb-1">
-                                            Code <span className="font-normal text-slate-400">(optional — auto-generated from the name)</span>
-                                        </label>
-                                        <input
-                                            type="text"
-                                            placeholder="e.g. hi"
-                                            value={newRssLanguageCode}
-                                            onChange={(e) => setNewRssLanguageCode(e.target.value)}
-                                            className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400"
-                                        />
-                                        <p className="text-[10px] text-slate-400 mt-1">Short identifier stored on each keyword. Lowercase letters/numbers only.</p>
-                                    </div>
-                                </div>
-                                {rssLanguageError && (
-                                    <div className="p-3 text-xs bg-red-50 border border-red-150 text-red-700 rounded-lg">{rssLanguageError}</div>
-                                )}
-                                <DialogFooter className="gap-2 sm:gap-0">
-                                    <Button type="button" variant="outline" size="sm" onClick={() => setIsAddRssLanguageOpen(false)}>Cancel</Button>
-                                    <Button type="submit" size="sm" className="bg-[#0f172a] hover:bg-slate-800 text-white font-semibold">Add Language</Button>
-                                </DialogFooter>
-                            </form>
-                        </DialogContent>
-                    </Dialog>
                 </div>
             )}
 
