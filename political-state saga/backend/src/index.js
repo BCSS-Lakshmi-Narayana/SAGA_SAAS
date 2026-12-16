@@ -95,6 +95,7 @@ app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
 app.use('/api/history-logs', require('./routes/historyLogRoutes'));
 app.use('/api/youtube', require('./routes/youtube.routes'));
+app.use('/api/youtube-live', require('./routes/youtubeLiveRoutes'));
 app.use('/api/x', require('./routes/x.routes'));
 app.use('/api/media', require('./routes/media.routes'));
 app.use('/api/search', require('./routes/searchRoutes'));
@@ -817,6 +818,16 @@ const startServer = async () => {
     startGrievanceScheduler();
   } else {
     console.log('[Server] USE_ENGINE=true -> skipping backend Grievance Auto-Fetch (handled by engine)');
+  }
+
+  // YouTube Live chat watcher. Quota-free (it reads public channel pages and
+  // YouTube's InnerTube chat endpoint, not the Data API), so it needs no gateway
+  // credential and runs in both engine and legacy modes. Channels are added per
+  // tenant on the Mentions → YouTube LIVE tab. LIVE_CHAT_WATCH_ENABLED=false stops it.
+  if (String(process.env.LIVE_CHAT_WATCH_ENABLED || 'true').toLowerCase() === 'true') {
+    require('./services/youtubeLiveService').startWatcher();
+  } else {
+    console.log('[ytlive] watcher disabled (LIVE_CHAT_WATCH_ENABLED=false)');
   }
 
   // Event content scanning is now handled inside the per-tenant monitor job

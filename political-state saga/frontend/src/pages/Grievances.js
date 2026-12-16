@@ -34,6 +34,7 @@ import { format } from 'date-fns';
 import { VideoPlayer, normalizeMediaList } from '../components/AlertCards';
 import { GrievanceCard } from '../components/grievances/GrievanceCard';
 import { GrievanceTopNavbar } from '../components/grievances/GrievanceTopNavbar';
+import YouTubeLiveTab from '../components/grievances/YouTubeLiveTab';
 import { CriticismPopup } from '../components/grievances/CriticismPopup';
 import { CriticismReports } from '../components/grievances/CriticismReports';
 import { GrievancePopup } from '../components/grievances/GrievancePopup';
@@ -2456,6 +2457,17 @@ const Grievances = () => {
                 </div>
             )}
 
+            {/* ─── YouTube LIVE chat ─── */}
+            {/*
+              Mounted only while its tab is open: the feed polls every 3s, and a
+              hidden-but-mounted panel would keep polling in the background forever.
+            */}
+            {navbarPlatform === 'ytlive' && (
+                <div className="mx-2 mt-3">
+                    <YouTubeLiveTab />
+                </div>
+            )}
+
             {/* ─── RSS News Feed ─── */}
             {navbarPlatform === 'rss' && (
                 <div className="mx-2 mt-3 space-y-3">
@@ -2995,7 +3007,7 @@ const Grievances = () => {
             )}
 
             {/* ─── Tab Layout + Content ─── */}
-            {!isReportsTab && navbarPlatform !== 'rss' && (
+            {!isReportsTab && navbarPlatform !== 'rss' && navbarPlatform !== 'ytlive' && (
                 <Tabs value={activeTab} onValueChange={(v) => { setActiveTab(v); setGrievances([]); }} className="w-full mx-2">
                     <TabsContent value={activeTab} className="mt-4 px-2">
                         <div

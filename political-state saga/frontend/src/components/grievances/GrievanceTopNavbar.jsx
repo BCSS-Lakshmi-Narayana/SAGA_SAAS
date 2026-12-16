@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
     ChevronDown, X as XIcon, Facebook,
-    Globe, BarChart3, Plus, Trash2, Calendar, User, Building2, BadgeCheck, Download, Loader2, MapPin, Rss
+    Globe, BarChart3, Plus, Trash2, Calendar, User, Building2, BadgeCheck, Download, Loader2, MapPin, Rss, Radio
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import {
@@ -77,6 +77,10 @@ export const GrievanceTopNavbar = ({
         { id: 'instagram', label: 'Instagram', icon: InstagramLogo, color: 'text-[#E4405F]' },
         { id: 'youtube', label: 'YouTube', icon: YouTubeLogo, color: 'text-[#FF0000]' },
         { id: 'rss',     label: 'RSS News', icon: Rss,        color: 'text-violet-600' },
+        // Live chat is its own tab, not a filter on the feed: it reads a broadcast
+        // in progress rather than stored mentions, so it has no date range, no
+        // handle and no stance — the same reason RSS News is separate.
+        { id: 'ytlive',  label: 'YouTube LIVE', icon: Radio, color: 'text-rose-600' },
     ];
 
     const selectedHandleData = sources.find(h => h.identifier === selectedHandle || h.id === selectedHandle);
