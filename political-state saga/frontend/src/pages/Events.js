@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
+import { useTenantLanguages, WILDCARD } from '../lib/tenantLanguages';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import { Button } from '../components/ui/button';
@@ -38,6 +39,49 @@ import 'jspdf-autotable';
 const splitKeywords = (value) => {
   if (!value) return [];
   return value.split(/\n|,|;/g).map((s) => s.trim()).filter(Boolean);
+};
+
+/**
+ * An event's keywords as one comma-joined string per language code. A keyword
+ * with no language lands in the wildcard bucket rather than being folded into
+ * English -- the old edit path put 'all' keywords in the English box, so saving
+ * an untouched event silently relabelled them.
+ */
+const groupKeywordsByLanguage = (keywords) => {
+  const byLang = {};
+  for (const k of keywords || []) {
+    const code = String(k?.language || WILDCARD.code).trim().toLowerCase() || WILDCARD.code;
+    if (!k?.keyword) continue;
+    (byLang[code] = byLang[code] || []).push(k.keyword);
+  }
+  return Object.fromEntries(Object.entries(byLang).map(([code, list]) => [code, list.join(', ')]));
+};
+
+/** The inverse: text boxes keyed by code back to the API's keyword array. */
+const keywordsFromBuckets = (buckets) => {
+  const out = [];
+  for (const [code, text] of Object.entries(buckets || {})) {
+    splitKeywords(text).forEach((keyword) => out.push({ keyword, language: code }));
+  }
+  return out;
+};
+
+/**
+ * Which language tabs a form shows: this client's monitoring languages, the
+ * wildcard, and any code the event itself already carries. The last part matters
+ * -- a language dropped from the client's config still has keywords stored under
+ * it, and a tab list that hid them would submit them back invisibly.
+ */
+const languageTabsFor = (codes, buckets) => {
+  const seen = new Set();
+  const tabs = [];
+  for (const code of [...(codes || []), WILDCARD.code, ...Object.keys(buckets || {})]) {
+    const c = String(code || '').trim().toLowerCase();
+    if (!c || seen.has(c)) continue;
+    seen.add(c);
+    tabs.push(c);
+  }
+  return tabs;
 };
 
 const openPrintableReport = ({ event, stats, content }) => {
@@ -369,7 +413,13 @@ const Events = () => {
   const [nrFormOpen, setNrFormOpen] = useState(false);
   const [nrEditId, setNrEditId] = useState(null);
   const [nrSaving, setNrSaving] = useState(false);
-  const [nrForm, setNrForm] = useState({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default' });
+  /*
+   * `kw` holds one text box per language, keyed by code. It replaced three fixed
+   * keywords_te / _hi / _en fields, which were the same for every client and left
+   * a client monitoring any other language with nowhere to type. The tab list
+   * comes from this client's own monitoring languages.
+   */
+  const [nrForm, setNrForm] = useState({ name: '', location: '', start_date: '', end_date: '', kw: {}, polling_interval_minutes: 'default' });
   const [nrEvents, setNrEvents] = useState([]);
   const [nrLoading, setNrLoading] = useState(false);
 
@@ -382,9 +432,20 @@ const Events = () => {
   const [location, setLocation] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [keywordsTe, setKeywordsTe] = useState('');
-  const [keywordsHi, setKeywordsHi] = useState('');
-  const [keywordsEn, setKeywordsEn] = useState('');
+  // One box per language, keyed by code -- see groupKeywordsByLanguage above.
+  const [eventKw, setEventKw] = useState({});
+
+  // This client's monitoring languages, set in Super Admin.
+  const tenantLanguages = useTenantLanguages();
+  const langLabel = useCallback((code) => (
+    tenantLanguages.languages.find((l) => l.code === code)?.label
+      || (code === WILDCARD.code ? WILDCARD.label : String(code).toUpperCase())
+  ), [tenantLanguages]);
+
+  // Tab sets for the two event forms. Recomputed when the client's languages
+  // arrive or when an edited event turns out to carry an extra language.
+  const nrLangTabs = useMemo(() => languageTabsFor(tenantLanguages.codes, nrForm.kw), [tenantLanguages, nrForm.kw]);
+  const eventLangTabs = useMemo(() => languageTabsFor(tenantLanguages.codes, eventKw), [tenantLanguages, eventKw]);
   const [eventPollInterval, setEventPollInterval] = useState('default');
 
   // ── API Settings state ──
@@ -425,18 +486,15 @@ const Events = () => {
     return nrEvents.filter(e => e.name?.toLowerCase().includes(q) || e.location?.toLowerCase().includes(q) || e.keywords?.some(k => k.keyword?.toLowerCase().includes(q)));
   }, [nrEvents, hcpSearch]);
 
-  const openNrCreate = () => { setNrEditId(null); setNrForm({ name: '', location: '', start_date: '', end_date: '', keywords_te: '', keywords_hi: '', keywords_en: '', polling_interval_minutes: 'default' }); setNrFormOpen(true); };
+  const openNrCreate = () => { setNrEditId(null); setNrForm({ name: '', location: '', start_date: '', end_date: '', kw: {}, polling_interval_minutes: 'default' }); setNrFormOpen(true); };
   const openNrEdit = (evt) => {
     setNrEditId(evt.id);
-    const kwByLang = (lang) => (evt.keywords || []).filter(k => k.language === lang).map(k => k.keyword).join(', ');
     setNrForm({
       name: evt.name || '',
       location: evt.location || '',
       start_date: evt.start_date ? new Date(evt.start_date).toISOString().split('T')[0] : '',
       end_date: evt.end_date ? new Date(evt.end_date).toISOString().split('T')[0] : '',
-      keywords_te: kwByLang('te'),
-      keywords_hi: kwByLang('hi'),
-      keywords_en: kwByLang('en'),
+      kw: groupKeywordsByLanguage(evt.keywords),
       polling_interval_minutes: evt.polling_interval_minutes ? String(evt.polling_interval_minutes) : 'default'
     });
     setNrFormOpen(true);
@@ -448,10 +506,7 @@ const Events = () => {
     if (nrForm.start_date && nrForm.end_date && new Date(nrForm.end_date) < new Date(nrForm.start_date)) { toast.error('End date must be after start date'); return; }
     setNrSaving(true);
     try {
-      const kw = [];
-      nrForm.keywords_te.split(/[,\n]/).filter(Boolean).forEach(k => kw.push({ keyword: k.trim(), language: 'te' }));
-      nrForm.keywords_hi.split(/[,\n]/).filter(Boolean).forEach(k => kw.push({ keyword: k.trim(), language: 'hi' }));
-      nrForm.keywords_en.split(/[,\n]/).filter(Boolean).forEach(k => kw.push({ keyword: k.trim(), language: 'en' }));
+      const kw = keywordsFromBuckets(nrForm.kw);
       const payload = {
         name: nrForm.name, location: nrForm.location,
         keywords: kw, platforms: ['youtube', 'x', 'facebook'],
@@ -604,9 +659,13 @@ const Events = () => {
       setLocation(prefill.location || '');
       setStartDate(prefill.start_date || '');
       setEndDate(prefill.end_date || '');
-      setKeywordsEn(prefill.keywords_en || '');
-      setKeywordsTe(prefill.keywords_te || '');
-      setKeywordsHi(prefill.keywords_hi || '');
+      // A prefill may name any language, so its `keywords_<code>` keys are read
+      // as they come rather than against a fixed en/te/hi triple.
+      setEventKw(Object.fromEntries(
+        Object.entries(prefill)
+          .filter(([k, v]) => /^keywords_[a-z-]{2,10}$/.test(k) && v)
+          .map(([k, v]) => [k.slice('keywords_'.length), String(v)])
+      ));
       setEditingEvent(null);
       closeActionOverlays();
       setEventFormOpen(true);
@@ -734,9 +793,7 @@ const Events = () => {
   // ── Actions ──
   const buildPayload = () => {
     const kw = [];
-    splitKeywords(keywordsTe).forEach((k) => kw.push({ keyword: k, language: 'te' }));
-    splitKeywords(keywordsHi).forEach((k) => kw.push({ keyword: k, language: 'hi' }));
-    splitKeywords(keywordsEn).forEach((k) => kw.push({ keyword: k, language: 'en' }));
+    kw.push(...keywordsFromBuckets(eventKw));
     const payload = { name, location, keywords: kw, platforms: ['youtube', 'x', 'facebook'] };
     if (startDate) payload.start_date = startDate;
     if (endDate) payload.end_date = endDate;
@@ -746,7 +803,7 @@ const Events = () => {
 
   const resetForm = () => {
     setName(''); setLocation(''); setStartDate(''); setEndDate('');
-    setKeywordsTe(''); setKeywordsHi(''); setKeywordsEn(''); setEventPollInterval('default');
+    setEventKw({}); setEventPollInterval('default');
   };
 
   const handleStartEdit = () => {
@@ -757,11 +814,7 @@ const Events = () => {
     setLocation(selectedEvent.location || '');
     setStartDate(selectedEvent.start_date ? new Date(selectedEvent.start_date).toISOString().split('T')[0] : '');
     setEndDate(selectedEvent.end_date ? new Date(selectedEvent.end_date).toISOString().split('T')[0] : '');
-    const allLangKws = kws.filter(k => (k.language || 'all') === 'all').map(k => k.keyword);
-    const enKws = kws.filter(k => k.language === 'en').map(k => k.keyword);
-    setKeywordsTe(kws.filter(k => k.language === 'te').map(k => k.keyword).join(', '));
-    setKeywordsHi(kws.filter(k => k.language === 'hi').map(k => k.keyword).join(', '));
-    setKeywordsEn([...enKws, ...allLangKws].join(', '));
+    setEventKw(groupKeywordsByLanguage(kws));
     setEventPollInterval(selectedEvent.polling_interval_minutes ? String(selectedEvent.polling_interval_minutes) : 'default');
     setEditingEvent(selectedEvent);
     setEventFormOpen(true);
@@ -1550,15 +1603,23 @@ const Events = () => {
 
             <div>
               <Label className="text-xs font-semibold mb-2 block">Keywords (comma or newline separated)</Label>
-              <Tabs defaultValue="te">
-                <TabsList className="h-8 mb-2">
-                  <TabsTrigger value="te" className="text-xs h-7 px-4">Telugu</TabsTrigger>
-                  <TabsTrigger value="hi" className="text-xs h-7 px-4">Hindi</TabsTrigger>
-                  <TabsTrigger value="en" className="text-xs h-7 px-4">English</TabsTrigger>
+              <Tabs defaultValue={eventLangTabs[0]} key={eventLangTabs.join(',')}>
+                <TabsList className="h-8 mb-2 flex-wrap h-auto">
+                  {eventLangTabs.map((code) => (
+                    <TabsTrigger key={code} value={code} className="text-xs h-7 px-4">{langLabel(code)}</TabsTrigger>
+                  ))}
                 </TabsList>
-                <TabsContent value="te"><Textarea value={keywordsTe} onChange={(e) => setKeywordsTe(e.target.value)} rows={3} placeholder="ఉదా: ఎన్నిక, ఓటు..." className="text-sm" /></TabsContent>
-                <TabsContent value="hi"><Textarea value={keywordsHi} onChange={(e) => setKeywordsHi(e.target.value)} rows={3} placeholder="उदा: चुनाव, वोट..." className="text-sm" /></TabsContent>
-                <TabsContent value="en"><Textarea value={keywordsEn} onChange={(e) => setKeywordsEn(e.target.value)} rows={3} placeholder="e.g. election, vote..." className="text-sm" /></TabsContent>
+                {eventLangTabs.map((code) => (
+                  <TabsContent key={code} value={code}>
+                    <Textarea
+                      value={eventKw[code] || ''}
+                      onChange={(e) => setEventKw((f) => ({ ...f, [code]: e.target.value }))}
+                      rows={3}
+                      placeholder={`Keywords in ${langLabel(code)}`}
+                      className="text-sm"
+                    />
+                  </TabsContent>
+                ))}
               </Tabs>
             </div>
 
@@ -1846,15 +1907,23 @@ const Events = () => {
             </div>
             <div>
               <Label className="text-xs font-semibold mb-2 block">Keywords (comma or newline separated)</Label>
-              <Tabs defaultValue="te">
-                <TabsList className="h-8 mb-2">
-                  <TabsTrigger value="te" className="text-xs h-7 px-4">Telugu</TabsTrigger>
-                  <TabsTrigger value="hi" className="text-xs h-7 px-4">Hindi</TabsTrigger>
-                  <TabsTrigger value="en" className="text-xs h-7 px-4">English</TabsTrigger>
+              <Tabs defaultValue={nrLangTabs[0]} key={nrLangTabs.join(',')}>
+                <TabsList className="h-8 mb-2 flex-wrap h-auto">
+                  {nrLangTabs.map((code) => (
+                    <TabsTrigger key={code} value={code} className="text-xs h-7 px-4">{langLabel(code)}</TabsTrigger>
+                  ))}
                 </TabsList>
-                <TabsContent value="te"><Textarea value={nrForm.keywords_te} onChange={(e) => setNrForm({ ...nrForm, keywords_te: e.target.value })} rows={3} placeholder="ఉదా: ఎన్నిక, ఓటు..." className="text-sm" /></TabsContent>
-                <TabsContent value="hi"><Textarea value={nrForm.keywords_hi} onChange={(e) => setNrForm({ ...nrForm, keywords_hi: e.target.value })} rows={3} placeholder="उदा: चुनाव, वोट..." className="text-sm" /></TabsContent>
-                <TabsContent value="en"><Textarea value={nrForm.keywords_en} onChange={(e) => setNrForm({ ...nrForm, keywords_en: e.target.value })} rows={3} placeholder="e.g. election, vote..." className="text-sm" /></TabsContent>
+                {nrLangTabs.map((code) => (
+                  <TabsContent key={code} value={code}>
+                    <Textarea
+                      value={nrForm.kw[code] || ''}
+                      onChange={(e) => setNrForm((f) => ({ ...f, kw: { ...f.kw, [code]: e.target.value } }))}
+                      rows={3}
+                      placeholder={`Keywords in ${langLabel(code)}`}
+                      className="text-sm"
+                    />
+                  </TabsContent>
+                ))}
               </Tabs>
             </div>
             <DialogFooter className="gap-2 sm:gap-0">

@@ -6,6 +6,7 @@ const {
   getKeywords, addKeyword, toggleKeyword, deleteKeyword,
   getLanguages, addLanguage, deleteLanguage,
   analyzePending, getFacets,
+  getConstituencyDistrictNews,
 } = require('../controllers/newsController');
 const { protect } = require('../middleware/authMiddleware');
 
@@ -24,6 +25,10 @@ router.delete('/languages/:code', protect, deleteLanguage);
 router.post  ('/analyze',       protect, analyzePending);
 // Filter options derived from this tenant's own articles (no static lists).
 router.get   ('/facets',        protect, getFacets);
+
+// District coverage for one seat — which outlets are writing about it and what
+// they are saying. Scoped per seat; see the handler for how it fails closed.
+router.get   ('/constituency/:constituency', protect, getConstituencyDistrictNews);
 
 router.get   ('/stats',         protect, getStats);
 router.delete('/clear-all',     protect, clearAll);

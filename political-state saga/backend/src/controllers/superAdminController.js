@@ -980,6 +980,12 @@ const superAdminController = {
       if (update.political_config || update.ai_config || update.location_config) {
         try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
       }
+      // Monitoring languages live in state_config/political_config and are read
+      // through a cache. Without this the tenant app keeps offering the old list
+      // (and rejecting the new one) until the TTL happens to expire.
+      if (update.state_config || update.political_config) {
+        try { require('../services/tenantLanguageService').invalidateTenantLanguages(tenantId); } catch (e) { /* non-fatal */ }
+      }
       // If the constituency/ACs changed, re-tag existing grievances in the background
       // so the map reflects the new region (old AC tags would otherwise be orphaned).
       if (update.location_config) {

@@ -5,9 +5,16 @@ Telangana state news.
 
 Anything client-specific is supplied per tenant, not hardcoded here:
   • relevance keywords come from Mongo (`rsskeywords`, scoped to TENANT_ID)
-  • extra constituency/leader news feeds come from TENANT_NEWS_QUERIES
+  • the languages a tenant monitors come from Mongo (`tenants`), and the feed
+    list below is FILTERED by them at run time — see political_rss.run_all_feeds
+  • leader/constituency feeds (TENANT_NEWS_QUERIES) and keyword feeds are built
+    in political_rss, which is the module that knows those languages
+
+The feeds below are deliberately static. Each carries the language it publishes
+in, and that tag is what the per-tenant filter reads, so a feed added here needs
+a correct `language` or it will be skipped for everyone who does not monitor the
+language it claims.
 """
-import os
 
 # ── RSS Feeds ──────────────────────────────────────────────────────────────────
 RSS_FEEDS = [
@@ -65,23 +72,11 @@ RSS_FEEDS = [
 ]
 
 # ── Per-tenant leader / constituency feeds ────────────────────────────────
-# The leader and seat a tenant tracks differ per tenant, so those feeds are
-# built from the environment instead of being hardcoded. Comma-separated; each
-# term becomes one Google News feed.
-#   TENANT_NEWS_QUERIES="Some Leader Name,Some Constituency,Some Constituency crime police"
-#   TENANT_NEWS_WINDOW=180d   (optional, default 180d)
-_tenant_window = os.getenv('TENANT_NEWS_WINDOW', '180d').strip() or '180d'
-for _term in [t.strip() for t in os.getenv('TENANT_NEWS_QUERIES', '').split(',')]:
-    if not _term:
-        continue
-    _q = _term.replace(' ', '+')
-    RSS_FEEDS.append({
-        "url": f"https://news.google.com/rss/search?q={_q}+when:{_tenant_window}"
-               f"&hl=en-IN&gl=IN&ceid=IN:en",
-        "source_name": f"Google News – {_term}",
-        "language": "en",
-        "follow_redirect": True,
-    })
+# TENANT_NEWS_QUERIES is still read, but the feeds are built in
+# political_rss.build_tenant_query_feeds, once per language the tenant monitors.
+# They were built here with a fixed &hl=en-IN, which searched only the English
+# edition however the client was configured; this module cannot see the tenant's
+# languages, so the construction moved rather than the setting.
 
 # ── Relevance filter keywords (any 1 match = relevant) ───────────────────────
 # Intentionally empty. political_rss.load_relevance_keywords() is the live path:

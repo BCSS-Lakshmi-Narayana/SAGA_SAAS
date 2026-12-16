@@ -124,7 +124,13 @@ app.use('/api/poi', require('./routes/poiRoutes'));
 app.use('/api/telegram', require('./routes/telegramRoutes'));
 app.use('/api/unrest', require('./routes/unrest.routes'));
 app.use('/api/campaign-suggestions', require('./routes/campaignSuggestionRoutes'));
+// The languages this client works in — provisioned by Super Admin and read by
+// every language picker and label. Mounted before the surfaces that use it.
+app.use('/api/languages', require('./routes/languageRoutes'));
 app.use('/api/news',  require('./routes/newsRoutes'));
+// On-demand web search behind the Web Articles "Live" view. Reads Google News'
+// public RSS, stores nothing, and so carries no tenant scope — see the router.
+app.use('/api/web-articles', require('./routes/webArticleRoutes'));
 app.use('/api/intelligence-reports', require('./routes/intelligenceReportRoutes'));
 app.use('/api/search-trends', require('./routes/searchTrends'));
 

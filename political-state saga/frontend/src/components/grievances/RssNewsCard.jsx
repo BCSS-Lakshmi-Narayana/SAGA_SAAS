@@ -4,6 +4,7 @@ import { format } from 'date-fns';
 import { cn } from '../../lib/utils';
 import { getNewsStance, getNewsSentiment, needsReview } from '../../lib/sentiment';
 import { VerdictBadge } from '../StanceBadge';
+import { languageChip } from '../../lib/tenantLanguages';
 
 const CATEGORY_CONFIG = {
   crime:       { label: 'Crime',       color: 'bg-red-500    text-white' },
@@ -19,13 +20,11 @@ const CATEGORY_CONFIG = {
   general:     { label: 'General',     color: 'bg-slate-500  text-white' },
 };
 
-const LANG_CONFIG = {
-  en:      { label: 'EN', color: 'bg-blue-100   text-blue-700   border-blue-200' },
-  te:      { label: 'TE', color: 'bg-orange-100 text-orange-700 border-orange-200' },
-  pa:      { label: 'PA', color: 'bg-orange-100 text-orange-700 border-orange-200' },
-  hi:      { label: 'HI', color: 'bg-green-100  text-green-700  border-green-200' },
-  unknown: { label: '?',  color: 'bg-slate-100  text-slate-500  border-slate-200' },
-};
+/*
+ * The language chip comes from lib/tenantLanguages. The table that used to live
+ * here held four codes and fell back to EN, so an article in any other language
+ * this client monitors was labelled English. See that file.
+ */
 
 /*
  * The old SENTIMENT_CONFIG chip lived here and read `analysis.sentiment` — the tone of
@@ -56,7 +55,7 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
   const displayTitle  = article.title_english || article.title;
   const displaySummary = article.summary_english || article.summary || article.content;
   const catConfig     = CATEGORY_CONFIG[article.category] || CATEGORY_CONFIG.general;
-  const langConfig    = LANG_CONFIG[article.language]  || LANG_CONFIG.en;
+  const langConfig    = languageChip(article.language);
   const hasLocation   = article.detected_location?.location_found;
   // Prefer the constituency now that news is tagged against the tenant's own
   // assembly segments, so it lines up with the mentions/map rollups.

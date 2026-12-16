@@ -45,6 +45,29 @@ const getMlaByConstituency = (name) => {
 
 const getAllMlas = () => AP_MLAS;
 
+/* ─── constituency → district ─────────────────────────── */
+/**
+ * ap_mlas.json carries no district, so the mapping is read from the voter-profile
+ * reference instead — the same 175 seats, keyed the same way.
+ *
+ * Keyed through normalizeConstituencyKey and the same alias table as the MLA
+ * lookup, so a seat spelled one way in a GeoJSON and another in the ADR dataset
+ * resolves to one district rather than to none.
+ */
+const AP_VOTER_PROFILES = require('../data/ap_voter_profiles_2024.json');
+
+const DISTRICT_BY_KEY = AP_VOTER_PROFILES.reduce((acc, row) => {
+  const k = row.key || normalizeConstituencyKey(row.constituency);
+  if (k && row.district) acc[k] = row.district;
+  return acc;
+}, {});
+
+/** The district a seat sits in, or null when the seat is not in the reference. */
+const districtForConstituency = (name) => {
+  const k = normalizeConstituencyKey(name);
+  return DISTRICT_BY_KEY[k] || DISTRICT_BY_KEY[CONSTITUENCY_ALIASES[k]] || null;
+};
+
 /* ─── parse "Rs 14,27,05,249 ~ 14 Crore+" → numeric rupees ────────── */
 const parseRupees = (raw) => {
   if (!raw) return 0;
@@ -135,6 +158,7 @@ module.exports = {
   normalizeConstituencyKey,
   getMlaByConstituency,
   getAllMlas,
+  districtForConstituency,
   parseRupees,
   classifyIssues,
 };
