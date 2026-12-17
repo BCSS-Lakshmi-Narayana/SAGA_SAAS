@@ -110,6 +110,18 @@ political-state saga/latest-karnataka-party-political-clone/
 political-state saga/docs/
 political-state saga/MULTITENANCY_TESTING_REPORT.md
 political-state saga/MULTITENANCY_TESTING_REPORT.docx
+political-state saga/07-TIMELINE-TO-DEPLOYMENT.*
+political-state saga/08-AGENT-HANDOVER.md
+
+# Live login sessions for the media downloader. Each machine keeps its own.
+**/cookies.txt
+x.com_cookies.txt
+
+# Files uploaded at runtime (tenant logos, candidate photos, KYC, chat).
+# They belong to each server, not to the code. Files already tracked stay
+# tracked; this only keeps new uploads out.
+political-state saga/backend/public/uploads/
+superadmin/backend/public/uploads/
 
 # The sentiment service IS tracked, so it can be pulled and deployed on the
 # server. Its own .gitignore keeps .env, .venv/ and models/ out — do not add a

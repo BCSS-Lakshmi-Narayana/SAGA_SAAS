@@ -24,7 +24,6 @@
     "seed:roster": "node src/scripts/seed-tenant-roster.js",
     "reprocess:sangrur:dry": "node scripts/reprocess_sangrur_ac.js --dry-run",
     "reprocess:sangrur": "node scripts/reprocess_sangrur_ac.js --execute",
-    "db:clean": "node scripts/clean-db.js",
     "fetch:keywords": "node scripts/fetch_keywords_now.js",
     "fetch:keywords:x": "node scripts/fetch_keywords_now.js x",
     "pipeline:alerts": "node scripts/alerts_to_mentions.js",
