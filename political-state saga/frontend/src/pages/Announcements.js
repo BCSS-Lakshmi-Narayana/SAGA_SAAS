@@ -331,10 +331,11 @@ const Announcements = () => {
 
             // Use native axios to bypass api.js default Content-Type which strips the boundary
             const token = localStorage.getItem('token');
-            const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:8000/api' : '/api';
+            const baseUrl = api.defaults.baseURL; // same backend as every other call
             const res = await axios.post(`${baseUrl}/daily-programmes/upload-periscope`, formData, {
                 headers: {
-                    'Authorization': `Bearer ${token}`
+                    'Authorization': `Bearer ${token}`,
+                    'X-Tenant-Slug': localStorage.getItem('tenantSlug') || ''
                 }
             });
 
@@ -396,7 +397,8 @@ const Announcements = () => {
             const token = localStorage.getItem('token');
             const response = await fetch(`${api.defaults.baseURL}/export/pdf?date=${selectedDate}`, {
                 headers: {
-                    'Authorization': `Bearer ${token}`
+                    'Authorization': `Bearer ${token}`,
+                    'X-Tenant-Slug': localStorage.getItem('tenantSlug') || ''
                 }
             });
 
@@ -425,7 +427,8 @@ const Announcements = () => {
             const token = localStorage.getItem('token');
             const response = await fetch(`${api.defaults.baseURL}/export/word?date=${selectedDate}`, {
                 headers: {
-                    'Authorization': `Bearer ${token}`
+                    'Authorization': `Bearer ${token}`,
+                    'X-Tenant-Slug': localStorage.getItem('tenantSlug') || ''
                 }
             });
 
@@ -456,7 +459,8 @@ const Announcements = () => {
 
             const response = await fetch(`${api.defaults.baseURL}/export/pdf?date=${selectedDate}`, {
                 headers: {
-                    'Authorization': `Bearer ${token}`
+                    'Authorization': `Bearer ${token}`,
+                    'X-Tenant-Slug': localStorage.getItem('tenantSlug') || ''
                 }
             });
 

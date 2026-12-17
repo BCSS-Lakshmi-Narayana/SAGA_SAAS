@@ -25,11 +25,18 @@ const jwtMiddleware = async (req, res, next) => {
       return res.status(401).json({ error: 'No token provided' });
     }
 
-    decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
     console.log('[jwtMiddleware] Token verified for:', decoded.email);
   } catch (error) {
     console.log('[jwtMiddleware] Error:', error.message);
     return res.status(401).json({ error: 'Invalid token' });
+  }
+
+  // A token is only good on its own tenant's site. req.tenant is the tenant the
+  // host resolved to (tenantMiddleware), and its database is the one in scope.
+  if (req.tenant?.id && decoded.tenantId !== req.tenant.id) {
+    console.log('[jwtMiddleware] Token tenant does not match site tenant');
+    return res.status(401).json({ code: 'TENANT_MISMATCH', error: 'This session belongs to another workspace. Please sign in again.' });
   }
 
   // Single-active-session enforcement. This is the universal gate every

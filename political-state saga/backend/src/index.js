@@ -1,4 +1,17 @@
 require('dotenv').config();
+
+// Refuse to start without the secrets and the tenant-database mode. A default
+// secret lets anyone mint tokens; a default mode can point every tenant at one
+// database.
+{
+  const missing = ['JWT_SECRET', 'SUPER_ADMIN_SERVICE_KEY'].filter((k) => !String(process.env[k] || '').trim());
+  const mode = String(process.env.TENANT_DB_MODE || '').trim().toLowerCase();
+  if (!['shared', 'per-tenant'].includes(mode)) missing.push('TENANT_DB_MODE (shared | per-tenant)');
+  if (missing.length) {
+    console.error(`[Server] Missing required settings in .env: ${missing.join(', ')}`);
+    process.exit(1);
+  }
+}
 const express = require('express');
 const axios = require('axios');
 const cors = require('cors');

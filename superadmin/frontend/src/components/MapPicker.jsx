@@ -24,7 +24,9 @@ function loadLeaflet() {
 }
 
 const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('super_admin_token')}` });
-const normAC = (s) => String(s || '').toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+// Seat match on the full name: "Prathipadu" and "Prathipadu (SC)" are different
+// seats, and the value is always an AC_NAME from this map.
+const acKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
  * MapPicker
@@ -84,7 +86,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
 
   const selectedConstituencyKey = useCallback(() => {
     if (!constituency) return null;
-    return level === 'pc' ? String(constituency).toLowerCase() : normAC(constituency);
+    return level === 'pc' ? String(constituency).toLowerCase() : acKey(constituency);
   }, [constituency, level]);
 
   // style a feature based on current selection
@@ -95,7 +97,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
     if (sel) {
       inSel = level === 'pc'
         ? String(p.PC_NAME || '').toLowerCase() === sel
-        : normAC(p.AC_NAME) === sel;
+        : acKey(p.AC_NAME) === sel;
     }
     return {
       fillColor: inSel ? '#033A66' : '#94a3b8',
@@ -185,7 +187,7 @@ export default function MapPicker({ value, onSelect, lockState = false, lockLeve
         const p = lyr.feature.properties || {};
         const match = level === 'pc'
           ? String(p.PC_NAME || '').toLowerCase() === sel
-          : normAC(p.AC_NAME) === sel;
+          : acKey(p.AC_NAME) === sel;
         if (match) sub.push(lyr);
       });
       if (sub.length) {

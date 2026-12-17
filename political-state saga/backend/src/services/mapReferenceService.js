@@ -32,6 +32,31 @@ const normAC = (s) => String(s || '')
   .replace(/[^a-z0-9]+/g, ' ')
   .trim();
 
+// Like normAC but keeps the bracketed words: "Nizamabad (Urban)" -> "nizamabad urban".
+const fullAC = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * The village file entry for one seat. Seats whose names repeat in a state
+ * ("Prathipadu" / "Prathipadu (SC)") share a normAC key, so the file keeps them
+ * apart as "nizamabad urban" or with a district word ("east prathipadu"). Any
+ * entry other than the seat's own key must also be in the seat's district.
+ */
+const villageEntryFor = (acsFile, ac, base) => {
+  if (!acsFile) return null;
+  if (!ac.shared_name) return acsFile[ac.ac_key] || null;
+  const dist = normAC(ac.district);
+  const sameDistrict = (e) => e && normAC(e.district) === dist;
+  // "nizamabad urban" is the seat's own; a bare shared key must be in its district.
+  if (ac.ac_key !== base && acsFile[ac.ac_key]) return acsFile[ac.ac_key];
+  // The bare entry goes to the seat in its district. If its district names none
+  // of the seats sharing the name (the files spell districts differently), every
+  // one of them keeps it, as before.
+  const bare = acsFile[base];
+  if (bare && (sameDistrict(bare) || !ac.shared_districts.includes(normAC(bare.district)))) return bare;
+  const hit = Object.keys(acsFile).find((k) => k.endsWith(` ${base}`) && sameDistrict(acsFile[k]));
+  return hit ? acsFile[hit] : null;
+};
+
 const safeSlug = (slug) => String(slug || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
 
 /** List of states with high-level counts (from catalog.json). */
@@ -87,6 +112,8 @@ function getStateIndex(slug) {
     const acName = (p.AC_NAME || '').trim();
     const district = (p.DIST_NAME || '').trim();
     if (district) districts.add(district);
+    // Blank shapes (no name, AC 0: lakes, gaps between seats) are not seats.
+    if (!acName) continue;
     if (!pcMap.has(pcName)) pcMap.set(pcName, { pc_no: p.PC_NO ?? null, pc_name: pcName, acs: [] });
     pcMap.get(pcName).acs.push({
       ac_no: p.AC_NO ?? null,
@@ -101,6 +128,27 @@ function getStateIndex(slug) {
     });
   }
 
+  // Different seats whose names match once "(SC)"/"(Urban)" is dropped get
+  // distinct keys, so one cannot overwrite the other's villages. One seat drawn
+  // as two shapes across a district line (same AC number) is left as it was.
+  const allAcs = [...pcMap.values()].flatMap((pc) => pc.acs);
+  const seatsByKey = {};
+  const districtsByKey = {};
+  for (const ac of allAcs) {
+    (seatsByKey[ac.ac_key] = seatsByKey[ac.ac_key] || new Set()).add(ac.ac_no ?? `${ac.ac_name}|${ac.district}`);
+    (districtsByKey[ac.ac_key] = districtsByKey[ac.ac_key] || []).push(normAC(ac.district));
+  }
+  for (const ac of allAcs) {
+    if (seatsByKey[ac.ac_key].size < 2) continue;
+    ac.shared_name = ac.ac_key;
+    ac.shared_districts = districtsByKey[ac.ac_key];
+    ac.ac_key = fullAC(ac.ac_name);
+  }
+  // Identical names ("Kalol", "Kalol") still clash: add the seat number.
+  const fullCount = {};
+  for (const ac of allAcs) if (ac.shared_name) (fullCount[ac.ac_key] = fullCount[ac.ac_key] || new Set()).add(ac.ac_no);
+  for (const ac of allAcs) if (ac.shared_name && fullCount[ac.ac_key].size > 1) ac.ac_key = `${ac.ac_key} ${ac.ac_no}`;
+
   const pcs = [...pcMap.values()].map((pc) => ({
     ...pc,
     ac_count: pc.acs.length,
@@ -111,7 +159,7 @@ function getStateIndex(slug) {
     state: stateName,
     slug,
     pc_count: pcs.length,
-    ac_count: fc.features.length,
+    ac_count: allAcs.length,
     districts: [...districts].sort(),
     pcs,
   };
@@ -153,14 +201,10 @@ function resolveConstituency(slug, level, value) {
     label = pc.pc_name;
   } else {
     const target = normAC(value);
-    for (const pc of index.pcs) {
-      for (const ac of pc.acs) {
-        if (ac.ac_key === target || ac.ac_name.toLowerCase() === String(value).toLowerCase()) {
-          acs.push(ac);
-          label = ac.ac_name;
-        }
-      }
-    }
+    const all = index.pcs.flatMap((pc) => pc.acs);
+    const exact = all.filter((ac) => ac.ac_name.toLowerCase() === String(value).toLowerCase());
+    acs = exact.length ? exact : all.filter((ac) => ac.ac_key === target || ac.shared_name === target);
+    if (acs.length) label = acs[0].ac_name;
     if (!acs.length) return null;
   }
 
@@ -170,12 +214,13 @@ function resolveConstituency(slug, level, value) {
     ac_no: ac.ac_no,
     aliases: [ac.ac_name],
     lok_sabha: ac.lok_sabha || '',
+    ac_key: ac.ac_key,
   }));
 
   const villages_by_ac = {};
   if (villages && villages.acs) {
     for (const ac of acs) {
-      const entry = villages.acs[ac.ac_key];
+      const entry = villageEntryFor(villages.acs, ac, ac.shared_name || ac.ac_key);
       villages_by_ac[ac.ac_key] = entry ? entry.villages : [];
     }
   }
@@ -214,12 +259,13 @@ function resolveStatewide(slug) {
     ac_no: ac.ac_no,
     aliases: [ac.ac_name],
     lok_sabha: ac.lok_sabha || '',
+    ac_key: ac.ac_key,
   }));
 
   const villages_by_ac = {};
   if (villages && villages.acs) {
     for (const ac of acs) {
-      const entry = villages.acs[ac.ac_key];
+      const entry = villageEntryFor(villages.acs, ac, ac.shared_name || ac.ac_key);
       villages_by_ac[ac.ac_key] = entry ? entry.villages : [];
     }
   }

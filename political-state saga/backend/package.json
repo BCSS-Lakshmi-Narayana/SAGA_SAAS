@@ -18,6 +18,7 @@
     "migrate:keyword-scope:dry": "node src/scripts/migrate-keyword-kind-scope-index.js --dry-run",
     "migrate:keyword-scope": "node src/scripts/migrate-keyword-kind-scope-index.js",
     "verify:stance-tenancy": "node src/scripts/verify-stance-tenancy.js",
+    "audit:tenants": "node src/scripts/audit-tenant-config.js",
     "stance:coverage": "node src/scripts/diagnose-stance-coverage.js",
     "stance:rescore:dry": "node src/scripts/rescore-stance.js --type=all",
     "stance:reanalyze:dry": "node src/scripts/reanalyze-stance.js",

@@ -15,7 +15,7 @@ import {
   describeScope,
   aggregateScopeStats,
   groupScopeByDistrict,
-  normAC as normACKey,
+  seatStatsOf,
 } from '../lib/tenantScope';
 // Neutral placeholder portrait used when a tenant has not uploaded a politician photo.
 const LOCAL_FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent(
@@ -196,7 +196,6 @@ const ConstituencyMap = ({ embedded = false }) => {
   // segments across several districts, MLA ('ac') = one segment, and legacy
   // tenants with no segments fall back to district matching (the original
   // single-district setup). See lib/tenantScope.
-  const normAC = useCallback((s) => normACKey(s), []);
   const isInConstituency = useCallback((f) => isFeatureInScope(scope, f), [scope]);
 
   const clearHoverHideTimer = useCallback(() => {
@@ -332,10 +331,11 @@ const ConstituencyMap = ({ embedded = false }) => {
   // normalized AC name (matches normAC(AC_NAME) and the backend's own key).
   // This is the single source the map colours from; `loading` tracks it.
   const [constituencyStats, setConstituencyStats] = useState(null);
+  const [bySeat, setBySeat] = useState(null); // full seat names; see seatStatsOf
   useEffect(() => {
     setLoading(true);
     api.get('/grievances/constituency-stats', { params: { days: 365 } })
-      .then((r) => setConstituencyStats(r.data?.constituencies || {}))
+      .then((r) => { setConstituencyStats(r.data?.constituencies || {}); setBySeat(r.data?.by_seat || null); })
       .catch(() => setConstituencyStats({}))
       .finally(() => setLoading(false));
   }, []);
@@ -359,8 +359,8 @@ const ConstituencyMap = ({ embedded = false }) => {
   // Stats for a given feature, by its AC (normalized) — the unit the map now uses.
   const statsForFeature = useCallback((f) => {
     if (!f) return null;
-    return byConstituency[normAC(f.properties?.AC_NAME)] || null;
-  }, [byConstituency, normAC]);
+    return seatStatsOf(byConstituency, bySeat, f.properties?.AC_NAME) || null;
+  }, [byConstituency, bySeat]);
 
   useEffect(() => () => {
     if (hoverHideTimerRef.current) clearTimeout(hoverHideTimerRef.current);
@@ -568,15 +568,15 @@ const ConstituencyMap = ({ embedded = false }) => {
   // list fall back to every key in the payload, which is already tenant-scoped
   // server-side.
   const constituencyAggregate = useMemo(
-    () => aggregateScopeStats(scope, byConstituency),
-    [scope, byConstituency]
+    () => aggregateScopeStats(scope, byConstituency, bySeat),
+    [scope, byConstituency, bySeat]
   );
 
   // District-wise rollup of the seat — the cut a Parliamentary constituency
   // needs, since its segments span several districts.
   const districtRollup = useMemo(
-    () => groupScopeByDistrict(scope, byConstituency),
-    [scope, byConstituency]
+    () => groupScopeByDistrict(scope, byConstituency, bySeat),
+    [scope, byConstituency, bySeat]
   );
 
   const totalSentiment = useMemo(() => ({
@@ -598,7 +598,7 @@ const ConstituencyMap = ({ embedded = false }) => {
   if (embedded) {
     // Hover surfaces per-AC (constituency) stats from the dynamic tagging.
     const hovAcName = hoveredDistrict;
-    const hovStats = hovAcName ? (byConstituency[normAC(hovAcName)] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
+    const hovStats = hovAcName ? (seatStatsOf(byConstituency, bySeat, hovAcName) || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
     const hovTopCats = hovStats?.categories || [];
     const hovTotal = (hovStats?.negative || 0) + (hovStats?.positive || 0) + (hovStats?.neutral || 0);
     // Name the hovered unit truthfully: an AC polygon is an assembly segment
@@ -751,7 +751,7 @@ const ConstituencyMap = ({ embedded = false }) => {
   // ═══════════════════════════════════════════════
   //  STANDALONE: Constituency Overview Dashboard
   // ═══════════════════════════════════════════════
-  const hovStats = hoveredDistrict ? (byConstituency[normAC(hoveredDistrict)] || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
+  const hovStats = hoveredDistrict ? (seatStatsOf(byConstituency, bySeat, hoveredDistrict) || { count: 0, positive: 0, negative: 0, neutral: 0, categories: [] }) : null;
   const topCats = hovStats?.categories || [];
   const hovTotal = (hovStats?.negative || 0) + (hovStats?.positive || 0) + (hovStats?.neutral || 0);
 

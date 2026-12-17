@@ -12,6 +12,7 @@ const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregatio
 const { logHistory } = require('../services/historyLogService');
 const { grievanceScopeFilter, constituencyMatch, scopeCacheKey } = require('../services/userScopeService');
 const Candidate = require('../models/Candidate');
+const Tenant = require('../models/Tenant');
 // Location-first candidate scope (same relevance the candidate dashboard uses). Only
 // applied when ?candidate_id is present; otherwise the grievance pool stays party-wide.
 const { candidateRelevanceOr } = require('../utils/candidateRelevance');
@@ -2552,22 +2553,39 @@ const getConstituencyStats = async (req, res) => {
             }
         ]);
 
-        const constituencies = {};
-        for (const r of rows) {
-            const key = String(r._id || '').replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
-            if (!key) continue;
-            const catCounts = {};
-            for (const c of (r.categories || [])) { if (c) catCounts[c] = (catCounts[c] || 0) + 1; }
-            const categories = Object.entries(catCounts).sort((a, b) => b[1] - a[1]);
-            constituencies[key] = {
-                count: r.count || 0,
-                positive: r.positive || 0,
-                negative: r.negative || 0,
-                neutral: r.neutral || 0,
-                categories
-            };
+        // `constituencies` is keyed by the name without "(SC)"/"(Urban)", so seats
+        // like "Prathipadu" and "Prathipadu (SC)" are summed there. `by_seat` keeps
+        // each seat apart under its full name, with a zero row for every seat of
+        // this tenant, so the map never shows one seat's figures on the other.
+        const stripKey = (v) => String(v || '').toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+        const fullKey = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const blank = () => ({ count: 0, positive: 0, negative: 0, neutral: 0, catCounts: {} });
+        const add = (map, key, r) => {
+            const t = map[key] || (map[key] = blank());
+            t.count += r.count || 0;
+            t.positive += r.positive || 0;
+            t.negative += r.negative || 0;
+            t.neutral += r.neutral || 0;
+            for (const c of (r.categories || [])) { if (c) t.catCounts[c] = (t.catCounts[c] || 0) + 1; }
+        };
+        const sums = {};
+        const seats = {};
+        const tenantDoc = await Tenant.findOne({ id: req.tenantId }).select('location_config.assembly_segments.name').lean();
+        for (const seg of (tenantDoc?.location_config?.assembly_segments || [])) {
+            const k = fullKey(seg.name);
+            if (k) seats[k] = blank();
         }
-        res.json({ constituencies, total: rows.reduce((s, r) => s + (r.count || 0), 0) });
+        for (const r of rows) {
+            const key = stripKey(r._id);
+            if (!key) continue;
+            add(sums, key, r);
+            add(seats, fullKey(r._id), r);
+        }
+        const finish = (map) => Object.fromEntries(Object.entries(map).map(([k, t]) => [k, {
+            count: t.count, positive: t.positive, negative: t.negative, neutral: t.neutral,
+            categories: Object.entries(t.catCounts).sort((a, b) => b[1] - a[1])
+        }]));
+        res.json({ constituencies: finish(sums), by_seat: finish(seats), total: rows.reduce((s, r) => s + (r.count || 0), 0) });
     } catch (error) {
         console.error('[getConstituencyStats]', error.message);
         res.status(500).json({ message: error.message });

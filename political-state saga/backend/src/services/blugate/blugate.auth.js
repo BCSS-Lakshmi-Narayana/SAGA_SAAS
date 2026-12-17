@@ -71,8 +71,7 @@ const loadConfig = async (label) => {
     throw configError('BluGate client code is missing or unreadable — re-enter it in Super Admin → BluGate Keys');
   }
 
-  global.__LAST_AUTH__ = { auth: { accessKey, clientId }, baseUrlOverride: String(row.base_url || '').trim(), platforms: row.platforms || {} };
-  const value = global.__LAST_AUTH__ && {
+  const value = {
     auth: { accessKey, clientId },
     baseUrlOverride: String(row.base_url || '').trim(),
     platforms: row.platforms || {},

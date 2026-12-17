@@ -5,7 +5,7 @@ const Influencer = require('../models/Influencer');
 const { sendInfluencerOtpEmail, sendInfluencerVerifiedEmail, sendInfluencerPasswordResetEmail } = require('../utils/mailer');
 const logger = require('../utils/logger');
 
-const JWT_SECRET = () => process.env.JWT_SECRET || 'your-secret-key';
+const JWT_SECRET = () => process.env.JWT_SECRET;
 
 // Public shape — never leak the password hash to the client.
 const publicInfluencer = (inf) => ({

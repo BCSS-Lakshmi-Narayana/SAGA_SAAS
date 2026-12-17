@@ -7,7 +7,7 @@ const { evaluateRequest } = require('../services/autoApprovalEvaluator');
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000';
 const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
 const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
-const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
+const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY;
 
 // 'political' type viral requests can now live in either the legacy standalone
 // political-saga app (requests raised before the merge) or the merged

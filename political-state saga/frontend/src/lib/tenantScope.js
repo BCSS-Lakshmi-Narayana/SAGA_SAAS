@@ -19,6 +19,16 @@
 export const normAC = (s) => String(s || '')
   .toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** Full seat key that keeps bracket words: "Prathipadu (SC)" -> "prathipadu sc". */
+export const fullACKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * One seat's stats. `bySeat` (full names) keeps "Prathipadu" and "Prathipadu (SC)"
+ * apart; `byConstituency` (normAC keys) sums them and is the fallback.
+ */
+export const seatStatsOf = (byConstituency, bySeat, name) =>
+  bySeat?.[fullACKey(name)] || byConstituency?.[normAC(name)];
+
 /** Districts are compared on the same normalised form as ACs. */
 export const normDistrict = normAC;
 
@@ -139,7 +149,7 @@ const emptyStats = () => ({ total: 0, count: 0, positive: 0, negative: 0, neutra
  * Tenants with no segment list fall back to every key in the payload — which is
  * already tenant-scoped server-side, so that stays correct.
  */
-export function aggregateScopeStats(scope, byConstituency = {}) {
+export function aggregateScopeStats(scope, byConstituency = {}, bySeat = null) {
   const acc = emptyStats();
   const perSegment = [];
 
@@ -159,7 +169,7 @@ export function aggregateScopeStats(scope, byConstituency = {}) {
   // breakdown lists every seat it owns, not only the ones with mentions.
   for (const seg of (scope?.segments || [])) {
     const key = normAC(seg.name);
-    const stats = byConstituency?.[key] || emptyStats();
+    const stats = seatStatsOf(byConstituency, bySeat, seg.name) || emptyStats();
     perSegment.push({
       name: seg.name,
       key,
@@ -181,8 +191,8 @@ export function aggregateScopeStats(scope, byConstituency = {}) {
  * ("how is each district inside my seat doing?"). Districts with no segments
  * configured produce an empty list, and callers simply skip the panel.
  */
-export function groupScopeByDistrict(scope, byConstituency = {}) {
-  const { perSegment } = aggregateScopeStats(scope, byConstituency);
+export function groupScopeByDistrict(scope, byConstituency = {}, bySeat = null) {
+  const { perSegment } = aggregateScopeStats(scope, byConstituency, bySeat);
   const map = new Map();
   for (const seg of perSegment) {
     const name = seg.district || 'Unassigned';
