@@ -51,7 +51,7 @@ function buildLocationConfigFromSelection(sel) {
   const villagesByAc = resolved.villages_by_ac || {};
   const city_to_district_map = {};
   const assembly_segments = resolved.assembly_segments.map((seg) => {
-    const key = mapReference.normAC(seg.name);
+    const key = seg.ac_key || mapReference.normAC(seg.name);
     const villages = villagesByAc[key] || [];
     for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
     // `mandals` and `keywords` are left unset, not set to []: the map carries no
@@ -96,7 +96,7 @@ function buildStatewideLocationConfig(stateSlug) {
   const villagesByAc = resolved.villages_by_ac || {};
   const city_to_district_map = {};
   const assembly_segments = resolved.assembly_segments.map((seg) => {
-    const key = mapReference.normAC(seg.name);
+    const key = seg.ac_key || mapReference.normAC(seg.name);
     const villages = villagesByAc[key] || [];
     for (const v of villages) city_to_district_map[v] = seg.district || resolved.state;
     // `mandals` and `keywords` are left unset, not set to []: the map carries no
@@ -145,13 +145,15 @@ const carryOverSegmentVocabulary = (nextConfig, previousConfig) => {
 
   const key = (v) => String(v || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9]+/g, '').trim();
   const byName = new Map();
+  const byExact = new Map(); // "Prathipadu" and "Prathipadu (SC)" share a key
   for (const seg of prev) {
     const k = key(seg?.name);
     if (k) byName.set(k, seg);
+    if (seg?.name) byExact.set(String(seg.name).trim().toLowerCase(), seg);
   }
 
   for (const seg of nextConfig.assembly_segments) {
-    const old = byName.get(key(seg.name));
+    const old = byExact.get(String(seg.name).trim().toLowerCase()) || byName.get(key(seg.name));
     if (!old) continue;
     if (Array.isArray(old.mandals) && old.mandals.length) seg.mandals = old.mandals;
     if (Array.isArray(old.keywords) && old.keywords.length) seg.keywords = old.keywords;
@@ -220,7 +222,7 @@ const superAdminController = {
       // Generate JWT token (separate from regular user tokens)
       const token = jwt.sign(
         { id: superAdmin.id, email: superAdmin.email, role: 'super_admin' },
-        process.env.JWT_SECRET || 'your-secret-key',
+        process.env.JWT_SECRET,
         { expiresIn: '7d' }
       );
 
@@ -865,7 +867,11 @@ const superAdminController = {
           status: tenant.status,
           // Return the configs the saga actually built (location_config is resolved
           // server-side from the map selection) so the Super Admin can mirror them.
+          // state_config must be here too: the mirror is the same registry record, so
+          // a missing one made the Super Admin write the raw form back over it.
+          branding: tenant.branding,
           political_config: tenant.political_config,
+          state_config: tenant.state_config,
           location_config: tenant.location_config
         },
         admin_credentials: {
@@ -926,6 +932,21 @@ const superAdminController = {
         if (req.body[key] !== undefined) update[key] = req.body[key];
       }
 
+      // Monitoring languages are codes: lowercase, no repeats, no wildcard. An
+      // empty list would silently fall back to English, so it is refused.
+      for (const key of ['state_config', 'political_config']) {
+        const langs = update[key]?.monitoring_languages;
+        if (langs === undefined) continue;
+        const codes = [...new Set((Array.isArray(langs) ? langs : [])
+          .map((c) => String(c || '').trim().toLowerCase())
+          .filter((c) => /^[a-z]{2,3}$/.test(c)))];
+        if (!codes.length) return res.status(400).json({ message: 'Pick at least one monitoring language.' });
+        update[key] = { ...update[key], monitoring_languages: codes };
+      }
+      if (update.state_config?.state_slug !== undefined) {
+        update.state_config = { ...update.state_config, state_slug: String(update.state_config.state_slug || '').trim().toLowerCase() };
+      }
+
       // STATE product: when the tenant's state is set/changed via state_config, rebuild
       // its WHOLE-STATE location_config (every AC + villages) so party-wide tagging
       // covers the new state. Only when the slug actually changes and the caller didn't
@@ -934,8 +955,17 @@ const superAdminController = {
         const current = await Tenant.findOne({ id: tenantId }).select('state_config location_config').lean();
         const slugChanged = (current?.state_config?.state_slug || '') !== update.state_config.state_slug;
         const missingSegments = !(current?.location_config?.assembly_segments?.length);
-        if (slugChanged || missingSegments) {
-          const statewide = buildStatewideLocationConfig(update.state_config.state_slug);
+        const statewide = buildStatewideLocationConfig(update.state_config.state_slug);
+        // Seats or villages that differ from the bundled map (the map was corrected
+        // after this tenant was built) are rebuilt on the next save as well.
+        const seatSig = (segs) => JSON.stringify((segs || []).map((s) => [s.name, (s.villages || []).length]));
+        const mapChanged = !!statewide && current?.location_config?.region_type === 'state'
+          && seatSig(statewide.assembly_segments) !== seatSig(current.location_config.assembly_segments);
+        if (slugChanged || missingSegments || mapChanged) {
+          // A typo here would leave the tenant with no seats to tag posts to.
+          if (!statewide && slugChanged) {
+            return res.status(400).json({ message: `No map data for state slug "${update.state_config.state_slug}".` });
+          }
           // Operator-entered mandals/keywords survive a state rebuild too. A
           // genuine state change drops almost all of them (different seat
           // names), which is right; `missingSegments` on the SAME state would

@@ -1,9 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const { register, login, logout, getMe, forgotPassword, verifyResetToken, resetPassword } = require('../controllers/authController');
+const { login, logout, getMe, forgotPassword, verifyResetToken, resetPassword } = require('../controllers/authController');
 const { protect } = require('../middleware/authMiddleware');
 
-router.post('/register', register);
+// No public sign-up: users are created by the tenant admin or the Super Admin.
 router.post('/login', login);
 router.post('/logout', protect, logout);
 router.get('/me', protect, getMe);

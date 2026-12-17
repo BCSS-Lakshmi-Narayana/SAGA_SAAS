@@ -1498,9 +1498,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
       if (post.engagement.comments > 0) {
         const comments = await rapidApiFacebookService.fetchPostComments(post.id, 20, { throwOnCooldown: !!options.throwOnCooldown });
         for (const c of comments) {
-          const existingComment = await Comment.findOne({ comment_id: c.id });
+          const existingComment = await Comment.findOne({ tenant_id: source.tenant_id, comment_id: c.id });
           if (!existingComment) {
             const newComment = new Comment({
+              tenant_id: source.tenant_id,
               content_id: content.id,
               video_id: post.id, // Using post_id as video_id
               comment_id: c.id,
@@ -1609,7 +1610,7 @@ const scanSourceOnce = async (source, options = {}) => {
 
   for (const content of newContent) {
     // 1. Unified Analysis (Returns Data, updates Content)
-    const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: ctx?.aiContext || null });
+    const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: ctx?.aiContext || null, tenantId: content.tenant_id || source.tenant_id });
 
     // 2. Velocity Check (Returns Data if viral)
     const velocity = await checkVelocity(content, settings);
@@ -2208,7 +2209,7 @@ const rescanContent = async (tenantId) => {
       // Look up source for category
       const contentSource = content.source_id ? await Source.findOne({ tenant_id: tenantId, id: content.source_id }).select('category').lean() : null;
       // Unified Analysis
-      const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: aiContext });
+      const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: aiContext, tenantId });
       const velocity = await checkVelocity(content, settings);
 
       let alertType = 'ai_risk';

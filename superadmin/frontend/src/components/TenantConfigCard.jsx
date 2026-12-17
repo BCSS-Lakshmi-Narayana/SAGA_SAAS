@@ -15,6 +15,16 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 //
 // Props: tenant, type ('political'|'state'|'police'), apiBase, onSaved(), showToast(msg,kind)
 
+// Codes and names as in the saga's tenantLanguageService DISPLAY_NAMES.
+const LANGUAGE_OPTIONS = [
+  ['en', 'English'], ['hi', 'Hindi'], ['te', 'Telugu'], ['ta', 'Tamil'], ['kn', 'Kannada'],
+  ['ml', 'Malayalam'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'],
+  ['or', 'Odia'], ['as', 'Assamese'], ['ur', 'Urdu'], ['ne', 'Nepali'], ['sd', 'Sindhi'],
+  ['ks', 'Kashmiri'], ['kok', 'Konkani'], ['mni', 'Manipuri'], ['sat', 'Santali'], ['doi', 'Dogri'],
+  ['mai', 'Maithili'], ['brx', 'Bodo'], ['hne', 'Chhattisgarhi'], ['bho', 'Bhojpuri'], ['sa', 'Sanskrit']
+];
+const languageLabel = (code) => (LANGUAGE_OPTIONS.find(([c]) => c === code)?.[1] || String(code).toUpperCase());
+
 const configKeyFor = (type) => (
   type === 'political' ? 'political_config' : type === 'state' ? 'state_config' : 'police_config'
 );
@@ -48,6 +58,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
         party_name: cfg.party_name || '',
         constituency: cfg.constituency || '',
         state: cfg.state || '',
+        monitoring_languages: cfg.monitoring_languages?.length ? [...cfg.monitoring_languages] : ['en'],
         ai_context: cfg.ai_context || ''
       });
     } else if (type === 'state') {
@@ -55,6 +66,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
         party_name: cfg.party_name || '',
         state: cfg.state || '',
         state_slug: cfg.state_slug || '',
+        monitoring_languages: cfg.monitoring_languages?.length ? [...cfg.monitoring_languages] : ['en'],
         ai_context: cfg.ai_context || ''
       });
     } else {
@@ -70,6 +82,10 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
   };
 
   const save = async () => {
+    if (type !== 'police' && !form.monitoring_languages?.length) {
+      showToast && showToast('Pick at least one monitoring language', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const payload = type === 'political'
@@ -79,6 +95,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
           party_name: form.party_name.trim(),
           constituency: form.constituency.trim(),
           state: form.state.trim(),
+          monitoring_languages: form.monitoring_languages,
           ai_context: form.ai_context.trim()
         } }
         : type === 'state'
@@ -87,6 +104,7 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
             party_name: form.party_name.trim(),
             state: form.state.trim(),
             state_slug: form.state_slug.trim(),
+            monitoring_languages: form.monitoring_languages,
             ai_context: form.ai_context.trim()
           } }
           : { [configKey]: {
@@ -113,7 +131,8 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
         { key: 'politician_name', label: 'Politician Name' },
         { key: 'party_name', label: 'Party' },
         { key: 'constituency', label: 'Constituency' },
-        { key: 'state', label: 'State' }
+        { key: 'state', label: 'State' },
+        { key: 'monitoring_languages', label: 'Monitoring Languages', picker: 'languages' }
         // AI Context removed — the per-tenant analysis prompts (classification +
         // political sentiment) are configured in the dedicated "AI Prompts" tab.
       ]
@@ -121,7 +140,8 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
       ? [
         { key: 'party_name', label: 'Party' },
         { key: 'state', label: 'State' },
-        { key: 'state_slug', label: 'State Slug' }
+        { key: 'state_slug', label: 'State Slug', hint: 'Lowercase map key, e.g. telangana or andhra-pradesh. Changing it rebuilds the whole-state seat list.' },
+        { key: 'monitoring_languages', label: 'Monitoring Languages', picker: 'languages' }
       ]
       : [
         { key: 'department_name', label: 'Department' },
@@ -134,6 +154,9 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
 
   const displayValue = (key) => {
     if (key === 'districts') return (cfg.districts || []).join(', ');
+    if (key === 'monitoring_languages') {
+      return cfg.monitoring_languages?.length ? cfg.monitoring_languages.map(languageLabel).join(', ') : 'Not set (English only)';
+    }
     return cfg[key];
   };
 
@@ -183,6 +206,21 @@ const TenantConfigCard = ({ tenant, type, apiBase, onSaved, showToast }) => {
                   onChange={(v) => set('districts', v)}
                   disabled={!form.state}
                 />
+              ) : f.picker === 'languages' ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {LANGUAGE_OPTIONS.map(([code, label]) => {
+                    const on = form.monitoring_languages.includes(code);
+                    return (
+                      <button key={code} type="button"
+                        onClick={() => set('monitoring_languages', on
+                          ? form.monitoring_languages.filter((c) => c !== code)
+                          : [...form.monitoring_languages, code])}
+                        className={`px-2 py-1 rounded-md text-xs font-bold border transition ${on ? 'bg-[#033A66] text-white border-[#033A66]' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               ) : f.textarea ? (
                 <textarea value={form[f.key]} onChange={(e) => set(f.key, e.target.value)} rows={2}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg outline-none focus:border-[#2E6893] resize-none" />

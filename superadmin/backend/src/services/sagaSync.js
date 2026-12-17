@@ -3,7 +3,7 @@ const axios = require('axios');
 const POLITICAL_SAGA_API = process.env.POLITICAL_SAGA_API || 'http://localhost:3000';
 const POLICE_SAGA_API = process.env.POLICE_SAGA_API || 'http://localhost:3001';
 const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002';
-const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
+const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY;
 
 const apiFor = (type) => (type === 'political' ? STATE_SAGA_API : type === 'state' ? STATE_SAGA_API : POLICE_SAGA_API);
 const svcHeaders = () => ({ 'x-service-key': SERVICE_KEY, 'Content-Type': 'application/json' });

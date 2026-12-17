@@ -11,7 +11,7 @@ const logger = require('../utils/logger');
 const mailer = require('../utils/mailer');
 
 
-const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
+const ENCRYPTION_KEY = (process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
 const IV_LENGTH = 16;
 
 function encrypt(text) {
@@ -42,7 +42,7 @@ const STATE_SAGA_API = process.env.STATE_SAGA_API || 'http://localhost:3002'; //
 
 // Shared secret used for service-to-service calls from the Super Admin orchestrator
 // to each Saga backend. The Saga backends verify this on their /api/super-admin/* routes.
-const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY || 'change-me-service-key';
+const SERVICE_KEY = process.env.SUPER_ADMIN_SERVICE_KEY;
 
 // Pre-merge default: used only when a tenant has no persisted `saga_backend` yet
 // (i.e. it predates the merge and its mirror doc was never stamped) or when there's
@@ -172,7 +172,7 @@ const superAdminController = {
           full_name: superAdmin.full_name,
           permissions: superAdmin.permissions
         },
-        process.env.JWT_SECRET || 'your-secret-key',
+        process.env.JWT_SECRET,
         { expiresIn: '7d' }
       );
 
@@ -295,8 +295,10 @@ const superAdminController = {
       // Log creation in super admin
       console.log(`[Super Admin] Created ${type} tenant: ${tenantData.subdomain}`);
 
-      // Mirror into the Super Admin DB (config the admin entered + the ids the Saga
-      // assigned). The Saga DB remains the source of truth the tenant app reads.
+      // Mirror into the Super Admin DB. For political/state tenants the mirror
+      // collection IS the saga's registry record, so only values the saga actually
+      // stored are written back — never the raw form, which would wipe the defaults
+      // the saga filled in (monitoring_languages, branding colours).
       const created = response.data.tenant || {};
       await upsertTenantMirror(created.id, type, {
         saga_backend: sagaBackend,
@@ -307,12 +309,11 @@ const superAdminController = {
         client_name: tenantData.client_name,
         client_email: tenantData.client_email,
         client_phone: tenantData.client_phone,
-        branding: tenantData.branding,
-        // prefer the configs the saga actually built (location_config is resolved
-        // server-side from the map picker selection) so the mirror matches the saga DB
-        political_config: created.political_config || tenantData.political_config,
-        police_config: tenantData.police_config,
-        state_config: created.state_config || tenantData.state_config,
+        // Police tenants live in another database, so their mirror is a true copy.
+        branding: created.branding || (type === 'police' ? tenantData.branding : undefined),
+        political_config: created.political_config,
+        police_config: type === 'police' ? tenantData.police_config : undefined,
+        state_config: created.state_config,
       });
 
       // Send Welcome Email to Client Admin if requested (defaults to true)
@@ -535,20 +536,25 @@ const superAdminController = {
       const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 8000 });
 
-      // Keep the Super Admin mirror in sync with config edits.
+      // Keep the Super Admin mirror in sync with config edits. Political/state
+      // tenants share this record with the saga's registry, so copy what the saga
+      // stored (it rebuilds location_config on a state change), not the request.
+      const saved = response.data.tenant || {};
+      const pick = (k) => (req.body[k] === undefined ? undefined : (saved[k] !== undefined ? saved[k] : req.body[k]));
       await upsertTenantMirror(tenantId, type, {
-        slug: response.data.tenant?.slug,
-        name: req.body.name,
-        plan: req.body.plan,
-        client_name: req.body.client_name,
-        client_email: req.body.client_email,
-        client_phone: req.body.client_phone,
-        branding: req.body.branding,
-        political_config: req.body.political_config,
-        police_config: req.body.police_config,
-        state_config: req.body.state_config,
-        location_config: req.body.location_config,
-        ai_config: req.body.ai_config
+        slug: saved.slug,
+        name: pick('name'),
+        plan: pick('plan'),
+        client_name: pick('client_name'),
+        client_email: pick('client_email'),
+        client_phone: pick('client_phone'),
+        branding: pick('branding'),
+        political_config: pick('political_config'),
+        police_config: pick('police_config'),
+        state_config: pick('state_config'),
+        // location_config is left alone: the saga writes it (and rebuilds it on a
+        // state change) directly on the shared record.
+        ai_config: pick('ai_config')
       });
 
       res.json({ ok: true, tenant: response.data.tenant, system: type });

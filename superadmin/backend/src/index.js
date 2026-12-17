@@ -1,4 +1,14 @@
 require('dotenv').config({ override: true });
+
+// Refuse to start without the secrets: a default one lets anyone mint tokens
+// or call the saga backends as the Super Admin.
+{
+  const missing = ['JWT_SECRET', 'SUPER_ADMIN_SERVICE_KEY'].filter((k) => !String(process.env[k] || '').trim());
+  if (missing.length) {
+    console.error(`[Server] Missing required settings in .env: ${missing.join(', ')}`);
+    process.exit(1);
+  }
+}
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./config/db');

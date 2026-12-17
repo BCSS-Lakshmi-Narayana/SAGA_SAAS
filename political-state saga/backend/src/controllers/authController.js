@@ -20,7 +20,7 @@ const generateToken = (user, sessionId) => {
       tenantId: user.tenant_id,
       sid: sessionId
     },
-    process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production',
+    process.env.JWT_SECRET,
     { expiresIn: '24h' }
   );
 };

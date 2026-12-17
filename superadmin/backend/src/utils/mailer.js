@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const logger = require('./logger');
 
-const ENCRYPTION_KEY = (process.env.JWT_SECRET || 'your-secret-key').padEnd(32, '0').slice(0, 32);
+const ENCRYPTION_KEY = (process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
 
 function decrypt(text) {
   if (!text) return '';

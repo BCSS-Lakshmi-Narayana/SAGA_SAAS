@@ -15,11 +15,16 @@ const protect = async (req, res, next) => {
   const token = req.headers.authorization.split(' ')[1];
   let decoded;
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET || 'blura-hub-secret-key-change-in-production');
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
     console.log('[protect] JWT decoded successfully:', { sub: decoded.sub, email: decoded.email });
   } catch (error) {
     console.error('[protect] Error:', error.message);
     return res.status(401).json({ message: 'Not authorized, token failed' });
+  }
+
+  // Same rule as jwtMiddleware, for the routes mounted ahead of it.
+  if (req.tenant?.id && decoded.tenantId !== req.tenant.id) {
+    return res.status(401).json({ code: 'TENANT_MISMATCH', message: 'This session belongs to another workspace. Please sign in again.' });
   }
 
   // Everything below reads User, which is tenant-scoped — so it must run with a

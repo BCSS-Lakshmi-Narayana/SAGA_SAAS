@@ -440,7 +440,7 @@ async function processOneItem(item, settings, keywords) {
       const ctx = await tenantContextService.getContext(tenantId);
       if (ctx) { tSettings = ctx.settings; tKeywords = ctx.keywords; aiContext = ctx.aiContext; }
     }
-    await performFullAnalysis(content, tSettings, tKeywords, { skipAlert: false, requireLLM: true, tenantContext: aiContext });
+    await performFullAnalysis(content, tSettings, tKeywords, { skipAlert: false, requireLLM: true, tenantContext: aiContext, tenantId });
   }
 }
 

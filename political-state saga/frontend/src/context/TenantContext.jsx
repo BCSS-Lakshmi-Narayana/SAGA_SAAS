@@ -60,8 +60,9 @@ export const TenantProvider = ({ children }) => {
         ? { 'Authorization': `Bearer ${token}` }
         : {};
 
-      // For public endpoint on localhost, send tenant slug header if available
-      if (!token && tenantSlug) {
+      // On localhost the slug header names the tenant; the backend rejects a
+      // token whose tenant differs from it.
+      if (tenantSlug) {
         headers['X-Tenant-Slug'] = tenantSlug;
       }
 

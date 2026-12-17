@@ -582,7 +582,7 @@ const autoQueueNewHandles = async (req) => {
       }).sort({ analyzed_at: -1 });
       if (recentFailedUnresolvable && isUnresolvableHandleError(recentFailedUnresolvable.error)) continue;
 
-      const prepResult = await prepareAnalysisRecord(cleanHandle, { periodDays: 30 });
+      const prepResult = await prepareAnalysisRecord(cleanHandle, { periodDays: 30, tenantId: req?.tenantId });
       if (prepResult.status === 'started') {
         executeAnalysisWork(prepResult.analysisId, cleanHandle, 30, prepResult.analysis)
           .catch(err => console.error(`[EngagerAnalysis] Auto-analysis failed for @${cleanHandle}:`, err.message));
