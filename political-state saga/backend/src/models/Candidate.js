@@ -21,6 +21,9 @@ const candidateSchema = new mongoose.Schema(
     party_name: { type: String, default: '' },
     aliases: { type: [String], default: [] },
     is_active: { type: Boolean, default: true },
+    // Stance-roster key this candidate is derived from (services/rosterCandidateSync.js).
+    // Null = entered by hand on the Candidates page.
+    roster_key: { type: String, default: null },
     // Shows this candidate's photo/name/position in the dashboard header's small
     // "featured leaders" row. Off by default — a tenant can have many candidates
     // but the header only has room for a handful of highlighted leaders.
@@ -94,6 +97,7 @@ const candidateSchema = new mongoose.Schema(
 candidateSchema.index({ tenant_id: 1, is_active: 1 });
 candidateSchema.index({ tenant_id: 1, party_name: 1 });
 candidateSchema.index({ tenant_id: 1, position: 1 });
+candidateSchema.index({ tenant_id: 1, roster_key: 1 });
 candidateSchema.pre('save', function (next) { this.updated_at = new Date(); next(); });
 
 module.exports = tenantModel('Candidate', candidateSchema);

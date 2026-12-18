@@ -1,0 +1,19 @@
+{
+  "_about": "State-specific civic-complaint terms for Andhra Pradesh (ported from the JSP clone). Merged with the shared list in politicalContextService for every tenant whose state is Andhra Pradesh. Scheme names of BOTH camps: a complaint is a complaint whoever built the scheme.",
+  "terms": [
+    "traffic jam", "waterlogging", "water logging", "flooded road", "garbage crisis",
+    "fare hike", "bus fare", "power tariff", "electricity tariff", "true-up charges", "trueup charges",
+    "sand shortage", "sand policy", "free sand", "liquor price", "land pooling", "tidco houses", "tidco flats",
+
+    "super six", "super 6", "talliki vandanam", "thalliki vandanam", "annadata sukhibhava", "annadatha sukhibhava",
+    "deepam scheme", "deepam 2", "free gas cylinder", "free lpg cylinder", "stree shakti", "free bus for women",
+    "free bus travel", "ntr bharosa", "ntr pension", "pension distribution", "anna canteen", "mega dsc",
+    "aadabidda nidhi", "nirudyoga bruthi", "unemployment allowance", "p4 scheme", "zero poverty",
+
+    "amma vodi", "ammavodi", "rythu bharosa", "ysr cheyutha", "vidya deevena", "vasathi deevena",
+    "aarogyasri", "arogyasri", "jagananna", "navaratnalu", "volunteer system", "grama volunteer", "sachivalayam",
+
+    "తల్లికి వందనం", "అన్నదాత సుఖీభవ", "దీపం పథకం", "స్త్రీ శక్తి", "ఉచిత బస్సు", "అన్న క్యాంటీన్",
+    "ఎన్టీఆర్ భరోసా", "సూపర్ సిక్స్", "మెగా డీఎస్సీ", "ఆడబిడ్డ నిధి", "నిరుద్యోగ భృతి"
+  ]
+}

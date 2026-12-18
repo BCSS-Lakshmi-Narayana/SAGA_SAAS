@@ -169,6 +169,8 @@ Guardrails:
   "target_entity":           "client | ally | opposition | neutral_body | other | none",
   "target_name":             "<exact name of the actor the sentiment is aimed AT, as written in the text; empty string if none>",
   "target_tone":             "positive | negative | neutral   (tone toward target_name, NOT toward the client)",
+  "praised":                 ["<every person, party or government the text speaks FAVOURABLY about>"],
+  "criticised":              ["<every person, party or government the text speaks UNFAVOURABLY about: attack, blame, accusation, demand, mockery>"],
   "relevance_score":         0.0-1.0,
   "stance":                  "pro_client | anti_client | pro_client_indirect | anti_client_indirect | neutral | unrelated",
   "beneficiary":             "client | opposition | none",
@@ -191,10 +193,54 @@ Guardrails:
 {{CONTENT}}
 >>>`;
 
+/** "Jana Sena Party (JSP)", or just the name when it already is the code. */
+const partyLabel = (tc) => {
+  const code = String(tc.client_party_code || '').trim();
+  return code && code.toUpperCase() !== String(tc.party_name).trim().toUpperCase()
+    ? `${tc.party_name} (${code})` : tc.party_name;
+};
+
+/**
+ * State-party client (services/clientProfile.js): the client is the PARTY and all its
+ * leaders, so a post about any of them counts even when the party chief is not named.
+ */
+const buildPartyBlocks = (tc) => {
+  const clientName = partyLabel(tc);
+  const clientParty = tc.party_name;
+  const clientRegion = tc.state || '';
+  const leader = tc.client_leader || '';
+  const keyLeaders = (tc.key_leaders || []).filter(Boolean);
+  const own = tc.client_party_code || tc.party_name;
+
+  const clientIdentity = `the party ${clientName} and its leaders${leader ? `, led by ${leader}` : ''}${clientRegion ? ` — ${clientRegion}` : ''}.`
+    + `${keyLeaders.length ? `\nKey party leaders: ${keyLeaders.join(', ')}.` : ''}`
+    + `\nA post about ANY leader, MLA or office-bearer of ${clientName} is about the client, even when ${leader || 'the party chief'} is not named: praising them helps the client, attacking them hurts the client.`;
+
+  const allies = (tc.allies || []).filter(Boolean);
+  // Junior-partner rule (political_config.partner_stance = 'neutral').
+  const depts = (tc.client_departments || [])
+    .filter((d) => d && d.department)
+    .map((d) => `${d.department}${d.minister ? ` (${d.minister})` : ''}`);
+  const partnerNote = tc.partner_stance === 'neutral' && allies.length
+    ? `\n  • Partners ${allies.join(', ')} and the coalition government are allies but NOT the client: praise or attack aimed only at them is neutral for ${own}. Only ${own}, its leaders${depts.length ? ' and its departments' : ''} count as the client.`
+      + `${depts.length ? `\n  • ${own}-run departments (a complaint or praise about one counts for the client even when no leader is named): ${depts.join('; ')}.` : ''}`
+      + '\n  • A civic complaint that names nobody and is not about a client-run department is neutral.'
+    : '';
+  const politicalMap = `${clientName}'s political map:
+  • ALLY camp:       ${own} (client party)${allies.length ? `, ${allies.join(', ')}` : ''} — the alliance is ${tc.client_in_power === false ? 'in OPPOSITION' : 'in GOVERNMENT'}${clientRegion ? ` in ${clientRegion}` : ''}.
+  • OPPOSITION camp: ${(tc.opposition || []).filter(Boolean).join(', ') || 'rival parties and leaders'}.
+  • NEUTRAL bodies:  Police, courts, ECI, municipal corporations.${partnerNote}`
+    + `${tc.prompt_context ? `\n\n${tc.prompt_context}` : ''}`
+    + `${tc.sentiment_context ? `\n\nClient-specific analyst instructions:\n${tc.sentiment_context}` : ''}`;
+
+  return { clientName, clientParty, clientRegion, clientIdentity, politicalMap };
+};
+
 // Build the client identity + political-map blocks PURELY from the tenant profile.
 // No hardcoded politician/party — when a field is missing it stays generic.
 const buildClientBlocks = (tc) => {
   tc = tc || {};
+  if (tc.client_is_party && tc.party_name) return buildPartyBlocks(tc);
   const clientName = tc.politician_name || 'the monitored politician';
   const clientParty = tc.party_name || '';
   const clientRegion = [tc.constituency, tc.state].filter(Boolean).join(', ');

@@ -89,6 +89,23 @@ const tenantSchema = new mongoose.Schema(
        */
       independent_ally_regex: { type: String, default: '' },
 
+      /**
+       * How praise/attacks on COALITION PARTNERS (ally camp, not the client's own party)
+       * score. 'client' (default): the whole ally camp is the client. 'neutral': the
+       * junior-partner rule from the JSP clone — only the client's own party, leaders and
+       * departments can be helped or hurt; partners and unnamed civic complaints are neutral.
+       */
+      partner_stance: { type: String, enum: ['client', 'neutral'], default: 'client' },
+      /** The client's own party code (e.g. 'JSP'). Empty = the primary target's party. */
+      client_party_code: { type: String, default: '' },
+      /**
+       * Departments the client's ministers run. An unnamed complaint about one lands on
+       * that minister (junior-partner rule). [{ minister, department, tokens: [..] }]
+       */
+      client_departments: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      /** State reading notes for the Stage 4 prompt (nicknames, taunts, media slant, idioms). */
+      prompt_context: { type: String, default: '' },
+
       /** Aliases shorter than this are dropped from the index — they match everything. */
       alias_min_length: { type: Number, default: 3 },
 

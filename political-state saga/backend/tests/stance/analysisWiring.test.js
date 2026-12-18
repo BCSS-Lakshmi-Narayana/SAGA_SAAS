@@ -231,8 +231,9 @@ test('a generic government reference reaches the resolver', async (t) => {
     assert.equal(r.client_sentiment, 'negative');
   });
 
-  await t.test('Telugu: ఈ ప్రభుత్వం resolves the same way', async () => {
-    const r = await analyse(KARNATAKA_BJP.tenantId, 'ఈ ప్రభుత్వం విఫలమైంది', {
+  // "రాష్ట్ర" (state): a bare "ఈ ప్రభుత్వం" may be Telangana's, so it is off-state (JSP clone rule).
+  await t.test('Telugu: రాష్ట్ర ప్రభుత్వం resolves the same way', async () => {
+    const r = await analyse(KARNATAKA_BJP.tenantId, 'రాష్ట్ర ప్రభుత్వం విఫలమైంది', {
       target_name: '', target_tone: 'negative', generic_sentiment: 'negative', stance: 'unrelated',
     });
     assert.notEqual(r.stance, 'unrelated', 'Telugu must not be a blind spot');

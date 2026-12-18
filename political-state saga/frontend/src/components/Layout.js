@@ -233,11 +233,12 @@ const LayoutInner = () => {
     : hasAccess(paths));
 
   const allNavigation = [
-    { name: 'Dashboard', href: '/dashboard', icon: Globe },
+    // Same order and names as the JSP clone: the state map first, labelled with the state.
+    { name: isSinglePolitician ? 'Constituency' : (stateName || 'State Map'), href: '/constituency-map', icon: Globe },
     { name: 'Intelligence Brief', href: '/brief', icon: FileSearch, accessVia: BRIEF_ACCESS },
-    { name: 'Overview', href: '/constituency-map', icon: LayoutDashboard },
-    { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
+    { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
+    { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },
     { name: 'Mentions', href: '/grievances', icon: MessageSquare },
     { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
     { name: 'Reports', href: '/intelligence-dashboard', icon: BarChart3 },

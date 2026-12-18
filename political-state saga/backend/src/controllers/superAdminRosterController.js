@@ -28,6 +28,7 @@ const Tenant = require('../models/Tenant');
 const PoliticalEntity = require('../models/PoliticalEntity');
 const { prepare, normalizeRow, ROLE_OPTIONS } = require('../services/stance/rosterImport');
 const { validateRoster } = require('../services/stance/rosterValidator');
+const { syncCandidatesFromRoster } = require('../services/rosterCandidateSync');
 const engineCtx = require('../services/stance/tenantEngineContext');
 const mapRef = require('../services/mapReferenceService');
 // The SAME seat list the booth-roll importer resolves. Sharing it is the point: an entity's
@@ -130,6 +131,18 @@ const finishWrite = async (tenantId, gate, configPatch) => {
 
   await Tenant.updateOne({ id: tenantId }, { $set: set });
   engineCtx.invalidate(tenantId);
+  // The prompts name the client party, leaders and camps from the roster.
+  require('../services/clientProfile').invalidateClientContext(tenantId);
+
+  // Candidates follow the roster. A failed sync must not undo a saved roster: report it.
+  try {
+    const sync = await syncCandidatesFromRoster(tenantId);
+    console.log(`[roster] candidates synced for ${tenantId}: ${JSON.stringify(sync)}`);
+    return sync;
+  } catch (err) {
+    console.error(`[roster] candidate sync failed for ${tenantId}:`, err.message);
+    return { error: err.message };
+  }
 };
 
 /**
@@ -142,6 +155,7 @@ const upsertRows = async (tenantId, rows, existing) => {
   const campChanges = [];
   let upserted = 0;
 
+  const ops = [];
   for (const r of rows) {
     const prev = existing.find((e) => e.key === r.key);
     const update = { ...r, updated_at: new Date() };
@@ -152,13 +166,15 @@ const upsertRows = async (tenantId, rows, existing) => {
       campChanges.push({ key: r.key, canonical: r.canonical, from: prev.alignment, to: r.alignment });
     }
 
-    await PoliticalEntity.updateOne(
-      { tenant_id: tenantId, key: r.key },
-      { $set: update, $setOnInsert: { created_at: new Date() } },
-      { upsert: true },
-    );
+    ops.push({ updateOne: {
+      filter: { tenant_id: tenantId, key: r.key },
+      update: { $set: update, $setOnInsert: { created_at: new Date() } },
+      upsert: true,
+    } });
     upserted += 1;
   }
+  // One round trip: a full state roster (~275 rows) row by row can outrun the 30 s proxy timeout.
+  if (ops.length) await PoliticalEntity.bulkWrite(ops, { ordered: true });
 
   return { upserted, campChanges };
 };
@@ -230,6 +246,7 @@ const superAdminRosterController = {
         },
       });
       engineCtx.invalidate(tenant.id);
+      require('../services/clientProfile').invalidateClientContext(tenant.id);
 
       const contradictions = gate.errors.filter((e) => e.code === 'alignment_contradicts_party');
 
@@ -431,7 +448,7 @@ const superAdminRosterController = {
         deactivated = out.modifiedCount || 0;
       }
 
-      await finishWrite(tenant.id, gate, configPatch);
+      const candidates = await finishWrite(tenant.id, gate, configPatch);
 
       res.json({
         ok: true,
@@ -443,6 +460,7 @@ const superAdminRosterController = {
         warnings: norm.warnings,
         gate: gatePayload(gate),
         roster_set: !!gate.ok,
+        candidates,
       });
     } catch (error) {
       console.error('[commitRoster]', error);
@@ -485,7 +503,7 @@ const superAdminRosterController = {
       }
 
       const { upserted, campChanges } = await upsertRows(tenant.id, norm.rows, existing);
-      await finishWrite(tenant.id, gate, null);
+      const candidates = await finishWrite(tenant.id, gate, null);
 
       res.json({
         ok: true,
@@ -496,6 +514,7 @@ const superAdminRosterController = {
         warnings: norm.warnings,
         gate: gatePayload(gate),
         roster_set: !!gate.ok,
+        candidates,
       });
     } catch (error) {
       console.error('[saveEntity]', error);
@@ -532,13 +551,14 @@ const superAdminRosterController = {
         { tenant_id: tenant.id, key },
         { $set: { active: false, updated_at: new Date() } },
       );
-      await finishWrite(tenant.id, gate, null);
+      const candidates = await finishWrite(tenant.id, gate, null);
 
       res.json({
         ok: true,
         message: `${target.canonical} removed from the roster`,
         gate: gatePayload(gate),
         roster_set: !!gate.ok,
+        candidates,
       });
     } catch (error) {
       console.error('[deactivateEntity]', error);

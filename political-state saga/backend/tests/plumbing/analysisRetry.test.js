@@ -276,7 +276,8 @@ test('D. the marks are WIRED into the analysis failure paths', async (t) => {
   });
 
   await t.test('D2 a null analysis result is marked pending, not silently dropped', () => {
-    const at = src.indexOf('if (!result)');
+    // The guard also rejects INCOMPLETE results (pass_a_failed, stance fallback).
+    const at = src.indexOf('if (!isCompleteResult(result))');
     assert.ok(at > 0, 'the null-result guard must still exist');
     const block = src.slice(at, at + 400);
     assert.match(block, /markAnalysisPending/,

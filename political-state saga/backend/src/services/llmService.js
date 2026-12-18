@@ -4,7 +4,7 @@ const axios = require("axios");
 const mappingService = require("./mappingService");
 const ollamaSemaphore = require("./pipeline/ollamaSemaphore");
 const ollamaConfig = require("./pipeline/ollamaConfig");
-const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE } = require("./promptTemplateService");
+const { render: renderPrompt, DEFAULT_CLASSIFICATION_TEMPLATE, buildClientBlocks } = require("./promptTemplateService");
 const {
   TEXT_TOKEN_BUDGET,
   MAX_OUTPUT_TOKENS,
@@ -20,6 +20,43 @@ function buildSentimentSection(tenantContext) {
   // If the tenant provided explicit free-form sentiment instructions, use them.
   if (tenantContext && tenantContext.sentiment_context && tenantContext.sentiment_context.trim()) {
     return tenantContext.sentiment_context.trim();
+  }
+
+  // State-party client: the party and all its leaders (services/clientProfile.js).
+  if (tenantContext && tenantContext.client_is_party && tenantContext.party_name) {
+    const { clientName, clientIdentity } = buildClientBlocks(tenantContext);
+    const tc = tenantContext;
+    const partners = (tc.allies || []).filter(Boolean);
+    if (tc.partner_stance === 'neutral' && partners.length) {
+      // Junior-partner rule (ported from the JSP clone): partners are not the client.
+      const depts = (tc.client_departments || []).filter((d) => d && d.department)
+        .map((d) => `${d.department}${d.minister ? ` (${d.minister})` : ''}`);
+      return `Identify the sentiment in the context of the client, ${clientIdentity}
+THE CLIENT IS ${clientName} ONLY. ${partners.join(', ')} and the coalition government are partners, but praise or criticism of THEM is neither good nor bad for the client: score it 'neutral'.${depts.length ? `\nClient-run departments count as the client: ${depts.join('; ')}.` : ''}
+- 'positive':
+    * Praise, gratitude or support towards ${clientName}, its leaders or ministers${depts.length ? ', or the work of a client-run department' : ''}.
+    * Criticism, mockery, or reporting of scandals regarding the opposition (${(tc.opposition || []).join(', ') || 'rival parties'}).
+    * Festival greetings and celebrations by or for the party or its leaders.
+- 'negative':
+    * Criticism, complaints or anger directed at ${clientName}, its leaders or ministers${depts.length ? ', or a client-run department (even when no minister is named)' : ''}.
+    * Praise or support of the opposition.
+    * Hate speech, communal incitement or personal attacks against the party or its leaders.
+- 'neutral':
+    * Praise OR criticism of ${partners.join(', ')} or "the government" in general, when the client is not involved.
+    * Civic complaints that name nobody and are not about a client-run department.
+    * Purely informational news, questions, or vague/balanced statements.`;
+    }
+    return `Identify the sentiment in the context of the client, ${clientIdentity}
+- 'positive':
+    * Praise, gratitude or support towards ${clientName}, its leaders or its MLAs.
+    * Credit for their work or for the government's work${tenantContext.client_in_power === false ? '' : ' (their alliance is in government)'}.
+    * Greetings, festival messages and celebrations involving the party or its leaders.
+- 'negative':
+    * Criticism, complaints or anger directed at ${clientName}, any of its leaders or MLAs.
+    * Genuine public grievances in ${tenantContext.state || 'the state'} (electricity, water, roads, jobs, farmer issues, law & order).
+    * Hate speech, communal incitement or personal attacks against the party or its leaders.
+- 'neutral':
+    * Purely informational news, questions, or vague statements without clear political or emotional bias.`;
   }
 
   // Build PURELY from the tenant's political config — no hardcoded politician/party.

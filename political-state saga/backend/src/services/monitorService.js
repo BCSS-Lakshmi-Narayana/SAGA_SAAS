@@ -7,7 +7,8 @@ const Alert = require('../models/Alert');
 const Settings = require('../models/Settings');
 const Keyword = require('../models/Keyword');
 const Comment = require('../models/Comment');
-const { analyzeContent } = require('./analysisService');
+const { analyzeContent, isAnalysisComplete } = require('./analysisService');
+const { markAnalysisPending } = require('./analysisRetryService');
 // Same builder the backfill uses, so a post classified on arrival and one classified
 // months later are stored in exactly the same shape.
 const { buildPoliticalBlock } = require('../utils/politicalBlock');
@@ -1609,8 +1610,21 @@ const scanSourceOnce = async (source, options = {}) => {
   }
 
   for (const content of newContent) {
-    // 1. Unified Analysis (Returns Data, updates Content)
-    const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: ctx?.aiContext || null, tenantId: content.tenant_id || source.tenant_id });
+    // 1. Unified Analysis (Returns Data, updates Content).
+    // `is_update` = a stored post whose engagement this poll only refreshed. It is
+    // re-analysed only if its earlier analysis never completed; re-running the LLM on
+    // every poll re-scored the whole feed every 2 minutes (P11, as fixed in the clones).
+    const needsAnalysis = !content.is_update || content.analysis_status === 'pending';
+    const analysis = needsAnalysis
+      ? await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: ctx?.aiContext || null, tenantId: content.tenant_id || source.tenant_id })
+      : undefined;
+
+    // Incomplete analysis (null) or an engagement-only refresh: no new alert. A pending
+    // post gets its alert from the retry sweep; an analysed one already has its alert.
+    if (analysis === null || !needsAnalysis) {
+      if (content.engagement) await updateEngagementHistory(content.id, content.engagement);
+      continue;
+    }
 
     // 2. Velocity Check (Returns Data if viral)
     const velocity = await checkVelocity(content, settings);
@@ -1837,6 +1851,14 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       riskThresholds: thresholds,
     });
 
+    // Complete-or-pending (as in the clones): an incomplete analysis is never saved as
+    // a verdict. The post stays pending, gets no alert, and the retry sweep re-runs it.
+    if (!isAnalysisComplete(analysisData)) {
+      await markAnalysisPending(Content, { id: content.id },
+        (analysisData?.analysis_incomplete_reasons || []).join(',') || analysisData?.explanation || 'incomplete');
+      return null;
+    }
+
     // --- Layer 3: Hybrid Merging ---
     // Merge Keywords into analysis data
     if (matchedKeywords.length > 0) {
@@ -1984,6 +2006,10 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
       topic: analysisData.topic || null,
       topic_taxonomy_version: analysisData.topic_taxonomy_version || null,
       political: buildPoliticalBlock(analysisData),
+      analysis_status: 'complete',
+      analysis_error: null,
+      analysis_completed_at: new Date(),
+      analysis_last_attempt_at: new Date(),
     };
 
     const updateQuery = { id: content.id };
@@ -2179,10 +2205,31 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     };
   } catch (error) {
     console.error(`Error analyzing content ${content.id}:`, error);
-    throw error;
+    // Queued for retry instead of aborting the whole source loop (same as the clones).
+    await markAnalysisPending(Content, { id: content.id }, `error: ${error.message}`);
+    return null;
   }
 };
 
+
+/**
+ * Retry-sweep entry (analysisRetryService) for ONE pending post, inside its tenant scope.
+ * skipAlert:false so a post that completes on retry gets its alert from the same
+ * risk-signal path. True only when the analysis completed.
+ */
+const reanalyseContent = async (id) => {
+  const content = await Content.findOne({ id });
+  if (!content) return false;
+  const tctx = content.tenant_id ? await tenantContextService.getContext(content.tenant_id) : null;
+  const settings = tctx?.settings || await Settings.findOne({ id: 'global_settings' });
+  // Thrown, not returned: the sweep then counts an attempt, so this cannot loop forever.
+  if (!settings) throw new Error('tenant settings not found');
+  const keywords = tctx?.keywords || await Keyword.find({ is_active: true });
+  const analysis = await performFullAnalysis(content, settings, keywords, {
+    skipAlert: false, tenantContext: tctx?.aiContext || null, tenantId: content.tenant_id,
+  });
+  return analysis !== null;
+};
 
 const rescanContent = async (tenantId) => {
   try {
@@ -2210,6 +2257,7 @@ const rescanContent = async (tenantId) => {
       const contentSource = content.source_id ? await Source.findOne({ tenant_id: tenantId, id: content.source_id }).select('category').lean() : null;
       // Unified Analysis
       const analysis = await performFullAnalysis(content, settings, keywords, { skipAlert: true, tenantContext: aiContext, tenantId });
+      if (analysis === null) continue; // incomplete: left pending for the retry sweep
       const velocity = await checkVelocity(content, settings);
 
       let alertType = 'ai_risk';
@@ -2495,6 +2543,7 @@ module.exports = {
   startMonitoring,
   monitorTenant,
   performFullAnalysis,
+  reanalyseContent,
   rescanContent,
   scanSourceOnce,
   __private: {

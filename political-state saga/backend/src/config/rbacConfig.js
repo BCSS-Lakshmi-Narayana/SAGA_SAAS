@@ -9,13 +9,13 @@
 // sees in the nav. /access-management stays last (it's filtered out of the
 // checklist in the UI, but the permission plumbing still references it).
 const ALL_PAGES = [
-  { path: '/dashboard', name: 'Dashboard', icon: 'LayoutDashboard' },
+  { path: '/dashboard', name: 'Overview', icon: 'LayoutDashboard' },
   // Position mirrors Layout.js allNavigation, where the brief sits second.
   // No PAGE_FEATURES entry on purpose: the brief has no sub-permission the server
   // checks, and listing checkboxes nothing enforces would promise control that does
   // not exist. Page-level grant only — see briefRoutes.js for what reads it.
   { path: '/brief', name: 'Intelligence Brief', icon: 'FileSearch' },
-  { path: '/constituency-map', name: 'Overview', icon: 'Globe' },
+  { path: '/constituency-map', name: 'State Map', icon: 'Globe' },
   { path: '/candidates', name: 'Candidates', icon: 'Users' },
   { path: '/geographic-intelligence', name: 'Geographic Intelligence', icon: 'Map' },
   { path: '/grievances', name: 'Mentions', icon: 'MessageSquare' },

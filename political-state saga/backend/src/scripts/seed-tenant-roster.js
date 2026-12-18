@@ -73,6 +73,7 @@ const die = (msg) => { console.error(`\n${msg}\n`); process.exit(1); };
   const { prepare } = require('../services/stance/rosterImport');
   const { validateRoster } = require('../services/stance/rosterValidator');
   const engineCtx = require('../services/stance/tenantEngineContext');
+  const { syncCandidatesFromRoster, planFromRoster } = require('../services/rosterCandidateSync');
 
   // Through the MODEL: OWNED_TYPES keeps police tenants out of reach.
   const tenant = await Tenant.findOne({ $or: [{ slug: TENANT }, { id: TENANT }] })
@@ -139,6 +140,9 @@ const die = (msg) => { console.error(`\n${msg}\n`); process.exit(1); };
     console.log(`   would ${REPLACE ? 'replace the roster with' : 'upsert'} ${prepared.rows.length} row(s)`);
     if (existing.length) console.log(`   ${existing.length} row(s) already present`);
     console.log(`   would ${gate.ok ? 'SET' : 'leave'} onboarding.roster_set ${gate.ok ? 'true' : 'false'}`);
+    const { plan, conflicts } = planFromRoster(projected);
+    console.log(`   would sync ${plan.length} candidate(s) from the roster's assembly-seat holders`);
+    conflicts.forEach((c) => console.log(`   seat conflict ${c}`));
     await mongoose.disconnect();
     process.exit(gate.ok ? 0 : 1);
   }
@@ -213,6 +217,11 @@ const die = (msg) => { console.error(`\n${msg}\n`); process.exit(1); };
   /* ─── 5. drop the cached engine, or the change takes up to the TTL to appear ─────── */
   engineCtx.invalidate(tenant.id);
   console.log('   engine cache invalidated');
+
+  /* ─── 6. candidates follow the roster ─────────────────────────────────────────────── */
+  let sync = null;
+  await runWithTenant(context, async () => { sync = await syncCandidatesFromRoster(tenant.id); });
+  console.log(`   candidates synced: ${JSON.stringify(sync)}`);
 
   await mongoose.disconnect();
 

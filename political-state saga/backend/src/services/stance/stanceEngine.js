@@ -83,10 +83,38 @@ const canonicalOf = (engine, resolvedActor) => {
  * LLM's actor extraction surfaced nobody resolvable — a passing mention, or a joke where
  * the entity is present in the text but the model did not treat them as "the actor".
  */
-const findCtxHit = (ctx, alignment) => {
+const findCtxHit = (ctx, alignment, engine = null) => {
   const list = ctx && Array.isArray(ctx.mentioned_entities) ? ctx.mentioned_entities : [];
+  // Junior-partner rule: the client's own entity outranks a partner named alongside it
+  // ("CBN and Pawan failed the farmers" is about the client).
+  if (alignment === 'ally' && engine && engine.partnersNeutral) {
+    const own = list.find((e) => e.alignment === 'ally' && !isCoalitionPartner(engine, e));
+    if (own) return own;
+  }
   return list.find((e) => e.alignment === alignment) || null;
 };
+
+/**
+ * JUNIOR-PARTNER RULE (political_config.partner_stance = 'neutral', ported from the JSP
+ * clone). The client is one party of a coalition: only its own party, leaders and
+ * departments can be helped or hurt. An ally of ANY other party — a coalition partner, or
+ * "the government" itself (no roster party) — is neither the client's problem nor its
+ * credit, so it scores neutral. Off by default: the whole ally camp is the client.
+ */
+const isCoalitionPartner = (engine, actor) => {
+  if (!engine || !engine.partnersNeutral || !engine.clientPartyCode || !actor) return false;
+  if (alignmentOf(engine, actor) !== 'ally') return false;
+  return String(partyOf(engine, actor) || '').toUpperCase() !== engine.clientPartyCode;
+};
+
+const partnerVerdict = (entityLabel, rationale) => ({
+  stance: 'neutral',
+  beneficiary: 'none',
+  attack_target: '',
+  rationale: `${rationale} — coalition partner, not the client party (neutral)`,
+  scored_entity: entityLabel || '',
+  scored_side: 'ally',
+});
 
 /**
  * THE DECISION MATRIX, IN ONE PLACE.
@@ -140,8 +168,22 @@ const applyMatrixCore = (side, entityLabel, tone, rationale) => {
  * flips on `engine.clientInPower`. In the clone this was hardcoded, because its client was
  * always the Karnataka government.
  */
-const civicVerdict = (engine, tone) => {
+const civicVerdict = (engine, tone, ctx = null) => {
   const inPower = !engine || engine.clientInPower !== false;
+
+  // Junior-partner rule: an unnamed complaint is the coalition government's, so neutral —
+  // unless it is about a department the client's minister runs (ctx.client_department).
+  if (engine && engine.partnersNeutral && inPower) {
+    const dept = ctx && ctx.client_department;
+    if (dept && dept.minister) {
+      const why = `civic grievance about a client-run department (${dept.department})`;
+      const scored = { scored_entity: dept.minister, scored_side: 'ally' };
+      if (tone === 'negative') return { stance: 'anti_client', beneficiary: 'opposition', attack_target: dept.minister, rationale: why, ...scored };
+      if (tone === 'positive') return { stance: 'pro_client', beneficiary: 'client', attack_target: '', rationale: why, ...scored };
+      return { stance: 'neutral', beneficiary: 'none', attack_target: '', rationale: `${why}, neutral tone` };
+    }
+    return { stance: 'neutral', beneficiary: 'none', attack_target: '', rationale: 'civic grievance (unnamed) — coalition government, not the client party (neutral)' };
+  }
   const blameSide = inPower ? 'ally' : 'opposition';
 
   if (tone === 'negative') {
@@ -196,11 +238,15 @@ const compute = (engine, {
 
   const align = (actor) => alignmentOf(engine, actor);
   const label = (actor) => canonicalOf(engine, actor);
+  // Every sided verdict goes through here, so the junior-partner rule applies on every route.
+  const decide = (side, actor, t, rationale) => (side === 'ally' && isCoalitionPartner(engine, actor)
+    ? partnerVerdict(label(actor), rationale)
+    : applyMatrix(side, label(actor), t, rationale));
 
   // Nothing to reason about at all — except a civic grievance, which implicates the
   // government even when nobody is named ("no water in Jayanagar for 4 days").
   if (!resolvedActors.length && !candidateSubjects.length && !resolvedTarget) {
-    if (ctx && ctx.mode === 'civic_grievance') return civicVerdict(engine, civicTone);
+    if (ctx && ctx.mode === 'civic_grievance') return civicVerdict(engine, civicTone, ctx);
     // The extractor named nobody, but the post itself names roster entities of ONE camp
     // only (a tagged handle, 'ಸುಶಾಸನ ಸರ್ಕಾರ') and has a clear tone: that camp is what the
     // tone is about.
@@ -208,13 +254,15 @@ const compute = (engine, {
       .map((e) => e.alignment)
       .filter((a) => a === 'ally' || a === 'opposition'))];
     if (ctxSides.length === 1 && (tone === 'positive' || tone === 'negative')) {
-      const named = ctx.mentioned_entities.find((e) => e.alignment === ctxSides[0]);
-      return applyMatrix(ctxSides[0], label(named), tone, 'context rule (one camp named)');
+      const named = findCtxHit(ctx, ctxSides[0], engine);
+      return decide(ctxSides[0], named, tone, 'context rule (one camp named)');
     }
     return { stance: 'unrelated', beneficiary: 'none', attack_target: '', rationale: 'no actors/subjects' };
   }
 
-  const allyHit = resolvedActors.find((r) => align(r) === 'ally');
+  // Junior-partner rule: the client's own actor outranks a partner listed first.
+  const allyHit = resolvedActors.find((r) => align(r) === 'ally' && !isCoalitionPartner(engine, r))
+    || resolvedActors.find((r) => align(r) === 'ally');
   const oppHit = resolvedActors.find((r) => align(r) === 'opposition');
 
   // Stage 2 found nothing political, but the extractor resolved a rostered actor or target
@@ -315,11 +363,11 @@ const compute = (engine, {
      */
     if (effectiveTone === 'negative' && authorIsRostered && targetSide === authorAlignment) {
       const otherSide = authorAlignment === 'ally' ? 'opposition' : 'ally';
-      const otherHit = findCtxHit(ctx, otherSide);
+      const otherHit = findCtxHit(ctx, otherSide, engine);
       if (otherHit) {
-        return applyMatrix(
+        return decide(
           otherSide,
-          label(otherHit),
+          otherHit,
           effectiveTone,
           `author-is-target correction (author=${authorAlignment}, re-pointed to ${otherSide})`,
         );
@@ -340,9 +388,9 @@ const compute = (engine, {
       }
     }
 
-    return applyMatrix(
+    return decide(
       targetSide,
-      label(resolvedTarget),
+      resolvedTarget,
       effectiveTone,
       `sentiment-target rule (${targetSide}${effectiveTone !== tone ? ', cross-camp prior applied' : ''})`,
     );
@@ -359,7 +407,7 @@ const compute = (engine, {
       return applyMatrix(side, label(hit), 'neutral',
         `${rule} — author's own party with negative tone, target not placed — neutral`);
     }
-    return applyMatrix(side, label(hit), tone, rule);
+    return decide(side, hit, tone, rule);
   };
 
   if (allyHit) return scoreHit('ally', allyHit, 'ally-based rule');
@@ -368,14 +416,14 @@ const compute = (engine, {
   // Neither the extractor's actors nor the target resolved to a side. Before giving up,
   // consult the Stage 2 pre-scan directly — it can carry a hit the "candidate actor"
   // framing missed (a name mentioned only in passing, or inside a joke/parody post).
-  const ctxAlly = findCtxHit(ctx, 'ally');
+  const ctxAlly = findCtxHit(ctx, 'ally', engine);
   if (ctxAlly) return scoreHit('ally', ctxAlly, 'ally-based rule (context fallback)');
 
   const ctxOpp = findCtxHit(ctx, 'opposition');
   if (ctxOpp) return scoreHit('opposition', ctxOpp, 'opposition-based rule (context fallback)');
 
   // Civic grievance with no named political actor — still implicates the ruling side.
-  if (ctx && ctx.mode === 'civic_grievance') return civicVerdict(engine, civicTone);
+  if (ctx && ctx.mode === 'civic_grievance') return civicVerdict(engine, civicTone, ctx);
 
   /**
    * No identifiable political side at all.
@@ -404,4 +452,4 @@ const ruleConfidence = (verdict) => {
   return 0.4;
 };
 
-module.exports = { compute, applyMatrix, alignmentOf, canonicalOf, partyOf, civicVerdict, ruleConfidence };
+module.exports = { compute, applyMatrix, alignmentOf, canonicalOf, partyOf, civicVerdict, ruleConfidence, isCoalitionPartner };

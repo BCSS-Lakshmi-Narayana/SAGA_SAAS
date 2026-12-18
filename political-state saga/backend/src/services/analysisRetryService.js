@@ -125,7 +125,8 @@ const retryModel = async (Model, reanalyse, { limit = BATCH } = {}) => {
       // Oldest attempt first, so a record cannot be starved by newer arrivals.
       .sort({ analysis_last_attempt_at: 1 })
       .limit(limit)
-      .select({ id: 1, text: 1, platform: 1 })
+      // Content keeps its text in `text`, Grievance in `content.text`.
+      .select({ id: 1, text: 1, 'content.text': 1, platform: 1 })
       .lean();
   } catch (err) {
     console.error(`[AnalysisRetry] could not read the queue: ${err.message}`);

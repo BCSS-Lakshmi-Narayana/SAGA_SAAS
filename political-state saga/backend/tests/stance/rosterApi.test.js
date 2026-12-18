@@ -36,6 +36,7 @@ let stored = [];          // the tenant's "politicalentities"
 let tenantSet = null;     // the last $set applied to the Tenant doc
 let writes = [];          // every PoliticalEntity.updateOne call
 let invalidated = [];
+let synced = [];          // every roster -> candidates sync
 
 const chainLean = (value) => ({ lean: async () => value });
 
@@ -44,8 +45,13 @@ stub('../../src/models/Tenant', {
   updateOne: async (_filter, update) => { tenantSet = update.$set; return { acknowledged: true }; },
 });
 
-stub('../../src/models/PoliticalEntity', {
+const PoliticalEntityStub = {
   find: () => chainLean(stored.filter((e) => e.active !== false)),
+  // The controller writes rows in one bulkWrite; replay each op through updateOne.
+  bulkWrite: async (ops) => {
+    for (const op of ops) await PoliticalEntityStub.updateOne(op.updateOne.filter, op.updateOne.update);
+    return { acknowledged: true };
+  },
   updateOne: async (filter, update) => {
     writes.push({ filter, update });
     const key = filter.key;
@@ -63,10 +69,15 @@ stub('../../src/models/PoliticalEntity', {
     }
     return { modifiedCount: n };
   },
-});
+};
+stub('../../src/models/PoliticalEntity', PoliticalEntityStub);
 
 stub('../../src/services/stance/tenantEngineContext', {
   invalidate: (id) => invalidated.push(id),
+});
+
+stub('../../src/services/rosterCandidateSync', {
+  syncCandidatesFromRoster: async (id) => { synced.push(id); return { created: 0, updated: 0, deactivated: 0 }; },
 });
 
 const ctrl = require('../../src/controllers/superAdminRosterController');
@@ -107,6 +118,7 @@ const reset = () => {
   tenantSet = null;
   writes = [];
   invalidated = [];
+  synced = [];
   TENANT.onboarding = { roster_set: false };
 };
 
@@ -303,6 +315,13 @@ test('the engine cache is dropped after every write', async (t) => {
     await call(ctrl.commitRoster, { body: { rows: CORE } });
     assert.deepEqual(invalidated, [TENANT.id],
       'without this, an edit takes up to the cache TTL to appear and reads as a no-op');
+  });
+
+  await t.test('commit syncs the candidates (the roster is their only source)', async () => {
+    reset();
+    const res = await call(ctrl.commitRoster, { body: { rows: CORE } });
+    assert.deepEqual(synced, [TENANT.id]);
+    assert.ok(res.body.candidates, 'the sync result is returned to the screen');
   });
 
   await t.test('a blocked commit does NOT invalidate', async () => {
