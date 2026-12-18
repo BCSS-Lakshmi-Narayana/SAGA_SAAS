@@ -63,19 +63,22 @@ const resolveGrievanceFeatureFromBody = (req) => (
 // Public webhook route (must remain unauthenticated)
 router.post('/whatsapp/webhook', ingestWhatsAppWebhook);
 
+// The Overview reads these totals, so the Dashboard page opens them too. Still scoped by grievanceScopeFilter.
+const dashboardOrMentions = [protect, requireAnyPageAccess(['/grievances', '/dashboard'])];
+router.get('/dashboard-stats', ...dashboardOrMentions, getDashboardStats);
+router.get('/sentiment-analytics', ...dashboardOrMentions, getSentimentAnalytics);
+router.get('/category-analytics', ...dashboardOrMentions, getCategoryAnalytics);
+router.get('/location-summary', ...dashboardOrMentions, getLocationSummary);
+
 router.use(protect, requireAnyPageAccess(['/grievances']));
 
 // Stats route (must be before :id routes)
 router.get('/stats', getStats);
-router.get('/dashboard-stats', getDashboardStats);
-router.get('/sentiment-analytics', getSentimentAnalytics);
 router.get('/sentiment-leaders', getSentimentLeaders);
 router.get('/topics', getDistinctTopics);
 router.get('/categories', getDistinctCategories);
-router.get('/category-analytics', getCategoryAnalytics);
 router.get('/map', getMapGrievances);
 router.get('/location-stats', getLocationStats);
-router.get('/location-summary', getLocationSummary);
 router.get('/constituency-stats', getConstituencyStats);
 
 // Settings routes

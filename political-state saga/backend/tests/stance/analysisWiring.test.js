@@ -24,10 +24,13 @@ const stub = (rel, exports) => {
 /** Mutable, so each case can choose what the models "said". */
 let llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
 let sentimentReply = {};
+/** The attack check's answer; null = no answer, which keeps the verdict. */
+let attackReply = null;
 
 stub('../../src/services/llmService', { categorizeText: async () => llmReply });
 stub('../../src/services/politicalSentimentService', {
   analyzePoliticalSentiment: async () => sentimentReply,
+  verifyAttack: async () => attackReply,
 });
 stub('../../src/services/mappingService', {
   ensureLoaded: async () => {},
@@ -148,6 +151,53 @@ test('risk elevation follows the matrix, not the model', async (t) => {
       r.risk_score >= DEFAULT_THRESHOLDS.high,
       `expected the default high floor (${DEFAULT_THRESHOLDS.high}), got ${r.risk_score}`
     );
+  });
+
+  await t.test('an anti_client the attack check rejects is neutral, flagged, and NOT elevated', async () => {
+    llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
+    attackReply = { attacks: false, quote: '' };
+    try {
+      const r = await analyse(KARNATAKA_BJP.tenantId, 'Why BJP? Why now? A leader explains', {
+        target_name: 'BJP', target_tone: 'negative', generic_sentiment: 'negative',
+      });
+      assert.equal(r.stance, 'neutral');
+      assert.equal(r.client_sentiment, 'neutral');
+      assert.equal(r.needs_review, true);
+      assert.match(r.stance_rationale, /attack check/);
+      assert.notEqual(r.risk_level, 'high');
+    } finally {
+      attackReply = null;
+    }
+  });
+
+  await t.test('the model said pro, the matrix said anti_client → neutral + review, no elevation', async () => {
+    llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
+    attackReply = { attacks: true, quote: 'would be ignored' };
+    try {
+      const r = await analyse(KARNATAKA_BJP.tenantId, 'BJP has looted the state treasury', {
+        target_name: 'BJP', target_tone: 'negative', generic_sentiment: 'negative', stance: 'pro_client_indirect',
+      });
+      assert.equal(r.stance, 'neutral');
+      assert.equal(r.needs_review, true);
+      assert.match(r.stance_rationale, /conflict/);
+      assert.notEqual(r.risk_level, 'high');
+    } finally {
+      attackReply = null;
+    }
+  });
+
+  await t.test('a confirmed attack keeps anti_client and its elevation', async () => {
+    llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
+    attackReply = { attacks: true, quote: 'looted the state treasury' };
+    try {
+      const r = await analyse(KARNATAKA_BJP.tenantId, 'BJP has looted the state treasury', {
+        target_name: 'BJP', target_tone: 'negative', generic_sentiment: 'negative',
+      });
+      assert.equal(r.stance, 'anti_client');
+      assert.equal(r.risk_level, 'high');
+    } finally {
+      attackReply = null;
+    }
   });
 
   await t.test('a constituent service request does NOT elevate', async () => {

@@ -46,7 +46,9 @@ const DEFAULT_CASE_SENSITIVE = {
   aap: /(^|[^A-Za-z0-9_])AAP([^A-Za-z0-9_]|$)/,
 };
 
-const normalizeAlias = (s) => String(s || '').toLowerCase().trim();
+// Zero-width (non-)joiners change Indic spelling without changing the word: 'వైఎస్\u200cఆర్' = 'వైఎస్ఆర్'.
+const ZW_RX = /[\u200b-\u200d\u2060\ufeff]/g;
+const normalizeAlias = (s) => String(s || '').replace(ZW_RX, '').toLowerCase().trim();
 
 const isShortAsciiAlias = (alias, maxLen) => alias.length <= maxLen && /^[a-z0-9]+$/.test(alias);
 
@@ -152,7 +154,7 @@ const aliasOccursIn = (haystackLower, alias, rawText = null, opts = {}) => {
  * @returns {Array<{alias, entityKeys, ambiguous, length}>}
  */
 const findAliasMatches = (aliasCandidates, text, opts = {}) => {
-  const raw = String(text || '');
+  const raw = String(text || '').replace(ZW_RX, '');
   const source = raw.toLowerCase();
   if (!source || !aliasCandidates) return [];
 
@@ -168,7 +170,25 @@ const findAliasMatches = (aliasCandidates, text, opts = {}) => {
   }
 
   matches.sort((a, b) => b.length - a.length);
-  return matches;
+
+  // A shorter alias seen ONLY inside a longer matched alias of another entity is part of
+  // that name, not a mention: 'Congress' inside 'YSR Congress Party' is not the INC.
+  const occurrences = (alias) => {
+    const at = [];
+    for (let i = source.indexOf(alias); i >= 0; i = source.indexOf(alias, i + 1)) at.push(i);
+    return at;
+  };
+  const covered = [];
+  const kept = [];
+  for (const m of matches) {
+    const at = occurrences(m.alias);
+    const inside = at.length > 0 && at.every((i) => covered.some((c) => i >= c.start
+      && i + m.alias.length <= c.end && !m.entityKeys.some((k) => c.keys.includes(k))));
+    if (inside) continue;
+    kept.push(m);
+    for (const i of at) covered.push({ start: i, end: i + m.alias.length, keys: m.entityKeys });
+  }
+  return kept;
 };
 
 module.exports = {

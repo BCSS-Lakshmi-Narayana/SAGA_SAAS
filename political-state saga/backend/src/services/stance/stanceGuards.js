@@ -9,7 +9,7 @@
  *
  *   applyGuards     Three shapes the matrix alone gets wrong:
  *                   • no state context at all (another state's post)        → unrelated
- *                   • a tribute/condolence praising an opposition figure    → neutral
+ *                   • a greeting, birthday wish or tribute (no attack)      → unrelated
  *                   • a post criticising BOTH camps ("all parties are same") → neutral
  */
 
@@ -77,8 +77,11 @@ const applyGuards = (engine, { stance, rationale, ctx, criticised, tone, generic
   if ((sided || partnerNeutral) && ctx && ctx.has_state_signal === false) {
     return { stance: 'unrelated', why: 'no state context: unrelated' };
   }
-  if (sided && ctx && ctx.ceremonial && s.startsWith('anti_client') && (tone === 'positive' || generic === 'positive')) {
-    return { stance: 'neutral', why: 'ceremonial tribute to an opposition figure: neutral' };
+  // Courtesy (greeting, birthday, tribute) takes no side, whoever it is for: unrelated.
+  // An attack, or a jab at the opposition, inside one keeps its verdict.
+  if ((sided || s === 'neutral') && ctx && ctx.ceremonial && tone !== 'negative'
+      && s !== 'anti_client' && s !== 'pro_client_indirect') {
+    return { stance: 'unrelated', why: 'courtesy post (greeting or tribute): unrelated' };
   }
   if (sided) {
     const sides = new Set();
@@ -93,4 +96,34 @@ const applyGuards = (engine, { stance, rationale, ctx, criticised, tone, generic
   return null;
 };
 
-module.exports = { crossCheckTone, applyGuards, reasoningNames, keysFor };
+/**
+ * The attack check's correction, or null. Only an explicit "no attack" downgrades an
+ * anti_client verdict; no answer keeps it (a missed check must not hide a real attack).
+ */
+const attackCheckCorrection = (stance, check) => {
+  if (stance !== 'anti_client' || !check || check.attacks !== false) return null;
+  return { stance: 'neutral', why: 'attack check: the text does not attack the target (neutral, needs review)' };
+};
+
+/**
+ * Signals that an anti_client verdict is doubtful, before any alert is raised from it:
+ *   • the model's own Stage 4 stance said the post HELPS the client (pro_*), and only the
+ *     matrix turned it into an attack — the two readings contradict each other;
+ *   • the author's handle carries the client's party name or code — a supporter's
+ *     post that reads as an attack is far more often a rebuttal of critics.
+ * Neither inverts the verdict: it becomes neutral + needs_review. Null when not doubtful.
+ */
+const doubtfulAttack = (engine, { stance, stage4Stance, authorHandle }) => {
+  if (stance !== 'anti_client') return null;
+  if (/^pro_client/.test(String(stage4Stance || ''))) {
+    return { stance: 'neutral', why: `conflict: the model read it as ${stage4Stance}, the matrix as anti_client (neutral, needs review)` };
+  }
+  const handle = String(authorHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const tokens = (engine && engine.clientHandleTokens) || [];
+  if (handle && tokens.some((tk) => handle.includes(tk))) {
+    return { stance: 'neutral', why: `supporter handle @${authorHandle} (neutral, needs review)` };
+  }
+  return null;
+};
+
+module.exports = { crossCheckTone, applyGuards, attackCheckCorrection, doubtfulAttack, reasoningNames, keysFor };

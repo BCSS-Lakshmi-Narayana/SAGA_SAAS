@@ -11,6 +11,7 @@ const { buildAdminPermissions } = require('./rbacService');
 
 const ADMIN = 'admin';
 const OFFICER = 'level-1';
+const CONSTITUENCY = 'constituency';
 
 // Roles that predate the Role Master. They still appear on user documents (and
 // on the super-admin side), so they must resolve to a base even when no Role
@@ -27,7 +28,7 @@ const LEGACY_BASE = {
   dial100: OFFICER
 };
 
-/** The two roles every tenant starts with, matching what the product shipped. */
+/** The roles every tenant starts with. */
 const SYSTEM_ROLES = [
   {
     slug: ADMIN,
@@ -45,6 +46,27 @@ const SYSTEM_ROLES = [
     description: 'Access limited to the modules granted in Access Management.',
     base_role: OFFICER,
     permissions: { '/dashboard': { enabled: true, features: [] } },
+    is_system: true
+  },
+  {
+    // The default for a provisioned MLA/MP login: the read-only modules a seat
+    // holder uses, with every record narrowed to the seat by the user's scope.
+    // Features are listed explicitly, so no monitoring or admin edits are granted.
+    slug: CONSTITUENCY,
+    name: 'Constituency',
+    description: 'MLA/MP seat login: read-only modules, narrowed to the assigned seat.',
+    base_role: OFFICER,
+    permissions: {
+      '/dashboard': { enabled: true, features: [] },
+      '/constituency-map': { enabled: true, features: [] },
+      '/grievances': { enabled: true, features: ['sentiment_leaders'] },
+      '/alerts': { enabled: true, features: ['negative', 'moderate', 'positive', 'viral', 'frequent_engagers'] },
+      '/intelligence-dashboard': {
+        enabled: true,
+        features: ['alerts_reports', 'grievances_reports', 'events_report', 'export_pdf', 'export_excel']
+      },
+      '/events': { enabled: true, features: ['hcp_recurring', 'hcp_non_recurring'] }
+    },
     is_system: true
   }
 ];
@@ -116,6 +138,7 @@ const slugify = (name) => String(name || '')
 module.exports = {
   ADMIN,
   OFFICER,
+  CONSTITUENCY,
   LEGACY_BASE,
   SYSTEM_ROLES,
   listRoles,

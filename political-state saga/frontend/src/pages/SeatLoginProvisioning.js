@@ -61,7 +61,10 @@ const SeatLoginProvisioning = ({ roles = [], onBack, onProvisioned }) => {
     );
 
     useEffect(() => {
-        if (!role && assignableRoles.length) setRole(assignableRoles[0].slug);
+        if (!role && assignableRoles.length) {
+            const seatRole = assignableRoles.find((r) => r.slug === 'constituency');
+            setRole((seatRole || assignableRoles[0]).slug);
+        }
     }, [assignableRoles, role]);
 
     const load = useCallback(async () => {

@@ -114,6 +114,7 @@ const analyze = (engine, stage3 = {}, ctx = {}, opts = {}) => {
     candidateSubjects: stage3.candidate_subjects || [],
     generic_sentiment: targetTone || 'neutral',
     raw_sentiment: genericSentiment,
+    tone_explicit: !!targetTone,
     ctx,
   });
 

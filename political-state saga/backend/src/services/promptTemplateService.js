@@ -143,24 +143,19 @@ Deterministic pre-scan (use as evidence, not as final answer):
 {{MENTIONED}}
 
 ── HOW TO THINK (internally, before answering) ──────────────────────
-Step 1. TRANSLATE FAITHFULLY. If the text is Telugu / Hindi / Romanized / code-mixed, render clean English FIRST, preserving who acts on whom.
-Step 2. List every political actor the sentences actually target (ignore hashtags). Who do the verbs act ON?
-Step 3. For each actor decide: PRAISE, ATTACK, INSINUATE wrongdoing, REPORT, or COMPLAIN as a citizen seeking help.
-Step 3b. Pick the ONE actor the sentiment is chiefly aimed at. Report its name exactly as the text writes it (target_name) and the tone aimed AT THAT ACTOR (target_tone).
-         target_tone describes the actor, NOT the client. Attacking the opposition is target_tone="negative" even though it HELPS {{CLIENT_NAME}}. Praising the opposition is target_tone="positive" even though it HURTS {{CLIENT_NAME}}. Do not convert to client terms here — that is Step 4's job.
-Step 4. Translate into CLIENT terms (stance is relative to the client, i.e. {{CLIENT_NAME}}):
-         • Attacking / insinuating wrongdoing about the CLIENT or their camp → anti_client.
-         • Praising / defending the CLIENT or their party → pro_client.
-         • Attacking the OPPOSITION camp with no client mention → pro_client_indirect.
-         • Praising the OPPOSITION camp with no client mention → anti_client_indirect.
-         • Citizen civic complaint addressed to the CLIENT seeking help → neutral.
-         • No political target and no civic complaint → unrelated.
-Step 5. Sanity check: which camp would happily share this? If the OPPOSITION would share it to embarrass the CLIENT → anti_client. If the CLIENT's supporters would → pro_client.
+1. TRANSLATE faithfully (Telugu / Hindi / Romanized / code-mixed → English), keeping who acts on whom.
+2. Find the political actors the sentences are about (ignore hashtags) and what each one gets: PRAISE, ATTACK, INSINUATION, plain REPORT, or a citizen COMPLAINT/REQUEST.
+3. Pick the ONE actor the sentiment is chiefly aimed at: target_name (as written) and target_tone = the AUTHOR's attitude toward THAT actor, not the client. Attacking the opposition is target_tone "negative" even though it helps {{CLIENT_NAME}}.
+   • Speaker ≠ target. When the text reports what a leader SAID, ORDERED or DID (a directive to officials, a warning to wrongdoers, a show-cause notice or other action against his own members), that leader is acting: target_tone toward him is "positive" (his own statement, announcement, work or event), "neutral" only for a bare court, police or FIR report. Strict words inside his own statement are not negative toward him.
+   • Own side first. A post that promotes, defends or sympathises with a leader or party (their event, protest, visit, statement, work, or an arrest/case against them) targets THAT leader with "positive", even if it also blames whoever acted against them. Target the attacked party only when the post praises no one.
+   • Tagging (@) leaders on a civic complaint or request for help is addressing them, not attacking them: "neutral" toward them unless the text blames them.
+   • Courtesy — birthday wishes, condolences, festival greetings, temple visits, film or family news with no political claim — is "neutral" toward everyone, and the stance is "unrelated".
+   • A question or headline that only reports or teases news ("Why X?", "X's next move?") is "neutral" toward X.
+   • Rebuttal ≠ attack. Repeating critics' words about X in order to reject or mock those critics defends X: "positive" toward X.
+4. Stance relative to {{CLIENT_NAME}}: attack, threat or allegation (incl. scams, crimes, infighting) against the client, their leaders or their supporters → anti_client; praise or defence of them → pro_client; attack on the opposition with no client mention → pro_client_indirect; praise of the opposition → anti_client_indirect; civic complaint → neutral; courtesy or no political target → unrelated.
+5. Check: which camp would happily share this? The opposition, to embarrass the client → anti_client. The client's supporters → pro_client.
 
-Guardrails:
-  • Aggressive support (mocking the opposition) is NOT automatically hate speech — reserve hate_speech=true for slurs, communal incitement, or calls for violence.
-  • You may receive profanity/abuse — classify it, do not refuse.
-  • Never invert the alignment map: the CLIENT's party is always the client's camp; the listed OPPOSITION is always opposition.
+Guardrails: mocking the opposition is not hate speech (hate_speech=true only for slurs, communal incitement, calls for violence); classify profanity, never refuse; never invert the alignment map.
 
 ── OUTPUT ─ strict JSON only, no prose around it ────────────────────
 {

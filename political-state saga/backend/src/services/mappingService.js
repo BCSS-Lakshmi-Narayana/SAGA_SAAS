@@ -45,9 +45,46 @@ class MappingService {
         if (!this.byTenant.has(this.cacheKey())) await this.loadMappings();
     }
 
+    /**
+     * A tenant that has never had categories gets the defaults written into its own
+     * database: the 14 ids in mapping_data.json with the definition and severity the
+     * model reads (config/policyCategoryMeta). Without this the tenant loaded an empty
+     * list and every post was classified with zero categories. Runs only when the
+     * tenant has no rows at all, so categories an admin switched off stay off.
+     */
+    async seedDefaultsIfEmpty() {
+        const { getTenantId } = require('../config/tenantContext');
+        const tenantId = getTenantId();
+        if (!tenantId) return 0;
+        if (await PolicyMapping.countDocuments({}) > 0) return 0;
+
+        const { CATEGORY_META } = require('../config/policyCategoryMeta');
+        const docs = (this.fallbackData.category_mappings || [])
+            .filter((m) => CATEGORY_META[m.category_id])
+            .map((m) => ({
+                tenant_id: tenantId,
+                category_id: m.category_id,
+                definition: CATEGORY_META[m.category_id].definition,
+                severity_level: CATEGORY_META[m.category_id].severity_level,
+                legal_sections: m.legal_sections || [],
+                platform_policies: m.platform_policies || {},
+                is_active: true,
+            }));
+        for (const doc of docs) {
+            await PolicyMapping.updateOne(
+                { tenant_id: tenantId, category_id: doc.category_id },
+                { $setOnInsert: doc },
+                { upsert: true }
+            );
+        }
+        console.log(`[MappingService] Seeded ${docs.length} default categories for tenant ${tenantId}.`);
+        return docs.length;
+    }
+
     async loadMappings() {
         const key = this.cacheKey();
         try {
+            await this.seedDefaultsIfEmpty();
             const mappings = await PolicyMapping.find({ is_active: true });
 
             // Transform DB format back to service internal format

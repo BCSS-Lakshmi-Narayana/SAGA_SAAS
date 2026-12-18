@@ -136,9 +136,13 @@ const alertScopeFilter = async (req) => {
     });
   }
 
-  const filter = clauses.length === 0
-    ? {}
-    : (clauses.length === 1 ? clauses[0] : { $and: clauses });
+  // Seat scope: alerts carry the same detected_location as mentions and news.
+  const seat = await constituencyMatch(req);
+  if (Object.keys(seat).length > 0) clauses.push(seat);
+
+  // Always under $and: callers Object.assign this into queries that later set
+  // their own $or (category, keyword search), which would replace a bare $or.
+  const filter = clauses.length === 0 ? {} : { $and: clauses };
   return (req.__alertScopeFilter = filter);
 };
 

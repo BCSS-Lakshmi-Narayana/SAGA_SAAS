@@ -26,6 +26,7 @@
  *   MAX_ANALYSIS_ATTEMPTS        attempts before a record is given up on (default 6)
  *   ANALYSIS_RETRY_INTERVAL_MS   sweep interval (default 5 min)
  *   ANALYSIS_RETRY_BATCH         records per tenant per tick (default 25)
+ *   ANALYSIS_RETRY_CONCURRENCY   records in flight per tenant (default = Ollama slots)
  *   ANALYSIS_RETRY_ENABLED       'false' turns the sweep off (default on)
  */
 const {
@@ -35,9 +36,12 @@ const {
 } = require('../models/analysisState');
 const { withTenantId } = require('../utils/tenantFilter');
 const { getTenantId, forEachTenant } = require('../config/tenantContext');
+const ollamaQueue = require('./pipeline/ollamaQueue');
 
 const ENABLED = String(process.env.ANALYSIS_RETRY_ENABLED || 'true').toLowerCase() !== 'false';
 const BATCH = Math.max(1, Number(process.env.ANALYSIS_RETRY_BATCH) || 25);
+// Enough to keep every Ollama slot busy; the queue itself caps the GPU load.
+const CONCURRENCY = Math.max(1, Number(process.env.ANALYSIS_RETRY_CONCURRENCY) || ollamaQueue.MAX);
 
 /** Keep an error readable in a log line without storing an essay. */
 const trim = (reason) => String(reason === undefined || reason === null ? 'incomplete' : reason).slice(0, 300);
@@ -135,7 +139,7 @@ const retryModel = async (Model, reanalyse, { limit = BATCH } = {}) => {
 
   out.picked = candidates.length;
 
-  for (const record of candidates) {
+  const one = async (record) => {
     try {
       const ok = await reanalyse(record);
       if (ok === false) out.failed += 1;
@@ -144,7 +148,12 @@ const retryModel = async (Model, reanalyse, { limit = BATCH } = {}) => {
       out.failed += 1;
       await markAnalysisPending(Model, { id: record.id }, err.message);
     }
-  }
+  };
+
+  // A small worker pool: sequential calls left all but one Ollama slot idle.
+  let next = 0;
+  const worker = async () => { while (next < candidates.length) await one(candidates[next++]); };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, worker));
 
   return out;
 };
@@ -165,16 +174,19 @@ const sweepAllTenants = async (tenants, handlers, { limit = BATCH } = {}) => {
 
   const totals = {};
   try {
-    await forEachTenant(tenants, async () => {
+    // Tenants run side by side; ollamaQueue round-robins their calls so none starves.
+    await Promise.all(tenants.map((tenant) => forEachTenant([tenant], async () => {
       for (const [label, handler] of Object.entries(handlers)) {
         if (!handler || typeof handler.reanalyse !== 'function') continue;
         const res = await retryModel(handler.model, handler.reanalyse, { limit });
-        const acc = totals[label] || (totals[label] = { picked: 0, completed: 0, failed: 0 });
+        const acc = totals[label] || (totals[label] = { picked: 0, completed: 0, failed: 0, more: false });
         acc.picked += res.picked;
         acc.completed += res.completed;
         acc.failed += res.failed;
+        // A full batch that made progress means more is waiting: run again soon.
+        if (res.picked >= limit && res.completed > 0) acc.more = true;
       }
-    });
+    })));
   } finally {
     running = false;
   }
@@ -187,5 +199,5 @@ module.exports = {
   markAnalysisComplete,
   retryModel,
   sweepAllTenants,
-  _config: { ENABLED, BATCH, MAX_ANALYSIS_ATTEMPTS },
+  _config: { ENABLED, BATCH, CONCURRENCY, MAX_ANALYSIS_ATTEMPTS },
 };

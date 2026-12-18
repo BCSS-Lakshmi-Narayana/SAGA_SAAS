@@ -931,7 +931,7 @@ const buildAlertStats = async (params = {}, options = {}) => {
 
 const getAlertStats = async (req, res) => {
   try {
-    const statsCacheKey = getCacheKey('alerts:stats:v2', req.query || {}, req.tenantId);
+    const statsCacheKey = getCacheKey('alerts:stats:v2', { ...(req.query || {}), scope: scopeCacheKey(req) }, req.tenantId);
     const cachedStats = await readCache(statsCacheKey);
     if (cachedStats) return res.status(200).json(cachedStats);
 
@@ -949,13 +949,14 @@ const getAlertStats = async (req, res) => {
 // @access  Private
 const getUnreadCount = async (req, res) => {
   try {
-    const unreadCacheKey = `unread_count:v2:${req.tenantId}`;
+    const unreadCacheKey = `unread_count:v2:${req.tenantId}:scope=${scopeCacheKey(req)}`;
     const cachedUnread = await readCache(unreadCacheKey);
     if (cachedUnread) return res.status(200).json(cachedUnread);
 
+    const unread = withTenant(req, { is_read: false, ...(await alertScopeFilter(req)) });
     const [count, latestAlert] = await Promise.all([
-      Alert.countDocuments(withTenant(req, { is_read: false })),
-      Alert.findOne(withTenant(req, { is_read: false }))
+      Alert.countDocuments(unread),
+      Alert.findOne(unread)
         .sort({ created_at: -1 })
         .select('title risk_level description id')
         .lean()
@@ -1437,16 +1438,17 @@ const investigateLink = async (req, res) => {
 // @access  Private
 const getAlertSummary = async (req, res) => {
   try {
-    const summaryCacheKey = `alert_summary:v2:${req.tenantId}`;
+    const summaryCacheKey = `alert_summary:v2:${req.tenantId}:scope=${scopeCacheKey(req)}`;
     const cached = await readCache(summaryCacheKey);
     if (cached) return res.status(200).json(cached);
 
+    const scope = await alertScopeFilter(req);
     const [statusCounts, unreadCount] = await Promise.all([
       Alert.aggregate([
-        { $match: withTenant(req) },
+        { $match: withTenant(req, scope) },
         { $group: { _id: '$status', count: { $sum: 1 } } }
       ]),
-      Alert.countDocuments(withTenant(req, { is_read: false }))
+      Alert.countDocuments(withTenant(req, { is_read: false, ...scope }))
     ]);
 
     const summary = { active: 0, acknowledged: 0, escalated: 0, resolved: 0, false_positive: 0, unread: unreadCount };
@@ -1761,11 +1763,11 @@ const getTopicClassificationCounts = async (req, res) => {
   try {
     const { status, platform, startDate, endDate, alert_type, risk_level, keyword, category } = req.query;
 
-    const topicCacheKey = `alerts:topic-counts:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
+    const topicCacheKey = `alerts:topic-counts:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${JSON.stringify(req.query || {})}`;
     const cached = await cacheService.get(topicCacheKey);
     if (cached) return res.status(200).json(cached);
 
-    const matchQuery = { ...withTenant(req) };
+    const matchQuery = { ...withTenant(req), ...(await alertScopeFilter(req)) };
 
     // Only filter by status if a specific status is requested
     if (status && status !== 'all') {

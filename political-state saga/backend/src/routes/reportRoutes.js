@@ -5,6 +5,7 @@ const Alert = require('../models/Alert');
 const cacheService = require('../services/cacheService');
 const { protect } = require('../middleware/authMiddleware');
 const { withTenant } = require('../utils/tenantFilter');
+const { scopeCacheKey } = require('../services/userScopeService');
 const {
     loadUserPermissions,
     hasPageAccess,
@@ -26,6 +27,19 @@ const requireReportsAccess = (req, res, next) => {
     return denyPageAccess(res, ['/reports', '/unified-reports', '/alerts']);
 };
 
+// The Overview reads these totals, so the Dashboard page opens them too.
+// Scoped to the caller's alerts inside getReportStats.
+router.get('/stats', protect, loadUserPermissions,
+    (req, res, next) => (hasPageAccess(req, '/dashboard') ? next() : requireReportsAccess(req, res, next)),
+    async (req, res) => {
+        try {
+            const stats = await reportService.getReportStats(req);
+            res.json(stats);
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
 router.use(protect, loadUserPermissions, requireReportsAccess);
 
 /**
@@ -35,7 +49,7 @@ router.get('/', async (req, res) => {
     try {
         // Cache the JSON keyed on query params so repeat visits & pagination flicks
         // skip the gate-cache + Report find + Alert/Content batch lookups entirely.
-        const cacheKey = `reports:list:v1:tenant=${req.tenantId}:${JSON.stringify(req.query || {})}`;
+        const cacheKey = `reports:list:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${JSON.stringify(req.query || {})}`;
         const cached = await cacheService.get(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'private, max-age=15');
@@ -50,14 +64,6 @@ router.get('/', async (req, res) => {
     }
 });
 
-router.get('/stats', async (req, res) => {
-    try {
-        const stats = await reportService.getReportStats(req);
-        res.json(stats);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
-});
 
 /**
  * Escalate an alert and generate a report.

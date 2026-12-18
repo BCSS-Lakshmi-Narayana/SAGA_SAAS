@@ -51,6 +51,21 @@ router.use(protect, requireAnyPageAccess([
   '/brief', '/intelligence-dashboard', '/analytics', '/unified-reports', '/dashboard',
 ]));
 
+// The brief is built over the whole state, not narrowed to a seat, so a seat
+// login is refused rather than shown state-wide figures. Layout.js hides the menu item.
+router.use(async (req, res, next) => {
+  try {
+    const { constituencyScopeFor } = require('../services/userScopeService');
+    if ((await constituencyScopeFor(req)).unrestricted) return next();
+    return res.status(403).json({
+      code: 'SEAT_SCOPE_UNSUPPORTED',
+      message: 'The Intelligence Brief covers the whole state and is not available to a constituency login.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /**
  * GET /api/brief?days=30
  * GET /api/brief?from=YYYY-MM-DD&to=YYYY-MM-DD

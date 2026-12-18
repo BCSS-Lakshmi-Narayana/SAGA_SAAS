@@ -978,7 +978,8 @@ const getGrievances = async (req, res) => {
 const getGrievance = async (req, res) => {
     try {
         const { id } = req.params;
-        const grievance = await Grievance.findOne(withTenant(req, { id }));
+        // Scoped like the list: a seat login cannot open another seat's record by id.
+        const grievance = await Grievance.findOne(withTenant(req, { id, ...(await grievanceScopeFilter(req)) }));
 
         if (!grievance) {
             return res.status(404).json({ message: 'Grievance not found' });

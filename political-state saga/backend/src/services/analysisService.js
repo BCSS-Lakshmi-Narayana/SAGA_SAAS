@@ -3,10 +3,10 @@ const axios = require('axios');
 const { categorizeText } = require('./llmService');
 const mappingService = require('./mappingService');
 const { buildPoliticalContext } = require('./politicalContextService');
-const { analyzePoliticalSentiment } = require('./politicalSentimentService');
+const { analyzePoliticalSentiment, verifyAttack } = require('./politicalSentimentService');
 const { getEngine } = require('./stance/tenantEngineContext');
 const { analyze: analyzeStance } = require('./stance/stancePipeline');
-const { crossCheckTone, applyGuards: applyStanceGuards } = require('./stance/stanceGuards');
+const { crossCheckTone, applyGuards: applyStanceGuards, attackCheckCorrection, doubtfulAttack } = require('./stance/stanceGuards');
 const { resolveRiskThresholds, scoreToLevel } = require('../utils/riskThresholds');
 const { buildQualityGate } = require('./stance/qualityGate');
 const { getCachedAnalysis, setCachedAnalysis } = require('../utils/analysisCache');
@@ -285,6 +285,7 @@ const analyzeContent = async (text, options = {}) => {
 
     log("Running Stage 4 (Target-Aware Political Sentiment LLM)...");
     const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null, sched);
+    const stage4Stance = political.stance; // the model's own verdict, before the matrix
     log(`Stance=${political.stance} client_sentiment=${political.client_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
 
     /**
@@ -375,7 +376,7 @@ const analyzeContent = async (text, options = {}) => {
           + '— keeping Stage 4 and flagging for review.');
       }
 
-      // Guards (JSP clone): off-state → unrelated; tribute to an opponent → neutral;
+      // Guards (JSP clone): off-state or courtesy → unrelated;
       // criticising both camps → neutral. They settle the FINAL stance.
       const guard = applyStanceGuards(engine, {
         stance: political.stance,
@@ -395,6 +396,41 @@ const analyzeContent = async (text, options = {}) => {
           client_sentiment: 'neutral',
           stance_rationale: `${stanceVerdict.stance_rationale || ''} → ${guard.why}`.trim(),
         });
+      }
+    }
+
+    /**
+     * ATTACK CHECK — anti_client raises a high-risk alert, so it gets a second, narrow look:
+     * "does the author attack <target>?". An explicit no → neutral + needs_review. No answer
+     * keeps the verdict. Costs one short call, only on anti_client posts.
+     */
+    if (political.stance === 'anti_client' && !options.skipAttackCheck) {
+      const targetName = (stanceVerdict && stanceVerdict.target_entity_canonical)
+        || political.target_entity_canonical || political.target_name || '';
+      const doubt = doubtfulAttack(engine, {
+        stance: political.stance, stage4Stance, authorHandle: options.authorHandle || options.author_handle,
+      });
+      const tc = options.tenantContext || {};
+      const clientLabel = tc.party_name || tc.politician_name || '';
+      const check = doubt ? null : await verifyAttack(text, targetName, { ...sched, clientLabel });
+      const fix = doubt || attackCheckCorrection(political.stance, check);
+      if (fix) {
+        log(`Attack check: ${fix.why} — anti_client -> neutral.`);
+        Object.assign(political, { stance: fix.stance, beneficiary: 'none', attack_target: '', client_sentiment: 'neutral' });
+        if (stanceVerdict) {
+          Object.assign(stanceVerdict, {
+            stance: fix.stance,
+            beneficiary: 'none',
+            attack_target: '',
+            client_sentiment: 'neutral',
+            needs_review: true,
+            validation_status: 'needs_review',
+            review_reason: fix.why,
+            stance_rationale: `${stanceVerdict.stance_rationale || ''} → ${fix.why}`.trim(),
+          });
+        }
+      } else if (check && check.attacks) {
+        log(`Attack check confirmed: "${check.quote.slice(0, 80)}"`);
       }
     }
 

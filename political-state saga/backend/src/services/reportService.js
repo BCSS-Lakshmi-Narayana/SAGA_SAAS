@@ -5,6 +5,27 @@ const Source = require('../models/Source');
 const Analysis = require('../models/Analysis');
 const cacheService = require('./cacheService');
 const { withTenant } = require('../utils/tenantFilter');
+const { alertScopeFilter, scopeCacheKey } = require('./userScopeService');
+
+/**
+ * Ids of the alerts a report may hang off (those with a matched keyword), narrowed
+ * to the caller's own scope so a seat login only ever counts or lists its seat.
+ * The scope is in the cache key: one user's set must never be served to another.
+ */
+const gatedAlertIdsFor = async (req) => {
+    const key = `gated:alert:ids:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}`;
+    try {
+        const hit = await cacheService.get(key);
+        if (hit) return new Set(hit);
+    } catch (_) { /* cache miss */ }
+    const rows = await Alert.find(
+        { $and: [{ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, await alertScopeFilter(req)] },
+        { id: 1 }
+    ).lean();
+    const ids = new Set(rows.map((a) => a.id));
+    try { await cacheService.set(key, Array.from(ids), 300); } catch (_) { /* best effort */ }
+    return ids;
+};
 
 /**
  * Generate a unique serial number for a report.
@@ -130,7 +151,7 @@ const getAllReports = async (filters = {}, req) => {
     if (viewMode === 'profiles_only') {
         // Use a SINGLE cache key for all profiles (no query-specific caching)
         // This means all filters use the SAME cached profile list
-        const profileCacheKey = `profiles:all:grouped:v1:tenant=${req.tenantId}`;
+        const profileCacheKey = `profiles:all:grouped:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}`;
 
         try {
             const cached = await cacheService.get(profileCacheKey);
@@ -143,24 +164,7 @@ const getAllReports = async (filters = {}, req) => {
         }
 
         // Get all gated alert IDs
-        const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
-        let gatedAlertIdSet = null;
-        try {
-            const cached = await cacheService.get(gatedAlertsCacheKey);
-            if (cached) gatedAlertIdSet = new Set(cached);
-        } catch (cacheErr) {
-            // ignore
-        }
-
-        if (!gatedAlertIdSet) {
-            const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean().exec();
-            gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
-            try {
-                await cacheService.set(gatedAlertsCacheKey, Array.from(gatedAlertIdSet), 300);
-            } catch (cacheErr) {
-                // ignore
-            }
-        }
+        const gatedAlertIdSet = await gatedAlertIdsFor(req);
 
         if (gatedAlertIdSet.size === 0) return [];
 
@@ -212,27 +216,7 @@ const getAllReports = async (filters = {}, req) => {
     let pipeline = [];
 
     // PRE-FETCH: Get alert IDs with matched_keywords for gate filter (with caching to avoid repeated queries)
-    const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
-    let gatedAlertIdSet = null;
-    try {
-        const cached = await cacheService.get(gatedAlertsCacheKey);
-        if (cached) {
-            gatedAlertIdSet = new Set(cached);
-        }
-    } catch (cacheErr) {
-        // Cache miss, will query DB
-    }
-
-    if (!gatedAlertIdSet) {
-        const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
-        gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
-        // Cache for 5 minutes
-        try {
-            await cacheService.set(gatedAlertsCacheKey, Array.from(gatedAlertIdSet), 300);
-        } catch (cacheErr) {
-            // Cache write failed, continue without caching
-        }
-    }
+    const gatedAlertIdSet = await gatedAlertIdsFor(req);
 
     if (!needsJoinsForFiltering) {
         // OPTIMIZED PATH: Simple find + sort + paginate (fastest)
@@ -429,32 +413,12 @@ const updateReport = async (alertId, updateData, req) => {
 };
 
 const getReportStats = async (req) => {
-    const cacheKey = `reports:stats:v1:tenant=${req.tenantId}:all`;
+    const cacheKey = `reports:stats:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) return cached;
 
     // Pre-fetch gated alert IDs for fast filtering (with caching to avoid repeated queries)
-    const gatedAlertsCacheKey = `gated:alert:ids:v1:tenant=${req.tenantId}`;
-    let gatedAlertIdSet = null;
-    try {
-        const cached = await cacheService.get(gatedAlertsCacheKey);
-        if (cached) {
-            gatedAlertIdSet = new Set(cached);
-        }
-    } catch (cacheErr) {
-        // Cache miss, will query DB
-    }
-
-    if (!gatedAlertIdSet) {
-        const gatedAlertIds = await Alert.find({ ...withTenant(req), matched_keywords: { $exists: true, $ne: [] } }, { id: 1 }).lean();
-        gatedAlertIdSet = new Set(gatedAlertIds.map(a => a.id));
-        // Cache for 5 minutes
-        try {
-            await cacheService.set(gatedAlertsCacheKey, Array.from(gatedAlertIdSet), 300);
-        } catch (cacheErr) {
-            // Cache write failed, continue without caching
-        }
-    }
+    const gatedAlertIdSet = await gatedAlertIdsFor(req);
 
     const grouped = await Report.aggregate([
         // Gate filter using pre-fetched alert IDs (fast $match with $in)
