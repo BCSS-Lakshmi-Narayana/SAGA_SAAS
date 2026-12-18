@@ -584,7 +584,7 @@ const getAPRecentActivity = async (req, res) => {
     const cached = await cacheService.get(ck);
     if (cached) return res.json(cached);
 
-    const items = await Grievance.find(withTenant(req, { is_active: true }))
+    const items = await Grievance.find(withTenant(req, { is_active: true, ...(await grievanceScopeFilter(req)) }))
       .sort({ post_date: -1 })
       .limit(limit)
       .select('posted_by content.text post_date platform analysis.sentiment analysis.grievance_type detected_location engagement tweet_url')

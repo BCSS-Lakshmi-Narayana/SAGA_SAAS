@@ -651,7 +651,7 @@ const startAnalysisRetryScheduler = () => {
           reanalyse: async (record) => {
             const text = record.content?.text || record.text;
             if (!text || !String(text).trim()) throw new Error('no text to analyse');
-            await analyzeGrievanceContent(record.id, text, record.platform);
+            await analyzeGrievanceContent(record.id, text, record.platform, { priority: 'bulk' });
             const after = await Grievance.findOne({ id: record.id }).select('analysis_status').lean();
             return after?.analysis_status === 'complete';
           },
@@ -659,15 +659,19 @@ const startAnalysisRetryScheduler = () => {
         // Posts from monitored sources (alerts feed).
         posts: {
           model: Content,
-          reanalyse: (record) => reanalyseContent(record.id),
+          reanalyse: (record) => reanalyseContent(record.id, { priority: 'bulk' }),
         },
       });
 
+      let more = false;
       for (const [label, t] of Object.entries(totals)) {
+        if (t.more) more = true;
         if (t.picked) {
           console.log(`[AnalysisRetry] ${label}: ${t.completed}/${t.picked} completed, ${t.failed} failed`);
         }
       }
+      // Backlog left and progress made: drain it now instead of waiting a full interval.
+      if (more) setTimeout(tick, 5000);
     } catch (err) {
       console.warn(`[AnalysisRetry] tick failed: ${err.message}`);
     }
@@ -677,7 +681,7 @@ const startAnalysisRetryScheduler = () => {
   // grievance fetch — all of it shares the same model host.
   setTimeout(tick, 2 * 60 * 1000);
   setInterval(tick, INTERVAL_MS);
-  console.log(`[AnalysisRetry] scheduler on — every ${Math.round(INTERVAL_MS / 60000)} min, batch ${_config.BATCH}, max ${_config.MAX_ANALYSIS_ATTEMPTS} attempts`);
+  console.log(`[AnalysisRetry] scheduler on — every ${Math.round(INTERVAL_MS / 60000)} min, batch ${_config.BATCH}, ${_config.CONCURRENCY} in flight per tenant, max ${_config.MAX_ANALYSIS_ATTEMPTS} attempts`);
 };
 
 const startGrievanceScheduler = () => {

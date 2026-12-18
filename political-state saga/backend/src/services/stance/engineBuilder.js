@@ -189,7 +189,9 @@ const buildEngine = ({ tenantId, config, entities } = {}) => {
   // '@'-stripped so '@DKShivakumar', 'dkshivakumar' and 'DKShivakumar' all hit.
   const handleIndex = Object.create(null);
   for (const e of normalized) {
-    for (const h of e.handles) {
+    // Rosters often keep handles in `aliases` ('@YSRCParty'); those name the author as well.
+    const atAliases = e.aliases.filter((a) => /^@[A-Za-z0-9_]{2,}$/.test(String(a).trim()));
+    for (const h of [...e.handles, ...atAliases]) {
       const raw = String((h && h.handle) || h || '').trim().toLowerCase().replace(/^@+/, '');
       if (!raw) continue;
       if (!handleIndex[raw]) handleIndex[raw] = [];
@@ -260,6 +262,10 @@ const buildEngine = ({ tenantId, config, entities } = {}) => {
     clientPartyKey: cfg.client_party_key || null,
     /** The client's own party code; coalition partners are ally entities of any other party. */
     clientPartyCode: String(cfg.client_party_code || (primary && primary.party) || '').trim().toUpperCase() || null,
+    // 'Jana Sena Party' → 'janasena'; with the code, what a supporter's handle carries.
+    clientHandleTokens: [cfg.client_party_code || (primary && primary.party), String(cfg.party_name || '').replace(/\bparty\b/ig, '')]
+      .map((s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''))
+      .filter((s) => s.length >= 3),
     /** Junior-partner rule (JSP clone): partners and unnamed civic complaints score neutral. */
     partnersNeutral: cfg.partner_stance === 'neutral',
     /** Departments the client's ministers run: [{ minister, department, tokens }]. */

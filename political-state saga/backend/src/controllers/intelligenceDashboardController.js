@@ -11,6 +11,7 @@ const CriticismReport = require('../models/CriticismReport');
 const POI = require('../models/POI');
 const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
+const { alertScopeFilter, grievanceScopeFilter, scopeCacheKey } = require('../services/userScopeService');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 
 const sendShortCacheHeaders = (res, browserSeconds = 15) => {
@@ -41,7 +42,7 @@ const safePct = (cur, prev) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getAlertsIntelligence = async (req, res) => {
   try {
-    const cacheKey = `intel:alerts:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
+    const cacheKey = `intel:alerts:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${req.query.from || ''}:${req.query.to || ''}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -52,6 +53,11 @@ const getAlertsIntelligence = async (req, res) => {
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
     const tenantFilter = withTenant(req);
+    // A scoped user (e.g. a seat login) sees only their alerts and the reports raised from them.
+    const aScope = await alertScopeFilter(req);
+    const reportLink = Object.keys(aScope).length
+      ? { alert_id: { $in: (await Alert.find({ ...tenantFilter, ...aScope }, { id: 1 }).lean()).map((a) => a.id) } }
+      : {};
 
     // ── Total Accounts (Sources) ──
     const [totalSources, activeSources] = await Promise.all([
@@ -95,46 +101,46 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Risk Distribution ──
     const riskDistribution = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$risk_level', count: { $sum: 1 } } }
     ]);
 
     const riskByPlatform = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: { platform: '$platform', risk_level: '$risk_level' }, count: { $sum: 1 } } }
     ]);
 
     const riskByCategory = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: { category: '$source_category', risk_level: '$risk_level' }, count: { $sum: 1 } } }
     ]);
 
     // ── Alert Types Distribution ──
     const alertTypesDist = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$alert_type', count: { $sum: 1 } } }
     ]);
 
     // ── Platform-wise alerts ──
     const alertsByPlatform = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$platform', count: { $sum: 1 } } }
     ]);
 
     // ── Escalations (status-based) ──
     const escalationStats = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     const escalationByPlatform = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: { platform: '$platform', status: '$status' }, count: { $sum: 1 } } }
     ]);
 
     // ── Actions (reports generated/sent in date range) ──
     const actionsTrend = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { platform: '$platform' },
@@ -144,7 +150,7 @@ const getAlertsIntelligence = async (req, res) => {
     ]);
 
     const actionsTimeline = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$generated_at' } },
@@ -175,7 +181,7 @@ const getAlertsIntelligence = async (req, res) => {
     ]);
 
     const topMatchedKeywords = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $unwind: '$matched_keywords_normalized' },
       { $group: { _id: '$matched_keywords_normalized', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
@@ -184,12 +190,12 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Format & Share (Reports generated/shared) ──
     const reportStatusDist = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     const reportsByMonth = await Report.aggregate([
-      { $match: { ...tenantFilter, generated_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m', date: '$generated_at' } },
@@ -201,7 +207,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Daily alerts trend ──
     const alertsDailyTrend = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       {
         $group: {
           _id: {
@@ -230,7 +236,7 @@ const getAlertsIntelligence = async (req, res) => {
 
     // ── Alert status summary ──
     const alertStatusSummary = await Alert.aggregate([
-      { $match: { ...tenantFilter, created_at: { $gte: from, $lte: to } } },
+      { $match: { ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
@@ -240,10 +246,10 @@ const getAlertsIntelligence = async (req, res) => {
     const prevTo = endOfDay(addDays(from, -1));
 
     const [currentAlerts, prevAlerts, currentReports, prevReports] = await Promise.all([
-      Alert.countDocuments({ ...tenantFilter, created_at: { $gte: from, $lte: to } }),
-      Alert.countDocuments({ ...tenantFilter, created_at: { $gte: prevFrom, $lte: prevTo } }),
-      Report.countDocuments({ ...tenantFilter, generated_at: { $gte: from, $lte: to } }),
-      Report.countDocuments({ ...tenantFilter, generated_at: { $gte: prevFrom, $lte: prevTo } })
+      Alert.countDocuments({ ...tenantFilter, ...aScope, created_at: { $gte: from, $lte: to } }),
+      Alert.countDocuments({ ...tenantFilter, ...aScope, created_at: { $gte: prevFrom, $lte: prevTo } }),
+      Report.countDocuments({ ...tenantFilter, ...reportLink, generated_at: { $gte: from, $lte: to } }),
+      Report.countDocuments({ ...tenantFilter, ...reportLink, generated_at: { $gte: prevFrom, $lte: prevTo } })
     ]);
 
     const alertsIntelPayload = {
@@ -314,7 +320,7 @@ const getAlertsIntelligence = async (req, res) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getGrievancesIntelligence = async (req, res) => {
   try {
-    const cacheKey = `intel:grievances:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
+    const cacheKey = `intel:grievances:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${req.query.from || ''}:${req.query.to || ''}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);
@@ -325,66 +331,71 @@ const getGrievancesIntelligence = async (req, res) => {
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
     const tenantFilter = withTenant(req);
+    // A scoped user (e.g. a seat login) sees only their mentions and the reports raised from them.
+    const gScope = await grievanceScopeFilter(req);
+    const gLink = Object.keys(gScope).length
+      ? { grievance_id: { $in: (await Grievance.find({ ...tenantFilter, ...gScope }, { id: 1 }).lean()).map((g) => g.id) } }
+      : {};
     const dateMatch = { post_date: { $gte: from, $lte: to } };
     const reportDateMatch = { post_date: { $gte: from, $lte: to } };
 
     // ── Total Grievances ──
     const [totalGrievances, grievancesInRange] = await Promise.all([
-      Grievance.countDocuments({ ...tenantFilter, is_active: true }),
-      Grievance.countDocuments({ ...tenantFilter, is_active: true, ...dateMatch })
+      Grievance.countDocuments({ ...tenantFilter, ...gScope, is_active: true }),
+      Grievance.countDocuments({ ...tenantFilter, ...gScope, is_active: true, ...dateMatch })
     ]);
 
     // ── Platform Distribution ──
     const byPlatform = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: '$platform', count: { $sum: 1 } } }
     ]);
 
     // ── Workflow Status Distribution ──
     const workflowStatusDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: '$workflow_status', count: { $sum: 1 } } }
     ]);
 
     // ── Classification Distribution ──
     const classificationDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: '$classification', count: { $sum: 1 } } }
     ]);
 
     // ── Priority Distribution (complaints) ──
     const priorityDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, classification: 'complaint', ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, classification: 'complaint', ...dateMatch } },
       { $group: { _id: '$complaint.priority', count: { $sum: 1 } } }
     ]);
 
     // ── Grievance Workflow Reports by Status ──
     const gwrStatusDist = await GrievanceWorkflowReport.aggregate([
-      { $match: { ...tenantFilter, ...reportDateMatch } },
+      { $match: { ...tenantFilter, ...gLink, ...reportDateMatch } },
       { $group: { _id: '$status', count: { $sum: 1 } } }
     ]);
 
     // ── Grievance Workflow Reports by Category ──
     const gwrCategoryDist = await GrievanceWorkflowReport.aggregate([
-      { $match: { ...tenantFilter, ...reportDateMatch } },
+      { $match: { ...tenantFilter, ...gLink, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Suggestion Reports category ──
     const suggCategoryDist = await SuggestionReport.aggregate([
-      { $match: { ...tenantFilter, ...reportDateMatch } },
+      { $match: { ...tenantFilter, ...gLink, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Criticism Reports category ──
     const critCategoryDist = await CriticismReport.aggregate([
-      { $match: { ...tenantFilter, ...reportDateMatch } },
+      { $match: { ...tenantFilter, ...gLink, ...reportDateMatch } },
       { $group: { _id: '$category', count: { $sum: 1 } } }
     ]);
 
     // ── Daily trend ──
     const dailyTrend = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } },
@@ -396,20 +407,20 @@ const getGrievancesIntelligence = async (req, res) => {
 
     // ── Platform + workflow status cross-tab ──
     const platformWorkflowCross = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: { platform: '$platform', status: '$workflow_status' }, count: { $sum: 1 } } }
     ]);
 
     // ── Escalation count distribution ──
     const escalationCountDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, escalation_count: { $gt: 0 }, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, escalation_count: { $gt: 0 }, ...dateMatch } },
       { $group: { _id: '$escalation_count', count: { $sum: 1 } } },
       { $sort: { _id: 1 } }
     ]);
 
     // ── Tagged account distribution (top) ──
     const taggedAccountDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: '$tagged_account_normalized', count: { $sum: 1 } } },
       { $sort: { count: -1 } },
       { $limit: 15 }
@@ -417,7 +428,7 @@ const getGrievancesIntelligence = async (req, res) => {
 
     // ── Engagement metrics aggregation ──
     const engagementAgg = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       {
         $group: {
           _id: null,
@@ -434,7 +445,7 @@ const getGrievancesIntelligence = async (req, res) => {
     // ── Sentiment distribution (from analysis) ──
     // Tone of the text: positive / negative / neutral.
     const sentimentDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, 'analysis.sentiment': { $exists: true }, ...dateMatch } },
       { $group: { _id: '$analysis.sentiment', count: { $sum: 1 } } }
     ]);
 
@@ -445,31 +456,31 @@ const getGrievancesIntelligence = async (req, res) => {
     // No `analysis.sentiment` $exists gate here — a post scored client-side but
     // missing legacy tone would be invisible to the distribution above.
     const [clientDistRow] = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, ...dateMatch } },
       { $group: { _id: null, ...sentimentAccumulators() } }
     ]);
     const clientDist = readBucket(clientDistRow || {});
 
     // ── Urgency distribution ──
     const urgencyDist = await Grievance.aggregate([
-      { $match: { ...tenantFilter, is_active: true, 'analysis.urgency': { $exists: true }, ...dateMatch } },
+      { $match: { ...tenantFilter, ...gScope, is_active: true, 'analysis.urgency': { $exists: true }, ...dateMatch } },
       { $group: { _id: '$analysis.urgency', count: { $sum: 1 } } }
     ]);
 
     // ── Reports shared (grievance workflow shared_at exists) ──
     const [gwrTotal, gwrShared, gwrPending, gwrEscalated, gwrClosed] = await Promise.all([
-      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
-      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
-      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'PENDING' }),
-      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'ESCALATED' }),
-      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...reportDateMatch, status: 'CLOSED' })
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, status: 'PENDING' }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, status: 'ESCALATED' }),
+      GrievanceWorkflowReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, status: 'CLOSED' })
     ]);
 
     const [suggTotal, suggShared, critTotal, critShared] = await Promise.all([
-      SuggestionReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
-      SuggestionReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
-      CriticismReport.countDocuments({ ...tenantFilter, ...reportDateMatch }),
-      CriticismReport.countDocuments({ ...tenantFilter, ...reportDateMatch, shared_at: { $exists: true, $ne: null } })
+      SuggestionReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch }),
+      SuggestionReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, shared_at: { $exists: true, $ne: null } }),
+      CriticismReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch }),
+      CriticismReport.countDocuments({ ...tenantFilter, ...gLink, ...reportDateMatch, shared_at: { $exists: true, $ne: null } })
     ]);
 
     // Previous period comparison
@@ -477,8 +488,8 @@ const getGrievancesIntelligence = async (req, res) => {
     const prevFrom = addDays(from, -periodLength);
     const prevTo = endOfDay(addDays(from, -1));
     const [currentCount, prevCount] = await Promise.all([
-      Grievance.countDocuments({ ...tenantFilter, is_active: true, ...dateMatch }),
-      Grievance.countDocuments({ ...tenantFilter, is_active: true, post_date: { $gte: prevFrom, $lte: prevTo } })
+      Grievance.countDocuments({ ...tenantFilter, ...gScope, is_active: true, ...dateMatch }),
+      Grievance.countDocuments({ ...tenantFilter, ...gScope, is_active: true, post_date: { $gte: prevFrom, $lte: prevTo } })
     ]);
 
     const grievancesIntelPayload = {
@@ -552,7 +563,13 @@ const getGrievanceReportsFeed = async (req, res) => {
     const now = new Date();
     const from = parseDateParam(req.query.from) || addDays(startOfDay(now), -29);
     const to = parseDateParam(req.query.to, { end: true }) || endOfDay(now);
-    const dateQuery = { post_date: { $gte: from, $lte: to } };
+    // Tenant + the caller's mention scope, through the mention each report hangs off.
+    const tenantFilter = withTenant(req);
+    const gScope = await grievanceScopeFilter(req);
+    const gLink = Object.keys(gScope).length
+      ? { grievance_id: { $in: (await Grievance.find({ ...tenantFilter, ...gScope }, { id: 1 }).lean()).map((g) => g.id) } }
+      : {};
+    const dateQuery = { ...tenantFilter, ...gLink, post_date: { $gte: from, $lte: to } };
 
     const [grievanceReports, suggestionReports, criticismReports] = await Promise.all([
       GrievanceWorkflowReport.find(dateQuery).sort({ post_date: -1, created_at: -1 }).limit(1000).lean(),
@@ -568,7 +585,7 @@ const getGrievanceReportsFeed = async (req, res) => {
 
     const grievances = grievanceIds.length
       ? await Grievance.find(
-          { id: { $in: grievanceIds } },
+          { ...tenantFilter, id: { $in: grievanceIds } },
           {
             id: 1,
             platform: 1,
@@ -621,7 +638,7 @@ const getGrievanceReportsFeed = async (req, res) => {
    ═══════════════════════════════════════════════════════════════════ */
 const getProfilesIntelligence = async (req, res) => {
   try {
-    const cacheKey = `intel:profiles:v1:tenant=${req.tenantId}:${req.query.from || ''}:${req.query.to || ''}`;
+    const cacheKey = `intel:profiles:v1:tenant=${req.tenantId}:scope=${scopeCacheKey(req)}:${req.query.from || ''}:${req.query.to || ''}`;
     const cached = await cacheService.get(cacheKey);
     if (cached) {
       sendShortCacheHeaders(res);

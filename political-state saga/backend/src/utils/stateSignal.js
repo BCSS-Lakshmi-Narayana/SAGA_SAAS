@@ -42,12 +42,17 @@ const compiledByEngine = new WeakMap();
  */
 const stripNukta = (s) => String(s || '').normalize('NFD').replace(/़/g, '');
 
-/** Escape a term and let any run of separators inside it match any other. */
+/**
+ * Let any run of separators inside a term match any other. Split on separators
+ * first, so punctuation in a name ("Palakonda (ST)") never reaches the pattern;
+ * escaping it and then replacing it left a stray backslash that broke the regex.
+ */
 const looseTerm = (s) => String(s || '')
   .toLowerCase()
-  .trim()
-  .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  .replace(/[^\p{L}\p{N}\\]+/gu, '[^\\p{L}\\p{N}]+');
+  .split(/[^\p{L}\p{N}]+/u)
+  .filter(Boolean)
+  .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('[^\\p{L}\\p{N}]+');
 
 /**
  * Build a word-ish alternation. Anchored on non-alphanumerics at both ends so

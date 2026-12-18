@@ -1,4 +1,6 @@
 const reportService = require('../services/intelligenceReportService');
+const { withTenant } = require('../utils/tenantFilter');
+const { alertScopeFilter, grievanceScopeFilter } = require('../services/userScopeService');
 
 const parseFilters = (query) => ({
   startDate:      query.startDate      || null,
@@ -26,7 +28,7 @@ const sendPdf = (res, buffer, filename) => {
  */
 exports.alertsPdf = async (req, res) => {
   try {
-    const filters = parseFilters(req.query);
+    const filters = { ...parseFilters(req.query), baseMatch: withTenant(req, await alertScopeFilter(req)) };
     const pdfBuffer = await reportService.generateAlertsPdf(filters);
     const date = new Date().toISOString().slice(0, 10);
     sendPdf(res, pdfBuffer, `alerts_report_${date}.pdf`);
@@ -42,7 +44,7 @@ exports.alertsPdf = async (req, res) => {
  */
 exports.grievancesPdf = async (req, res) => {
   try {
-    const filters = parseFilters(req.query);
+    const filters = { ...parseFilters(req.query), baseMatch: withTenant(req, await grievanceScopeFilter(req)) };
     const pdfBuffer = await reportService.generateGrievancesPdf(filters);
     const date = new Date().toISOString().slice(0, 10);
     sendPdf(res, pdfBuffer, `grievances_report_${date}.pdf`);

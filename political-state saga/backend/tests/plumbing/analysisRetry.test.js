@@ -356,3 +356,77 @@ test('E. the kill switch', async (t) => {
     assert.ok(MAX_ANALYSIS_ATTEMPTS >= 1);
   });
 });
+
+test('F. the sweep keeps the GPU busy', async (t) => {
+  // A gate the test opens by hand, so it can count what is in flight at once.
+  const gated = () => {
+    let inFlight = 0; let peak = 0; const waiting = [];
+    const reanalyse = () => new Promise((resolve) => {
+      inFlight += 1; peak = Math.max(peak, inFlight);
+      waiting.push(() => { inFlight -= 1; resolve(true); });
+    });
+    const releaseAll = async () => {
+      while (waiting.length || inFlight) { while (waiting.length) waiting.shift()(); await new Promise((r) => setImmediate(r)); }
+    };
+    return { reanalyse, releaseAll, peak: () => peak };
+  };
+  const ids = (n) => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
+
+  await t.test('F1 records run in parallel, capped at the configured concurrency', async () => {
+    const g = gated();
+    const run = asTenant('t1', () => retry.retryModel(fakeModel({ candidates: ids(10) }), g.reanalyse));
+    await new Promise((r) => setImmediate(r));
+    await g.releaseAll();
+    const res = await run;
+    assert.equal(res.completed, 10);
+    assert.equal(g.peak(), Math.min(retry._config.CONCURRENCY, 10));
+    assert.ok(retry._config.CONCURRENCY >= 2, 'one at a time left Ollama slots idle');
+  });
+
+  await t.test('F2 tenants are swept side by side, not one after another', async () => {
+    const started = [];
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const handlers = {
+      mentions: {
+        model: fakeModel({ candidates: [{ id: 'a' }] }),
+        reanalyse: async () => { started.push(1); await hold; return true; },
+      },
+    };
+    const sweep = retry.sweepAllTenants([{ id: 't1' }, { id: 't2' }, { id: 't3' }], handlers);
+    for (let i = 0; i < 20 && started.length < 3; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(started.length, 3, 'every tenant should have work in flight before any finishes');
+    release();
+    await sweep;
+  });
+
+  await t.test('F3 a full batch with progress asks for another run; a short one does not', async () => {
+    const full = await retry.sweepAllTenants([{ id: 't1' }], {
+      mentions: { model: fakeModel({ candidates: ids(3) }), reanalyse: async () => true },
+    }, { limit: 3 });
+    assert.equal(full.mentions.more, true);
+
+    const short = await retry.sweepAllTenants([{ id: 't1' }], {
+      mentions: { model: fakeModel({ candidates: ids(2) }), reanalyse: async () => true },
+    }, { limit: 3 });
+    assert.equal(short.mentions.more, false);
+
+    // All failing (e.g. Ollama down) must not loop: it waits for the normal interval.
+    const failing = await retry.sweepAllTenants([{ id: 't1' }], {
+      mentions: { model: fakeModel({ candidates: ids(3) }), reanalyse: async () => false },
+    }, { limit: 3 });
+    assert.equal(failing.mentions.more, false);
+  });
+
+  await t.test('F4 the sweep runs in the bulk lane so fresh posts go first', () => {
+    const fs = require('node:fs');
+    const idx = fs.readFileSync(require.resolve('../../src/index.js'), 'utf8');
+    assert.match(idx, /analyzeGrievanceContent\(record\.id, text, record\.platform, \{ priority: 'bulk' \}\)/);
+    assert.match(idx, /reanalyseContent\(record\.id, \{ priority: 'bulk' \}\)/);
+    const gs = fs.readFileSync(require.resolve('../../src/services/grievanceService.js'), 'utf8');
+    assert.match(gs, /analyzeGrievanceContent = async \(grievanceId, text, platform, opts = \{\}\)/);
+    assert.match(gs, /priority: opts\.priority/);
+    const ms = fs.readFileSync(require.resolve('../../src/services/monitorService.js'), 'utf8');
+    assert.match(ms, /reanalyseContent = async \(id, opts = \{\}\)[\s\S]{0,700}priority: opts\.priority/);
+  });
+});

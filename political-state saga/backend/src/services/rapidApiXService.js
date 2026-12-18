@@ -182,12 +182,27 @@ const extractXUser = (data) => {
     };
 };
 
+// The provider has moved the timeline under new keys more than once. Fall back to
+// the first `instructions` array found within a few levels, so a reshuffle cannot
+// silently return zero tweets (ported from the JSP app's X layout fix).
+const findInstructionsDeep = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 7) return null;
+    if (Array.isArray(node.instructions)) return node.instructions;
+    for (const key of Object.keys(node)) {
+        const found = findInstructionsDeep(node[key], depth + 1);
+        if (found) return found;
+    }
+    return null;
+};
+
 const getTimelineInstructions = (data) => {
     return data?.result?.timeline?.instructions ||
         data?.timeline?.instructions ||
         data?.data?.user?.result?.timeline_response?.timeline?.instructions ||
         data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions ||
         data?.data?.threaded_conversation_with_injections_v2?.instructions ||
+        data?.data?.favoriters_timeline?.timeline?.instructions ||
+        findInstructionsDeep(data) ||
         [];
 };
 
@@ -358,8 +373,11 @@ const fetchUserTweets = async (handle, limit = 20) => {
             params: { user: userId, count: limit }
         });
 
-        const timelineEntries = tweetsResponse.data.result.timeline.instructions
-            .find(i => i.type === 'TimelineAddEntries')?.entries || [];
+        const timelineEntries = getTimelineInstructions(tweetsResponse.data)
+            .find(i => (i.type || i.__typename) === 'TimelineAddEntries')?.entries || [];
+        if (!timelineEntries.length) {
+            console.warn(`[RapidAPI] No timeline entries for ${cleanHandle}. Top-level keys: ${Object.keys(tweetsResponse.data || {}).join(',')}`);
+        }
 
         // Initialize with cached metadata
         const cachedMeta = userIdCache.get(cleanHandle + '_meta');
@@ -368,7 +386,7 @@ const fetchUserTweets = async (handle, limit = 20) => {
 
         const tweets = [];
         for (const entry of timelineEntries) {
-            const rawTweet = entry.content?.itemContent?.tweet_results?.result;
+            const rawTweet = (entry.content?.itemContent || entry.content?.content)?.tweet_results?.result;
             const normalized = normalizeTweet(rawTweet, cleanHandle);
             if (normalized) {
                 tweets.push(normalized);
@@ -424,8 +442,8 @@ const fetchAllUserTweetsSince = async (handle, cutoffDate, maxCount = 200) => {
 
             let addedThisPage = 0;
             for (const entry of entries) {
-                const rawTweet = entry?.content?.itemContent?.tweet_results?.result ||
-                    entry?.item?.itemContent?.tweet_results?.result ||
+                const rawTweet = (entry?.content?.itemContent || entry?.content?.content)?.tweet_results?.result ||
+                    (entry?.item?.itemContent || entry?.item?.content)?.tweet_results?.result ||
                     entry?.tweet_results?.result ||
                     entry?.content?.tweetResult?.result ||
                     null;
@@ -473,9 +491,9 @@ const searchUsers = async (query) => {
         const extractUsersFromEntries = (entries) => {
             const users = [];
             for (const entry of entries) {
-                const userResult = entry?.content?.itemContent?.user_results?.result ||
-                    entry?.content?.itemContent?.userDisplayType?.user_results?.result ||
-                    entry?.content?.itemContent?.user_result?.result;
+                const userResult = (entry?.content?.itemContent || entry?.content?.content)?.user_results?.result ||
+                    (entry?.content?.itemContent || entry?.content?.content)?.userDisplayType?.user_results?.result ||
+                    (entry?.content?.itemContent || entry?.content?.content)?.user_result?.result;
 
                 if (!userResult) continue;
                 const legacy = userResult.legacy || {};
@@ -512,11 +530,8 @@ const searchUsers = async (query) => {
             });
 
             // Parse search results - handle multiple response structures
-            const instructions = searchResponse.data?.result?.timeline?.instructions ||
-                searchResponse.data?.timeline?.instructions ||
-                searchResponse.data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions ||
-                [];
-            const entries = instructions.find(i => i.type === 'TimelineAddEntries')?.entries ||
+            const instructions = getTimelineInstructions(searchResponse.data);
+            const entries = instructions.find(i => (i.type || i.__typename) === 'TimelineAddEntries')?.entries ||
                 instructions[0]?.entries || [];
 
             const users = extractUsersFromEntries(entries);
@@ -591,9 +606,9 @@ const fetchTweetRetweeters = async (tweetId, { count = 200 } = {}) => {
                 let addedThisPage = 0;
 
                 for (const entry of entries) {
-                    const rawUser = entry?.content?.itemContent?.user_results?.result ||
-                        entry?.content?.itemContent?.user_result?.result ||
-                        entry?.item?.itemContent?.user_results?.result ||
+                    const rawUser = (entry?.content?.itemContent || entry?.content?.content)?.user_results?.result ||
+                        (entry?.content?.itemContent || entry?.content?.content)?.user_result?.result ||
+                        (entry?.item?.itemContent || entry?.item?.content)?.user_results?.result ||
                         entry?.user_results?.result ||
                         entry?.content?.user ||
                         null;
@@ -705,6 +720,62 @@ const resolveUser = (userResult) => {
  * Unifies normalization of a raw tweet result from any RapidAPI endpoint into a standard format.
  * Handles: full text (note tweets), media, quoted content, reposts/retweets, and robust author resolution.
  */
+/**
+ * X's newer reply format carries a post's text, date and counts under `details`
+ * and `counts`, media under `media_entities` and a quoted post under
+ * `quotedPostResults`, with only `lang` left in `legacy`. Map that onto the
+ * `legacy` shape everything below was written against, so one adapter keeps every
+ * X path working (profile timelines returned zero posts without it).
+ * A post already in the old shape is returned unchanged.
+ */
+const legacyFromDetails = (tweet) => {
+    if (!tweet || typeof tweet !== 'object' || !tweet.details || tweet.legacy?.full_text) return tweet;
+    const d = tweet.details;
+    const c = tweet.counts || {};
+    const media = (tweet.media_entities || []).map((m) => {
+        const info = m.media_results?.result?.media_info || {};
+        const variants = Array.isArray(info.variants) ? info.variants : [];
+        return {
+            id_str: m.id_str,
+            media_key: m.media_results?.result?.media_id || m.id_str,
+            media_url_https: info.original_img_url || info.preview_image?.original_img_url,
+            url: m.url,
+            display_url: m.display_url,
+            expanded_url: m.expanded_url,
+            type: variants.length ? (info.__typename === 'ApiGif' ? 'animated_gif' : 'video') : 'photo',
+            video_info: variants.length
+                ? { duration_millis: info.duration_millis, variants: variants.map((v) => ({ ...v, bitrate: v.bitrate ?? v.bit_rate })) }
+                : undefined,
+        };
+    });
+    const quoted = tweet.quotedPostResults?.result || tweet.quoted_tweet_results?.result;
+    const permalink = tweet.legacy?.quoted_status_permalink;
+    return {
+        ...tweet,
+        legacy: {
+            ...(tweet.legacy || {}),
+            id_str: tweet.rest_id || tweet.id,
+            full_text: d.full_text || '',
+            created_at: d.created_at_ms ? new Date(Number(d.created_at_ms)).toUTCString() : undefined,
+            favorite_count: c.favorite_count || 0,
+            retweet_count: c.retweet_count || 0,
+            reply_count: c.reply_count || 0,
+            quote_count: c.quote_count || 0,
+            bookmark_count: c.bookmark_count || 0,
+            entities: {
+                hashtags: d.hashtag_entities || [],
+                user_mentions: tweet.mention_entities || [],
+                urls: tweet.url_entities || [],
+                media,
+            },
+            extended_entities: media.length ? { media } : undefined,
+            is_quote_status: Boolean(quoted),
+            quoted_status_result: quoted ? { result: legacyFromDetails(quoted) } : undefined,
+            quoted_status_permalink: permalink ? { ...permalink, url: permalink.url || permalink.expanded } : undefined,
+        },
+    };
+};
+
 const normalizeTweet = (tweetResult, fallbackHandle = 'unknown') => {
     if (!tweetResult) return null;
 
@@ -726,6 +797,7 @@ const normalizeTweet = (tweetResult, fallbackHandle = 'unknown') => {
         return null;
     }
 
+    tweet = legacyFromDetails(tweet);
     const legacy = tweet.legacy;
     if (!legacy) return null;
 
@@ -987,16 +1059,13 @@ const searchTweets = async (query, since = null) => {
 
         // Try Top results first (more relevant), then Latest if empty
         const extractTweets = (responseData) => {
-            const instructions = responseData?.result?.timeline?.instructions ||
-                responseData?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions ||
-                responseData?.timeline?.instructions ||
-                [];
-            const entries = instructions.find(i => i.type === 'TimelineAddEntries')?.entries ||
+            const instructions = getTimelineInstructions(responseData);
+            const entries = instructions.find(i => (i.type || i.__typename) === 'TimelineAddEntries')?.entries ||
                 instructions[0]?.entries || [];
             const tweets = [];
             for (const entry of entries) {
                 // Standard tweet entry
-                const rawTweet = entry.content?.itemContent?.tweet_results?.result;
+                const rawTweet = (entry.content?.itemContent || entry.content?.content)?.tweet_results?.result;
                 if (rawTweet) {
                     const normalized = normalizeTweet(rawTweet);
                     if (normalized && !tweets.some(t => t.id === normalized.id)) {
@@ -1006,7 +1075,7 @@ const searchTweets = async (query, since = null) => {
                 // Module entries (Top search returns user modules + tweet modules)
                 if (entry.content?.items) {
                     for (const item of entry.content.items) {
-                        const nestedTweet = item?.item?.itemContent?.tweet_results?.result;
+                        const nestedTweet = (item?.item?.itemContent || item?.item?.content)?.tweet_results?.result;
                         if (nestedTweet) {
                             const normalized = normalizeTweet(nestedTweet);
                             if (normalized && !tweets.some(t => t.id === normalized.id)) {
@@ -1154,15 +1223,13 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                     forceSecondary: options.forceSecondary
                 });
 
-                const instructions = searchRes.data?.result?.timeline?.instructions ||
-                    searchRes.data?.timeline?.instructions ||
-                    searchRes.data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions || [];
+                const instructions = getTimelineInstructions(searchRes.data);
 
-                const entries = instructions.find(i => i.type === 'TimelineAddEntries')?.entries ||
+                const entries = instructions.find(i => (i.type || i.__typename) === 'TimelineAddEntries')?.entries ||
                     instructions[0]?.entries || [];
 
                 const processEntry = (entry) => {
-                    let result = entry.content?.itemContent?.tweet_results?.result;
+                    let result = (entry.content?.itemContent || entry.content?.content)?.tweet_results?.result;
                     if (!result) return null;
 
                     // Unwrap TweetWithVisibilityResults
@@ -1217,11 +1284,9 @@ const fetchTweetDetail = async (tweetId, options = {}) => {
                         forceSecondary: options.forceSecondary
                     });
 
-                    const broadInstructions = broadRes.data?.result?.timeline?.instructions ||
-                        broadRes.data?.timeline?.instructions ||
-                        broadRes.data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions || [];
+                    const broadInstructions = getTimelineInstructions(broadRes.data);
 
-                    const broadEntries = broadInstructions.find(i => i.type === 'TimelineAddEntries')?.entries ||
+                    const broadEntries = broadInstructions.find(i => (i.type || i.__typename) === 'TimelineAddEntries')?.entries ||
                         broadInstructions[0]?.entries || [];
 
                     for (const entry of broadEntries) {

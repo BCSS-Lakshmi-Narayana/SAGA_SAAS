@@ -43,13 +43,15 @@ const resolveAlertStatusFromBody = (req) => (
     normalizeAlertStatus(req.body.status || req.body.next_status)
 );
 
+// The Overview reads these totals, so the Dashboard page opens them too. Still scoped by alertScopeFilter.
+router.get('/dashboard-stats', protect, requireAnyPageAccess(['/alerts', '/dashboard']), getDashboardStats);
+
 router.use(protect, requireAnyPageAccess(['/alerts']));
 
 router.get('/', requireFeatureAccess('/alerts', resolveAlertStatusFromQuery), getAlerts);
 router.get('/stats', getAlertStats);
 router.get('/summary', getAlertSummary);
 router.get('/topic-counts', getTopicClassificationCounts);
-router.get('/dashboard-stats', getDashboardStats);
 router.get('/unread', requireFeatureAccess('/alerts', () => 'active'), getUnreadCount);
 router.post('/investigate', requireFeatureAccess('/alerts', () => 'active'), (req, res, next) => {
     console.log('[AlertRoutes] POST /investigate reached');

@@ -2217,7 +2217,7 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
  * skipAlert:false so a post that completes on retry gets its alert from the same
  * risk-signal path. True only when the analysis completed.
  */
-const reanalyseContent = async (id) => {
+const reanalyseContent = async (id, opts = {}) => {
   const content = await Content.findOne({ id });
   if (!content) return false;
   const tctx = content.tenant_id ? await tenantContextService.getContext(content.tenant_id) : null;
@@ -2227,6 +2227,7 @@ const reanalyseContent = async (id) => {
   const keywords = tctx?.keywords || await Keyword.find({ is_active: true });
   const analysis = await performFullAnalysis(content, settings, keywords, {
     skipAlert: false, tenantContext: tctx?.aiContext || null, tenantId: content.tenant_id,
+    priority: opts.priority,
   });
   return analysis !== null;
 };
@@ -2411,12 +2412,12 @@ const monitorTenant = async (tenant) => {
         // so a restart makes every category due again; without this, a restart
         // re-scanned sources that were already fresh — burning LLM capacity while
         // sources that had never completed stayed at the back of the queue.
-        const dueSources = catSources.filter((s) => {
-          const lastChecked = s.last_checked ? new Date(s.last_checked).getTime() : 0;
-          return now - lastChecked >= intervalMs;
-        });
+        const lastCheckedMs = (s) => (s.last_checked ? new Date(s.last_checked).getTime() : 0);
+        const dueSources = catSources.filter((s) => now - lastCheckedMs(s) >= intervalMs);
         if (dueSources.length === 0) {
-          timers[platform][cat] = Date.now(); // all fresh — nothing due
+          // All fresh: due again when the OLDEST source is. Setting it to now pushed the
+          // next scan a full interval past every restart.
+          timers[platform][cat] = Math.min(...catSources.map(lastCheckedMs));
           continue;
         }
 

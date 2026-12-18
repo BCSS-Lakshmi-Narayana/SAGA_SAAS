@@ -644,7 +644,8 @@ const provisionSeatLogin = async (req, res) => {
       });
     }
 
-    const finalRole = await resolveAssignableRole(req.tenantId, role);
+    // A seat login defaults to the Constituency role, not the Dashboard-only Officer.
+    const finalRole = await resolveAssignableRole(req.tenantId, role || roleService.CONSTITUENCY);
     const roleError = await seatProvisioning.assertNonAdminRole(req.tenantId, finalRole);
     if (roleError) return res.status(400).json({ message: roleError });
 

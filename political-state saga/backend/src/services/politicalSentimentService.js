@@ -158,7 +158,7 @@ const buildPrompt = (text, ctx, tenantContext = null) => {
 
 // `sched` = { key, priority } for the shared queue. Scheduling happens OUTSIDE
 // the HTTP call so a slow/failed request releases the GPU slot immediately.
-const callOllama = async (prompt, sched = {}) => {
+const callOllama = async (prompt, sched = {}, numPredict = 700) => {
     return ollamaQueue.run(async () => {
         const res = await axios.post(
             `${OLLAMA_BASE_URL}/api/chat`,
@@ -167,7 +167,7 @@ const callOllama = async (prompt, sched = {}) => {
                 messages: [{ role: 'user', content: prompt }],
                 stream: false,
                 format: 'json',
-                options: { temperature: 0.1, num_predict: 700 },
+                options: { temperature: 0.1, num_predict: numPredict },
             },
             { timeout: OLLAMA_TIMEOUT }
         );
@@ -533,8 +533,63 @@ const analyzePoliticalSentiment = async (text, politicalContext, tenantContext =
     return { ...fb, client_sentiment: resolveClientSentiment(fb, ctx), provider: 'fallback' };
 };
 
+/* ─── attack check (second look before an anti_client verdict) ──────── */
+
+/**
+ * The 7B model reads rhetorical questions, teaser headlines and fan posts as attacks
+ * ("Why <leader>? Why <party>?" → anti_client). Asked ONE narrow question — does the
+ * author attack this person, and with which words — it answers that far more reliably.
+ * Generic: it only needs the target's name.
+ */
+const buildAttackCheckPrompt = (text, targetName, clientLabel = '') => {
+    // The target the matrix scored, widened to the client's camp: an attack on a
+    // spokesperson or on "<party> people" hurts the client as much as one on the leader.
+    const camp = '(its leaders, members or supporters)';
+    const who = !clientLabel ? targetName
+        : (clientLabel === targetName ? `${clientLabel} or anyone from it ${camp}` : `${targetName} or anyone from ${clientLabel} ${camp}`);
+    return `Read this social-media post (it may be Telugu, Hindi, English or code-mixed).
+
+Question: does the AUTHOR attack, accuse, insult, threaten or mock ${who}?
+
+Answer NO when the post only: asks or teases a news question; reports what they said or did; praises or supports them; asks them for help; criticises someone else; quotes what critics say about them in order to reject them.
+Answer YES when the author blames, accuses, insults, threatens, ridicules or sarcastically mocks them (directly, by nickname or by hashtag).
+
+Reply with JSON only: {"attacks": true or false, "quote": "<the exact words of the attack, or empty>"}
+
+POST:
+<<<
+${String(text || '').slice(0, 1200)}
+>>>`;
+};
+
+/**
+ * @returns {Promise<{attacks: boolean, quote: string}|null>} null when no usable answer
+ *          (the caller then keeps the verdict it already has).
+ */
+const verifyAttack = async (text, targetName, opts = {}) => {
+    if (!text || !String(text).trim() || !targetName) return null;
+    const prompt = buildAttackCheckPrompt(text, targetName, opts.clientLabel || '');
+    const sched = {
+        key: `${opts.tenantId || 'none'}::${opts.constituency || '_tenant'}`,
+        priority: opts.priority,
+    };
+    const order = PRIMARY_PROVIDER === 'github' ? ['github', 'ollama'] : ['ollama', 'github'];
+    for (const provider of order) {
+        try {
+            const raw = provider === 'ollama' ? await callOllama(prompt, sched, 150) : await callGithub(prompt);
+            if (!raw || typeof raw.attacks !== 'boolean') continue;
+            return { attacks: raw.attacks, quote: String(raw.quote || '').slice(0, 300) };
+        } catch (err) {
+            console.warn(`[politicalSentiment] attack check via ${provider} failed: ${err.message}`);
+        }
+    }
+    return null;
+};
+
 module.exports = {
     analyzePoliticalSentiment,
+    verifyAttack,
+    buildAttackCheckPrompt,
     resolveClientSentiment,
     // exported for unit tests
     buildPrompt,

@@ -216,6 +216,7 @@ const compute = (engine, {
   candidateSubjects = [],
   generic_sentiment = 'neutral',
   raw_sentiment = null,
+  tone_explicit = false,
   ctx = {},
 } = {}) => {
   if (!engine) {
@@ -236,6 +237,12 @@ const compute = (engine, {
   // A civic complaint names no target, so its raw tone is the only signal.
   const civicTone = rawTone || tone;
 
+  // The model READ the tone toward the target as neutral: the post's own negativity (a civic
+  // complaint tagging leaders, a quoted directive, a leader's own demand) is not an attack
+  // on that target. Only the praise fallback above survives an explicit neutral.
+  const explicitNeutral = tone_explicit && targetTone === 'neutral';
+  const toneFor = () => (explicitNeutral && tone === 'negative' ? 'neutral' : tone);
+
   const align = (actor) => alignmentOf(engine, actor);
   const label = (actor) => canonicalOf(engine, actor);
   // Every sided verdict goes through here, so the junior-partner rule applies on every route.
@@ -253,9 +260,10 @@ const compute = (engine, {
     const ctxSides = [...new Set((ctx?.mentioned_entities || [])
       .map((e) => e.alignment)
       .filter((a) => a === 'ally' || a === 'opposition'))];
-    if (ctxSides.length === 1 && (tone === 'positive' || tone === 'negative')) {
+    const sideTone = ctxSides.length === 1 ? toneFor(ctxSides[0]) : tone;
+    if (ctxSides.length === 1 && (sideTone === 'positive' || sideTone === 'negative')) {
       const named = findCtxHit(ctx, ctxSides[0], engine);
-      return decide(ctxSides[0], named, tone, 'context rule (one camp named)');
+      return decide(ctxSides[0], named, sideTone, 'context rule (one camp named)');
     }
     return { stance: 'unrelated', beneficiary: 'none', attack_target: '', rationale: 'no actors/subjects' };
   }
@@ -308,8 +316,9 @@ const compute = (engine, {
   const authorAlignment = ctx && ctx.author_alignment;
   const authorIsRostered = authorAlignment === 'ally' || authorAlignment === 'opposition';
 
-  let effectiveTone = tone;
-  if (targetSide && authorIsRostered && authorAlignment !== targetSide && tone === 'positive') {
+  const baseTone = toneFor(targetSide);
+  let effectiveTone = baseTone;
+  if (targetSide && authorIsRostered && authorAlignment !== targetSide && baseTone === 'positive') {
     effectiveTone = 'neutral';
   }
 
@@ -392,7 +401,7 @@ const compute = (engine, {
       targetSide,
       resolvedTarget,
       effectiveTone,
-      `sentiment-target rule (${targetSide}${effectiveTone !== tone ? ', cross-camp prior applied' : ''})`,
+      `sentiment-target rule (${targetSide}${effectiveTone !== baseTone ? ', cross-camp prior applied' : ''})`,
     );
   }
 
@@ -403,11 +412,12 @@ const compute = (engine, {
    * Commission, an unnamed "they") — neutral, not an attack on the author's own party.
    */
   const scoreHit = (side, hit, rule) => {
-    if (tone === 'negative' && ctx && ctx.author_party && partyOf(engine, hit) === ctx.author_party) {
+    const t = toneFor(side);
+    if (t === 'negative' && ctx && ctx.author_party && partyOf(engine, hit) === ctx.author_party) {
       return applyMatrix(side, label(hit), 'neutral',
         `${rule} — author's own party with negative tone, target not placed — neutral`);
     }
-    return decide(side, hit, tone, rule);
+    return decide(side, hit, t, rule);
   };
 
   if (allyHit) return scoreHit('ally', allyHit, 'ally-based rule');

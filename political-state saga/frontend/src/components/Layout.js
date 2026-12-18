@@ -235,7 +235,8 @@ const LayoutInner = () => {
   const allNavigation = [
     // Same order and names as the JSP clone: the state map first, labelled with the state.
     { name: isSinglePolitician ? 'Constituency' : (stateName || 'State Map'), href: '/constituency-map', icon: Globe },
-    { name: 'Intelligence Brief', href: '/brief', icon: FileSearch, accessVia: BRIEF_ACCESS },
+    // State-wide, so not offered to a seat login (the API refuses it too).
+    ...(user?.allow_all_constituencies === false ? [] : [{ name: 'Intelligence Brief', href: '/brief', icon: FileSearch, accessVia: BRIEF_ACCESS }]),
     { name: 'Geo Intel', href: '/geographic-intelligence', icon: Map },
     { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
     { name: 'Candidates', href: '/candidates', icon: UserSearch, stateOnly: true },

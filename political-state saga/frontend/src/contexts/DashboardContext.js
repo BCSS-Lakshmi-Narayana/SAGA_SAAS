@@ -60,20 +60,29 @@ export const DashboardProvider = ({ children }) => {
     if (isColdStart) setLoading(true);
 
     try {
+      // Each block loads on its own: a module this user may not open (403) or a
+      // slow endpoint leaves its card empty instead of blanking the whole page.
+      const settle = (req) => req.catch((error) => ({ data: null, error }));
       const [dashStatsRes, reportsStatsRes, grievancesStatsRes, sentimentRes, categoryAnalyticsRes, constituencyRes] = await Promise.all([
-        api.get('/alerts/dashboard-stats'),
-        api.get('/reports/stats'),
-        api.get('/grievances/dashboard-stats'),
-        api.get('/grievances/sentiment-analytics').catch(() => ({ data: null })),
-        api.get('/grievances/category-analytics').catch(() => ({ data: null })),
+        settle(api.get('/alerts/dashboard-stats')),
+        settle(api.get('/reports/stats')),
+        settle(api.get('/grievances/dashboard-stats')),
+        settle(api.get('/grievances/sentiment-analytics')),
+        settle(api.get('/grievances/category-analytics')),
         // Single source of truth for the tenant's whole-constituency totals shown
         // on both /dashboard and /telangana-map. Tenant-dynamic: no location_city
         // param → the backend summarizes the whole tenant constituency, so numbers
         // cannot diverge between the two screens for ANY tenant.
-        api.get('/grievances/location-summary').catch(() => ({ data: null }))
+        settle(api.get('/grievances/location-summary'))
       ]);
 
-      const { byPlatform, pendingByPlatform, viralByPlatform } = dashStatsRes.data;
+      const results = [dashStatsRes, reportsStatsRes, grievancesStatsRes, sentimentRes, categoryAnalyticsRes, constituencyRes];
+      // Only a failure that is not a permission refusal is worth telling the user about.
+      const broken = results.filter((r) => r.error && r.error.response?.status !== 403);
+      if (broken.length === results.length) throw broken[0].error;
+      if (broken.length) console.error('[Dashboard] some blocks failed to load:', broken.map((r) => r.error?.config?.url));
+
+      const { byPlatform = {}, pendingByPlatform = {}, viralByPlatform = {} } = dashStatsRes.data || {};
 
       // Build alertData in the format the dashboard expects: { active: { all: N, twitter: N, ... }, ... }
       const statuses = ['active', 'acknowledged', 'escalated', 'false_positive'];

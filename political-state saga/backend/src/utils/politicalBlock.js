@@ -18,7 +18,8 @@
 // v2 adds the Stage 5 stance block (target_tone, needs_review, stance_source, ...).
 // Records at v1 carry a stance but no provenance, so the backfill can target
 // `political.classifier_version < 2` and fill them in without a full re-read.
-const CLASSIFIER_VERSION = 2;
+// v3 = client-context fixes of 18 Dec 2026; `--restale` re-reads v2 posts.
+const CLASSIFIER_VERSION = 3;
 
 const STANCES = new Set([
   'pro_client', 'anti_client', 'pro_client_indirect', 'anti_client_indirect', 'neutral', 'unrelated',

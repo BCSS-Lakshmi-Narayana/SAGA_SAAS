@@ -668,7 +668,7 @@ const preSaveAnalysisFields = (ar, err) => {
     };
 };
 
-const analyzeGrievanceContent = async (grievanceId, text, platform) => {
+const analyzeGrievanceContent = async (grievanceId, text, platform, opts = {}) => {
     try {
         if (!text || !text.trim()) return;
 
@@ -682,7 +682,9 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
             media: grievanceDoc?.content?.media || [],
             taggedAccount: grievanceDoc?.tagged_account || '',
             authorHandle: grievanceDoc?.posted_by?.handle || '',
-            tenantId: grievanceDoc?.tenant_id
+            tenantId: grievanceDoc?.tenant_id,
+            // The retry sweep passes 'bulk' so fresh posts are analysed first.
+            priority: opts.priority
         });
         if (!isCompleteResult(result)) {
             // Complete-or-pending: a missing OR incomplete result (Pass A failed, stance

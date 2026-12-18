@@ -155,7 +155,8 @@ async function buildAlertsData(filters = {}) {
     risk_level, topic_classification, alert_type, search, limit
   } = filters;
 
-  const query = {};
+  // baseMatch: tenant + the caller's alert scope, set by the controller.
+  const query = { ...(filters.baseMatch || {}) };
   if (status && status !== 'all') query.status = status;
   if (platform) query.platform = platform;
   if (risk_level && risk_level !== 'all') query.risk_level = String(risk_level).toLowerCase();
@@ -494,7 +495,8 @@ async function buildGrievancesData(filters = {}) {
     sentiment, grievance_type, category, search
   } = filters;
 
-  const query = { is_active: true };
+  // baseMatch: tenant + the caller's mention scope, set by the controller.
+  const query = { ...(filters.baseMatch || {}), is_active: true };
 
   const normalizedSentiment = sentiment ? String(sentiment).toLowerCase() : 'negative';
   if (['positive', 'negative', 'neutral'].includes(normalizedSentiment)) {

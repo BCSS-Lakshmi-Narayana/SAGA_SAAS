@@ -139,7 +139,7 @@ const ACCIDENT_RX = /accident|mishap|collision|\bcrash|हादसा|हाद
 const ADMIN_BLAME_RX = /negligen|administration|government|govt|sarkar|prabhutvam|pothole|compensation|నిర్లక్ష్యం|ప్రభుత్వం|పాలన|గుంత|పరిహారం|लापरवाही|प्रशासन|सरकार|गड्ढ|खड्ड|जर्जर|बदहाल|मुआवज/i;
 
 /** Tributes, condolences, anniversaries: praise there is courtesy, not a political position. */
-const CEREMONIAL_RX = /(నివాళులు|నివాళి|జయంతి|వర్ధంతి|సంతాపం|అమరవీరులకు|మరణం|श्रद्धांजलि|श्रद्धा सुमन|जयंती|पुण्यतिथि|पुण्य तिथि|बलिदान दिवस|शहादत दिवस|शोक संवेदना|निधन|tribute|condolence|birth anniversary|death anniversary|jayanti|punyatithi|homage|rest in peace|\brip\b)/i;
+const CEREMONIAL_RX = /(నివాళులు|నివాళి|జయంతి|వర్ధంతి|సంతాపం|అమరవీరులకు|మరణం|श्रद्धांजलि|श्रद्धा सुमन|जयंती|पुण्यतिथि|पुण्य तिथि|बलिदान दिवस|शहादत दिवस|शोक संवेदना|निधन|tribute|condolence|birth anniversary|death anniversary|jayanti|punyatithi|homage|rest in peace|\brip\b|birthday|\bhbd|\bb'?day\b|wedding anniversary|marriage anniversary|పుట్టినరోజు|పుట్టిన రోజు|జన్మదిన|जन्मदिन|ಹುಟ್ಟುಹಬ್ಬ|ಜನ್ಮದಿನ)/i;
 
 /** "the STATE government" is the tenant's own; a bare "this government" may be another state's. */
 const STATE_GOV_RX = /\bstate\s+(?:government|govt|sarkar)|రాష్ట్ర\s*ప్రభుత్వ|राज्य\s*सरकार|प्रदेश\s*सरकार|ರಾಜ್ಯ\s*ಸರ್ಕಾರ/i;

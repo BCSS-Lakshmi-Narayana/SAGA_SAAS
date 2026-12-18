@@ -139,9 +139,16 @@ test('applyGuards', async (t) => {
     const g = applyGuards(ruleOn, { stance: 'anti_client', rationale: '', ctx: { has_state_signal: false } });
     assert.equal(g.stance, 'unrelated');
   });
-  await t.test('tribute to an opposition figure → neutral', () => {
-    const g = applyGuards(ruleOn, { stance: 'anti_client_indirect', rationale: '', ctx: { ceremonial: true, has_state_signal: true }, tone: 'positive' });
-    assert.equal(g.stance, 'neutral');
+  await t.test('tribute or greeting → unrelated, whoever it is for', () => {
+    for (const stance of ['anti_client_indirect', 'pro_client', 'neutral']) {
+      const g = applyGuards(ruleOn, { stance, rationale: '', ctx: { ceremonial: true, has_state_signal: true }, tone: 'positive' });
+      assert.equal(g.stance, 'unrelated', stance);
+    }
+  });
+  await t.test('an attack or a jab inside a greeting keeps its verdict', () => {
+    const ctx = { ceremonial: true, has_state_signal: true };
+    assert.equal(applyGuards(ruleOn, { stance: 'anti_client', rationale: '', ctx, tone: 'negative' }), null);
+    assert.equal(applyGuards(ruleOn, { stance: 'pro_client_indirect', rationale: '', ctx, tone: 'negative' }), null);
   });
   await t.test('criticises both camps → neutral', () => {
     const g = applyGuards(ruleOn, { stance: 'anti_client', rationale: '', ctx: { has_state_signal: true }, criticised: ['Pawan Kalyan', 'Jagan'] });
