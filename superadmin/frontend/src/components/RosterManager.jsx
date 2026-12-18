@@ -123,6 +123,14 @@ const download = (name, text, mime) => {
 
 /* ── small presentational bits ──────────────────────────────────────────────────────── */
 
+/** The roster -> Candidates sync result, as a short suffix for the save toast. */
+const syncNote = (c) => {
+  if (!c) return '';
+  if (c.error) return ` · candidates NOT synced: ${c.error}`;
+  if (c.skipped) return '';
+  return ` · candidates: ${c.created} new, ${c.updated} updated, ${c.deactivated} deactivated`;
+};
+
 const Field = ({ label, hint, children, className = '' }) => (
   <label className={`block ${className}`}>
     <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 mb-1">{label}</span>
@@ -196,7 +204,7 @@ const GatePanel = ({ gate, compact = false }) => {
       {stats && !compact && (
         <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-gray-600">
           <span><b>{stats.entities ?? 0}</b> entities</span>
-          <span><b>{stats.ally ?? 0}</b> ally</span>
+          <span><b>{stats.allies ?? 0}</b> ally</span>
           <span><b>{stats.opposition ?? 0}</b> opposition</span>
           <span><b>{stats.neutral ?? 0}</b> neutral</span>
           <span><b>{stats.aliases ?? 0}</b> aliases</span>
@@ -832,7 +840,7 @@ const RosterManager = ({ tenantId, type, tenant }) => {
         rows: preview.rows, configPatch: preview.configPatch || null, mode, force,
       }, { headers: authHeaders });
 
-      showToast(res.data.message || 'Roster saved');
+      showToast((res.data.message || 'Roster saved') + syncNote(res.data.candidates));
       if (res.data.campChanges?.length) {
         Swal.fire({
           title: 'Camp changes recorded',
@@ -914,7 +922,7 @@ const RosterManager = ({ tenantId, type, tenant }) => {
       const res = key
         ? await axios.put(url, { entity }, { headers: authHeaders })
         : await axios.post(url, { entity }, { headers: authHeaders });
-      showToast(res.data.message || 'Saved');
+      showToast((res.data.message || 'Saved') + syncNote(res.data.candidates));
       setFormFor(null);
       load(true);
     } catch (err) {
@@ -939,7 +947,7 @@ const RosterManager = ({ tenantId, type, tenant }) => {
 
     try {
       const res = await axios.delete(`${apiBase}/entity/${encodeURIComponent(e.key)}`, { headers: authHeaders });
-      showToast(res.data.message || 'Removed');
+      showToast((res.data.message || 'Removed') + syncNote(res.data.candidates));
       load(true);
     } catch (err) {
       const d = err.response?.data;

@@ -39,7 +39,13 @@ const { forTenant } = require('../config/tenantConnections');
 
 router.param('tenantId', async (req, res, next, tenantId) => {
   try {
-    const tenant = await Tenant.findOne({ id: tenantId });
+    // Without the two village blobs (~12k names each for a whole state): loading
+    // them on every Super Admin call took seconds, past the proxy's 8s timeout.
+    // Nothing reached through this param reads or saves them.
+    const tenant = await Tenant.findOne(
+      { id: tenantId },
+      { 'location_config.assembly_segments.villages': 0, 'location_config.city_to_district_map': 0 },
+    );
     if (!tenant) return next();
     req.superAdminTenant = tenant;
     runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, next);

@@ -35,6 +35,8 @@
 // every post; at module scope it is resolved once and holds no tenant state \u2014
 // every call takes the engine as an argument.
 const { readSignals, segmentHashtags, segmentHandles } = require('./signals/signalLayer');
+const { tokenOccurs } = require('../utils/lexiconMatch');
+const { hasStateSignal, hasStateSignalSources } = require('../utils/stateSignal');
 
 const TELUGU_RANGE   = /[\u0C00-\u0C7F]/;
 const DEVANAGARI_RX  = /[\u0900-\u097F]/;
@@ -42,7 +44,41 @@ const TAMIL_RX       = /[\u0B80-\u0BFF]/;
 const KANNADA_RX     = /[\u0C80-\u0CFF]/;
 const URDU_ARABIC_RX = /[\u0600-\u06FF]/;
 
-const detectLanguageHints = (text) => ({
+/**
+ * Romanised Telugu ("Tenglish") is a large share of AP/Telangana posts; script detection
+ * alone files it as English. High-frequency words only; short forms that collide with
+ * English ("adi", "ela") are excluded. Ported from the JSP clone.
+ */
+const TELUGU_ROMAN_MARKERS = new Set([
+    'ledu', 'ledhu', 'undi', 'unnadi', 'unnaru', 'avunu', 'kadu', 'kaadu',
+    'prajalu', 'prabhutvam', 'rashtram', 'rashtra', 'nayakudu',
+    'chala', 'chaala', 'enti', 'emiti', 'ekkada', 'eppudu', 'endukante', 'enduku',
+    'kani', 'mariyu', 'kuda', 'koodaa', 'manam', 'meeru', 'vallu', 'vaallu',
+    'bagundi', 'manchi', 'chedu', 'nijam', 'abaddam', 'garu',
+    'cheyyali', 'chesaru', 'cheppadu', 'cheppindi', 'vachindi', 'ayyindi',
+    'ivvali', 'teliyadu', 'telusu', 'thammudu',
+    'mosam', 'antha', 'raavu', 'ravadu', 'kashtalu', 'kastalu', 'unte', 'ippudu', 'cheyaledu', 'cheyaledhu',
+    'chesindi', 'chesindhi', 'matladaru', 'matladutunnaru', 'rythulaku', 'prajalaku',
+    'ammalaku', 'yuvathaku', 'nirudyogulaku', 'emi', 'ledani', 'kakapothe', 'chestunnaru',
+    'janasainikulu', 'janasainiku', 'veera', 'mahilalu', 'sainikulu', 'kootami', 'samsthalu',
+]);
+/** Hindi written in Roman script (Hinglish). */
+const HINGLISH_MARKERS = new Set(['hai', 'hain', 'nahi', 'nahin', 'kya', 'kyun', 'kyon', 'aur', 'lekin', 'bhi', 'yeh', 'ye', 'woh', 'wo', 'hum', 'humara', 'hamara', 'aap', 'sarkar', 'kaha', 'kab', 'kuch', 'bahut', 'gaya', 'raha', 'karo', 'karna', 'chahiye', 'jai', 'bhaiyon', 'behno']);
+const countMarkers = (tokens, markers) => tokens.reduce((n, t) => n + (markers.has(t) ? 1 : 0), 0);
+
+const detectLanguageHints = (text) => {
+    const latin = String(text).toLowerCase().split(/[^a-z]+/).filter(Boolean);
+    const teRoman = countMarkers(latin, TELUGU_ROMAN_MARKERS);
+    const hinglish = countMarkers(latin, HINGLISH_MARKERS);
+    return {
+        ...scriptHints(text),
+        // Reported only on ≥2 marker hits, and more than the other romanised language.
+        has_telugu_roman: teRoman >= 2 && teRoman >= hinglish,
+        has_hinglish: hinglish >= 2 && hinglish > teRoman,
+    };
+};
+
+const scriptHints = (text) => ({
     has_telugu:     TELUGU_RANGE.test(text),
     has_hindi:      DEVANAGARI_RX.test(text),
     has_devanagari: DEVANAGARI_RX.test(text),
@@ -52,25 +88,95 @@ const detectLanguageHints = (text) => ({
     has_latin:      /[a-z]/i.test(text),
 });
 
-/* ─── lightweight civic-grievance lexicon (multilingual) ──────────── */
+/* ─── civic-grievance lexicon (multilingual; ported from the JSP clone) ── */
 
+/**
+ * A civic-grievance signal is what lets a service-failure complaint with NO named
+ * politician still be scored against the government. Shared terms live here; a
+ * state's own scheme names and local issues live in data/civic/<state-slug>.json and
+ * are merged per tenant (civicTermsFor). Latin terms match on word boundaries
+ * (utils/lexiconMatch), so 'ration' no longer fires inside 'administration'.
+ */
 const CIVIC_GRIEVANCE_TOKENS = [
-    // English
-    'pothole', 'power cut', 'electricity', 'water supply', 'road repair',
+    // English — services
+    'pothole', 'power cut', 'power outage', 'no current', 'electricity', 'water supply',
+    'water tanker', 'water shortage', 'no water', 'drinking water', 'road repair', 'bad road',
     'street light', 'sanitation', 'garbage', 'drainage', 'sewage',
-    'ration', 'pension', 'school fee', 'hospital', 'ambulance',
+    'ration card', 'ration shop', 'ration', 'pension', 'school fee', 'hospital', 'ambulance',
     'farmer', 'crop loss', 'unemployment', 'salary not paid',
-    // Telugu
-    'కరెంట్', 'నీళ్లు', 'నీరు', 'రోడ్డు', 'గుంత', 'డ్రైనేజీ',
-    'రేషన్', 'పెన్షన్', 'పంట', 'రైతు', 'ఆస్పత్రి', 'పాఠశాల',
-    'వీధి దీపం', 'ఉద్యోగం',
-    // Hindi
-    'बिजली', 'पानी', 'सड़क', 'गड्ढा', 'राशन', 'पेंशन', 'किसान',
-    'अस्पताल', 'स्कूल फीस', 'सीवर',
+    'irrigation', 'flood', 'stray cattle', 'stray dog', 'noise pollution', 'drugs', 'narcotic',
+    'fertiliser shortage', 'fertilizer shortage', 'paddy procurement', 'paddy not purchased',
+    'token not issued', 'msp not paid', 'electricity bill', 'smart meter', 'teacher shortage', 'no teacher',
+    'price hike',
+    // Law and order — the JUDGEMENT phrases only, never bare 'crime' or 'murder':
+    // a routine crime report is news, not a complaint about the government.
+    'law and order', 'law & order', 'lawlessness', 'no fear of law', 'crime capital',
+    // Central schemes
+    'pm awas', 'pradhan mantri awas', 'ayushman', 'jal jeevan mission', 'mgnrega', 'manrega',
+    'crop insurance', 'pm kisan', 'grain purchase',
+    // Romanised Telugu — how most of this is actually typed
+    'current ledu', 'neeru ledu', 'water ledu', 'road bagaledu', 'rastha bagaledu', 'roads bagaledu',
+    'pension raledu', 'ration raledu', 'jeetham raledu', 'panta nashtam', 'udyogam ledu',
+    'dabbulu raledu', 'dabbu raledu', 'gunthalu', 'gunta roads',
+    // Telugu script — bare nouns are the stable part of an inflected complaint
+    'కరెంట్', 'కరెంటు', 'విద్యుత్', 'నీళ్లు', 'నీరు', 'తాగునీరు', 'రోడ్డు', 'రోడ్లు', 'గుంత', 'గుంతలు',
+    'డ్రైనేజీ', 'మురికి', 'ఆస్పత్రి', 'ఆసుపత్రి', 'పాఠశాల', 'పెన్షన్', 'పింఛన్', 'పించన్', 'రేషన్',
+    'ఉద్యోగం', 'పంట', 'భూమి', 'రైతు', 'వీధి దీపం', 'వీధి లైట్',
+    'కరెంటు లేదు', 'నీరు లేదు', 'రోడ్డు బాగాలేదు', 'మురికినీరు', 'చెత్త',
+    'పింఛన్ రాలేదు', 'పించన్ రాలేదు', 'రేషన్ కార్డు', 'మందులు లేవు', 'అంబులెన్స్',
+    'పంట నష్టం', 'నిరుద్యోగం', 'జీతం రాలేదు', 'యూరియా', 'ఎరువులు', 'ధాన్యం కొనుగోలు',
+    'ఇసుక', 'మద్యం', 'విద్యుత్ ఛార్జీలు', 'కరెంటు ఛార్జీలు', 'ధరల పెరుగుదల', 'శాంతిభద్రతలు', 'డబ్బులు రాలేదు',
+    // Hindi (Devanagari)
+    'बिजली', 'पानी', 'सड़क', 'खराब सड़क', 'सड़क खराब', 'गड्ढा', 'गड्ढे', 'राशन', 'पेंशन', 'किसान',
+    'अस्पताल', 'स्कूल फीस', 'सीवर', 'बेरोजगारी', 'कानून व्यवस्था',
 ];
 
-const containsCivicSignal = (lowerText) =>
-    CIVIC_GRIEVANCE_TOKENS.some((t) => lowerText.includes(t.toLowerCase()));
+/**
+ * A road / rail accident report mentions roads and hospitals, but it is news, not a
+ * service-failure complaint — unless the post blames the administration.
+ */
+const ACCIDENT_RX = /accident|mishap|collision|\bcrash|हादसा|हादसे|दुर्घटना|अपघात|टक्कर|ప్రమాదం/i;
+const ADMIN_BLAME_RX = /negligen|administration|government|govt|sarkar|prabhutvam|pothole|compensation|నిర్లక్ష్యం|ప్రభుత్వం|పాలన|గుంత|పరిహారం|लापरवाही|प्रशासन|सरकार|गड्ढ|खड्ड|जर्जर|बदहाल|मुआवज/i;
+
+/** Tributes, condolences, anniversaries: praise there is courtesy, not a political position. */
+const CEREMONIAL_RX = /(నివాళులు|నివాళి|జయంతి|వర్ధంతి|సంతాపం|అమరవీరులకు|మరణం|श्रद्धांजलि|श्रद्धा सुमन|जयंती|पुण्यतिथि|पुण्य तिथि|बलिदान दिवस|शहादत दिवस|शोक संवेदना|निधन|tribute|condolence|birth anniversary|death anniversary|jayanti|punyatithi|homage|rest in peace|\brip\b)/i;
+
+/** "the STATE government" is the tenant's own; a bare "this government" may be another state's. */
+const STATE_GOV_RX = /\bstate\s+(?:government|govt|sarkar)|రాష్ట్ర\s*ప్రభుత్వ|राज्य\s*सरकार|प्रदेश\s*सरकार|ರಾಜ್ಯ\s*ಸರ್ಕಾರ/i;
+
+const slugOf = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/** data/civic/<state-slug>.json terms, read once per state. */
+const stateTermsCache = new Map();
+const stateCivicTerms = (stateName) => {
+    const slug = slugOf(stateName);
+    if (!slug) return [];
+    if (!stateTermsCache.has(slug)) {
+        let terms = [];
+        try {
+            const file = require('path').join(__dirname, '..', 'data', 'civic', `${slug}.json`);
+            if (require('fs').existsSync(file)) terms = (JSON.parse(require('fs').readFileSync(file, 'utf8')).terms || []).map((t) => String(t).toLowerCase());
+        } catch (err) {
+            console.warn(`[politicalContext] civic terms for ${slug} unreadable: ${err.message}`);
+        }
+        stateTermsCache.set(slug, terms);
+    }
+    return stateTermsCache.get(slug);
+};
+
+const containsCivicSignal = (lowerText, extraTerms = []) => {
+    if (ACCIDENT_RX.test(lowerText) && !ADMIN_BLAME_RX.test(lowerText)) return false;
+    return CIVIC_GRIEVANCE_TOKENS.some((t) => tokenOccurs(lowerText, t))
+        || extraTerms.some((t) => tokenOccurs(lowerText, t));
+};
+
+/** The client-run department a post is about ({ minister, department }), or null. */
+const findClientDepartment = (engine, lowerText) => {
+    for (const d of (engine && engine.clientDepartments) || []) {
+        if (d.tokens.some((t) => tokenOccurs(lowerText, t))) return { minister: d.minister, department: d.department };
+    }
+    return null;
+};
 
 /* ─── civic APPEAL (the speech act, not the topic) ─────────────────── */
 
@@ -286,8 +392,11 @@ const buildRosterPoliticalContext = (engine, raw, lower, opts) => {
     const opposition = mentioned.filter((e) => e.alignment === 'opposition');
     const targetHit = mentioned.find((e) => engine.isTarget(e.key)) || null;
 
-    const hasCivic = containsCivicSignal(lower);
+    // A complaint about a client-run department is civic even when it names no service word.
+    const clientDepartment = findClientDepartment(engine, lower);
+    const hasCivic = containsCivicSignal(lower, stateCivicTerms(engine.stateName)) || !!clientDepartment;
     const hasAppeal = containsAppealSignal(lower);
+    const ceremonial = CEREMONIAL_RX.test(raw);
 
     /**
      * Search for a government reference, do not anchor-test the whole post against the
@@ -302,6 +411,18 @@ const buildRosterPoliticalContext = (engine, raw, lower, opts) => {
 
     // A post BY a politician is not a post ABOUT them.
     const authorEntity = opts.authorHandle ? engine.entityForHandle(opts.authorHandle) : null;
+
+    /**
+     * Is the post about this tenant's state at all? false ⇒ it can only be `unrelated`
+     * (a Telangana or national post fetched by a generic keyword). null when the tenant has
+     * nothing to test against — unknown, never "off-state". A post BY a state-level rostered
+     * account counts. Writing in the state's language does NOT (Telangana shares Telugu).
+     */
+    const stateSources = hasStateSignalSources(engine, opts.locationConfig || null);
+    const hasStateContext = !stateSources ? null
+        : (hasStateSignal(`${raw} ${tagged}`, { engine, locationConfig: opts.locationConfig || null, entities: mentioned })
+            || STATE_GOV_RX.test(`${raw} ${tagged}`)
+            || !!(authorEntity && authorEntity.scope !== 'national'));
 
     let relevance = 0.1;
     if (targetHit) relevance = 1.0;
@@ -362,6 +483,10 @@ const buildRosterPoliticalContext = (engine, raw, lower, opts) => {
         has_civic_signal: hasCivic,
         has_civic_appeal: hasAppeal,
         has_generic_government: genericGov,
+        // { minister, department } when the post is about a department the client runs.
+        client_department: clientDepartment,
+        ceremonial,
+        has_state_signal: hasStateContext,
         // The phrase that matched, so the caller can hand it to the resolver as a candidate.
         generic_government_match: govMention,
 

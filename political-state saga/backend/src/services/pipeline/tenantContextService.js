@@ -23,37 +23,9 @@ const TTL_MS = Math.max(5000, (Number(process.env.TENANT_CONTEXT_TTL_SEC) || 60)
 
 const cache = new Map(); // tenant_id -> { value, expiresAt }
 
-// Build the per-tenant AI context fed into every LLM prompt. Kept consistent
-// with grievanceService.buildTenantAIContext so both analysis paths (monitoring
-// pipeline + grievance fetch) frame the LLM around the SAME tenant politician.
-const buildAIContext = (tenant) => {
-  const pc = tenant?.political_config || {};
-  const ac = tenant?.ai_config || {};
-  const segments = Array.isArray(tenant?.location_config?.assembly_segments)
-    ? tenant.location_config.assembly_segments.map((s) => s.name).filter(Boolean)
-    : [];
-  return {
-    politician_name: pc.politician_name || '',
-    party_name: pc.party_name || '',
-    party_aliases: pc.party_aliases || [],
-    politician_aliases: pc.politician_aliases || [],
-    constituency: pc.constituency || tenant?.location_config?.region_name || '',
-    state: pc.state || tenant?.location_config?.state_name || '',
-    assembly_segments: segments,
-    // Political map + analyst instructions, configured from Super Admin.
-    allies: ac.allies || [],
-    opposition: ac.opposition || pc.opposition || [],
-    model: ac.model || process.env.OLLAMA_MODEL || 'gpt-4',
-    temperature: ac.temperature,
-    system_prompt: ac.system_prompt || '',
-    // free-text instructions: ai_config.sentiment_context, else the "AI Context" field
-    sentiment_context: ac.sentiment_context || pc.ai_context || '',
-    // Per-tenant full prompt templates (override the built-in default prompts)
-    classification_prompt: ac.classification_prompt || '',
-    sentiment_prompt: ac.sentiment_prompt || '',
-    analysis_focus_areas: ac.analysis_focus_areas || [],
-  };
-};
+// The AI context (client, party, camps) comes from services/clientProfile.js, the one
+// builder shared with the mentions path and the Super Admin prompt preview.
+const { loadClientContext } = require('../clientProfile');
 
 const loadContext = async (tenantId) => {
   const [tenant, settings, keywordDocs, sourceDocs] = await Promise.all([
@@ -83,7 +55,7 @@ const loadContext = async (tenantId) => {
     keywords,                                   // [{keyword, category, language, weight}]
     keywordStrings: keywords.map((k) => k.keyword).filter(Boolean),
     sources: sourceDocs || [],                  // [{platform, identifier, ...}]
-    aiContext: buildAIContext(tenant),
+    aiContext: await loadClientContext(tenant),
     location_config: tenant.location_config || {},
   };
 };

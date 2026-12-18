@@ -7,7 +7,7 @@ import {
   Shield, AlertTriangle, Send,
   Users, ChevronDown, Loader2, Info, Clock, FileText, MessageSquare,
   ArrowRight, RefreshCw, Sparkles, X, Video, Pencil, Play, ExternalLink, Settings,
-  BarChart3, Tag, Crown, TrendingUp, TrendingDown, LayoutDashboard
+  BarChart3, Tag, Crown, TrendingUp, TrendingDown, LayoutDashboard, Search
 } from 'lucide-react';
 import api, { resolveMediaUrl } from '../lib/api';
 import { Card } from '../components/ui/card';
@@ -616,21 +616,29 @@ const Dashboard = () => {
   // per page so the user scrolls through pages instead of one long list.
   const [mlaPage, setMlaPage] = useState(1);
   const MLA_PAGE_SIZE = 10;
+  // Free-text filter over the leaderboard: MLA name or seat.
+  const [mlaQuery, setMlaQuery] = useState('');
 
   // The tenant's own geography (PC / AC / district), resolved once from
   // location_config and shared by the leader card and the embedded map.
   const tenantScope = useMemo(() => getTenantScope(tenant), [tenant]);
 
-  useEffect(() => {
-    if (tenant?.political_config?.party_name) {
-      setPartyFilter(tenant.political_config.party_name);
-    }
-  }, [tenant]);
-
   const uniqueParties = useMemo(() => {
     const set = new Set(mlaLeaderboard.map(r => r.party).filter(Boolean));
     return ['ALL', ...set];
   }, [mlaLeaderboard]);
+
+  // Default to the client's own party once rows arrive. Candidates may carry the
+  // code ("JSP") while party_name is the full name, so try both; a default that
+  // matches no row would show an empty board under an "All parties" label.
+  const partyDefaulted = useRef(false);
+  useEffect(() => {
+    if (partyDefaulted.current || uniqueParties.length <= 1) return;
+    partyDefaulted.current = true;
+    const pc = tenant?.political_config || {};
+    const own = [pc.party_name, (pc.ally_party_codes || [])[0]].find((p) => p && uniqueParties.includes(p));
+    if (own) setPartyFilter(own);
+  }, [tenant, uniqueParties]);
 
   // Lifted out of the effect below so the header Refresh can re-run the very
   // same fetch. `isActive` is how the effect drops a response belonging to a
@@ -831,8 +839,8 @@ const Dashboard = () => {
               <div className="p-1.5 bg-violet-100 rounded-lg">
                 <Crown className="h-3.5 w-3.5 text-violet-600" />
               </div>
-              <h3 className="text-[13px] font-semibold text-foreground">Statewide Leader Sentiment</h3>
-              <span className="text-[10px] text-muted-foreground">· positivity ↓</span>
+              <h3 className="text-[13px] font-semibold text-foreground">Statewide MLA Sentiment</h3>
+              <span className="text-[10px] text-muted-foreground">· most discussed ↓</span>
             </div>
             <select
               value={partyFilter}
@@ -843,6 +851,29 @@ const Dashboard = () => {
                 <option key={p} value={p}>{p === 'ALL' ? 'All parties' : p}</option>
               ))}
             </select>
+          </div>
+
+          <div className="px-4 py-2 border-b border-border/30 bg-slate-50/50">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={mlaQuery}
+                onChange={(e) => { setMlaQuery(e.target.value); setMlaPage(1); }}
+                placeholder="Search MLA or constituency…"
+                className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-8 py-1.5 text-[12px] text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-200"
+              />
+              {mlaQuery && (
+                <button
+                  type="button"
+                  onClick={() => { setMlaQuery(''); setMlaPage(1); }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  title="Clear search"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto">
@@ -869,7 +900,7 @@ const Dashboard = () => {
               // name. Kept for Andhra Pradesh's existing ordering; every other
               // state simply ranks the rest by volume.
               const PINNED_MLA_ORDER = tenant?.political_config?.state === 'Andhra Pradesh'
-                ? ['Chandrababu Naidu Nara', 'Nara Lokesh', 'Konidala Pawan Kalyan']
+                ? ['Chandrababu Naidu Nara', 'N. Chandrababu Naidu', 'Nara Lokesh', 'Pawan Kalyan', 'Konidala Pawan Kalyan', 'Konidela Pawan Kalyan']
                 : [];
               const cmKeys = new Set(cmRows.map((r) => r.key || r.constituency));
               const namePinned = PINNED_MLA_ORDER
@@ -891,7 +922,11 @@ const Dashboard = () => {
                   return b.sentiment_index - a.sentiment_index;
                 });
 
-              const rows = [...pinned, ...rest];
+              // Search runs after ranking, so positions stay stable while narrowing.
+              const q = mlaQuery.trim().toLowerCase();
+              const rows = [...pinned, ...rest].filter((r) => !q
+                || String(r.mla || '').toLowerCase().includes(q)
+                || String(r.constituency || '').toLowerCase().includes(q));
 
               if (rows.length === 0) {
                 return (

@@ -15,7 +15,8 @@ const youtubeService = require('./youtube.service');
 const { archiveTwitterMedia } = require('./contentS3Service');
 const { generateComplaintCode } = require('./complaintCodeService');
 const { syncLegacyFieldsFromWorkflow } = require('./grievanceWorkflowService');
-const { analyzeContent } = require('./analysisService');
+const { analyzeContent, isAnalysisComplete } = require('./analysisService');
+const { STATUS: ANALYSIS_STATUS, MAX_ANALYSIS_ATTEMPTS } = require('../models/analysisState');
 const { transcribeVideoUrl } = require('./videoTranscriptionService');
 const { buildTextWithTranscript } = require('./mediaTranscriptUtils');
 const translationService = require('./translationService');
@@ -186,10 +187,9 @@ const invalidateTenantLocationCache = (tenantId) => {
     _tenantAICache.delete(tenantId);
 };
 
-// Build the AI/sentiment context for a tenant (politician name, party, region).
-// Returns null when the tenant has no political config. There is no per-client fallback
-// wording any more — the prompt is built from the tenant's own config, so a tenant with
-// none simply gets the generic prompt rather than another client's framing.
+// The AI/sentiment context for a tenant: client (party and leaders, or politician),
+// camps and region, from services/clientProfile.js — the one builder every analysis
+// path shares. Null only when the tenant does not exist.
 const _tenantAICache = new TtlLruCache(CONFIG_TTL_MS, CONFIG_CACHE_MAX);
 const buildTenantAIContext = async (tenantId) => {
     if (!tenantId) return null;
@@ -197,33 +197,7 @@ const buildTenantAIContext = async (tenantId) => {
 
     let ctx = null;
     try {
-        const tenant = await Tenant.findOne({ id: tenantId });
-        const pc = tenant?.political_config;
-        const ac = tenant?.ai_config;
-        if (pc && pc.politician_name) {
-            const segments = Array.isArray(tenant?.location_config?.assembly_segments)
-                ? tenant.location_config.assembly_segments.map((s) => s.name).filter(Boolean)
-                : [];
-            ctx = {
-                politician_name: pc.politician_name,
-                politician_aliases: Array.isArray(pc.politician_aliases) ? pc.politician_aliases : [],
-                party_name: pc.party_name || '',
-                party_aliases: Array.isArray(pc.party_aliases) ? pc.party_aliases : [],
-                state: pc.state || tenant?.location_config?.state_name || '',
-                constituency: pc.constituency || tenant?.location_config?.region_name || '',
-                assembly_segments: segments,
-                // Super-admin-configured camps + analyst instructions (drive the prompt).
-                // The free-text instructions come from ai_config.sentiment_context, else
-                // the existing "AI Context" field on political_config (set in Configuration).
-                allies: Array.isArray(ac?.allies) ? ac.allies : [],
-                opposition: Array.isArray(ac?.opposition) ? ac.opposition : [],
-                sentiment_context: ac?.sentiment_context || pc.ai_context || '',
-                system_prompt: ac?.system_prompt || '',
-                // Per-tenant full prompt templates (override the built-in defaults)
-                classification_prompt: ac?.classification_prompt || '',
-                sentiment_prompt: ac?.sentiment_prompt || ''
-            };
-        }
+        ctx = await require('./clientProfile').loadClientContext(tenantId);
     } catch (e) {
         console.warn(`[GrievanceAI] Failed to load tenant AI context for ${tenantId}: ${e.message}`);
     }
@@ -658,6 +632,42 @@ const buildAnalysisPayload = ({ analysisData, videoTranscript, sentiment }) => (
     'analysis.analyzed_at': new Date()
 });
 
+/** Why a runGrievanceAnalysis result is not usable, for analysis_error. */
+const incompleteReason = (ar, err) => (err
+    ? `error: ${err.message}`
+    : (ar?.analysisData?.analysis_incomplete_reasons || []).join(',') || ar?.analysisData?.explanation || 'analysis returned no result'
+).slice(0, 300);
+
+/** True when the result may be stored as the record's verdict (same rule as the clones). */
+const isCompleteResult = (ar) => !!ar && isAnalysisComplete(ar.analysisData);
+
+/**
+ * Complete-or-pending for the analyse-before-save paths. A complete result becomes the
+ * new record's verdict; anything else stores NO verdict and leaves the record pending,
+ * so displayGate hides it and analysisRetryService re-analyses it.
+ */
+const preSaveAnalysisFields = (ar, err) => {
+    const now = new Date();
+    if (!err && isCompleteResult(ar)) {
+        return {
+            analysis: Object.fromEntries(
+                Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v])
+            ),
+            analysis_status: ANALYSIS_STATUS.COMPLETE,
+            analysis_attempts: 1,
+            analysis_error: null,
+            analysis_completed_at: now,
+            analysis_last_attempt_at: now,
+        };
+    }
+    return {
+        analysis_status: MAX_ANALYSIS_ATTEMPTS <= 1 ? ANALYSIS_STATUS.FAILED : ANALYSIS_STATUS.PENDING,
+        analysis_attempts: 1,
+        analysis_error: incompleteReason(ar, err),
+        analysis_last_attempt_at: now,
+    };
+};
+
 const analyzeGrievanceContent = async (grievanceId, text, platform) => {
     try {
         if (!text || !text.trim()) return;
@@ -674,11 +684,11 @@ const analyzeGrievanceContent = async (grievanceId, text, platform) => {
             authorHandle: grievanceDoc?.posted_by?.handle || '',
             tenantId: grievanceDoc?.tenant_id
         });
-        if (!result) {
-            // Complete-or-pending: no verdict is written, the record is marked pending
-            // so displayGate hides it, and analysisRetryService re-analyses it. Before
-            // this it returned silently and nothing ever looked at the record again.
-            await markAnalysisPending(Grievance, { id: grievanceId }, 'analysis returned no result');
+        if (!isCompleteResult(result)) {
+            // Complete-or-pending: a missing OR incomplete result (Pass A failed, stance
+            // from the keyword fallback) writes no verdict. The record stays pending, so
+            // displayGate hides it and analysisRetryService re-analyses it.
+            await markAnalysisPending(Grievance, { id: grievanceId }, incompleteReason(result));
             return;
         }
 
@@ -1462,8 +1472,8 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
                 console.warn(`[Grievance] Partial media archive failure for tweet ${mention.tweet_id}: ${preparedMention.upload_failures} item(s)`);
             }
 
-            // Analyze before save — one write with full analysis
-            let analysisPayload = {};
+            // Analyze before save — one write with full analysis (or pending, never a fake verdict)
+            let analysisFields;
             try {
                 const ar = await runGrievanceAnalysis(preparedMention.text, 'x', {
                     media: preparedMention.media || [],
@@ -1471,13 +1481,10 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
                     authorHandle: preparedMention.author?.handle || '',
                     tenantId: source.tenant_id
                 });
-                if (ar) {
-                    analysisPayload = Object.fromEntries(
-                        Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v])
-                    );
-                    console.log(`[GrievanceAnalysis][X] ${mention.tweet_id}: sentiment=${ar.sentiment}`);
-                }
+                analysisFields = preSaveAnalysisFields(ar);
+                console.log(`[GrievanceAnalysis][X] ${mention.tweet_id}: ${analysisFields.analysis_status} sentiment=${ar?.sentiment}`);
             } catch (e) {
+                analysisFields = preSaveAnalysisFields(null, e);
                 console.warn(`[Grievance][X] Analysis failed for ${mention.tweet_id}: ${e.message}`);
             }
 
@@ -1509,7 +1516,7 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
                 workflow_status: 'received',
                 workflow_timestamps: { received_at: new Date() },
                 escalation_count: 0,
-                analysis: analysisPayload
+                ...analysisFields
             });
 
             syncLegacyFieldsFromWorkflow(grievance, 'received');
@@ -1590,8 +1597,11 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
 
             try {
                 const ar = await runGrievanceAnalysis(postText, 'facebook', { taggedAccount: source.handle, tenantId: source.tenant_id });
-                if (ar) grievance.analysis = Object.fromEntries(Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v]));
-            } catch (e) { console.warn(`[Grievance][FB] Analysis failed for post ${canonicalPostId}: ${e.message}`); }
+                grievance.set(preSaveAnalysisFields(ar));
+            } catch (e) {
+                grievance.set(preSaveAnalysisFields(null, e));
+                console.warn(`[Grievance][FB] Analysis failed for post ${canonicalPostId}: ${e.message}`);
+            }
 
             syncLegacyFieldsFromWorkflow(grievance, 'received');
             await grievance.save();
@@ -1688,8 +1698,11 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
 
             try {
                 const ar = await runGrievanceAnalysis(commentText, 'facebook', { taggedAccount: source.handle, tenantId: source.tenant_id });
-                if (ar) grievance.analysis = Object.fromEntries(Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v]));
-            } catch (e) { console.warn(`[Grievance][FB] Analysis failed for comment ${canonicalCommentId}: ${e.message}`); }
+                grievance.set(preSaveAnalysisFields(ar));
+            } catch (e) {
+                grievance.set(preSaveAnalysisFields(null, e));
+                console.warn(`[Grievance][FB] Analysis failed for comment ${canonicalCommentId}: ${e.message}`);
+            }
 
             syncLegacyFieldsFromWorkflow(grievance, 'received');
             await grievance.save();
@@ -2234,13 +2247,10 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
             authorHandle: post.author?.handle || '',
             tenantId
         });
-        if (ar) {
-            grievance.analysis = Object.fromEntries(
-                Object.entries(buildAnalysisPayload(ar)).map(([k, v]) => [k.replace(/^analysis\./, ''), v])
-            );
-            console.log(`[GrievanceAnalysis][${platform}] ${post.tweet_id}: sentiment=${ar.sentiment}`);
-        }
+        grievance.set(preSaveAnalysisFields(ar));
+        console.log(`[GrievanceAnalysis][${platform}] ${post.tweet_id}: ${grievance.analysis_status} sentiment=${ar?.sentiment}`);
     } catch (e) {
+        grievance.set(preSaveAnalysisFields(null, e));
         console.warn(`[Grievance][${platform}] Analysis failed for ${post.tweet_id}: ${e.message}`);
     }
 
@@ -2596,6 +2606,7 @@ module.exports = {
     generatePDFReport,
     getGrievanceStats,
     analyzeGrievanceContent,
+    preSaveAnalysisFields,
     extractAndSaveLocation,
     invalidateTenantLocationCache,
     retagTenantGrievances,

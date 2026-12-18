@@ -636,7 +636,9 @@ const startAnalysisRetryScheduler = () => {
       const { sweepAllTenants } = require('./services/analysisRetryService');
       const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
       const { analyzeGrievanceContent } = require('./services/grievanceService');
+      const { reanalyseContent } = require('./services/monitorService');
       const Grievance = require('./models/Grievance');
+      const Content = require('./models/Content');
 
       const tenants = await getActiveTenants();
       if (!tenants.length) return;
@@ -644,13 +646,20 @@ const startAnalysisRetryScheduler = () => {
       const totals = await sweepAllTenants(tenants, {
         mentions: {
           model: Grievance,
-          // Returns false when there is nothing to work with, so the sweep counts it
-          // as a failure rather than reporting a phantom success.
+          // True only when the record actually completed. A record with no text is
+          // thrown, so the sweep counts an attempt and it cannot be re-picked forever.
           reanalyse: async (record) => {
-            if (!record.text || !String(record.text).trim()) return false;
-            await analyzeGrievanceContent(record.id, record.text, record.platform);
-            return true;
+            const text = record.content?.text || record.text;
+            if (!text || !String(text).trim()) throw new Error('no text to analyse');
+            await analyzeGrievanceContent(record.id, text, record.platform);
+            const after = await Grievance.findOne({ id: record.id }).select('analysis_status').lean();
+            return after?.analysis_status === 'complete';
           },
+        },
+        // Posts from monitored sources (alerts feed).
+        posts: {
+          model: Content,
+          reanalyse: (record) => reanalyseContent(record.id),
         },
       });
 

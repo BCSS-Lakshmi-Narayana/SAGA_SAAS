@@ -13,8 +13,8 @@ const normalize = (value) => {
   return path.startsWith('/') ? path : `/${path}`;
 };
 
-// Tried in order, so an ordinary user still lands where they always have.
-const PREFERRED = ['/dashboard', '/constituency-map'];
+// Tried in order: the state map (first sidebar item), then Overview.
+const PREFERRED = ['/constituency-map', '/dashboard'];
 
 export const landingPathFor = (allowedPages, role) => {
   // Dial 100 is a single-purpose account and has always bypassed this.

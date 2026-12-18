@@ -120,9 +120,9 @@ const buildPrompt = (text, ctx, tenantContext = null) => {
     const langListEarly = Object.entries(ctx.language_hints || {})
         .filter(([, v]) => v).map(([k]) => k.replace('has_', '')).join(', ') || 'unknown';
     const mentionedEarly = (ctx.mentioned_entities && ctx.mentioned_entities.length)
-        ? ctx.mentioned_entities.map((m) => `  • ${m.canonical} — ${m.alignment} of ${clientName}${m.party ? ` (${m.party})` : ''}`).join('\n')
+        ? ctx.mentioned_entities.map((m) => `  • ${m.canonical}${m.party ? ` (${String(m.party).toUpperCase()})` : ''} — ${m.alignment} of ${clientName}`).join('\n')
         : '  (none detected by the deterministic gate — you must still read the text)';
-    const prescan = `Platform: ${ctx.platform || 'unknown'} | Tagged: ${ctx.tagged_keyword || 'unknown'} | Author: ${ctx.author_handle || 'unknown'} | Languages: ${langListEarly} | Mode: ${ctx.mode} | Relevance: ${Number(ctx.client_relevance || 0).toFixed(2)} | Primary target: ${ctx.primary_target_canonical || 'none'} (${ctx.primary_target_alignment || 'n/a'}) | Civic: ${ctx.has_civic_signal ? 'yes' : 'no'}`;
+    const prescan = `Platform: ${ctx.platform || 'unknown'} | Tagged: ${ctx.tagged_keyword || 'unknown'} | Author: ${ctx.author_handle || 'unknown'} | Languages: ${langListEarly} | Mode: ${ctx.mode} | Relevance: ${Number(ctx.client_relevance || 0).toFixed(2)} | Primary target: ${ctx.primary_target_canonical || 'none'} (${ctx.primary_target_alignment || 'n/a'}) | Civic: ${ctx.has_civic_signal ? 'yes' : 'no'}${ctx.client_department ? ` | Client-run department: ${ctx.client_department.department} (${ctx.client_department.minister})` : ''}`;
 
     // ── Tenant-defined prompt (configured in Super Admin) takes precedence ──
     if (tenantContext && tenantContext.sentiment_prompt && tenantContext.sentiment_prompt.trim()) {
@@ -356,8 +356,17 @@ const sanitizeRaw = (raw, ctx) => {
         english_translation: String(get('english_translation', '') || ''),
         analysis: String(get('analysis', '') || ''),
         reasoning: String(get('reasoning', '') || ''),
+        // Who the text speaks favourably / unfavourably about — read by stance/stanceGuards.
+        praised: nameList(get('praised', [])),
+        criticised: nameList(get('criticised', [])),
     };
 };
+
+/** ["A", {text:"B"}] → ["A","B"], at most 10 short names. */
+const nameList = (v) => (Array.isArray(v) ? v : [])
+    .map((x) => String(typeof x === 'string' ? x : (x && (x.text || x.name)) || '').trim())
+    .filter((x) => x && x.length <= 80)
+    .slice(0, 10);
 
 /**
  * Resolve the final client-relative sentiment from stance + generic sentiment.

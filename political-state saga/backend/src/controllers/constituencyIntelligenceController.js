@@ -57,7 +57,8 @@ const seatNameMatch = (name) => {
  * so filtering here filters the widget.
  */
 const loadCandidates = async (req) => {
-  const all = await Candidate.find(withTenant(req, {})).lean();
+  // A deactivated candidate (e.g. a seat holder removed from the roster) is not listed.
+  const all = await Candidate.find(withTenant(req, { is_active: { $ne: false } })).lean();
   const candidates = await filterCandidates(req, all);
   const byKey = new Map();
   for (const c of candidates) {

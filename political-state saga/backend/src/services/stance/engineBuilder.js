@@ -258,6 +258,20 @@ const buildEngine = ({ tenantId, config, entities } = {}) => {
     /** Does the client hold office? Decides who an unnamed civic complaint blames. */
     clientInPower: cfg.client_in_power !== false,
     clientPartyKey: cfg.client_party_key || null,
+    /** The client's own party code; coalition partners are ally entities of any other party. */
+    clientPartyCode: String(cfg.client_party_code || (primary && primary.party) || '').trim().toUpperCase() || null,
+    /** Junior-partner rule (JSP clone): partners and unnamed civic complaints score neutral. */
+    partnersNeutral: cfg.partner_stance === 'neutral',
+    /** Departments the client's ministers run: [{ minister, department, tokens }]. */
+    clientDepartments: (Array.isArray(cfg.client_departments) ? cfg.client_departments : [])
+      .filter((d) => d && d.minister && Array.isArray(d.tokens) && d.tokens.length)
+      .map((d) => ({
+        minister: String(d.minister),
+        department: String(d.department || ''),
+        tokens: d.tokens.map((t) => String(t).toLowerCase().trim()).filter(Boolean),
+      })),
+    /** State reading notes injected into the Stage 4 prompt. */
+    promptContext: String(cfg.prompt_context || ''),
 
     stateName,
     stateNameNative,
@@ -300,7 +314,10 @@ const buildEngine = ({ tenantId, config, entities } = {}) => {
         .filter(([, v]) => ['ally', 'opposition', 'neutral'].includes(v)),
     ),
 
-    reviewConfidenceFloor: Number.isFinite(Number(cfg.review_confidence_floor))
+    // null/'' must stay null (use the default floor): Number(null) is 0, a floor no
+    // score is below, so needs_review could never fire (P12).
+    reviewConfidenceFloor: cfg.review_confidence_floor !== null && cfg.review_confidence_floor !== ''
+      && Number.isFinite(Number(cfg.review_confidence_floor))
       ? Number(cfg.review_confidence_floor)
       : null,
 

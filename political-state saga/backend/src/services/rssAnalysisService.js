@@ -20,7 +20,8 @@
 const NewsArticle = require('../models/NewsArticle');
 const { forEachTenant } = require('../config/tenantContext');
 const { getActiveTenants } = require('./pipeline/tenantScheduler');
-const { analyzeContent } = require('./analysisService');
+const { analyzeContent, isAnalysisComplete } = require('./analysisService');
+const { STATUS, MAX_ANALYSIS_ATTEMPTS } = require('../models/analysisState');
 const tenantContextService = require('./pipeline/tenantContextService');
 const { buildTenantLocationConfig, detectConstituencyFromText } = require('./grievanceService');
 
@@ -57,6 +58,8 @@ const PENDING_FILTER = {
       ],
     },
     { 'analysis.manual_override': { $ne: true } },
+    // An article whose analysis keeps failing stops being picked after MAX attempts.
+    { analysis_attempts: { $not: { $gte: MAX_ANALYSIS_ATTEMPTS } } },
   ],
 };
 
@@ -75,6 +78,8 @@ const articleText = (a) => [
 const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg }) => {
   const text = articleText(article);
   const $set = {};
+  // Set when the sentiment did not complete: no verdict is written and the article is retried.
+  let incomplete = null;
 
   if (text) {
     // ── Sentiment: identical path to mentions/alerts ──
@@ -90,7 +95,12 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
         tenantId,
         priority: 'bulk',
       });
-      if (result) {
+      if (!isAnalysisComplete(result)) {
+        incomplete = (result?.analysis_incomplete_reasons || []).join(',') || result?.explanation || 'incomplete';
+      } else {
+        $set.analysis_status = STATUS.COMPLETE;
+        $set.analysis_error = null;
+        $set.analysis_completed_at = new Date();
         $set['analysis.sentiment'] = result.sentiment || result.client_sentiment || 'neutral';
         $set['analysis.risk_level'] = result.risk_level || '';
         $set['analysis.risk_score'] = result.risk_score || 0;
@@ -127,6 +137,7 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
         Object.keys($set).forEach((k) => { if ($set[k] === undefined) delete $set[k]; });
       }
     } catch (err) {
+      incomplete = `error: ${err.message}`;
       log(`sentiment failed for ${article._id}: ${err.message}`);
     }
 
@@ -155,8 +166,9 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
     }
   }
 
-  $set['analysis.analyzed_at'] = new Date();
-  return $set;
+  // Not stamped when incomplete, so the article stays in PENDING_FILTER for a retry.
+  if (!incomplete) $set['analysis.analyzed_at'] = new Date();
+  return { $set, incomplete };
 };
 
 /** Analyse pending articles for ONE tenant. Strictly tenant-scoped. */
@@ -178,9 +190,17 @@ const analyzePendingForTenant = async (tenantId, limit = BATCH) => {
   let analyzed = 0;
   for (const article of pending) {
     try {
-      const $set = await buildAnalysisUpdate(article, tenantId, { tenantContext, locCfg });
+      const { $set, incomplete } = await buildAnalysisUpdate(article, tenantId, { tenantContext, locCfg });
+      const update = { $set };
+      if (incomplete) {
+        const attempts = (Number(article.analysis_attempts) || 0) + 1;
+        $set.analysis_status = attempts >= MAX_ANALYSIS_ATTEMPTS ? STATUS.FAILED : STATUS.PENDING;
+        $set.analysis_error = String(incomplete).slice(0, 300);
+        $set.analysis_last_attempt_at = new Date();
+        update.$inc = { analysis_attempts: 1 };
+      }
       // Scoped by _id AND tenant_id — can never touch another tenant's row.
-      await NewsArticle.updateOne({ _id: article._id, tenant_id: tenantId }, { $set });
+      await NewsArticle.updateOne({ _id: article._id, tenant_id: tenantId }, update);
       analyzed += 1;
     } catch (err) {
       log(`article ${article._id} failed: ${err.message}`);

@@ -325,3 +325,6 @@ const candidateController = {
 };
 
 module.exports = candidateController;
+
+// Shared with services/rosterCandidateSync.js so roster-derived candidates get the same seats.
+module.exports.buildConstituency = buildConstituency;

@@ -6,6 +6,7 @@ const { buildPoliticalContext } = require('./politicalContextService');
 const { analyzePoliticalSentiment } = require('./politicalSentimentService');
 const { getEngine } = require('./stance/tenantEngineContext');
 const { analyze: analyzeStance } = require('./stance/stancePipeline');
+const { crossCheckTone, applyGuards: applyStanceGuards } = require('./stance/stanceGuards');
 const { resolveRiskThresholds, scoreToLevel } = require('../utils/riskThresholds');
 const { buildQualityGate } = require('./stance/qualityGate');
 const { getCachedAnalysis, setCachedAnalysis } = require('../utils/analysisCache');
@@ -261,8 +262,19 @@ const analyzeContent = async (text, options = {}) => {
       log(`No roster engine (${err.message.split('.')[0]}) — using alias-list context.`);
     }
 
+    // The tenant's seats and villages, so Stage 3 can tell an in-state post by its place
+    // names (cached per tenant in grievanceService). Missing ⇒ state name + roster only.
+    let locationConfig = options.locationConfig || null;
+    // Only with a live DB connection: otherwise the query buffers for 10 s and fails anyway.
+    if (!locationConfig && engine && require('mongoose').connection.readyState === 1) {
+      try {
+        locationConfig = await require('../utils/contentLocation').loadLocationConfig(options.tenantId || options.tenant_id || engine.tenantId);
+      } catch (_) { locationConfig = null; }
+    }
+
     log("Running Stage 3 (Political Context Gate)...");
     const politicalCtx = buildPoliticalContext(text, {
+      locationConfig,
       taggedKeyword: options.taggedKeyword || '',
       authorHandle: options.authorHandle || '',
       platform: options.platform || '',
@@ -300,6 +312,21 @@ const analyzeContent = async (text, options = {}) => {
       const govMention = politicalCtx.generic_government_match || null;
       const actors = (politicalCtx.mentioned_entities || []).map((e) => ({ text: e.canonical }));
       if (govMention) actors.push({ text: govMention });
+
+      // Praised/criticised cross-check (JSP clone): fixes a tone paired with the wrong clause.
+      if (political.target_tone) {
+        const checked = crossCheckTone(engine, {
+          targetName: political.target_name,
+          tone: political.target_tone,
+          praised: political.praised,
+          criticised: political.criticised,
+          reasoning: political.reasoning,
+        });
+        if (checked !== political.target_tone) {
+          log(`Target ${political.target_name} is listed as ${checked === 'positive' ? 'PRAISED' : 'CRITICISED'} but target_tone=${political.target_tone} — using ${checked}.`);
+          political.target_tone = checked;
+        }
+      }
 
       stanceVerdict = analyzeStance(engine, {
         candidate_actors: actors,
@@ -346,6 +373,28 @@ const analyzeContent = async (text, options = {}) => {
           + `${stanceVerdict.stance}, and no target_tone was returned to arbitrate`;
         log(`Stage 5 DISAGREES (${llmStance} vs ${stanceVerdict.stance}) with no target_tone `
           + '— keeping Stage 4 and flagging for review.');
+      }
+
+      // Guards (JSP clone): off-state → unrelated; tribute to an opponent → neutral;
+      // criticising both camps → neutral. They settle the FINAL stance.
+      const guard = applyStanceGuards(engine, {
+        stance: political.stance,
+        rationale: stanceVerdict.stance_rationale,
+        ctx: politicalCtx,
+        criticised: political.criticised,
+        tone: political.target_tone,
+        generic: political.generic_sentiment,
+      });
+      if (guard && guard.stance !== political.stance) {
+        log(`Stance guard: ${political.stance} -> ${guard.stance} (${guard.why})`);
+        Object.assign(political, { stance: guard.stance, beneficiary: 'none', attack_target: '', client_sentiment: 'neutral' });
+        Object.assign(stanceVerdict, {
+          stance: guard.stance,
+          beneficiary: 'none',
+          attack_target: '',
+          client_sentiment: 'neutral',
+          stance_rationale: `${stanceVerdict.stance_rationale || ''} → ${guard.why}`.trim(),
+        });
       }
     }
 

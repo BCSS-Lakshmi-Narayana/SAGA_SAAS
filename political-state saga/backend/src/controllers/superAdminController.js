@@ -952,13 +952,26 @@ const superAdminController = {
       // covers the new state. Only when the slug actually changes and the caller didn't
       // pass an explicit location_config — this then triggers the re-tag path below.
       if (update.state_config?.state_slug && update.location_config === undefined) {
-        const current = await Tenant.findOne({ id: tenantId }).select('state_config location_config').lean();
+        // Seat names, vocabulary and village COUNTS only: the village lists
+        // themselves (~12k names for a whole state) made this read take seconds.
+        const [current] = await Tenant.aggregate([
+          { $match: { id: tenantId } },
+          { $project: {
+            state_config: 1,
+            'location_config.region_type': 1,
+            'location_config.assembly_segments': { $map: {
+              input: { $ifNull: ['$location_config.assembly_segments', []] }, as: 's',
+              in: { name: '$$s.name', mandals: '$$s.mandals', keywords: '$$s.keywords',
+                village_count: { $size: { $ifNull: ['$$s.villages', []] } } },
+            } },
+          } },
+        ]);
         const slugChanged = (current?.state_config?.state_slug || '') !== update.state_config.state_slug;
         const missingSegments = !(current?.location_config?.assembly_segments?.length);
         const statewide = buildStatewideLocationConfig(update.state_config.state_slug);
         // Seats or villages that differ from the bundled map (the map was corrected
         // after this tenant was built) are rebuilt on the next save as well.
-        const seatSig = (segs) => JSON.stringify((segs || []).map((s) => [s.name, (s.villages || []).length]));
+        const seatSig = (segs) => JSON.stringify((segs || []).map((s) => [s.name, s.village_count ?? (s.villages || []).length]));
         const mapChanged = !!statewide && current?.location_config?.region_type === 'state'
           && seatSig(statewide.assembly_segments) !== seatSig(current.location_config.assembly_segments);
         if (slugChanged || missingSegments || mapChanged) {
@@ -1001,14 +1014,15 @@ const superAdminController = {
       const tenant = await Tenant.findOneAndUpdate(
         { id: tenantId },
         { $set: update },
-        { new: true }
+        // The village blobs stay out of the response, as in getTenantDetail.
+        { new: true, projection: { 'location_config.assembly_segments.villages': 0, 'location_config.city_to_district_map': 0 } }
       );
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
 
       // If political/ai/location config changed, drop cached AI + location context
       // so the LLM prompts and tagging pick up the new values immediately.
-      if (update.political_config || update.ai_config || update.location_config) {
-        try { require('../services/grievanceService').invalidateTenantLocationCache(tenantId); } catch (e) { /* non-fatal */ }
+      if (update.political_config || update.state_config || update.ai_config || update.location_config) {
+        require('../services/clientProfile').invalidateClientContext(tenantId);
       }
       // Monitoring languages live in state_config/political_config and are read
       // through a cache. Without this the tenant app keeps offering the old list
@@ -1042,17 +1056,8 @@ const superAdminController = {
       const tenant = await Tenant.findOne({ id: tenantId });
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });
 
-      const pc = tenant.political_config || {};
-      const ac = tenant.ai_config || {};
-      const tenantContext = {
-        politician_name: pc.politician_name || '',
-        party_name: pc.party_name || '',
-        constituency: pc.constituency || tenant.location_config?.region_name || '',
-        state: pc.state || tenant.location_config?.state_name || '',
-        allies: ac.allies || [],
-        opposition: ac.opposition || pc.opposition || [],
-        sentiment_context: ac.sentiment_context || pc.ai_context || ''
-      };
+      // Same builder the analysis uses, so the preview is what the model is sent.
+      const tenantContext = await require('../services/clientProfile').loadClientContext(tenant.toObject ? tenant.toObject() : tenant);
 
       const { buildSentimentSection } = require('../services/llmService');
       const { getDefaultPrompts } = require('../services/promptTemplateService');
