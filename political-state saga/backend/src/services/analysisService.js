@@ -10,6 +10,7 @@ const { crossCheckTone, applyGuards: applyStanceGuards, attackCheckCorrection, d
 const { resolveRiskThresholds, scoreToLevel } = require('../utils/riskThresholds');
 const { buildQualityGate } = require('./stance/qualityGate');
 const { getCachedAnalysis, setCachedAnalysis } = require('../utils/analysisCache');
+const { prepareAnalysisText } = require('./analysisTranslation');
 const LegalSection = require('../models/LegalSection');
 const PlatformPolicy = require('../models/PlatformPolicy');
 
@@ -29,7 +30,10 @@ let forensicLock = Promise.resolve();
 
 const triggerForensicAnalysis = async (content, analysisId) => {
   const log = (msg) => console.log(`[ForensicLock] ${msg}`);
-  const mlServiceUrl = process.env.DEEPFAKE_ML_URL || 'http://localhost:8001';
+  // No forensics service configured: skip instead of queueing every post behind
+  // a sequential lock waiting on a host that does not exist.
+  if (!process.env.DEEPFAKE_ML_URL) return null;
+  const mlServiceUrl = process.env.DEEPFAKE_ML_URL;
 
   // Entry into sequential queue
   return forensicLock = forensicLock.then(async () => {
@@ -131,9 +135,21 @@ const analyzeContent = async (text, options = {}) => {
       }
     }
 
+    /**
+     * What each pass reads. Text in one of this tenant's own non-English languages is
+     * read by the LLM passes in English (analysisTranslation; off unless
+     * ANALYSIS_TRANSLATE_ENABLED). The deterministic passes - roster, place names,
+     * keyword mapping - read the original AND the translation, so a roster alias or a
+     * village written in the local script still matches.
+     */
+    const prepared = await prepareAnalysisText(text, sched.tenantId);
+    const readText = prepared.text;
+    const scanText = prepared.translated ? `${text}\n${readText}` : text;
+    if (prepared.translated) log(`Read in English (source ${prepared.language}): "${readText.substring(0, 60)}..."`);
+
     // --- PASS A: LLM INTENT ANALYSIS ---
     log("Running Pass A (Primary AI Content Understanding)...");
-    let llmResult = await categorizeText(text, 1, options.tenantContext || null, sched);
+    let llmResult = await categorizeText(readText, 1, options.tenantContext || null, sched);
 
     // Tracked for the completeness check below: a defaulted category is not an
     // answer, and a record built on one must not be saved as a finished verdict.
@@ -165,7 +181,7 @@ const analyzeContent = async (text, options = {}) => {
     supportedPlatforms.forEach(p => {
       const result = mappingService.resolveMapping(
         llmResult.category,
-        text,
+        scanText,
         p,
         options.country || 'IN'
       );
@@ -273,7 +289,7 @@ const analyzeContent = async (text, options = {}) => {
     }
 
     log("Running Stage 3 (Political Context Gate)...");
-    const politicalCtx = buildPoliticalContext(text, {
+    const politicalCtx = buildPoliticalContext(scanText, {
       locationConfig,
       taggedKeyword: options.taggedKeyword || '',
       authorHandle: options.authorHandle || '',
@@ -284,7 +300,7 @@ const analyzeContent = async (text, options = {}) => {
     log(`Political context: mode=${politicalCtx.mode} target=${politicalCtx.primary_target || 'none'} relevance=${politicalCtx.client_relevance.toFixed(2)}`);
 
     log("Running Stage 4 (Target-Aware Political Sentiment LLM)...");
-    const political = await analyzePoliticalSentiment(text, politicalCtx, options.tenantContext || null, sched);
+    const political = await analyzePoliticalSentiment(readText, politicalCtx, options.tenantContext || null, sched);
     const stage4Stance = political.stance; // the model's own verdict, before the matrix
     log(`Stance=${political.stance} client_sentiment=${political.client_sentiment} beneficiary=${political.beneficiary} provider=${political.provider}`);
 
@@ -412,7 +428,7 @@ const analyzeContent = async (text, options = {}) => {
       });
       const tc = options.tenantContext || {};
       const clientLabel = tc.party_name || tc.politician_name || '';
-      const check = doubt ? null : await verifyAttack(text, targetName, { ...sched, clientLabel });
+      const check = doubt ? null : await verifyAttack(readText, targetName, { ...sched, clientLabel });
       const fix = doubt || attackCheckCorrection(political.stance, check);
       if (fix) {
         log(`Attack check: ${fix.why} — anti_client -> neutral.`);
@@ -461,6 +477,8 @@ const analyzeContent = async (text, options = {}) => {
 
     // --- RESULT CONSOLIDATION ---
     const finalResult = {
+      // True when the LLM passes read an English translation of the text.
+      analysis_translated: prepared.translated,
       risk_level: finalRiskLevel,
       risk_score: finalRiskScore,
       primary_intent: currentCategory,
@@ -499,8 +517,9 @@ const analyzeContent = async (text, options = {}) => {
       misinformation_probability: political.misinformation_probability,
       language_detected: political.language_detected,
       political_reasoning: political.reasoning,
-      political_analysis: political.analysis,
-      english_translation: political.english_translation,
+      political_analysis: political.analysis || political.reasoning,
+      // The model no longer repeats text it was already given in English.
+      english_translation: political.english_translation || (prepared.translated ? readText : ''),
       political_provider: political.provider,
 
       // ── Stage 5: deterministic stance pipeline ───────────────────

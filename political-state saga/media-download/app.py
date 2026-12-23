@@ -306,8 +306,12 @@ def _ytdlp_base_args(media_url: str) -> list[str]:
                 "--add-header", "X-IG-App-ID:936619743392459",
             ])
     else:
-        # Specific extractor args for YouTube to help with 403 blocks
-        args.extend(["--extractor-args", "youtube:player_client=ios,tv,web"])
+        # yt-dlp picks YouTube clients itself and keeps them current; forcing
+        # "ios,tv,web" now fails every video ("The page needs to be reloaded").
+        # Set YTDLP_YOUTUBE_PLAYER_CLIENT only to work around a specific block.
+        player_client = os.getenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "").strip()
+        if player_client:
+            args.extend(["--extractor-args", f"youtube:player_client={player_client}"])
         
     # Use Node.js as JS runtime if available for better extraction
     node_path = "/Users/bhaskarlekkala/.nvm/versions/node/v24.12.0/bin/node"
@@ -770,7 +774,7 @@ def transcribe(req: TranscribeRequest) -> TranscribeResponse:
 
     _insert_started(transcript_id=transcript_id, youtube_url=youtube_url)
 
-    metadata = _ytdlp_dump_metadata(youtube_url)
+    metadata, _metadata_error = _ytdlp_dump_metadata(youtube_url)  # returns (metadata, error)
     title = metadata.get("title") if isinstance(metadata, dict) else None
     video_id = metadata.get("id") if isinstance(metadata, dict) else None
     duration_seconds = _duration_seconds_from_metadata(metadata)

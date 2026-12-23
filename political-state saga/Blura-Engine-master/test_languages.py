@@ -78,7 +78,7 @@ class TestResolver(unittest.TestCase):
 
     def test_a7_state_config_wins_and_reports_its_source(self):
         with mock.patch.object(TL, 'TENANT_ID', 'tenant-punjab'), \
-             mock.patch('DB.mongo_connect.get_db', return_value=FakeDB(
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB(
                  tenant_doc(state=['pa', 'en'], political=['te']))):
             got = TL.load_tenant_languages(force=True)
         self.assertEqual(got['codes'], ['pa', 'en'])
@@ -87,7 +87,7 @@ class TestResolver(unittest.TestCase):
 
     def test_a8_falls_back_to_political_config(self):
         with mock.patch.object(TL, 'TENANT_ID', 't'), \
-             mock.patch('DB.mongo_connect.get_db', return_value=FakeDB(
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB(
                  tenant_doc(political=['te', 'en']))):
             got = TL.load_tenant_languages(force=True)
         self.assertEqual(got['codes'], ['te', 'en'])
@@ -95,24 +95,37 @@ class TestResolver(unittest.TestCase):
 
     def test_a9_unconfigured_tenant_says_so(self):
         with mock.patch.object(TL, 'TENANT_ID', 't'), \
-             mock.patch('DB.mongo_connect.get_db', return_value=FakeDB({})):
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB({})):
             got = TL.load_tenant_languages(force=True)
         self.assertEqual(got['codes'], ['en'])
         self.assertFalse(got['configured'])
 
     def test_a10_wildcard_is_not_a_language_and_dupes_collapse(self):
         with mock.patch.object(TL, 'TENANT_ID', 't'), \
-             mock.patch('DB.mongo_connect.get_db', return_value=FakeDB(
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB(
                  tenant_doc(state=['PA', 'all', 'pa', ' en ']))):
             got = TL.load_tenant_languages(force=True)
         self.assertEqual(got['codes'], ['pa', 'en'])
 
     def test_a11_a_db_failure_does_not_pass_as_configuration(self):
         with mock.patch.object(TL, 'TENANT_ID', 't'), \
-             mock.patch('DB.mongo_connect.get_db', side_effect=RuntimeError('no mongo')):
+             mock.patch('DB.mongo_connect.get_registry_db', side_effect=RuntimeError('no mongo')):
             got = TL.load_tenant_languages(force=True)
         self.assertEqual(got['codes'], ['en'])
         self.assertFalse(got['configured'])
+
+    def test_a12_state_slug_from_either_config_and_unknown_keeps_all(self):
+        with mock.patch.object(TL, 'TENANT_ID', 't'), \
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB(
+                 {'political_config': {'state': 'ANDHRA PRADESH'}})):
+            self.assertEqual(TL.load_tenant_state(), 'andhra-pradesh')
+        with mock.patch.object(TL, 'TENANT_ID', 't'), \
+             mock.patch('DB.mongo_connect.get_registry_db', return_value=FakeDB(
+                 {'state_config': {'state_slug': 'telangana'}, 'political_config': {'state': 'X'}})):
+            self.assertEqual(TL.load_tenant_state(), 'telangana')
+        with mock.patch.object(TL, 'TENANT_ID', 't'), \
+             mock.patch('DB.mongo_connect.get_registry_db', side_effect=RuntimeError('no mongo')):
+            self.assertEqual(TL.load_tenant_state(), '')
 
 
 # ── B. what the engine does with it ──────────────────────────────────────────

@@ -135,6 +135,15 @@ test('E. birthday greetings are ceremonial', () => {
   assert.equal(buildPoliticalContext('The government failed the farmers again', { engine }).ceremonial, false);
 });
 
+test('F0. the default prompt asks for a compact answer: every output token is GPU time', () => {
+  const out = DEFAULT_SENTIMENT_TEMPLATE.slice(DEFAULT_SENTIMENT_TEMPLATE.indexOf('── OUTPUT'), DEFAULT_SENTIMENT_TEMPLATE.indexOf('── TEXT'));
+  assert.match(out, /EMPTY STRING if the text is already English/);
+  assert.equal(out.split(/\r?\n/).filter((l) => l.trim().startsWith('{')).length, 1, 'the JSON example must stay on one line; the model copies its layout');
+  assert.doesNotMatch(out, /"analysis"|"narrative_direction"|"propaganda_probability"|"misinformation_probability"/);
+  // The explanation comes before the verdict it explains.
+  assert.ok(out.indexOf('"reasoning"') < out.indexOf('"stance"'));
+});
+
 test('F. the default prompt carries the client-context rules', () => {
   const p = DEFAULT_SENTIMENT_TEMPLATE;
   assert.match(p, /Speaker ≠ target/);

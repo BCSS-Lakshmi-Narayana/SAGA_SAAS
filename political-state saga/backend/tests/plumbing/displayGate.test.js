@@ -87,6 +87,13 @@ test('A. the shape of a gate fragment', async (t) => {
     assert.ok(JSON.stringify(frag).includes('analysis.topic_taxonomy_version'));
   });
 
+  await t.test('A5b the news gate never requires a topic (news stores none)', () => {
+    _setStartAt('t1', LINE);
+    const frag = asTenant('t1', () => newsGate());
+    assert.ok(!JSON.stringify(frag).includes('topic_taxonomy_version'),
+      'a scored article must not stay hidden for want of a field the news writer never sets');
+  });
+
   await t.test('A6 applyGate merges without clobbering a caller filter', () => {
     const filter = { tenant_id: 't1', $and: [{ status: 'active' }] };
     const merged = applyGate(filter, { $or: [{ a: 1 }] });

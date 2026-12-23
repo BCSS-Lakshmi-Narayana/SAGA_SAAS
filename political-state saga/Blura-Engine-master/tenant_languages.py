@@ -122,6 +122,28 @@ def primary_code(codes) -> str:
 _cache = {'value': None, 'at': 0.0}
 
 
+def load_tenant_state() -> str:
+    """This tenant's state as a slug ('andhra-pradesh'), or '' when unknown.
+
+    Feeds tagged with a "state" are fetched only for a tenant in that state; an
+    unknown state keeps every feed rather than silently narrowing coverage.
+    """
+    if not TENANT_ID:
+        return ''
+    try:
+        from DB.mongo_connect import get_registry_db
+        doc = get_registry_db()['tenants'].find_one(
+            {'id': TENANT_ID},
+            {'state_config.state_slug': 1, 'state_config.state': 1, 'political_config.state': 1},
+        ) or {}
+        sc = doc.get('state_config') or {}
+        raw = sc.get('state_slug') or sc.get('state') or (doc.get('political_config') or {}).get('state') or ''
+        return re.sub(r'[^a-z0-9]+', '-', str(raw).strip().lower()).strip('-')
+    except Exception as e:
+        print(f'[STATE] Could not read the state for tenant={TENANT_ID}: {e}. Keeping every feed.')
+        return ''
+
+
 def load_tenant_languages(force: bool = False) -> dict:
     """This tenant's languages: {'codes', 'configured', 'source'}.
 
@@ -142,8 +164,8 @@ def load_tenant_languages(force: bool = False) -> dict:
               'Set TENANT_ID so the engine reads this tenant\'s monitoring_languages.')
     else:
         try:
-            from DB.mongo_connect import get_db
-            doc = get_db()['tenants'].find_one(
+            from DB.mongo_connect import get_registry_db
+            doc = get_registry_db()['tenants'].find_one(
                 {'id': TENANT_ID},
                 {'state_config.monitoring_languages': 1,
                  'political_config.monitoring_languages': 1},

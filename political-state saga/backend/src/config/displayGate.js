@@ -49,7 +49,7 @@
  * ─── ENV ────────────────────────────────────────────────────────────────────────
  *   HIDE_UNANALYSED_POSTS       'false' disables every gate outright (default on)
  *   REQUIRE_TOPIC_FOR_DISPLAY   'false' drops the topic condition from the mention
- *                               and news gates (default on)
+ *                               gate (default on). News never carries a topic.
  *   ANALYSIS_GATE_START_AT      ISO date; overrides the persisted line for ALL tenants
  *   ANALYSIS_PENDING_WINDOW_HOURS  optional age-out for pending records. 0/unset means
  *                               never age out (the intended behaviour)
@@ -228,7 +228,9 @@ const newsGate = () => {
       ],
     },
   ];
-  if (REQUIRE_TOPIC) scored.push({ 'analysis.topic_taxonomy_version': { $ne: null } });
+  // No topic condition here: the news writer (rssAnalysisService) stores no topic
+  // and NewsArticle has no topic field, and a news card shows none. Requiring one
+  // hid every fully analysed article scraped after the line.
   return gate(scored, 'scraped_at');
 };
 

@@ -6,6 +6,7 @@ Fetches RSS feeds → filters for political/Telangana relevance → detects lang
 
 import os
 import re
+import json
 import time
 import logging
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,7 @@ from DB.mongo_insert import upsert_article
 from DB.mongo_similarity import check_duplicate
 from tenant_languages import (
     load_tenant_languages,
+    load_tenant_state,
     detect_script_language,
     normalize_code,
     primary_code,
@@ -195,13 +197,26 @@ def needs_translation(lang: str) -> bool:
 
 # ── Political relevance ────────────────────────────────────────────────────────
 
+def keyword_in(keyword: str, lower_text: str) -> bool:
+    """A Latin-script keyword matches whole words only: as a bare substring 'dead'
+    matched 'deadline' (a sea-wall deadline filed under accident) and 'art', 'mp',
+    'ed' matched inside ordinary words. Indic scripts attach suffixes to the stem
+    and have no word boundary regex can rely on, so they keep substring matching."""
+    k = (keyword or '').lower().strip()
+    if not k:
+        return False
+    if k.isascii():
+        return re.search(r'(?<![a-z0-9])' + re.escape(k) + r'(?![a-z0-9])', lower_text) is not None
+    return k in lower_text
+
+
 def get_relevance_score(text: str) -> Tuple[int, List[str]]:
     """Count how many political keywords appear. Returns (score, matched_keywords)."""
     keywords = load_relevance_keywords()
     lower = text.lower()
     matched = []
     for kw in keywords:
-        if kw.lower() in lower and kw not in matched:
+        if keyword_in(kw, lower) and kw not in matched:
             matched.append(kw)
     return len(matched), matched
 
@@ -212,7 +227,7 @@ def detect_category(text: str) -> str:
     lower = text.lower()
     scores = {}
     for cat, keywords in CATEGORY_KEYWORDS.items():
-        score = sum(1 for kw in keywords if kw.lower() in lower)
+        score = sum(1 for kw in keywords if keyword_in(kw, lower))
         if score:
             scores[cat] = score
     return max(scores, key=scores.get) if scores else 'general'
@@ -446,8 +461,42 @@ def generate_english(title: str, summary: str, language: str) -> Tuple[str, str]
 
 # ── Google News URL resolver ──────────────────────────────────────────────────
 
+def _decode_google_news_url(url: str) -> str:
+    """Google News no longer HTTP-redirects its article links; the publisher URL sits
+    behind a signed lookup that its own article page performs. Do the same: read the
+    signature and timestamp from the page, then ask the batchexecute endpoint."""
+    try:
+        gid = urlparse(url).path.rstrip('/').split('/')[-1]
+        sg = ts = None
+        # The /rss/articles page carries the same signature and is throttled far less
+        # than /articles (which returns 429 after one feed's worth of lookups).
+        for page_url in (f'https://news.google.com/rss/articles/{gid}',
+                         f'https://news.google.com/articles/{gid}'):
+            page = requests.get(page_url, headers=HEADERS, timeout=10)
+            sg = re.search(r'data-n-a-sg="([^"]+)"', page.text)
+            ts = re.search(r'data-n-a-ts="([^"]+)"', page.text)
+            if sg and ts:
+                break
+        if not (sg and ts):
+            return ''
+        inner = ('["garturlreq",[["X","X",["X","X"],null,null,1,1,"US:en",null,1,null,null,null,null,null,0,1],'
+                 f'"X","X",1,[1,1,1],1,1,null,0,0,null,0],"{gid}",{ts.group(1)},"{sg.group(1)}"]')
+        resp = requests.post(
+            'https://news.google.com/_/DotsSplashUi/data/batchexecute',
+            headers={**HEADERS, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+            data=f"f.req={quote_plus(json.dumps([[['Fbv4je', inner]]]))}",
+            timeout=10,
+        )
+        body = resp.text.split('\n\n', 1)[1]
+        decoded = json.loads(json.loads(body)[0][2])[1]
+        return decoded if isinstance(decoded, str) and decoded.startswith('http') else ''
+    except Exception:
+        return ''
+
+
 def resolve_google_news_url(url: str) -> str:
-    """Follow the Google News redirect to get the actual article URL."""
+    """The publisher URL behind a Google News link: the old HTTP redirect first, then
+    the signed lookup Google uses now. Empty when neither works."""
     try:
         resp = requests.get(url, headers=HEADERS, timeout=10, allow_redirects=True)
         if 'news.google.com' not in resp.url:
@@ -458,7 +507,7 @@ def resolve_google_news_url(url: str) -> str:
                 return loc
     except Exception:
         pass
-    return ''
+    return _decode_google_news_url(url)
 
 
 # ── URL validation ────────────────────────────────────────────────────────────
@@ -520,19 +569,6 @@ def process_feed(feed_cfg: dict, allowed_codes=None) -> int:
         try:
             article_url = getattr(entry, 'link', '') or ''
 
-            if follow_redirect and 'news.google.com' in article_url:
-                article_url = resolve_google_news_url(article_url)
-                if not article_url:
-                    continue
-
-            if not is_article_url(article_url):
-                continue
-
-            source_domain = (
-                urlparse(article_url).netloc.replace('www.', '')
-                if follow_redirect else feed_domain
-            )
-
             pub_date = None
             if hasattr(entry, 'published_parsed') and entry.published_parsed:
                 pub_date = datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
@@ -556,6 +592,21 @@ def process_feed(feed_cfg: dict, allowed_codes=None) -> int:
             relevance_score, keywords_matched = get_relevance_score(full_text)
             if relevance_score < 1:
                 continue
+
+            # Resolved only for a relevant entry: each Google News link costs two
+            # requests, and a keyword feed carries ~100 entries.
+            if follow_redirect and 'news.google.com' in article_url:
+                article_url = resolve_google_news_url(article_url)
+                if not article_url:
+                    continue
+
+            if not is_article_url(article_url):
+                continue
+
+            source_domain = (
+                urlparse(article_url).netloc.replace('www.', '')
+                if follow_redirect else feed_domain
+            )
 
             image_url = extract_image(entry)
 
@@ -585,7 +636,9 @@ def process_feed(feed_cfg: dict, allowed_codes=None) -> int:
 
             if needs_translation(lang):
                 title_english, summary_english = generate_english(title, summary, lang)
-                is_translated = True
+                # No translator configured (or it failed) returns the originals: then the article is
+                # NOT translated, so the app's own translate step and button still apply to it.
+                is_translated = (title_english, summary_english) != (title, summary)
 
             check_title = title_english if is_translated else title
             if check_title.lower().startswith(('here is a', 'sure,', 'error generating', 'no title')):
@@ -763,6 +816,14 @@ def run_all_feeds() -> int:
 
     allowed_set = set(allowed)
     static = [f for f in RSS_FEEDS if normalize_code(f.get('language', 'en')) in allowed_set]
+    # A feed tagged with a state (Telangana-only papers) is fetched only for a tenant in
+    # that state. Unknown tenant state: keep everything rather than narrow silently.
+    state = load_tenant_state()
+    if state:
+        other = [f for f in static if f.get('state') and f['state'] != state]
+        if other:
+            print(f'[FEEDS] {len(other)} feeds skipped — tagged for another state (tenant state: {state}).')
+            static = [f for f in static if f not in other]
     if len(static) < len(RSS_FEEDS):
         absent = sorted({
             normalize_code(f.get('language', 'en')) for f in RSS_FEEDS

@@ -158,7 +158,11 @@ const buildPrompt = (text, ctx, tenantContext = null) => {
 
 // `sched` = { key, priority } for the shared queue. Scheduling happens OUTSIDE
 // the HTTP call so a slow/failed request releases the GPU slot immediately.
-const callOllama = async (prompt, sched = {}, numPredict = 700) => {
+// Output cap for the Stage 4 JSON. 700 cut long news articles mid-"reasoning"
+// (done_reason=length, 732 tokens needed), so the JSON never parsed and the article
+// failed six times. Short texts stop well before the cap, so it costs nothing there.
+const STANCE_NUM_PREDICT = Number(process.env.STANCE_LLM_NUM_PREDICT) || 1100;
+const callOllama = async (prompt, sched = {}, numPredict = STANCE_NUM_PREDICT) => {
     return ollamaQueue.run(async () => {
         const res = await axios.post(
             `${OLLAMA_BASE_URL}/api/chat`,
@@ -274,6 +278,9 @@ const defaultClientRelevance = (ctx, scored = null) => {
     return 'uncertain';
 };
 
+const alignmentOf = (stance) => (stance.startsWith('pro_client') ? 'pro-client'
+    : stance.startsWith('anti_client') ? 'pro-opposition' : 'neutral');
+
 const sanitizeRaw = (raw, ctx) => {
     const get = (k, def) => (raw && raw[k] !== undefined ? raw[k] : def);
 
@@ -344,7 +351,9 @@ const sanitizeRaw = (raw, ctx) => {
 
         attack_target: String(get('attack_target', '') || ''),
         narrative_direction: String(get('narrative_direction', '') || ''),
-        political_alignment: String(get('political_alignment', 'unclear')),
+        // The default prompt no longer asks for this (nothing reads it, and every token the
+        // model writes costs time): it follows from the stance. A custom prompt may still send it.
+        political_alignment: String(get('political_alignment', '') || alignmentOf(stance)),
         generic_sentiment: generic,
         toxicity_level: toxicity,
         hate_speech: !!get('hate_speech', false),

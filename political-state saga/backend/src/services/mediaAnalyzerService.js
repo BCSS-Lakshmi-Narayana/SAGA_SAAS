@@ -3,7 +3,7 @@ const path = require('path');
 const blugate = require('./blugate');
 const { v4: uuidv4 } = require('uuid');
 
-const MEDIA_ANALYZER_URL = (process.env.MEDIA_ANALYZER_URL || 'http://127.0.0.1:8002').replace(/\/$/, '');
+const MEDIA_ANALYZER_URL = (process.env.MEDIA_ANALYZER_URL || 'http://127.0.0.1:8501').replace(/\/$/, '');
 const DOWNLOADS_DIR = process.env.MEDIA_DOWNLOADS_DIR || path.join(__dirname, '../../downloads');
 const DIRECT_MEDIA_EXT_RE = /\.(mp4|webm|mkv|mov|avi|m3u8|jpg|jpeg|png|gif|webp)(\?|$)/i;
 

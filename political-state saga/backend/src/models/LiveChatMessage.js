@@ -14,7 +14,9 @@
  * whatever it discusses) — it is NOT client-relative stance. A chat message
  * praising the opposition is `positive`. Client-relative reading is `stance`,
  * which only the LLM path fills; when the LLM is off it stays null and the UI
- * renders '—'. Never infer stance from `sentiment`.
+ * renders '—'. Never infer stance from `sentiment`. Once the LLM pass completes
+ * (services/liveChat/liveChatAnalyzer.js), `sentiment` holds the client-axis
+ * sentiment, the same value mentions, posts and news carry.
  */
 
 const mongoose = require('mongoose');
@@ -84,6 +86,10 @@ const liveChatMessageSchema = new mongoose.Schema({
 
     /** The noise filter. Indexed — this is what `?political=true` reads. */
     is_political: { type: Boolean, default: false, index: true },
+    // Names a party or leader but the keyword gate found no second signal. With the
+    // LLM on, it is queued and the model decides; it stays out of the political feed
+    // (is_political false) unless the model finds a political stance.
+    entity_candidate: { type: Boolean, default: false },
     political_relevance: { type: Number, default: 0 },
 
     /** Which entities from the tenant's own roster this names. */
@@ -97,6 +103,8 @@ const liveChatMessageSchema = new mongoose.Schema({
     tone: { type: String, default: null },
     target_entity: { type: String, default: null },
     risk_level: { type: String, default: null },
+    needs_review: { type: Boolean, default: false },
+    review_reason: { type: String, default: '' },
 
     analysis_provider: {
         type: String,
@@ -112,6 +120,8 @@ const liveChatMessageSchema = new mongoose.Schema({
     },
     analysis_queued_at: { type: Date, default: null },
     analysis_started_at: { type: Date, default: null },
+    analysis_completed_at: { type: Date, default: null },
+    analysis_attempts: { type: Number, default: 0 },
 
     published_at: { type: Date, default: Date.now, index: true },
     created_at: { type: Date, default: Date.now },

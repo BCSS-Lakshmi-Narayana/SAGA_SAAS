@@ -14,7 +14,8 @@ Edit `.env.political` with your MongoDB URI (same DB as the Node.js backend):
 
 ```env
 MONGODB_URI=mongodb://3.229.20.156:27017
-DB_NAME=test
+DB_NAME=test              # per-tenant mode: the tenant DB, e.g. state_tenant_jsp
+REGISTRY_DB_NAME=         # per-tenant mode: the backend's DB_NAME (tenants registry)
 TENANT_ID=                # REQUIRED — one engine process per tenant
 COHERE_API_KEY=           # optional — enables non-English → English translation
 

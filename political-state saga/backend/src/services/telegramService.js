@@ -13,6 +13,11 @@ const apiHash = process.env.TELEGRAM_API_HASH;
 console.log(`[Telegram Service] Module loaded. API_ID: ${apiId ? 'Defined' : 'UNDEFINED'}`);
 
 let client = null;
+// This process holds ONE Telegram client. It belongs to the tenant that opened it; every
+// other tenant is refused, so one tenant's account, groups and messages never reach another.
+let clientTenantId = null;
+const currentTenantId = () => require('../config/tenantContext').getTenantId() || null;
+const isOtherTenant = () => !!client && clientTenantId !== currentTenantId();
 let connectionPromise = null;
 let isSyncing = false; // Global Sync Lock
 let phoneCodeHash = '';
@@ -56,9 +61,13 @@ const initClient = async (sessionString = '') => {
 };
 
 const getClient = async () => {
+    if (isOtherTenant()) {
+        throw new Error('Telegram is connected for another workspace on this server');
+    }
     if (!client) {
         const settings = await Settings.findOne({ id: 'global_settings' });
         await initClient(settings?.telegram_session || '');
+        clientTenantId = currentTenantId();
     }
 
     // If client exists but is totally stuck or disconnected
@@ -154,8 +163,11 @@ const signIn = async (phone, code, phoneCodeHash, password = '') => {
 };
 
 const checkStatus = async () => {
-    const tlClient = await getClient();
+    // Not set up on this server (no API id/hash): a status, not a server error.
+    if (!apiId || !apiHash) return { authenticated: false, configured: false };
+    if (isOtherTenant()) return { authenticated: false };
     try {
+        const tlClient = await getClient();
         const me = await tlClient.getMe();
         return { authenticated: !!me, user: me };
     } catch (error) {
@@ -1516,6 +1528,9 @@ const rejoinGroup = async (groupId) => {
 };
 
 const logout = async () => {
+    if (isOtherTenant()) {
+        throw new Error('Telegram is connected for another workspace on this server');
+    }
     if (client) {
         try {
             await client.disconnect();
@@ -1523,6 +1538,7 @@ const logout = async () => {
             console.warn('[Telegram Service] Error disconnecting during logout:', e.message);
         }
         client = null;
+        clientTenantId = null;
         connectionPromise = null;
     }
 
@@ -1555,7 +1571,9 @@ const startTelegramAutoSync = () => {
     const sweep = async () => {
         const { forEachTenant } = require('../config/tenantContext');
         const { getActiveTenants } = require('./pipeline/tenantScheduler');
-        await forEachTenant(await getActiveTenants(), () => runSyncCycle());
+        // Only the tenant that holds the client syncs; the others would be refused anyway.
+        const tenants = (await getActiveTenants()).filter((t) => !client || t.id === clientTenantId);
+        await forEachTenant(tenants, () => runSyncCycle());
     };
 
     // Run once after 1 minute of startup to give connection time to stabilize

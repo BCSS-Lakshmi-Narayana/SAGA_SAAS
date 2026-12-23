@@ -40,6 +40,8 @@ const ollamaQueue = require('./pipeline/ollamaQueue');
 
 const ENABLED = String(process.env.ANALYSIS_RETRY_ENABLED || 'true').toLowerCase() !== 'false';
 const BATCH = Math.max(1, Number(process.env.ANALYSIS_RETRY_BATCH) || 25);
+// A record attempted (or saved as pending) within this window is left to its first pass.
+const RETRY_GRACE_MS = Math.max(0, Number(process.env.ANALYSIS_RETRY_GRACE_MS) || 10 * 60 * 1000);
 // Enough to keep every Ollama slot busy; the queue itself caps the GPU load.
 const CONCURRENCY = Math.max(1, Number(process.env.ANALYSIS_RETRY_CONCURRENCY) || ollamaQueue.MAX);
 
@@ -125,6 +127,10 @@ const retryModel = async (Model, reanalyse, { limit = BATCH } = {}) => {
     candidates = await Model.find({
       ...withTenantId(getTenantId()),
       ...retryQueueFilter(),
+      // Not one attempted in the last RETRY_GRACE_MS: a post saved as pending is being
+      // analysed by its monitor right now, and taking it here too would analyse it
+      // twice and raise its alert twice. Null (never attempted) still qualifies.
+      analysis_last_attempt_at: { $not: { $gt: new Date(Date.now() - RETRY_GRACE_MS) } },
     })
       // Oldest attempt first, so a record cannot be starved by newer arrivals.
       .sort({ analysis_last_attempt_at: 1 })

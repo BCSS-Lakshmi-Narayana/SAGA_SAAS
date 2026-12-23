@@ -477,10 +477,16 @@ const analyzeFast = (text, ctx = {}) => {
         relevance = Math.min(1, 0.4 + tiers * 0.1);
     }
 
+    // Names a party or leader without the gate's second signal ("public lost trust on
+    // <party>"). Not political to the lexicon; the LLM pass, when on, decides.
+    const entityCandidate = !isPolitical && (
+        (ctx.mentioned_entities || []).length > 0 || countHits(lower, tokens, GENERIC_POLITICAL_ENTITY) > 0);
+
     return {
         sentiment,
         sentiment_score: score,
         is_political: isPolitical,
+        entity_candidate: entityCandidate,
         political_relevance: relevance,
         matched_entities: (ctx.mentioned_entities || [])
             .map((e) => (typeof e === 'string' ? e : e && e.key))

@@ -211,6 +211,29 @@ const validateRoster = ({ entities = [], config = {} } = {}) => {
     }
   }
 
+  /**
+   * A target's lone first name or surname ("Lokesh" for "Nara Lokesh") is not a name for
+   * THEM: it matches every other person who shares it, and inside any @handle that
+   * contains it. Each such post scores as about the client at full relevance. The full
+   * name, the official @handle and the native-script name are the unambiguous forms.
+   */
+  for (const target of [...primaries, ...secondaries]) {
+    const words = String(target.canonical || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length < 2) continue;
+    const partial = (target.aliases || []).filter((a) => {
+      const s = String(a || '').trim().toLowerCase();
+      return /^[a-z]+$/.test(s) && words.includes(s);
+    });
+    if (partial.length) {
+      findings.push(finding(WARNING, 'target_alias_is_part_name',
+        `"${target.canonical}" has a one-word alias taken from their own name (${partial.join(', ')}). `
+        + 'It also matches other people with that name and @handles containing it, and each such '
+        + 'post is scored as about the client. Prefer the full name, the official @handle and the '
+        + 'native-script name.',
+        { key: target.key, aliases: partial }));
+    }
+  }
+
   /* ── 10. handles carry evidence ──────────────────────────────────────────────────
    * The clone's roster header is the rule: "Empty is better than guessed — a wrong handle
    * silently mis-attributes every post from it."

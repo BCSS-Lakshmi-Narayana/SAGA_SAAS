@@ -50,7 +50,8 @@ const downloadViaPythonService = async (mediaUrl) => {
  * Upload a buffer or stream to S3 for story archival.
  */
 const uploadStoryToS3 = async (buffer, filename, contentType = 'application/octet-stream') => {
-  const key = `${STORIES_FOLDER}/${filename}`;
+  // Tenant in the key: two tenants tracking the same account must not share (or delete) one object.
+  const key = `${STORIES_FOLDER}/${require('../config/tenantContext').getTenantId() || 'shared'}/${filename}`;
 
   const command = new PutObjectCommand({
     Bucket: BUCKET,

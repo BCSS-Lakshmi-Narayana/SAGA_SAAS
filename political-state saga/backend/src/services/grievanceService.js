@@ -103,6 +103,112 @@ const EMPTY_LOCATION_CFG = { hasConfig: false, acNames: [], acList: [], acByKey:
 //                  so unmatched grievances are spread across THIS tenant's own ACs.
 // When a tenant has no constituency configured, hasConfig=false and grievances
 // are simply left untagged (we never guess/spread a location).
+/**
+ * The location index for one tenant's location_config. Pure (no database), so the
+ * matching rules can be tested on their own; buildTenantLocationConfig caches it.
+ */
+const indexLocationConfig = (lc = {}, personNames = []) => {
+    const segments = Array.isArray(lc.assembly_segments) ? lc.assembly_segments : [];
+    if (!segments.length) return EMPTY_LOCATION_CFG;
+    const acByKey = new Map();
+    const villageIndex = new Map();
+    const mandalIndex = new Map();
+    const keywordIndex = new Map();
+    const lokSabhaByAc = new Map();
+    const acNames = [];
+    const acList = [];
+    const villageSeats = new Map(); // village key -> Set of ACs listing it
+    for (const s of segments) {
+        if (!s.name) continue;
+        const ac = s.name;
+        const district = s.district || '';
+        const lokSabha = s.lok_sabha || '';
+        acNames.push(ac);
+        acList.push({ ac, district, lok_sabha: lokSabha });
+        // AC -> parent PC, so a report can group seats by Lok Sabha without
+        // the PC ever being written onto an individual grievance or alert.
+        if (lokSabha) lokSabhaByAc.set(_normLoc(ac), lokSabha);
+        const aliases = (Array.isArray(s.aliases) && s.aliases.length) ? s.aliases : [ac];
+        for (const a of [ac, ...aliases]) {
+            const k = _normLoc(a);
+            if (k) acByKey.set(k, { ac, district });
+        }
+        for (const v of (Array.isArray(s.villages) ? s.villages : [])) {
+            const k = _normLoc(v);
+            if (!k) continue;
+            if (!villageIndex.has(k)) villageIndex.set(k, { ac, district, village: v });
+            if (!villageSeats.has(k)) villageSeats.set(k, new Set());
+            villageSeats.get(k).add(ac);
+        }
+        // Mandals/taluks: a name AND its aliases both resolve to the AC.
+        for (const m of (Array.isArray(s.mandals) ? s.mandals : [])) {
+            const names = [m?.name, ...(Array.isArray(m?.aliases) ? m.aliases : [])].filter(Boolean);
+            for (const n of names) {
+                const k = _normLoc(n);
+                if (k && !mandalIndex.has(k)) mandalIndex.set(k, { ac, district, mandal: m.name || n });
+            }
+        }
+        // Operator-written tokens. `first one wins` on a collision, same as
+        // villages — two ACs claiming 'TTD' is a config error, and silently
+        // preferring the later segment would make placement depend on the
+        // order the map happened to enumerate seats in.
+        for (const kw of (Array.isArray(s.keywords) ? s.keywords : [])) {
+            const k = _normLoc(kw);
+            if (k && !keywordIndex.has(k)) keywordIndex.set(k, { ac, district, keyword: kw });
+        }
+    }
+    /**
+     * A village name that does not single out ONE seat cannot place a text.
+     * "Nellore" is a district, part of two seat names, and also a village in
+     * Rampachodavaram; first-wins sent Nellore city news to Rampachodavaram.
+     * Dropped when the name is (a) a district other than the village's own,
+     * (b) another seat's name or alias, or (c) a village in more than one seat.
+     * Such a text then falls to the mandal / seat-name tiers or stays untagged:
+     * no location is better than a wrong one. Built from this tenant's own map.
+     */
+    const districtKeys = new Set([
+        ...(Array.isArray(lc.districts) ? lc.districts : []),
+        ...segments.map((s) => s.district),
+    ].map(_normLoc).filter(Boolean));
+    // Words of the tenant's roster PEOPLE ("Nadendla Manohar", "Kakani Govardhan Reddy"):
+    // a surname that is also a village or mandal placed news about the person in that
+    // village. Such names fall to the seat-name tier or leave the text untagged.
+    // A word that is itself a seat or district name is a place even inside a person's
+    // alias ("Pithapuram MLA"), so it is never treated as a name.
+    const placeWords = new Set();
+    for (const k of acByKey.keys()) for (const w of k.split(' ')) placeWords.add(w);
+    const personWords = new Set();
+    for (const n of personNames) {
+        for (const w of _normLoc(n).split(' ')) if (w.length >= 4 && !placeWords.has(w) && !districtKeys.has(w)) personWords.add(w);
+    }
+    for (const index of [villageIndex, mandalIndex]) {
+        for (const k of [...index.keys()]) if (personWords.has(k)) index.delete(k);
+    }
+    for (const [k, hit] of villageIndex) {
+        const seatHit = acByKey.get(k);
+        if ((districtKeys.has(k) && _normLoc(hit.district) !== k)
+            || (seatHit && seatHit.ac !== hit.ac)
+            || (villageSeats.get(k) || new Set()).size > 1) {
+            villageIndex.delete(k);
+        }
+    }
+
+    return {
+        hasConfig: acNames.length > 0,
+        acNames,
+        acList,
+        acByKey,
+        villageIndex,
+        mandalIndex,
+        keywordIndex,
+        lokSabhaByAc,
+        districtKeys,
+        stateName: lc.state_name || '',
+        regionName: lc.region_name || '',
+        defaultDistrict: (Array.isArray(lc.districts) && lc.districts[0]) || lc.region_name || ''
+    };
+};
+
 const buildTenantLocationConfig = async (tenantId) => {
     if (!tenantId) return EMPTY_LOCATION_CFG;
     if (_tenantLocationCache.has(tenantId)) return _tenantLocationCache.get(tenantId);
@@ -110,67 +216,15 @@ const buildTenantLocationConfig = async (tenantId) => {
     let cfg = EMPTY_LOCATION_CFG;
     try {
         const tenant = await Tenant.findOne({ id: tenantId });
-        const lc = tenant?.location_config || {};
-        const segments = Array.isArray(lc.assembly_segments) ? lc.assembly_segments : [];
-
-        if (segments.length) {
-            const acByKey = new Map();
-            const villageIndex = new Map();
-            const mandalIndex = new Map();
-            const keywordIndex = new Map();
-            const lokSabhaByAc = new Map();
-            const acNames = [];
-            const acList = [];
-            for (const s of segments) {
-                if (!s.name) continue;
-                const ac = s.name;
-                const district = s.district || '';
-                const lokSabha = s.lok_sabha || '';
-                acNames.push(ac);
-                acList.push({ ac, district, lok_sabha: lokSabha });
-                // AC -> parent PC, so a report can group seats by Lok Sabha without
-                // the PC ever being written onto an individual grievance or alert.
-                if (lokSabha) lokSabhaByAc.set(_normLoc(ac), lokSabha);
-                const aliases = (Array.isArray(s.aliases) && s.aliases.length) ? s.aliases : [ac];
-                for (const a of [ac, ...aliases]) {
-                    const k = _normLoc(a);
-                    if (k) acByKey.set(k, { ac, district });
-                }
-                for (const v of (Array.isArray(s.villages) ? s.villages : [])) {
-                    const k = _normLoc(v);
-                    if (k && !villageIndex.has(k)) villageIndex.set(k, { ac, district, village: v });
-                }
-                // Mandals/taluks: a name AND its aliases both resolve to the AC.
-                for (const m of (Array.isArray(s.mandals) ? s.mandals : [])) {
-                    const names = [m?.name, ...(Array.isArray(m?.aliases) ? m.aliases : [])].filter(Boolean);
-                    for (const n of names) {
-                        const k = _normLoc(n);
-                        if (k && !mandalIndex.has(k)) mandalIndex.set(k, { ac, district, mandal: m.name || n });
-                    }
-                }
-                // Operator-written tokens. `first one wins` on a collision, same as
-                // villages — two ACs claiming 'TTD' is a config error, and silently
-                // preferring the later segment would make placement depend on the
-                // order the map happened to enumerate seats in.
-                for (const kw of (Array.isArray(s.keywords) ? s.keywords : [])) {
-                    const k = _normLoc(kw);
-                    if (k && !keywordIndex.has(k)) keywordIndex.set(k, { ac, district, keyword: kw });
-                }
-            }
-            cfg = {
-                hasConfig: acNames.length > 0,
-                acNames,
-                acList,
-                acByKey,
-                villageIndex,
-                mandalIndex,
-                keywordIndex,
-                lokSabhaByAc,
-                stateName: lc.state_name || '',
-                regionName: lc.region_name || '',
-                defaultDistrict: (Array.isArray(lc.districts) && lc.districts[0]) || lc.region_name || ''
-            };
-        }
+        // The tenant's roster people, so a leader's surname is not read as a village.
+        // No roster (or none loadable here) simply means no such filter.
+        let personNames = [];
+        try {
+            const engine = await require('./stance/tenantEngineContext').getEngineFor(tenantId);
+            personNames = (engine?.entityList || []).filter((e) => e.type === 'person')
+                .flatMap((e) => [e.canonical, ...(e.aliases || [])]);
+        } catch (_) { personNames = []; }
+        cfg = indexLocationConfig(tenant?.location_config || {}, personNames);
     } catch (e) {
         console.warn(`[GrievanceLocation] Failed to load tenant location config for ${tenantId}: ${e.message}`);
     }
@@ -223,13 +277,29 @@ const matchConstituencyInText = (text, cfg) => {
     if (!norm) return null;
     const words = norm.split(' ').filter(Boolean);
 
+    /**
+     * Districts the text names. When it names one, a village or mandal hit must lie in
+     * it: "Tension in Nellore ... Kakani's residence" matched a village called Kakani
+     * in another district (a leader's surname). A seat-name hit is not filtered.
+     */
+    const named = new Set();
+    if (cfg.districtKeys && cfg.districtKeys.size) {
+        for (let n = 3; n >= 1; n--) {
+            for (let i = 0; i + n <= words.length; i++) {
+                const gram = words.slice(i, i + n).join(' ');
+                if (cfg.districtKeys.has(gram)) named.add(gram);
+            }
+        }
+    }
+    const inNamedDistrict = (hit) => !named.size || named.has(_normLoc(hit.district));
+
     // 1) Village / town match → resolves to its AC (most specific)
     for (let n = 3; n >= 1; n--) {
         for (let i = 0; i + n <= words.length; i++) {
             const gram = words.slice(i, i + n).join(' ');
             if (n === 1 && (gram.length < 4 || _VILLAGE_STOPWORDS.has(gram))) continue;
             const hit = cfg.villageIndex.get(gram);
-            if (hit) {
+            if (hit && inNamedDistrict(hit)) {
                 return {
                     constituency: hit.ac, district: hit.district || null,
                     city: _titleCase(hit.village || gram), keyword_matched: gram,
@@ -248,7 +318,7 @@ const matchConstituencyInText = (text, cfg) => {
             const gram = words.slice(i, i + n).join(' ');
             if (n === 1 && (gram.length < 4 || _VILLAGE_STOPWORDS.has(gram))) continue;
             const hit = cfg.mandalIndex?.get(gram);
-            if (hit) {
+            if (hit && inNamedDistrict(hit)) {
                 return {
                     constituency: hit.ac, district: hit.district || null,
                     city: _titleCase(hit.mandal || gram), keyword_matched: gram,
@@ -2300,11 +2370,12 @@ const createGrievanceFromPost = async (post, platform, taggedKeyword, forceLocat
  * matching keywords from the Keyword model.
  * @param {string|null} platformFilter - 'facebook', 'instagram', 'youtube', or null for all
  */
-const fetchKeywordGrievances = async (platformFilter = null, tenantId = null) => {
+// `adhocKeywords` ([{ keyword, tenant_id }]) searches those terms once instead of the stored keywords.
+const fetchKeywordGrievances = async (platformFilter = null, tenantId = null, adhocKeywords = null) => {
     try {
         const keywordQuery = { is_active: true };
         if (tenantId) keywordQuery.tenant_id = tenantId;
-        const keywords = await Keyword.find(keywordQuery);
+        const keywords = adhocKeywords || await Keyword.find(keywordQuery);
 
         if (keywords.length === 0) {
             console.log('[KeywordFetch] No active keywords configured');
@@ -2628,6 +2699,7 @@ module.exports = {
     INGESTION_GATE_MODE,
     getActiveKeywordsCached,
     __private: {
+        indexLocationConfig,
         archiveMentionMediaForStorage,
         upsertXGrievancesForSource,
         // The offline matcher, exposed for tests only. It takes a cfg object and

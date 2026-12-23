@@ -53,14 +53,13 @@ const FALLBACK_POLL_MS = 5000;
 const NOISE_TTL_DAYS = Number(process.env.LIVE_CHAT_NOISE_TTL_DAYS || 7);
 
 /**
- * The LLM path is BUILT BUT OFF.
+ * The LLM pass (LIVE_CHAT_LLM_ENABLED=true).
  *
- * Lexicon analysis always runs and is what the feed shows. When this flag is on,
- * politically-relevant messages are additionally queued for the canonical
- * political-sentiment engine, which fills `stance`/`tone`/`target_entity` — the
- * fields the lexicon cannot produce. It is off by default for the same reason
- * ADVICE_ENABLED is: it costs GPU time on a shared 8GB Ollama that the monitor
- * pipeline is already using, and a chat firehose would starve it.
+ * Lexicon analysis always runs. With this flag on, politically-relevant messages
+ * are queued and liveChat/liveChatAnalyzer.js runs each through the canonical
+ * analyzeContent() engine, filling `stance`/`tone`/`target_entity`/`risk_level`.
+ * It runs on the bulk lane of the shared Ollama queue, so live monitoring keeps
+ * priority. Off by default: it costs GPU time.
  */
 const llmEnabled = () => String(process.env.LIVE_CHAT_LLM_ENABLED || '').toLowerCase() === 'true';
 
@@ -291,6 +290,8 @@ const persistChunk = async (stream, messages, engine, tenant) => {
 
     const docs = messages.map((m) => {
         const { fields } = analyzeMessage(m.text, engine, tenant);
+        // Political rows, and rows that only name a party/leader, go to the LLM pass.
+        const queue = llmEnabled() && (fields.is_political || !!fields.entity_candidate);
         return {
             tenant_id: tenantId,
             stream_id: stream.id,
@@ -315,8 +316,8 @@ const persistChunk = async (stream, messages, engine, tenant) => {
             expires_at: fields.is_political ? null : noiseExpiry(),
             // When the LLM is off, lexicon output IS the final answer, so the row
             // is complete. When it is on, political rows are pending a second pass.
-            analysis_status: (fields.is_political && llmEnabled()) ? 'pending' : 'complete',
-            analysis_queued_at: (fields.is_political && llmEnabled()) ? new Date() : null,
+            analysis_status: queue ? 'pending' : 'complete',
+            analysis_queued_at: queue ? new Date() : null,
         };
     });
 
@@ -638,6 +639,7 @@ const watchTenant = async () => {
 const runWatcherOnce = async () => watchTenant();
 
 let scheduled = null;
+let llmScheduled = null;
 
 const startWatcher = async () => {
     if (scheduled) return scheduled;
@@ -654,6 +656,17 @@ const startWatcher = async () => {
         timeoutMs: Number(process.env.LIVE_CHAT_JOB_TIMEOUT_MS || 120000),
     });
 
+    // The LLM pass over queued political messages (same engine as every other source).
+    if (llmEnabled() && !llmScheduled) {
+        llmScheduled = scheduleTenantPipeline({
+            name: 'ytlive-llm',
+            intervalMs: Number(process.env.LIVE_CHAT_LLM_INTERVAL_MS || 15000),
+            startDelayMs: 60000,
+            jobFn: () => require('./liveChat/liveChatAnalyzer').analyzePending(),
+            timeoutMs: Number(process.env.LIVE_CHAT_LLM_JOB_TIMEOUT_MS || 600000),
+        });
+    }
+
     console.log(`[ytlive] watcher started (interval=${intervalMs / 1000}s, llm=${llmEnabled() ? 'on' : 'off'})`);
     return scheduled;
 };
@@ -662,6 +675,10 @@ const stopWatcher = () => {
     if (scheduled) {
         scheduled.stop();
         scheduled = null;
+    }
+    if (llmScheduled) {
+        llmScheduled.stop();
+        llmScheduled = null;
     }
     stopAllPollers();
 };
