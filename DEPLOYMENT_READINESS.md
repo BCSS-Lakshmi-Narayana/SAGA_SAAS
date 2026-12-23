@@ -46,6 +46,9 @@ Key **names** only; values live in each server's `.env`.
 | `SMTP_ENC_KEY` | Same value as the state backend. |
 | `NODE_ENV` | `production`. Drops the localhost CORS origins. |
 | `CORS_ORIGINS` | The superadmin UI origin(s). |
+| `GODADDY_PAT` | GoDaddy Personal Access Token with `domains.domain:read` and `domains.dns:update`. With the two keys below, creating, renaming or deleting a political/state tenant adds, moves or removes its DNS record. Any of the three missing: DNS is left to you. |
+| `TENANT_DNS_ZONE` | The GoDaddy domain, `blurasaga.com`. Must equal the state backend's `TENANT_BASE_DOMAIN`. |
+| `TENANT_DNS_IP` | Public IP of the server that runs the political/state app. |
 | `SEED_ADMIN_PASSWORD` | Needed only if you run the seed script, which now has no default password. |
 
 **Blura engine (`.env.political`)**

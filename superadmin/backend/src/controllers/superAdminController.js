@@ -9,6 +9,7 @@ const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const logger = require('../utils/logger');
 const mailer = require('../utils/mailer');
+const tenantDns = require('../services/tenantDns');
 
 
 // SMTP passwords have their own key, so JWT_SECRET can be rotated without breaking
@@ -126,7 +127,7 @@ const upsertTenantMirror = async (id, type, fields = {}) => {
   try {
     const set = { type, updated_at: new Date(), synced_at: new Date() };
     for (const k of ['slug', 'name', 'status', 'plan', 'client_name', 'client_email', 'client_phone',
-      'branding', 'political_config', 'police_config', 'state_config', 'location_config', 'ai_config', 'saga_backend']) {
+      'branding', 'political_config', 'police_config', 'state_config', 'location_config', 'ai_config', 'saga_backend', 'dns_record_id']) {
       if (fields[k] !== undefined) set[k] = fields[k];
     }
     await TenantMirror.findOneAndUpdate(
@@ -285,6 +286,13 @@ const superAdminController = {
       const sagaBackend = type === 'police' ? 'police_saga' : 'political_state_saga';
       const endpoint = `${backendUrl}/api/super-admin/onboarding/complete`;
 
+      // Refuse a taken address now, before a tenant and its database exist. Police
+      // tenants have their own DNS, which is not managed here.
+      if (type !== 'police') {
+        const problem = await tenantDns.whyNotAvailable(tenantDns.slugFor(tenantData));
+        if (problem) return res.status(409).json({ message: problem });
+      }
+
       // Onboarding builds the tenant's own database — every collection and index
       // the app expects — before it answers, which takes appreciably longer than
       // an ordinary API call (tens of seconds against a remote cluster). The old
@@ -305,8 +313,10 @@ const superAdminController = {
       // stored are written back — never the raw form, which would wipe the defaults
       // the saga filled in (monitoring_languages, branding colours).
       const created = response.data.tenant || {};
+      const dns = type === 'police' ? null : await tenantDns.addRecord(created.slug);
       await upsertTenantMirror(created.id, type, {
         saga_backend: sagaBackend,
+        dns_record_id: dns?.record_id,
         slug: created.slug,
         name: created.name || tenantData.app_name || tenantData.name,
         status: created.status || 'active',
@@ -351,6 +361,7 @@ const superAdminController = {
         tenant: response.data.tenant,
         admin_credentials: response.data.admin_credentials,
         subdomain_url: response.data.subdomain_url,
+        dns,
         system: type
       });
     } catch (error) {
@@ -538,6 +549,15 @@ const superAdminController = {
         return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       }
 
+      // A subdomain change moves the tenant's DNS record with it.
+      const newSlug = type !== 'police' && req.body.slug !== undefined ? String(req.body.slug || '').toLowerCase().trim() : null;
+      const before = newSlug ? await TenantMirror.findOne({ id: tenantId }).select('slug dns_record_id').lean() : null;
+      const renaming = !!before && before.slug !== newSlug;
+      if (renaming) {
+        const problem = await tenantDns.whyNotAvailable(newSlug);
+        if (problem) return res.status(409).json({ message: problem });
+      }
+
       const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}`;
       const response = await axios.put(endpoint, req.body, { headers: svcHeaders(), timeout: 8000 });
 
@@ -545,9 +565,18 @@ const superAdminController = {
       // tenants share this record with the saga's registry, so copy what the saga
       // stored (it rebuilds location_config on a state change), not the request.
       const saved = response.data.tenant || {};
+      let dns = null;
+      if (renaming) {
+        dns = await tenantDns.addRecord(newSlug);
+        // The tenant no longer answers on the old address, so that record goes either way.
+        const removed = await tenantDns.removeRecord(before.slug, before.dns_record_id);
+        if (removed && !removed.ok) dns = { ...dns, ok: false, message: `${dns.message} ${removed.message}` };
+      }
       const pick = (k) => (req.body[k] === undefined ? undefined : (saved[k] !== undefined ? saved[k] : req.body[k]));
       await upsertTenantMirror(tenantId, type, {
         slug: saved.slug,
+        // null when the new address was not added by us: nothing of ours to remove later.
+        dns_record_id: dns ? dns.record_id || null : undefined,
         name: pick('name'),
         plan: pick('plan'),
         client_name: pick('client_name'),
@@ -562,7 +591,7 @@ const superAdminController = {
         ai_config: pick('ai_config')
       });
 
-      res.json({ ok: true, tenant: response.data.tenant, system: type });
+      res.json({ ok: true, tenant: response.data.tenant, dns, system: type });
     } catch (error) {
       console.error('[updateTenant]', error.message);
       res.status(error.response?.status || 500).json({
@@ -582,14 +611,17 @@ const superAdminController = {
         return res.status(403).json({ message: `No permission to manage ${type} tenants` });
       }
 
+      // Read first: for political/state tenants the mirror IS the record being deleted.
+      const mirror = type === 'police' ? null : await TenantMirror.findOne({ id: tenantId }).select('slug dns_record_id').lean();
       const purge = String(req.query.purge || 'false') === 'true';
       const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${tenantId}?purge=${purge}`;
       const response = await axios.delete(endpoint, { headers: svcHeaders(), timeout: 15000 });
 
       // Remove the Super Admin mirror so it never points at a deleted tenant.
       await deleteTenantMirror(tenantId);
+      const dns = await tenantDns.removeRecord(mirror?.slug, mirror?.dns_record_id);
 
-      res.json({ ok: true, ...response.data, system: type });
+      res.json({ ok: true, ...response.data, dns, system: type });
     } catch (error) {
       console.error('[deleteTenant]', error.message);
       res.status(error.response?.status || 500).json({

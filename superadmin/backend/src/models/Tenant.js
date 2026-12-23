@@ -23,6 +23,9 @@ const tenantMirrorSchema = new mongoose.Schema(
     // instead of assuming from `type` alone. Unset on tenants created before this
     // field existed; routing falls back to the pre-merge default for those.
     saga_backend: { type: String, enum: ['political_saga_legacy', 'political_state_saga', 'police_saga'], index: true },
+    // GoDaddy id of the A record services/tenantDns.js added for this tenant. Unset when
+    // the address was set up by hand, so that record is never deleted from here.
+    dns_record_id: { type: String },
     name: { type: String },
     status: { type: String },
     plan: { type: String },
