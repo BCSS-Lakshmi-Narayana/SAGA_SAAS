@@ -9,6 +9,15 @@ const protect = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    // Influencer portal tokens are signed with the same secret. Only a super-admin
+    // token may pass: typ 'superadmin' (new logins) or, for tokens issued before the
+    // marker existed, a permissions object and no influencer role.
+    const isSuperAdminToken = decoded && decoded.role !== 'influencer' && (
+      decoded.typ === 'superadmin'
+      || (decoded.typ === undefined && decoded.permissions && typeof decoded.permissions === 'object'));
+    if (!isSuperAdminToken) {
+      return res.status(403).json({ message: 'Not a super admin token' });
+    }
     req.superAdmin = decoded;
     next();
   } catch (error) {

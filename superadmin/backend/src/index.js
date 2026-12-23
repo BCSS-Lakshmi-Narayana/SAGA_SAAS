@@ -25,7 +25,8 @@ const corsOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'ht
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean)
-  .concat(['http://localhost:3000', 'http://localhost:3001']);
+  // Local saga dev ports only outside production.
+  .concat(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:3000', 'http://localhost:3001']);
 app.use(cors({
   origin: corsOrigins,
   credentials: true,
@@ -46,6 +47,17 @@ require('./services/campaignClosureService').startCampaignClosureScheduler();
 // NOT on disk — i.e. when its module has been moved to S3 and the local copy
 // removed. Everything else falls straight through to static serving, so paths
 // stored before the move keep working unchanged.
+// Uploaded files are user content: no sniffing, and script-capable types are
+// downloaded, never rendered in this origin.
+app.disable('x-powered-by');
+app.use('/uploads', (req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (/\.(html?|xhtml|svg|xml|js|mjs)$/i.test(req.path)) {
+    res.setHeader('Content-Disposition', 'attachment');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
+  next();
+});
 app.use('/uploads', require('./middleware/serveUploads'));
 app.use('/uploads', express.static(require('path').join(__dirname, '../public/uploads')));
 

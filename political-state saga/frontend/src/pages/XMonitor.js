@@ -548,8 +548,8 @@ const XMonitor = () => {
     };
 
     const handleDownload = async (item) => {
+        const toastId = toast.loading('Preparing download...');
         try {
-            const toastId = toast.loading('Preparing download...');
             const tweetUrl = item.content_url || `https://twitter.com/${item.author_handle}/status/${item.source_id}`;
 
             // Send snake_case media_url as expected by backend

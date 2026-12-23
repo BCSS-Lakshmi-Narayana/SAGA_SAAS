@@ -247,9 +247,10 @@ const ConstituencyHeatMap = ({ currentConstituency }) => {
             willChange: 'transform',
           }}
         >
-          {featureData.map((f) => (
+          {/* Names repeat (two Gannavarams), so the index keeps keys unique; geojson order is fixed. */}
+          {featureData.map((f, idx) => (
             <ACPath
-              key={f.key || f.name}
+              key={`${f.key || f.name}-${idx}`}
               dataKey={f.key}
               d={f.d}
               fill={f.fill}

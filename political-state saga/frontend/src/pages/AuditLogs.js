@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { currentAppName } from '../lib/brandTheme';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
@@ -169,7 +170,7 @@ const AuditLogs = () => {
         doc.setTextColor(255, 255, 255);
         doc.setFontSize(24);
         doc.setFont('helvetica', 'bold');
-        doc.text('BLURA - SAGA', 20, 20);
+        doc.text(currentAppName(), 20, 20);
         
         doc.setFontSize(12);
         doc.setFont('helvetica', 'normal');
@@ -239,7 +240,7 @@ const AuditLogs = () => {
             doc.setFontSize(8);
             doc.setTextColor(255, 255, 255);
             doc.text(`Page ${doc.internal.getNumberOfPages()}`, 20, pageHeight - 4);
-            doc.text('BLURA - SAGA SYSTEM', pageSize.width - 20, pageHeight - 4, { align: 'right' });
+            doc.text(currentAppName(), pageSize.width - 20, pageHeight - 4, { align: 'right' });
           }
         });
 

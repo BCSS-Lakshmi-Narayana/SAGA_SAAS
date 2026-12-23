@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Calendar, MapPin, ExternalLink, Rss, Globe, Tag, Clock, Trash2, BookOpen } from 'lucide-react';
+import { Calendar, MapPin, ExternalLink, Rss, Globe, Tag, Clock, Trash2, BookOpen, Languages, Loader2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { cn } from '../../lib/utils';
 import { getNewsStance, getNewsSentiment, needsReview } from '../../lib/sentiment';
 import { VerdictBadge } from '../StanceBadge';
 import { languageChip } from '../../lib/tenantLanguages';
+import api from '../../lib/api';
+import { toast } from 'sonner';
 
 const CATEGORY_CONFIG = {
   crime:       { label: 'Crime',       color: 'bg-red-500    text-white' },
@@ -50,10 +52,44 @@ function timeAgo(date) {
 
 export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
   const [imgError, setImgError] = useState(false);
+  // On-demand translation, the same service the alert cards use (no extra AI key).
+  const [translated, setTranslated] = useState(null);
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [translating, setTranslating] = useState(false);
 
   const pubDate       = article.published_date ? new Date(article.published_date) : null;
-  const displayTitle  = article.title_english || article.title;
-  const displaySummary = article.summary_english || article.summary || article.content;
+  const baseTitle     = article.title_english || article.title;
+  const baseSummary   = article.summary_english || article.summary || article.content;
+  const displayTitle  = showTranslated && translated ? translated.title : baseTitle;
+  const displaySummary = showTranslated && translated ? translated.summary : baseSummary;
+  // Offered when the article is not English and the engine stored no English copy.
+  const canTranslate  = !!article.language && article.language !== 'en' && !article.title_english;
+
+  // Google News titles end in " - <publisher>". Sent whole, Google Translate can return
+  // only that suffix ("- NTV Telugu"), so the headline goes alone and the name is re-attached.
+  const splitPublisher = (title) => {
+    const i = String(title || '').lastIndexOf(' - ');
+    return i > 0 ? [title.slice(0, i), title.slice(i)] : [title, ''];
+  };
+
+  const handleTranslate = async (e) => {
+    e.stopPropagation();
+    if (translated) { setShowTranslated((v) => !v); return; }
+    setTranslating(true);
+    try {
+      const [head, publisher] = splitPublisher(baseTitle);
+      const [t, s] = await Promise.all([
+        api.post('/alerts/translate', { text: head }),
+        baseSummary ? api.post('/alerts/translate', { text: String(baseSummary).slice(0, 2000) }) : null,
+      ]);
+      setTranslated({ title: t.data.translatedText ? t.data.translatedText + publisher : baseTitle, summary: s ? (s.data.translatedText || baseSummary) : baseSummary });
+      setShowTranslated(true);
+    } catch (err) {
+      toast.error('Translation failed. Please try again.');
+    } finally {
+      setTranslating(false);
+    }
+  };
   const catConfig     = CATEGORY_CONFIG[article.category] || CATEGORY_CONFIG.general;
   const langConfig    = languageChip(article.language);
   const hasLocation   = article.detected_location?.location_found;
@@ -186,6 +222,17 @@ export const RssNewsCard = ({ article, onReadMore, onDelete, canDelete }) => {
             </span>
           )}
           <div className="flex items-center gap-2 ml-auto">
+            {canTranslate && (
+              <button
+                type="button"
+                onClick={handleTranslate}
+                disabled={translating}
+                className="flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-violet-700 transition-colors"
+              >
+                {translating ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Languages className="h-2.5 w-2.5" />}
+                {showTranslated ? 'Original' : (translating ? 'Translating…' : 'Translate')}
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onReadMore?.(article); }}

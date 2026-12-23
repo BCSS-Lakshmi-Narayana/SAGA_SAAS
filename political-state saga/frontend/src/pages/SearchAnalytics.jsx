@@ -12,6 +12,9 @@ import { useTenant } from '../context/TenantContext';
 
 const AUTO_REFRESH_MS = 5 * 60 * 1000;
 const MAX_RECENT = 10;
+// One refetch after the last filter change, not one per click. It was never defined,
+// so changing Country or Range after a search threw and blanked the page.
+const FILTER_DEBOUNCE_MS = 400;
 
 const loadJson = (key, fallback) => {
   try {

@@ -34,7 +34,6 @@ import { cn } from '../lib/utils';
 import { Progress } from '../components/ui/progress';
 import { TwitterAlertCard } from '../components/AlertCards';
 import InstagramReelCard from '../components/InstagramReelCard';
-import StoryViewer from '../components/StoryViewer';
 import AddSourceModal from '../components/AddSourceModal';
 import { VideoModal } from '../components/YoutubeVideoModal';
 import * as XLSX from 'xlsx';
@@ -799,13 +798,6 @@ const Sources = () => {
       console.error('Failed to fetch stories:', e);
       setInstagramStories([]);
     } finally { setStoriesLoading(false); }
-  };
-
-  const openStoryViewer = (story, stories) => {
-    const idx = stories.findIndex(s => (s.id || s._id) === (story.id || story._id));
-    setStoryViewerStories(stories);
-    setStoryViewerIndex(idx >= 0 ? idx : 0);
-    setStoryViewerOpen(true);
   };
 
   const fetchVideoComments = async (video) => {

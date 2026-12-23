@@ -82,7 +82,12 @@ const TenantOnboarding = () => {
     send_email: true,       // send welcome email check
     // political
     politician_name: '',
+    politician_aliases: '', // comma-separated spellings / short names
     party_name: '',
+    party_aliases: '',      // comma-separated short codes, e.g. "BJP"
+    opposition_parties: '', // comma-separated opposition party codes
+    client_in_power: '',    // 'yes' | 'no' — required: decides who unnamed complaints blame
+    monitoring_languages: '', // optional codes; blank = English + the state's language
     constituency: '',
     state: '',
     state_slug: '',       // state product: chosen state's map slug
@@ -145,6 +150,9 @@ const TenantOnboarding = () => {
       }
     }
     if (step === 2 && form.type === 'political') {
+      if (!form.politician_name.trim()) { setError('Politician name is required.'); return false; }
+      if (!form.party_name.trim()) { setError('Party name is required.'); return false; }
+      if (!form.client_in_power) { setError('Say whether the politician’s party holds office — it decides who is blamed for unnamed civic complaints.'); return false; }
       if (!form.state.trim()) { setError('State is required.'); return false; }
       if (!form.state_slug) { setError("Constituency Map state is required — the selected state has no constituency map data, pick a different state."); return false; }
     }
@@ -175,11 +183,18 @@ const TenantOnboarding = () => {
       // derives a unique slug from the name.
       if (form.subdomain.trim()) payload.subdomain = sanitizeSlug(form.subdomain);
       if (form.type === 'political') {
+        const csv = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
         payload.political_config = {
-          politician_name: form.politician_name,
-          party_name: form.party_name,
+          politician_name: form.politician_name.trim(),
+          politician_aliases: csv(form.politician_aliases),
+          party_name: form.party_name.trim(),
+          party_aliases: csv(form.party_aliases),
+          opposition_parties: csv(form.opposition_parties),
+          client_in_power: form.client_in_power === 'yes',
+          ...(csv(form.monitoring_languages).length ? { monitoring_languages: csv(form.monitoring_languages).map((l) => l.toLowerCase()) } : {}),
           constituency: form.constituency,
           state: form.state,
+          state_slug: form.state_slug,
           // AI / Sentiment Context feature disabled per request — not sent for any product type.
           // ai_context: form.ai_context,
         };
@@ -195,6 +210,10 @@ const TenantOnboarding = () => {
             ac_keys: form.map_selection.ac_keys,
             districts: form.map_selection.districts,
           };
+        } else if (form.state_slug) {
+          // No seat picked: the backend seeds the whole state's map.
+          payload.location_selection = { state_slug: form.state_slug, state: form.state };
+          payload.state_slug = form.state_slug;
         }
       } else if (form.type === 'state') {
         payload.state_config = {
@@ -272,7 +291,7 @@ const TenantOnboarding = () => {
               Go to Tenants
             </button>
             <button
-              onClick={() => { setResult(null); setStep(0); setRosterStep('ask'); setForm({ type: 'political', name: '', client_email: '', password: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
+              onClick={() => { setResult(null); setStep(0); setRosterStep('ask'); setForm({ type: 'political', name: '', subdomain: '', client_email: '', password: '', politician_aliases: '', party_aliases: '', opposition_parties: '', client_in_power: '', monitoring_languages: '', politician_name: '', party_name: '', constituency: '', state: '', department_name: '', commandant_name: '', districts: [] }); }}
               className="px-6 py-2.5 rounded-xl font-bold text-xs text-gray-600 border border-gray-200 hover:bg-gray-100 transition">
               Create Another
             </button>
@@ -490,14 +509,38 @@ const TenantOnboarding = () => {
             <div className="space-y-5">
               {form.type === 'political' ? (
                 <>
-                  <Field label="Politician Name" icon={User}>
+                  <Field label="Politician Name" icon={User} required>
                     <input value={form.politician_name} onChange={(e) => set('politician_name', e.target.value)}
                       placeholder="e.g. the leader you are tracking" className={inputCls} />
                   </Field>
+                  <Field label="Other names / spellings (comma-separated)" icon={null}>
+                    <input value={form.politician_aliases} onChange={(e) => set('politician_aliases', e.target.value)}
+                      placeholder="e.g. full name spellings, native-script name, @officialhandle" className={inputCls} />
+                    <p className="text-xs text-gray-500 mt-1">Avoid a first name or surname on its own: it also matches other people with that name.</p>
+                  </Field>
                   <div className="grid grid-cols-2 gap-4">
-                    <Field label="Party Name" icon={null}>
+                    <Field label="Party Name" icon={null} required>
                       <input value={form.party_name} onChange={(e) => set('party_name', e.target.value)}
                         placeholder="e.g. BJP" className={inputCls} />
+                    </Field>
+                    <Field label="Party short codes (comma-separated)" icon={null}>
+                      <input value={form.party_aliases} onChange={(e) => set('party_aliases', e.target.value)}
+                        placeholder="e.g. BJP" className={inputCls} />
+                    </Field>
+                    <Field label="Opposition parties (comma-separated)" icon={null}>
+                      <input value={form.opposition_parties} onChange={(e) => set('opposition_parties', e.target.value)}
+                        placeholder="parties this leader is opposed to" className={inputCls} />
+                    </Field>
+                    <Field label="Does the party hold office?" icon={null} required>
+                      <select value={form.client_in_power} onChange={(e) => set('client_in_power', e.target.value)} className={inputCls}>
+                        <option value="">Select…</option>
+                        <option value="yes">Yes — in government</option>
+                        <option value="no">No — in opposition</option>
+                      </select>
+                    </Field>
+                    <Field label="Monitoring languages (optional codes)" icon={null}>
+                      <input value={form.monitoring_languages} onChange={(e) => set('monitoring_languages', e.target.value)}
+                        placeholder="blank = English + the state's language, e.g. en, te" className={inputCls} />
                     </Field>
                     <Field label="Constituency" icon={null}>
                       <input value={form.constituency} onChange={(e) => set('constituency', e.target.value)}
@@ -663,6 +706,8 @@ const TenantOnboarding = () => {
                 <ReviewSection title="Political Config">
                   {form.politician_name && <ReviewRow label="Politician" value={form.politician_name} />}
                   {form.party_name && <ReviewRow label="Party" value={form.party_name} />}
+                  {form.client_in_power && <ReviewRow label="Holds office" value={form.client_in_power === 'yes' ? 'Yes — in government' : 'No — in opposition'} />}
+                  {form.opposition_parties && <ReviewRow label="Opposition" value={form.opposition_parties} />}
                   {form.constituency && <ReviewRow label="Constituency" value={form.constituency} />}
                   {form.state && <ReviewRow label="State" value={form.state} />}
                 </ReviewSection>

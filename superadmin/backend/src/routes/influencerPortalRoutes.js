@@ -8,11 +8,15 @@ const influencerPortalController = require('../controllers/influencerPortalContr
 const { protectInfluencer, requireApproved } = require('../middleware/influencerAuthMiddleware');
 
 // Public — registration & login for the self-service influencer portal.
-router.post('/auth/register', influencerAuthController.register);
-router.post('/auth/login', influencerAuthController.login);
-router.post('/auth/verify-otp', influencerAuthController.verifyOtp);
-router.post('/auth/forgot-password', influencerAuthController.forgotPassword);
-router.post('/auth/reset-password/:token', influencerAuthController.resetPassword);
+const { rateLimit } = require('../middleware/rateLimit');
+const emailKey = (req) => String((req.body && req.body.email) || '').toLowerCase();
+const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, keyFn: emailKey });
+const mailLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 5 });
+router.post('/auth/register', mailLimit, influencerAuthController.register);
+router.post('/auth/login', authLimit, influencerAuthController.login);
+router.post('/auth/verify-otp', authLimit, influencerAuthController.verifyOtp);
+router.post('/auth/forgot-password', mailLimit, influencerAuthController.forgotPassword);
+router.post('/auth/reset-password/:token', authLimit, influencerAuthController.resetPassword);
 router.get('/auth/reset-password/:token/verify', influencerAuthController.verifyResetToken);
 
 // Configure upload directory for influencer screenshots
@@ -31,7 +35,7 @@ const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB limit
   fileFilter: (req, file, cb) => {
-    const ok = /^image\//.test(file.mimetype);
+    const ok = (/^image\//.test(file.mimetype) && !/svg/i.test(file.mimetype));
     cb(ok ? null : new Error('Only image files are allowed'), ok);
   },
 });
@@ -52,7 +56,7 @@ const docUpload = multer({
   }),
   limits: { fileSize: 10 * 1024 * 1024 }, // matches the 10 MB the portal advertises
   fileFilter: (req, file, cb) => {
-    const ok = /^image\//.test(file.mimetype) || file.mimetype === 'application/pdf';
+    const ok = (/^image\//.test(file.mimetype) && !/svg/i.test(file.mimetype)) || file.mimetype === 'application/pdf';
     cb(ok ? null : new Error('Only PDF, PNG or JPG files are accepted.'), ok);
   },
 });
@@ -75,6 +79,7 @@ router.use(protectInfluencer);
 
 router.get('/me', influencerAuthController.getMe);
 router.put('/profile', influencerAuthController.updateProfile);
+router.get('/locations', influencerPortalController.listLocations);
 router.post('/profile/upload-screenshot', upload.single('file'), influencerPortalController.uploadAndOcrScreenshot);
 router.put('/profile/password', influencerAuthController.changePassword);
 
@@ -93,12 +98,15 @@ router.put('/notifications/:id/read', influencerPortalController.markNotificatio
 router.get('/campaigns', requireApproved, influencerPortalController.listOpenCampaigns);
 router.post('/campaigns/:id/bid', requireApproved, influencerPortalController.placeBid);
 router.post('/campaigns/:id/accept', requireApproved, influencerPortalController.acceptOffer);
+router.put('/bids/:id', requireApproved, influencerPortalController.updateBid);
 router.delete('/bids/:id', requireApproved, influencerPortalController.withdrawBid);
 router.get('/bids', requireApproved, influencerPortalController.myBids);
 
 // Assignments + post metrics.
 router.get('/assignments', requireApproved, influencerPortalController.myAssignments);
+router.post('/assignments/:id/posts/extract-metrics', requireApproved, upload.single('file'), influencerPortalController.extractPostMetrics);
 router.post('/assignments/:id/posts', requireApproved, influencerPortalController.submitPost);
+router.put('/assignments/:id/complete', requireApproved, influencerPortalController.completeAssignment);
 router.get('/posts', requireApproved, influencerPortalController.listMyPosts);
 
 // Chat / Messages (direct with Super Admin)
@@ -117,7 +125,13 @@ const chatStorage = multer.diskStorage({
 });
 const chatUpload = multer({
   storage: chatStorage,
-  limits: { fileSize: 20 * 1024 * 1024 } // 20 MB limit
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB limit
+  // Script-capable files (HTML, SVG, XML, JS, executables) are refused.
+  fileFilter: (req, file, cb) => {
+    const bad = /\.(html?|xhtml|svg|xml|js|mjs|exe|bat|cmd|sh|php)$/i.test(file.originalname || '')
+      || /(text\/html|image\/svg|xml|javascript)/i.test(file.mimetype || '');
+    return bad ? cb(new Error('File type not allowed')) : cb(null, true);
+  }
 });
 
 router.get('/chat', chatController.listPortalMessages);

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { resolveMediaUrl, pageTenantSlug } from '../lib/api';
 
 const TenantContext = createContext();
 
@@ -38,11 +39,27 @@ export const TenantProvider = ({ children }) => {
 
   // Apply branding variables as soon as tenant state is available (from cache or server)
   useEffect(() => {
-    if (tenant?.branding) {
-      applyCSSVariables(tenant.branding);
-      updateDocumentTitle(tenant.branding.app_name);
-      updateFavicon(tenant.branding.favicon_url);
+    if (!tenant) return;
+    const branding = tenant.branding || {};
+    applyCSSVariables(branding);
+    // The tab shows exactly the Application Name set in Super Admin (or the
+    // tenant name), and the tenant's own image: a dedicated favicon if one was
+    // uploaded, else the same picture the login page shows (navbar logo, then
+    // the map-page portrait). Relative /uploads paths resolve to the backend.
+    const title = String(branding.app_name || tenant.name || '').trim();
+    const icon = resolveMediaUrl(branding.favicon_url || branding.logo_url || branding.politician_photo_url || '');
+    updateDocumentTitle(title);
+    updateFavicon(icon);
+    if (branding.primary_color) {
+      const tc = document.querySelector("meta[name='theme-color']");
+      if (tc) tc.setAttribute('content', branding.primary_color);
     }
+    // index.html applies these before React loads on the next visit.
+    try {
+      localStorage.setItem('tenantHeadBranding', JSON.stringify({
+        host: window.location.host, title, icon, color: branding.primary_color || '',
+      }));
+    } catch (_) { /* storage full or blocked: first paint stays generic */ }
   }, [tenant]);
 
   const fetchTenantConfig = async (isRefetch = false, allowSlugFallback = true) => {
@@ -72,7 +89,8 @@ export const TenantProvider = ({ children }) => {
         // Stale tenant slug: the cached slug points to a tenant that no longer
         // exists (e.g. deleted from super admin). Clear it and retry once so the
         // backend resolves the DEFAULT_TENANT_SLUG instead of staying broken.
-        if (response.status === 403 && tenantSlug && allowSlugFallback) {
+        // Never on a tenant subdomain: that would open a different tenant there.
+        if (response.status === 403 && tenantSlug && allowSlugFallback && !pageTenantSlug()) {
           localStorage.removeItem('tenantSlug');
           localStorage.removeItem('cachedTenantBranding');
           return fetchTenantConfig(isRefetch, false);
@@ -143,15 +161,20 @@ export const TenantProvider = ({ children }) => {
   const updateDocumentTitle = (appName) => {
     if (appName) {
       document.title = appName;
+      const meta = document.querySelector("meta[name='application-name']");
+      if (meta) meta.setAttribute('content', appName);
+      const apple = document.querySelector("meta[name='apple-mobile-web-app-title']");
+      if (apple) apple.setAttribute('content', appName);
     }
   };
 
   const updateFavicon = (faviconUrl) => {
-    if (faviconUrl) {
-      let link = document.querySelector("link[rel='icon']");
+    if (!faviconUrl) return;
+    for (const rel of ['icon', 'apple-touch-icon']) {
+      let link = document.querySelector(`link[rel='${rel}']`);
       if (!link) {
         link = document.createElement('link');
-        link.rel = 'icon';
+        link.rel = rel;
         document.head.appendChild(link);
       }
       link.href = faviconUrl;
@@ -180,7 +203,7 @@ export const TenantProvider = ({ children }) => {
       return tenant?.political_config?.location_keywords || [];
     },
     get appName() {
-      return tenant?.branding?.app_name || 'Watch';
+      return tenant?.branding?.app_name || tenant?.name || 'Political Watch';
     },
     get slug() {
       return tenant?.slug || 'default';
@@ -201,7 +224,8 @@ export const TenantProvider = ({ children }) => {
       return tenant?.branding?.politician_photo_url || '';
     },
     get faviconUrl() {
-      return tenant?.branding?.favicon_url || '';
+      const b = tenant?.branding || {};
+      return resolveMediaUrl(b.favicon_url || b.logo_url || b.politician_photo_url || '');
     },
     get locationConfig() {
       return tenant?.location_config || {};

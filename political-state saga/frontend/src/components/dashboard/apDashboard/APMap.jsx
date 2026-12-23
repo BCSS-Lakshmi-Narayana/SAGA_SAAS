@@ -92,7 +92,8 @@ const APMap = ({ mapData, loading: statsLoading, onConstituencyClick, filters })
   // constituencies — see tenantController.scopeLocationConfig.
   const userScoped = tenant?.location_config?.scoped_to_user === true;
 
-  const stateSlug = tenant ? (scope.stateSlug || 'telangana') : null;
+  // No configured state → no map, never another state's map.
+  const stateSlug = tenant ? (scope.stateSlug || null) : null;
 
   const getCandidateForConstituency = useCallback((acName) => {
     if (!acName) return null;

@@ -99,11 +99,12 @@ const SearchControls = ({
   recent = [],
   onClearRecent
 }) => {
-  const { politicianName, partyName, constituency } = useTenant();
+  const { politicianName, partyName, constituency, tenant } = useTenant();
+  const stateName = tenant?.state_config?.state || tenant?.political_config?.state || tenant?.location_config?.state_name || '';
 
   const EXAMPLES = [
     ...(politicianName ? [politicianName, `${politicianName} speech`, `${politicianName} news`] : []),
-    ...(partyName ? [`${partyName} Telangana`] : []),
+    ...(partyName ? [stateName ? `${partyName} ${stateName}` : partyName] : []),
     ...(constituency ? [`${constituency} MP`] : []),
     ...DEFAULT_EXAMPLES
   ];

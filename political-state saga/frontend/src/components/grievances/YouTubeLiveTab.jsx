@@ -488,6 +488,14 @@ export const YouTubeLiveTab = () => {
     const [channels, setChannels] = useState([]);
     const [selectedStreamId, setSelectedStreamId] = useState(null);
     const [messages, setMessages] = useState([]);
+    // Ids of messages still waiting for the LLM pass, read by the slow refresh tick.
+    const pendingIdsRef = useRef([]);
+    useEffect(() => {
+        pendingIdsRef.current = messages
+            .filter((m) => m.analysis_status === 'pending' || m.analysis_status === 'analyzing')
+            .map((m) => m.id)
+            .slice(0, 200);
+    }, [messages]);
     const [stats, setStats] = useState({ total: 0, political: 0, sentiment: { positive: 0, neutral: 0, negative: 0 }, live_streams: 0 });
     const [topAuthors, setTopAuthors] = useState([]);
 
@@ -707,7 +715,18 @@ export const YouTubeLiveTab = () => {
             await Promise.all([
                 loadStats(selectedStreamId, filtersRef.current.videoId),
                 loadChannels(),
+                refreshPending(),
             ]).catch(() => {});
+        };
+
+        // Messages still being analysed: re-read them so their verdict appears.
+        const refreshPending = async () => {
+            const ids = pendingIdsRef.current;
+            if (!ids.length) return;
+            const { data } = await api.get('/youtube-live/messages', { params: { ids: ids.join(','), limit: 200 } });
+            const byId = new Map((data.messages || []).map((m) => [m.id, m]));
+            if (!byId.size) return;
+            setMessages((prev) => prev.map((pm) => byId.get(pm.id) || pm));
         };
 
         const fast = setInterval(tick, POLL_MS);

@@ -112,7 +112,7 @@ const SuggestionReportDetailView = ({ report, onUpdate }) => {
     const handleGeneratePdf = async () => {
         setPdfGenerating(true);
         try {
-            const res = await api.post(`/suggestions/${report?.id || report?.unique_code}/generate-pdf`);
+            const res = await api.post(`/suggestion/reports/${report?.id || report?.unique_code}/generate-pdf`);
             const url = res.data?.pdf_url;
             if (url) {
                 setPdfUrl(url);

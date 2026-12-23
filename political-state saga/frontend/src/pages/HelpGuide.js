@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { currentAppName } from '../lib/brandTheme';
 import {
   LayoutDashboard,
   Rss,
@@ -39,7 +40,6 @@ const HelpGuide = () => {
 
       {/* Premium Hero Section */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white shadow-2xl border border-slate-700/50">
-        <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-20 brightness-100 contrast-150"></div>
         <div className="absolute -top-24 -right-24 h-96 w-96 rounded-full bg-blue-500/20 blur-3xl"></div>
         <div className="absolute -bottom-24 -left-24 h-96 w-96 rounded-full bg-amber-500/10 blur-3xl"></div>
 
@@ -48,10 +48,10 @@ const HelpGuide = () => {
             Official Documentation
           </Badge>
           <h1 className="text-4xl md:text-6xl font-bold tracking-tight bg-clip-text text-transparent bg-gradient-to-b from-white to-white/70">
-            SAGA Master Guide
+            {currentAppName()} Guide
           </h1>
           <p className="text-lg md:text-xl text-slate-300 max-w-2xl mx-auto leading-relaxed">
-            The complete operational manual for BLURA - SAGA.
+            The complete operational manual for {currentAppName()}.
             Master the tools of social sentiment and goodwill analysis.
           </p>
 
@@ -388,9 +388,6 @@ const HelpGuide = () => {
       <div className="border-t pt-12 mt-12 text-center space-y-4">
         <h3 className="font-semibold text-lg">Still need help?</h3>
         <p className="text-muted-foreground">Contact the System Administrator for technical support or access requests.</p>
-        <Button variant="ghost" className="text-sm">
-          support@blurahub.internal
-        </Button>
       </div>
     </div>
   );
