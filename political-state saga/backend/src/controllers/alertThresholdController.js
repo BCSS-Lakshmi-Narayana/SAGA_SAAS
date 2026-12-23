@@ -34,7 +34,7 @@ const getAlertThresholds = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const createAlertThreshold = async (req, res) => {
     try {
-        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst'])) {
+        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst', 'admin', 'tenant_admin'])) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
@@ -70,7 +70,7 @@ const createAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const updateAlertThreshold = async (req, res) => {
     try {
-        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst'])) {
+        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst', 'admin', 'tenant_admin'])) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
@@ -84,6 +84,7 @@ const updateAlertThreshold = async (req, res) => {
             ...req.body,
             updated_at: new Date()
         };
+        delete updateDoc.tenant_id; delete updateDoc.id; delete updateDoc._id; // identity is not editable
 
         const updatedThreshold = await AlertThreshold.findOneAndUpdate(
             { ...withTenant(req), id: req.params.id },
@@ -105,7 +106,7 @@ const updateAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const deleteAlertThreshold = async (req, res) => {
     try {
-        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst'])) {
+        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst', 'admin', 'tenant_admin'])) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 
@@ -130,7 +131,7 @@ const deleteAlertThreshold = async (req, res) => {
 // @access  Private (Admin/Analyst)
 const bulkUpdateThresholds = async (req, res) => {
     try {
-        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst'])) {
+        if (!hasAnyRole(req.user.role, ['superadmin', 'analyst', 'admin', 'tenant_admin'])) {
             return res.status(403).json({ message: 'Insufficient permissions' });
         }
 

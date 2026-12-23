@@ -122,7 +122,13 @@ const identityOf = (candidate, rulingParty) => (candidate
     }
   : { name: null, party: null, alliance: null, criminalCases: null, education: null, assets: null });
 
-const rulingPartyOf = (geo) => geo.tenant?.state_config?.party_name || geo.tenant?.political_config?.party_name || null;
+// The client's party is "Ruling" only when it holds office (political_config.
+// client_in_power, which the roster editor writes for both tenant types).
+const rulingPartyOf = (geo) => {
+  const t = geo.tenant || {};
+  if (t.political_config && t.political_config.client_in_power === false) return null;
+  return t.state_config?.party_name || t.political_config?.party_name || null;
+};
 
 /**
  * Resolves an inbound seat param against the tenant's configured geography so

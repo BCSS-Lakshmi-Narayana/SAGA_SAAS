@@ -33,7 +33,7 @@ const getSettings = async (req, res) => {
 // @access  Private (Admin/Analyst only)
 const updateSettings = async (req, res) => {
   try {
-    if (!hasAnyRole(req.user.role, ['superadmin', 'analyst'])) {
+    if (!hasAnyRole(req.user.role, ['superadmin', 'analyst', 'admin', 'tenant_admin'])) {
       return res.status(403).json({ message: 'Insufficient permissions' });
     }
 

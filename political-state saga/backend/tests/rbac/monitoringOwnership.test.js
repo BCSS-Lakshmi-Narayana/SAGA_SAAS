@@ -293,7 +293,7 @@ test('F. the fields exist and the controllers use them', async (t) => {
     const routes = read('routes/youtube.routes.js');
     assert.ok(!/Keyword\.find\(\{ is_active: true \}\)/.test(routes),
       'an unscoped read hands this tenant every other tenant\'s keywords in shared-DB mode');
-    assert.match(routes, /Keyword\.find\(withTenant\(req, \{ is_active: true \}\)\)/);
-    assert.match(routes, /require\('\.\.\/utils\/tenantFilter'\)/);
+    // The sync delegates to the monitor's scanner, which reads the tenant's own keywords.
+    assert.match(routes, /scanSourceOnce\(source\)/);
   });
 });

@@ -114,8 +114,6 @@ const login = async (req, res) => {
     // prompt and chose to take over — revoke the old session and log in.
     const force = req.body.force === true || req.body.force === 'true';
 
-    console.log('[LOGIN] Attempting login for:', email);
-
     // Check for user email - try direct match first, then regex.
     // `+active_session` opts the normally-hidden session field into the query so
     // we can detect an existing live session.
@@ -127,19 +125,14 @@ const login = async (req, res) => {
       user = await User.findOne({ email: emailLookup }).select('+active_session');
     }
 
-    console.log('[LOGIN] User found:', user ? user.email : 'NOT FOUND');
-
     if (!user) {
-      console.log('[LOGIN] User not found, returning 401');
       await logFailedLogin(req, null, 'user_not_found', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
     const passwordMatch = await bcrypt.compare(password, user.password);
-    console.log('[LOGIN] Password match:', passwordMatch);
 
     if (!passwordMatch) {
-      console.log('[LOGIN] Password mismatch, returning 401');
       await logFailedLogin(req, user, 'invalid_password', email);
       return res.status(401).json({ message: 'Invalid credentials' });
     }
@@ -282,10 +275,10 @@ const logout = async (req, res) => {
 // @access  Private
 const getMe = async (req, res) => {
   try {
-    console.log('[getMe] Called with req.user:', req.user?.email);
+    console.log('[getMe] Called with req.user:', req.user?.id);
     // Ensure we have the complete user object
     const user = await User.findOne({ id: req.user.id }).select('-password');
-    console.log('[getMe] User found:', user ? user.email : 'null');
+    console.log('[getMe] User found:', user ? user.id : 'null');
     if (!user) {
       console.log('[getMe] User not found, returning 404');
       return res.status(404).json({ message: 'User not found' });
@@ -328,7 +321,20 @@ const forgotPassword = async (req, res) => {
     user.passwordResetExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
     await user.save();
 
-    const origin = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : null) || 'http://localhost:3000';
+    // The reset link must point at this tenant's own site. Origin/Referer are
+    // caller-controlled, so they are used only when they name the host this
+    // request was resolved on (or the tenant's configured domain).
+    const allowedHosts = new Set([req.hostname, req.tenant && req.tenant.domain]
+      .filter(Boolean).map(h => String(h).toLowerCase()));
+    let origin = null;
+    for (const candidate of [req.headers.origin, req.headers.referer]) {
+      if (!candidate || origin) continue;
+      try {
+        const u = new URL(candidate);
+        if (allowedHosts.has(u.hostname.toLowerCase())) origin = u.origin;
+      } catch (_) { /* malformed header: ignore */ }
+    }
+    if (!origin) origin = (process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
     const resetUrl = `${origin}/reset-password/${rawToken}`;
 
     const Settings = require('../models/Settings');
@@ -361,7 +367,10 @@ const forgotPassword = async (req, res) => {
           const decryptGlobalPassword = (encryptedText) => {
             try {
               const crypto = require('crypto');
-              const key = ('f022c0e59ba42539e5b3fb1f63cf8f24e6035b7b2152d91607e75c47dcb613b2').padEnd(32, '0').slice(0, 32);
+              // The superadmin encrypts the global SMTP password with SMTP_ENC_KEY. The key
+              // used to be a literal here (the superadmin JWT secret); it now comes from env only.
+              if (!process.env.SMTP_ENC_KEY) { console.warn('[forgotPassword] SMTP_ENC_KEY not set; cannot decrypt the global SMTP password.'); return null; }
+              const key = process.env.SMTP_ENC_KEY.padEnd(32, '0').slice(0, 32);
               let parts = encryptedText.split(':');
               if (parts.length !== 2) return encryptedText;
               let iv = Buffer.from(parts.shift(), 'hex');
@@ -371,7 +380,8 @@ const forgotPassword = async (req, res) => {
               decrypted = Buffer.concat([decrypted, decipher.final()]);
               return decrypted.toString();
             } catch (err) {
-              return encryptedText;
+              // Never hand ciphertext to the SMTP login as if it were the password.
+              return null;
             }
           };
           

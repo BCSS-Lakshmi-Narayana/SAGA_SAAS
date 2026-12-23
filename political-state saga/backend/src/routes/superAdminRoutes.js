@@ -11,7 +11,9 @@ const serviceKeyAuth = (req, res, next) => {
   if (!expected) {
     return res.status(500).json({ message: 'SUPER_ADMIN_SERVICE_KEY not configured on this server' });
   }
-  if (!provided || provided !== expected) {
+  const a = Buffer.from(String(provided || ''));
+  const b = Buffer.from(String(expected));
+  if (!provided || a.length !== b.length || !require('crypto').timingSafeEqual(a, b)) {
     return res.status(403).json({ message: 'Invalid or missing service key' });
   }
   next();

@@ -62,7 +62,7 @@ const requirePageFeature = (pagePath, featureId) => {
       return next();
     } catch (err) {
       // Fail closed — a permission-resolution failure must never grant access.
-      console.error(`[FeatureAccess] ${page}:${featureId} check failed for ${req.user?.email}: ${err.message}`);
+      console.error(`[FeatureAccess] ${page}:${featureId} check failed for ${req.user?.id}: ${err.message}`);
       return res.status(500).json({ message: 'Permission check failed' });
     }
   };

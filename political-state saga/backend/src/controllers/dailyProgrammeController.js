@@ -180,9 +180,10 @@ const updateProgramme = async (req, res) => {
             return res.status(404).json({ message: 'Programme not found' });
         }
 
+        const { tenant_id: _t, id: _i, _id: _o, ...editable } = req.body || {}; // identity is not editable
         const updated = await DailyProgramme.findOneAndUpdate(
             withTenant(req, { id: req.params.id }),
-            { ...req.body, updatedAt: new Date() },
+            { ...editable, updatedAt: new Date() },
             { new: true }
         );
 

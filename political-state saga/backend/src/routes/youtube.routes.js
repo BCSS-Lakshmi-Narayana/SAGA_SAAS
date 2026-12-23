@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const youtubeService = require('../services/youtube.service');
-const analysisService = require('../services/analysisService');
 const Source = require('../models/Source');
 const Content = require('../models/Content');
 const Comment = require('../models/Comment');
@@ -215,12 +214,6 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
         const source = await Source.findOne({ id: req.params.id });
         if (!source) return res.status(404).json({ message: 'Source not found' });
 
-        const settings = await Settings.findOne({ id: 'global_settings' });
-        // Tenant-scoped: an unscoped read would hand this tenant's channel sync
-        // every other tenant's keywords in shared-DB mode, where the connection
-        // alone scopes nothing.
-        const activeKeywords = await Keyword.find(withTenant(req, { is_active: true }));
-
         // Always fetch latest channel stats during sync
         const details = await youtubeService.getChannelDetails(source.identifier);
 
@@ -244,150 +237,16 @@ router.post('/channels/:id/sync', mockUser, async (req, res) => {
 
         await source.save();
 
-        const videos = await youtubeService.getVideosFromPlaylist(source.youtube_metadata.upload_playlist_id, 10);
-
-        let newCount = 0;
-        let processedCount = 0;
-
-        for (const video of videos) {
-            processedCount++;
-            const existing = await Content.findOne({ content_id: video.id });
-            if (!existing) {
-                // Use Python threat detection model via analysisService
-                const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
-                const { risk_score: maxScore, risk_level: riskLevel, evidence, triggered_keywords, intent, reasons, highlights } = analysisResult;
-
-                const alertRiskLevel = maxScore >= (settings?.high_risk_threshold ?? 70) ? 'HIGH' : 'MEDIUM';
-
-                const newContent = new Content({
-                    source_id: source.id,
-                    platform: 'youtube',
-                    content_id: video.id,
-                    content_url: `https://www.youtube.com/watch?v=${video.id}`,
-                    text: video.title + '\n' + video.description,
-                    author: video.channelTitle,
-                    author_handle: video.channelId,
-                    published_at: video.publishedAt,
-                    duration: video.duration,
-                    thumbnails: video.thumbnails,
-                    tags: video.tags,
-                    category_id: video.categoryId,
-                    risk_score: maxScore,
-                    risk_level: riskLevel,
-                    threat_intent: intent || 'Neutral',
-                    threat_reasons: reasons || [],
-                    risk_factors: evidence,
-                    engagement: {
-                        views: video.statistics.viewCount,
-                        likes: video.statistics.likeCount,
-                        comments: video.statistics.commentCount
-                    }
-                });
-                await newContent.save();
-                newCount++;
-
-                // Create detailed analysis record
-                const analysisDoc = await Analysis.create({
-                    content_id: newContent.content_id,
-                    violence_score: analysisResult.violence_score || 0,
-                    threat_score: analysisResult.threat_score || 0,
-                    hate_score: analysisResult.hate_score || 0,
-                    sentiment: analysisResult.sentiment || 'neutral',
-                    sentiment_score: analysisResult.sentiment_score,
-                    risk_level: riskLevel,
-                    triggered_keywords: triggered_keywords || [],
-                    explanation: analysisResult.explanation || 'Analyzed by threat detection model.'
-                });
-
-                // Create Alert when threat detected
-                if ((triggered_keywords && triggered_keywords.length > 0) || maxScore >= (settings?.medium_risk_threshold ?? 40)) {
-                    const existingAlert = await Alert.findOne({ platform: 'youtube', content_url: newContent.content_url });
-                    if (!existingAlert) {
-                        // Build detailed description
-                        let description = '';
-                        if (intent && intent !== 'Neutral') description += `**Intent:** ${intent}\n`;
-                        if (reasons && reasons.length > 0) {
-                            description += `**Why flagged:**\n${reasons.map(r => `• ${r}`).join('\n')}\n`;
-                        }
-                        if (highlights && highlights.length > 0) {
-                            description += `**Flagged terms:** ${highlights.join(', ')}\n`;
-                        }
-                        description += `**Risk Score:** ${maxScore}%`;
-                        
-                        if (!description.trim()) {
-                            description = `Matched keywords in video "${video.title}". Score: ${maxScore}/100.`;
-                        }
-
-                        await Alert.create({
-                            // Alert.tenant_id is `required: true`, and this call
-                            // never set it — so every alert this route tried to
-                            // raise failed validation and no YouTube keyword
-                            // alert from this path has ever been written.
-                            tenant_id: newContent.tenant_id,
-                            content_id: newContent.id,
-                            // Where the post happened — see Alert.detected_location.
-                            detected_location: newContent.detected_location || undefined,
-                            analysis_id: analysisDoc.id,
-                            risk_level: alertRiskLevel,
-                            published_at: newContent.published_at || null,
-                            title: `${alertRiskLevel} Risk: ${intent || 'Threat Detected'} - ${source.display_name}`,
-                            description,
-                            threat_details: {
-                                intent: intent || 'Unknown',
-                                reasons: [
-                                    ...((analysisResult.violated_policies || []).map(p => p.policy_name || p.name).filter(Boolean)),
-                                    ...((analysisResult.legal_sections || []).map(l => `${l.act} ${l.section}`).filter(Boolean)),
-                                    ...(reasons || [])
-                                ],
-                                highlights: highlights || [],
-                                risk_score: maxScore,
-                                confidence: analysisResult.confidence || 0
-                            },
-                            violated_policies: analysisResult.violated_policies || [],
-                            legal_sections: analysisResult.legal_sections || [],
-                            complaint_text: analysisResult.complaint_text || '',
-                            classification_explanation: analysisResult.explanation || '',
-                            content_url: newContent.content_url,
-                            platform: 'youtube',
-                            author: newContent.author
-                        });
-                    }
-                }
-
-                if (source.priority === 'high' || riskLevel !== 'low') {
-                    await syncCommentsForVideo(newContent);
-                }
-            } else {
-                existing.engagement = {
-                    views: video.statistics.viewCount,
-                    likes: video.statistics.likeCount,
-                    comments: video.statistics.commentCount
-                };
-                await existing.save();
-
-                // Check and backfill analysis if missing - use Python model
-                const existingAnalysis = await Analysis.findOne({ content_id: existing.content_id });
-                if (!existingAnalysis) {
-                    const analysisResult = await analysisService.analyzeVideo(video, activeKeywords);
-                    await Analysis.create({
-                        content_id: existing.content_id,
-                        violence_score: analysisResult.violence_score || 0,
-                        threat_score: analysisResult.threat_score || 0,
-                        hate_score: analysisResult.hate_score || 0,
-                        sentiment: analysisResult.sentiment || 'neutral',
-                        sentiment_score: analysisResult.sentiment_score,
-                        risk_level: analysisResult.risk_level,
-                        triggered_keywords: analysisResult.triggered_keywords || [],
-                        explanation: analysisResult.explanation || 'Analyzed by threat detection model.',
-                        llm_analysis: analysisResult.llm_analysis || null
-                    });
-                }
-            }
-        }
+        // Same scan and analysis as the scheduled monitor (one engine for every
+        // source). The old inline path called analyzeVideo/analyzeComment, which
+        // do not exist, so every sync failed.
+        const scan = await require('../services/monitorService').scanSourceOnce(source);
+        const newCount = (scan && scan.ingested) || 0;
+        const processedCount = (scan && scan.scanned) || 0;
 
         source.last_checked = new Date();
         // Update stats
-        if (videos.length > 0) source.youtube_metadata = { ...source.youtube_metadata, sync_status: 'success' };
+        if (processedCount > 0) source.youtube_metadata = { ...source.youtube_metadata, sync_status: 'success' };
         await source.save();
 
         await logAction(req.user, 'SYNC_CHANNEL', 'Source', source.id, {
@@ -716,36 +575,6 @@ router.post('/videos/transcribe-analyze', mockUser, async (req, res) => {
         res.status(code).json({ message: error.message || 'Failed to transcribe/analyze' });
     }
 });
-
-// Helper to sync comments
-async function syncCommentsForVideo(content) {
-    try {
-        const comments = await youtubeService.getVideoComments(content.content_id);
-        for (const c of comments) {
-            const existing = await Comment.findOne({ comment_id: c.id });
-            if (!existing) {
-                const analysis = analysisService.analyzeComment(c);
-
-                await Comment.create({
-                    content_id: content.id,
-                    video_id: content.content_id,
-                    comment_id: c.id,
-                    author_channel_id: c.authorChannelId,
-                    author_display_name: c.authorDisplayName,
-                    author_profile_image: c.authorProfileImageUrl,
-                    text: c.textDisplay,
-                    like_count: c.likeCount,
-                    published_at: c.publishedAt,
-                    sentiment: analysis.riskScore > 50 ? 'negative' : 'neutral',
-                    threat_score: analysis.riskScore,
-                    is_threat: analysis.riskLevel !== 'low'
-                });
-            }
-        }
-    } catch (e) {
-        console.error("Comment Sync Error", e);
-    }
-}
 
 // --- VIDEO DOWNLOAD ---
 
