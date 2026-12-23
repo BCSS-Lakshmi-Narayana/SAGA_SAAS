@@ -282,6 +282,11 @@ const TenantOnboarding = () => {
                 </div>
               </div>
             ))}
+            {result.dns && (
+              <p className={`text-sm font-medium ${result.dns.ok ? 'text-gray-500' : 'text-red-600'}`}>
+                {result.dns.message}
+              </p>
+            )}
           </div>
 
           <div className="px-8 py-5 bg-gray-50/50 border-t border-gray-50 flex gap-3">

@@ -187,7 +187,8 @@ const TenantDetail = () => {
       if (r.data.ok) {
         setTenant((t) => ({ ...t, slug: r.data.tenant?.slug || s }));
         setEditingSlug(false);
-        showToast('Subdomain updated — share the new URL with the client.');
+        if (r.data.dns && !r.data.dns.ok) showToast(`Subdomain updated. ${r.data.dns.message}`, 'error');
+        else showToast(`Subdomain updated — share the new URL with the client.${r.data.dns ? ` ${r.data.dns.message}` : ''}`);
       }
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to update subdomain', 'error');
@@ -198,6 +199,8 @@ const TenantDetail = () => {
     setDeleteLoading(true);
     try {
       const r = await axios.delete(`${base}?purge=true`, auth());
+      // An alert, not a toast: this page is left at once and the message needs action.
+      if (r.data.dns && !r.data.dns.ok) window.alert(`Tenant deleted. ${r.data.dns.message}`);
       if (r.data.ok) { navigate('/tenants'); }
     } catch (err) {
       showToast(err.response?.data?.message || 'Failed to delete tenant', 'error');
