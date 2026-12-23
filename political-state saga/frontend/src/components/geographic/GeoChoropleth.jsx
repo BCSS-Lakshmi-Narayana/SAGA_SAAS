@@ -171,7 +171,7 @@ const GeoChoropleth = ({
         >
           {featureData.map((f, idx) => (
             <FeaturePath
-              key={f.key || idx}
+              key={`${f.key || ''}-${idx}`}
               d={f.d}
               fill={f.fill}
               isHover={hover?.key === f.key}

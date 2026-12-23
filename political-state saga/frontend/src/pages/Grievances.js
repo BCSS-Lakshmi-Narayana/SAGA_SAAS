@@ -635,6 +635,12 @@ const Grievances = () => {
     const [rssLocation, setRssLocation] = useState('all');
     const [rssCategory, setRssCategory] = useState('all');
     const [rssSourceType, setRssSourceType] = useState('all');
+    // Leader (by seat, resolved server-side through the tenant's roster) and a
+    // published-date window for the stored-articles list. GET /news already
+    // accepts leader_seat / startDate / endDate.
+    const [rssLeaderSeat, setRssLeaderSeat] = useState('all');
+    const [rssFrom, setRssFrom] = useState('');
+    const [rssTo, setRssTo] = useState('');
     // Sentiment facet for news — same positive/negative/neutral buckets as the
     // mentions feed ('neutral' is labelled "Moderate" in the UI).
     const [rssSentiment, setRssSentiment] = useState('all');
@@ -1095,7 +1101,7 @@ const Grievances = () => {
         activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus,
         selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter,
         searchParams.get('candidate_id'), canAccessGrievanceReports,
-        rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance
+        rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo
     ]);
 
     // ── RSS fetch ─────────────────────────────────────────────────
@@ -1113,6 +1119,9 @@ const Grievances = () => {
                     source_type: rssSourceType !== 'all' ? rssSourceType : undefined,
                     sentiment:   rssSentiment  !== 'all' ? rssSentiment  : undefined,
                     stance:      rssStance     !== 'all' ? rssStance     : undefined,
+                    leader_seat: rssLeaderSeat !== 'all' ? rssLeaderSeat : undefined,
+                    startDate:   rssFrom || undefined,
+                    endDate:     rssTo   || undefined,
                 },
             });
             const { articles = [], pagination, can_delete } = res.data;
@@ -1126,7 +1135,7 @@ const Grievances = () => {
             setRssLoading(false);
             setRssLoadingMore(false);
         }
-    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance]);
+    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo]);
 
     // Filter options come from the tenant's own articles, so they stay in step
     // with whatever the pipeline has actually detected/classified.
@@ -1150,7 +1159,7 @@ const Grievances = () => {
         setRssArticles([]);
         rssLatestIdRef.current = null;
         fetchNewsArticles(1, false);
-    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, fetchNewsArticles]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo, fetchNewsArticles]);
 
     useEffect(() => {
         if (navbarPlatform === 'rss') fetchRssFacets();
@@ -1173,6 +1182,9 @@ const Grievances = () => {
                         source_type: rssSourceType  !== 'all' ? rssSourceType  : undefined,
                         sentiment:   rssSentiment   !== 'all' ? rssSentiment   : undefined,
                         stance:      rssStance      !== 'all' ? rssStance      : undefined,
+                        leader_seat: rssLeaderSeat  !== 'all' ? rssLeaderSeat  : undefined,
+                        startDate:   rssFrom || undefined,
+                        endDate:     rssTo   || undefined,
                     },
                 });
                 const { articles = [], pagination, can_delete } = res.data;
@@ -1196,7 +1208,7 @@ const Grievances = () => {
             } catch (_) {}
         }, 30000); // poll every 30 seconds
         return () => clearInterval(rssPollTimer.current);
-    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -1456,8 +1468,7 @@ const Grievances = () => {
         try {
             const res = await api.post('/grievances/fetch-hashtag', { query: q });
             const newCount = res.data?.newGrievances || 0;
-            const total = res.data?.total || 0;
-            toast.success(`Found ${total} tweets for "${q}", ingested ${newCount} new grievance${newCount !== 1 ? 's' : ''}`);
+            toast.success(`Searched X for "${q}": ${newCount} new mention${newCount !== 1 ? 's' : ''} added`);
             fetchGrievances();
             fetchDashboardStats();
         } catch (error) {
@@ -1482,7 +1493,7 @@ const Grievances = () => {
 
         // PENDING → direct API call
         try {
-            const res = await api.put(`/grievance-workflow/${grievance.grievance_workflow.id}/status`, { status });
+            const res = await api.put(`/grievance-workflow/reports/${grievance.grievance_workflow.id}/status`, { status });
             const nextStatus = res?.data?.status || status;
             triggerActionBlink(grievance.id);
 
@@ -1798,7 +1809,7 @@ const Grievances = () => {
     // Handler for updating a grievance report status inline
     const handleUpdateGrievanceWorkflowStatusInline = async (grievance, newStatus) => {
         try {
-            await api.put(`/grievance-workflow/${grievance.grievance_workflow.id}/status`, {
+            await api.put(`/grievance-workflow/reports/${grievance.grievance_workflow.id}/status`, {
                 status: newStatus
             });
             triggerActionBlink(grievance.id);
@@ -2720,6 +2731,46 @@ const Grievances = () => {
                             <option value="domain">Web</option>
                         </select>
 
+                        {/* Leader — articles about the seat's leader (roster names) or the seat */}
+                        {rssFacets.constituencies.length > 0 && (
+                            <select
+                                value={rssLeaderSeat}
+                                onChange={(e) => setRssLeaderSeat(e.target.value)}
+                                title="Articles naming this seat's leader, or tagged to the seat"
+                                className="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
+                            >
+                                <option value="all">All Leaders</option>
+                                {rssFacets.constituencies.map(c => (
+                                    <option key={c} value={c}>Leader of {c}</option>
+                                ))}
+                            </select>
+                        )}
+
+                        {/* Published date window (inclusive) */}
+                        <div className="flex items-center gap-1">
+                            <input
+                                type="date"
+                                value={rssFrom}
+                                max={rssTo || undefined}
+                                onChange={(e) => setRssFrom(e.target.value)}
+                                aria-label="Published from"
+                                className="text-xs border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
+                            />
+                            <span className="text-[11px] text-slate-400">to</span>
+                            <input
+                                type="date"
+                                value={rssTo}
+                                min={rssFrom || undefined}
+                                onChange={(e) => setRssTo(e.target.value)}
+                                aria-label="Published to"
+                                className="text-xs border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-violet-400/30 focus:border-violet-400 bg-white"
+                            />
+                            {(rssFrom || rssTo) && (
+                                <button type="button" onClick={() => { setRssFrom(''); setRssTo(''); }}
+                                    className="text-[11px] text-slate-500 hover:text-slate-800 px-1" aria-label="Clear dates">✕</button>
+                            )}
+                        </div>
+
                         {/* Sentiment — same buckets/labels as the mentions feed */}
                         <div className="flex items-center gap-1">
                             {[
@@ -2852,7 +2903,7 @@ const Grievances = () => {
                             <p className="text-xs text-slate-400 mt-1">
                                 {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssStance !== 'all' || rssSearch)
                                     ? 'Try clearing some filters.'
-                                    : 'Start the Blura Engine to populate news. See Blura-Engine-master/telangana_main.py (entry script for Telangana data).'}
+                                    : 'News appears here once the news engine has run for this workspace.'}
                             </p>
                             {(rssLocation !== 'all' || rssCategory !== 'all' || rssSourceType !== 'all' || rssSentiment !== 'all' || rssStance !== 'all' || rssSearch) && (
                                 <Button variant="outline" size="sm" className="mt-3 text-xs"

@@ -311,7 +311,7 @@ const POIDetail = () => {
         if (poiData.s3ReportUrl) return poiData.s3ReportUrl;
 
         // Fallback (should ideally not be reached during export)
-        return "https://blura.in/reports/waiting";
+        return `${window.location.origin}/person-of-interest`;
     };
 
     const handleExportReport = () => {

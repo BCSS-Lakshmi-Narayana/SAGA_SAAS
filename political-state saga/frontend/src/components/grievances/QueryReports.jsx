@@ -339,7 +339,15 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
 
     const handlePrintPdf = () => {
         if (!selectedReport) return;
-        const r = selectedReport;
+        // Every string written into the print window is escaped: report fields
+        // carry user and scraped text. Links keep only http(s) targets.
+        const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const escDeep = (v) => (typeof v === 'string' ? esc(v)
+            : Array.isArray(v) ? v.map(escDeep)
+            : (v && typeof v === 'object' && !(v instanceof Date)) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, escDeep(x)]))
+            : v);
+        const safeHref = (u) => (/^https?:\/\//i.test(String(u || '')) ? u : '#');
+        const r = escDeep(selectedReport);
         const media = (Array.isArray(r.media_s3_urls) && r.media_s3_urls.length > 0 ? r.media_s3_urls : (r.media_urls || []));
         const doc = window.open('', '_blank', 'width=900,height=700');
         if (!doc) return;
@@ -468,7 +476,7 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
                             ${r.post_link ? `
                                 <div class="field" style="margin-bottom: 24px;">
                                     <div class="label">Post Link</div>
-                                    <div class="value"><a href="${r.post_link}" style="color: #2563eb;">${r.post_link}</a></div>
+                                    <div class="value"><a href="${safeHref(r.post_link)}" style="color: #2563eb;">${r.post_link}</a></div>
                                 </div>
                             ` : ''}
 
@@ -501,7 +509,7 @@ export const QueryReports = ({ externalStatusFilter = 'all', onStatsUpdate }) =>
                                 <div class="section">
                                     <h3>🖼️ Media URLs</h3>
                                     <ul class="media-list">
-                                        ${media.map(url => `<li><a href="${url}" target="_blank">${url}</a></li>`).join('')}
+                                        ${media.map(url => `<li><a href="${safeHref(url)}" target="_blank" rel="noopener noreferrer">${url}</a></li>`).join('')}
                                     </ul>
                                 </div>
                             ` : ''}

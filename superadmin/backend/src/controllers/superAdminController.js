@@ -11,7 +11,10 @@ const logger = require('../utils/logger');
 const mailer = require('../utils/mailer');
 
 
-const ENCRYPTION_KEY = (process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
+// SMTP passwords have their own key, so JWT_SECRET can be rotated without breaking
+// email. JWT_SECRET is the fallback only so an install without SMTP_ENC_KEY keeps working.
+if (!process.env.SMTP_ENC_KEY) console.warn('[smtp] SMTP_ENC_KEY is not set; falling back to JWT_SECRET. Set SMTP_ENC_KEY before rotating JWT_SECRET.');
+const ENCRYPTION_KEY = (process.env.SMTP_ENC_KEY || process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
 const IV_LENGTH = 16;
 
 function encrypt(text) {
@@ -170,7 +173,9 @@ const superAdminController = {
           id: superAdmin.id,
           email: superAdmin.email,
           full_name: superAdmin.full_name,
-          permissions: superAdmin.permissions
+          permissions: superAdmin.permissions,
+          // Token audience: authMiddleware.protect admits only this type.
+          typ: 'superadmin'
         },
         process.env.JWT_SECRET,
         { expiresIn: '7d' }

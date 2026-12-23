@@ -22,7 +22,8 @@ const ContentFeed = () => {
       };
 
       const response = await api.get('/content', { params });
-      setContent(response.data);
+      // The API returns { items, pagination }; older builds returned a bare array.
+      setContent(Array.isArray(response.data) ? response.data : (response.data?.items || []));
     } catch (error) {
       toast.error('Failed to load content');
     } finally {
@@ -32,8 +33,9 @@ const ContentFeed = () => {
 
   // Download Handler
   const handleDownload = async (item) => {
+    // Outside the try: the catch below dismisses this same toast.
+    const toastId = toast.loading('Preparing download...');
     try {
-      const toastId = toast.loading('Preparing download...');
       const tweetUrl = item.content_url || `https://twitter.com/${item.author_handle}/status/${item.source_id}`;
       
       const response = await api.post('/media/download-video', { media_url: tweetUrl });

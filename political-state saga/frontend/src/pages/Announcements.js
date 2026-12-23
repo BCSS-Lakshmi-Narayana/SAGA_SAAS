@@ -403,7 +403,9 @@ const Announcements = () => {
             });
 
             if (!response.ok) {
-                throw new Error('Failed to generate PDF');
+                // The server says why (e.g. "No programmes found for this date").
+                const body = await response.json().catch(() => ({}));
+                throw new Error(body.error || body.message || 'Failed to generate PDF');
             }
 
             const blob = await response.blob();
@@ -418,7 +420,7 @@ const Announcements = () => {
             toast.success('PDF downloaded successfully!');
         } catch (error) {
             console.error('Error exporting PDF:', error);
-            toast.error('Failed to export PDF');
+            toast.error(error.message || 'Failed to export PDF');
         }
     };
 
@@ -433,7 +435,9 @@ const Announcements = () => {
             });
 
             if (!response.ok) {
-                throw new Error('Failed to generate Word document');
+                // The server says why (e.g. "No programmes found for this date").
+                const body = await response.json().catch(() => ({}));
+                throw new Error(body.error || body.message || 'Failed to generate Word document');
             }
 
             const blob = await response.blob();
@@ -448,7 +452,7 @@ const Announcements = () => {
             toast.success('Word document downloaded successfully!');
         } catch (error) {
             console.error('Error exporting Word:', error);
-            toast.error('Failed to export Word document');
+            toast.error(error.message || 'Failed to export Word document');
         }
     };
 

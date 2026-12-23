@@ -41,7 +41,8 @@ const IntelProcessed = () => {
         api.get('/analytics/overview')
       ]);
       
-      setContent(contentRes.data);
+      // The API returns { items, pagination }; older builds returned a bare array.
+      setContent(Array.isArray(contentRes.data) ? contentRes.data : (contentRes.data?.items || []));
       setOverview(overviewRes.data);
     } catch (error) {
       toast.error('Failed to load intel data');

@@ -9,6 +9,15 @@ const Notification = require('../models/Notification');
 
 const cleanDB = async () => {
   try {
+    // Destructive: wipes every influencer campaign/bid/assignment/post/notification.
+    if (!process.argv.includes('--yes')) {
+      console.error('✗ Refusing to run without --yes (this deletes all influencer marketplace data).');
+      process.exit(1);
+    }
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_CLEAN !== 'true') {
+      console.error('✗ Refusing to run in production (set ALLOW_PROD_CLEAN=true to override).');
+      process.exit(1);
+    }
     await connectDB();
     
     // Delete all influencer campaigns, bids, assignments, posts, and notifications

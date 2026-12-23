@@ -4,7 +4,11 @@ const superAdminController = require('../controllers/superAdminController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 
 // Public routes
-router.post('/auth/login', superAdminController.loginSuperAdmin);
+const { rateLimit } = require('../middleware/rateLimit');
+const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20,
+  keyFn: (req) => String((req.body && req.body.email) || '').toLowerCase(),
+  message: 'Too many login attempts. Please wait 15 minutes and try again.' });
+router.post('/auth/login', loginLimit, superAdminController.loginSuperAdmin);
 router.get('/health', superAdminController.getSystemHealth);
 
 // Protected routes - require authentication
@@ -24,15 +28,16 @@ router.get('/map-reference/states/:slug/resolve', superAdminController.resolveMa
 router.get('/states-districts', superAdminController.getStatesDistricts);
 
 // Global SMTP Configuration
-router.get('/settings/smtp', superAdminController.getSmtpConfig);
-router.post('/settings/smtp', superAdminController.saveSmtpConfig);
-router.post('/settings/smtp/test', superAdminController.testSmtpConnection);
+// Global SMTP carries every tenant's password-reset mail: tenant managers only.
+router.get('/settings/smtp', canManage, superAdminController.getSmtpConfig);
+router.post('/settings/smtp', canManage, superAdminController.saveSmtpConfig);
+router.post('/settings/smtp/test', canManage, superAdminController.testSmtpConnection);
 
-router.get('/tenants', superAdminController.getAllTenants);
+router.get('/tenants', canManage, superAdminController.getAllTenants);
 router.post('/tenants', canManage, superAdminController.createTenant);
-router.get('/tenants/:tenantId/:type', superAdminController.getTenantDetail);
-router.get('/tenants/:tenantId/:type/stats', superAdminController.getTenantStats);
-router.get('/tenants/:tenantId/:type/activity', superAdminController.getTenantActivity);
+router.get('/tenants/:tenantId/:type', canManage, superAdminController.getTenantDetail);
+router.get('/tenants/:tenantId/:type/stats', canManage, superAdminController.getTenantStats);
+router.get('/tenants/:tenantId/:type/activity', canManage, superAdminController.getTenantActivity);
 router.put('/tenants/:tenantId/:type', canManage, superAdminController.updateTenant);
 router.put('/tenants/:tenantId/:type/account', canManage, superAdminController.updateTenantPrimaryAccount);
 router.put('/tenants/:tenantId/:type/location', canManage, superAdminController.updateTenantLocation);

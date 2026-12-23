@@ -37,6 +37,25 @@ const getDefaultBackendUrl = () => {
 export const BACKEND_URL = getDefaultBackendUrl();
 const API_URL = `${BACKEND_URL}/api`;
 
+// The tenant named by the page's own subdomain ("acme.blurasaga.com",
+// "acme.localhost"), or null on a bare host or IP. When the API sits on another
+// origin (dev :3002 → :8002) the backend never sees the page's host, so the
+// subdomain is passed as the slug header instead — and it overrides any slug
+// left in storage, so a subdomain always opens its own tenant.
+export const pageTenantSlug = () => {
+  if (typeof window === 'undefined') return null;
+  const host = (window.location.hostname || '').toLowerCase();
+  if (!host || /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(host)) return null;
+  const labels = host.split('.');
+  const isLocal = labels[labels.length - 1] === 'localhost';
+  if (labels.length < (isLocal ? 2 : 3) || labels[0] === 'www') return null;
+  return labels[0];
+};
+try {
+  const slug = pageTenantSlug();
+  if (slug) localStorage.setItem('tenantSlug', slug);
+} catch (_) { /* storage blocked */ }
+
 /**
  * Resolve an image/media path for <img src>. Uploaded assets are stored on the
  * backend disk and served from `/uploads/...` as ROOT-RELATIVE urls. In dev the

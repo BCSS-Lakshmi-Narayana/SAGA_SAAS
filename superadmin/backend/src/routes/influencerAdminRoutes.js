@@ -23,7 +23,7 @@ const upload = multer({
   storage,
   limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB (videos)
   fileFilter: (req, file, cb) => {
-    const ok = /^(image|video)\//.test(file.mimetype);
+    const ok = /^(image|video)\//.test(file.mimetype) && !/svg/i.test(file.mimetype);
     cb(ok ? null : new Error('Only image and video files are allowed'), ok);
   },
 });
@@ -37,7 +37,7 @@ const mediaUpload = multer({
   storage,
   limits: { fileSize: (Number(process.env.UPLOAD_MAX_MB) || 200) * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const ok = /^(image|video|audio)\//.test(file.mimetype);
+    const ok = /^(image|video|audio)\//.test(file.mimetype) && !/svg/i.test(file.mimetype);
     cb(ok ? null : new Error('Only image, video, or audio files are allowed'), ok);
   },
 });
@@ -57,7 +57,7 @@ const proofUpload = multer({
   }),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
   fileFilter: (req, file, cb) => {
-    const ok = /^image\//.test(file.mimetype);
+    const ok = (/^image\//.test(file.mimetype) && !/svg/i.test(file.mimetype));
     cb(ok ? null : new Error('Only image files are allowed'), ok);
   },
 });
@@ -155,7 +155,13 @@ const chatStorage = multer.diskStorage({
 });
 const chatUpload = multer({
   storage: chatStorage,
-  limits: { fileSize: 20 * 1024 * 1024 } // 20 MB limit
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB limit
+  // Script-capable files (HTML, SVG, XML, JS, executables) are refused.
+  fileFilter: (req, file, cb) => {
+    const bad = /\.(html?|xhtml|svg|xml|js|mjs|exe|bat|cmd|sh|php)$/i.test(file.originalname || '')
+      || /(text\/html|image\/svg|xml|javascript)/i.test(file.mimetype || '');
+    return bad ? cb(new Error('File type not allowed')) : cb(null, true);
+  }
 });
 
 router.get('/chat/unread', chatController.getUnreadCounts);

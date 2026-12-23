@@ -84,8 +84,13 @@ const languageTabsFor = (codes, buckets) => {
   return tabs;
 };
 
+// Text interpolated into the print windows below is user/scraped content.
+const escapeHtml = (v) => (v === null || v === undefined ? '' : String(v))
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
 const openPrintableReport = ({ event, stats, content }) => {
-  const safe = (v) => (v === null || v === undefined ? '' : String(v));
+  const safe = escapeHtml;
   const companyLogoUrl = `${window.location.origin}/Logo.png`;
   const policeLogoUrl = `${window.location.origin}/policelogo.jpg`;
 
@@ -274,11 +279,11 @@ const openPrintableEventsList = ({ events, calendarEvents }) => {
       ${rows.map((r, idx) => `
         <tr>
           <td>${idx + 1}</td>
-          <td>${r.eventId ? '<a href="' + window.location.origin + '/events?selected=' + r.eventId + '">' + (r.eventName || '') + '</a>' : (r.eventName || '')}</td>
-          <td>${r.eventDate || '—'}</td>
-          <td>${r.monitoringRange || '—'}</td>
-          <td>${r.keywordsGiven || '—'}</td>
-          <td>${r.newKeywordsFetched || '—'}</td>
+          <td>${r.eventId ? '<a href="' + window.location.origin + '/events?selected=' + encodeURIComponent(r.eventId) + '">' + escapeHtml(r.eventName) + '</a>' : escapeHtml(r.eventName)}</td>
+          <td>${escapeHtml(r.eventDate) || '—'}</td>
+          <td>${escapeHtml(r.monitoringRange) || '—'}</td>
+          <td>${escapeHtml(r.keywordsGiven) || '—'}</td>
+          <td>${escapeHtml(r.newKeywordsFetched) || '—'}</td>
           <td class="qr-cell">${r.reportUrl ? '<div id="qr-' + idx + '"></div>' : '—'}</td>
         </tr>
       `).join('')}
@@ -290,7 +295,7 @@ const openPrintableEventsList = ({ events, calendarEvents }) => {
   </div>
   <script>
     (function() {
-      var rows = ${JSON.stringify(rows.map((r, i) => ({ idx: i, url: r.reportUrl })))};
+      var rows = ${JSON.stringify(rows.map((r, i) => ({ idx: i, url: r.reportUrl }))).replace(/</g, '\\u003c')};
       rows.forEach(function(r) {
         if (!r.url) return;
         var el = document.getElementById('qr-' + r.idx);

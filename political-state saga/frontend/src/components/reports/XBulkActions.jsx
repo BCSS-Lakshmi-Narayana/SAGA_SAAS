@@ -17,6 +17,7 @@ import { Textarea } from '../ui/textarea';
 import { useRegisterRefresh } from '../PageRefresh';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
+import { isTenantAdmin } from '../../lib/grievanceUiPermissions';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -198,7 +199,7 @@ const HistoryRow = ({ action }) => (
 
 const XBulkActions = () => {
     const { user } = useAuth();
-    const isAdmin = user?.email === 'sreenu@gmail.com';
+    const isAdmin = isTenantAdmin(user);
 
     // Edit modal state
     const [editingPost, setEditingPost] = useState(null);

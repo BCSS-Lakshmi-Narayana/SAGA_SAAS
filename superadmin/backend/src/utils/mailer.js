@@ -4,7 +4,9 @@ const crypto = require('crypto');
 const path = require('path');
 const logger = require('./logger');
 
-const ENCRYPTION_KEY = (process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
+// SMTP passwords have their own key, so JWT_SECRET can be rotated without breaking
+// email. JWT_SECRET is the fallback only so an install without SMTP_ENC_KEY keeps working.
+const ENCRYPTION_KEY = (process.env.SMTP_ENC_KEY || process.env.JWT_SECRET).padEnd(32, '0').slice(0, 32);
 
 function decrypt(text) {
   if (!text) return '';

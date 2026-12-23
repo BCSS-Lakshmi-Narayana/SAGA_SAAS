@@ -137,4 +137,18 @@ export const buildAppTitle = (appName, fallback = 'Political Watch') => {
   return /\bwatch\b/i.test(name) ? name : `${name} Political Watch`;
 };
 
+/**
+ * The tenant's Application Name for places outside React state (PDF headers,
+ * print windows). TenantContext caches the loaded config, so this is the same
+ * name the tab and navbar show.
+ */
+export const currentAppName = () => {
+  try {
+    const t = JSON.parse(localStorage.getItem('cachedTenantBranding') || 'null');
+    return String((t && t.branding && t.branding.app_name) || (t && t.name) || 'Political Watch').trim();
+  } catch (_) {
+    return 'Political Watch';
+  }
+};
+
 export default buildLoginTheme;

@@ -207,7 +207,7 @@ const LayoutInner = () => {
     navigate('/login');
   };
 
-  const stateName = tenant?.political_config?.state;
+  const stateName = tenant?.state_config?.state || tenant?.political_config?.state || tenant?.location_config?.state_name;
   // Single-politician tenants (type 'political') have no Candidate docs — the
   // Candidates page/selector is a state-party ('state' type) concept only.
   const isSinglePolitician = tenant?.type === 'political';

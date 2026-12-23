@@ -1075,9 +1075,9 @@ const Dashboard = () => {
               <div className="p-1.5 bg-orange-100 rounded-lg">
                 <BarChart3 className="h-3.5 w-3.5 text-orange-600" />
               </div>
-              <h3 className="text-[13px] font-semibold text-foreground">{tenant?.political_config?.state || 'State'} Constituencies</h3>
+              <h3 className="text-[13px] font-semibold text-foreground">{tenant?.state_config?.state || tenant?.political_config?.state || 'State'} Constituencies</h3>
             </div>
-            <span className="text-[10px] text-muted-foreground font-medium">{tenant?.political_config?.party_name || 'Party'} Leadership · Constituency-wide</span>
+            <span className="text-[10px] text-muted-foreground font-medium">{tenant?.state_config?.party_name || tenant?.political_config?.party_name || 'Party'} Leadership · Constituency-wide</span>
           </div>
           <div className="flex items-center justify-center bg-white dark:bg-slate-950/20">
             <div className="w-full h-[580px]">
