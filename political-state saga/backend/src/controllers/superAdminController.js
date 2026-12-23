@@ -12,6 +12,83 @@ const { v4: uuidv4 } = require('uuid');
 const jwt = require('jsonwebtoken');
 const { isPerTenant, forTenant } = require('../config/tenantConnections');
 const { runWithTenant } = require('../config/tenantContext');
+const { defaultLanguagesForState } = require('../utils/stateLanguages');
+
+// "a, b ; c" or ['a','b'] → ['a','b','c'] (trimmed, de-duplicated).
+const listOf = (v) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[,;\n]/))
+  .map((x) => String(x || '').trim()).filter(Boolean))];
+// The client's own camp: its party name plus any short codes given as aliases.
+const partyCodes = (name, aliases) => listOf([name, ...listOf(aliases)]).map((c) => c.toUpperCase());
+
+/**
+ * Starting data for a political (single-politician) tenant, run inside its
+ * tenant scope at onboarding. Idempotent: every write is an upsert.
+ */
+const seedPoliticalStart = async (tenantId, pc) => {
+  const RssKeyword = require('../models/RssKeyword');
+  const PoliticalEntity = require('../models/PoliticalEntity');
+  const { normalizeRow } = require('../services/stance/rosterImport');
+
+  const leader = String(pc.politician_name || '').trim();
+  const party = String(pc.party_name || '').trim();
+  const words = listOf(pc.default_keywords).length
+    ? listOf(pc.default_keywords)
+    : listOf([leader, ...listOf(pc.politician_aliases), party, ...listOf(pc.party_aliases)]);
+  const lang = (listOf(pc.monitoring_languages).find((l) => l !== 'en')) || 'en';
+
+  for (const word of words) {
+    const kw = word.toLowerCase();
+    await Keyword.updateOne(
+      { tenant_id: tenantId, keyword: word, kind: 'keyword', constituency: null },
+      { $setOnInsert: { id: uuidv4(), tenant_id: tenantId, keyword: word, kind: 'keyword',
+        category: 'other', is_party_wide: true, owner_user_id: null, is_active: true } },
+      { upsert: true },
+    ).catch((e) => console.warn(`[onboarding] keyword "${word}": ${e.message}`));
+    // News keywords are filed under English; a script keyword under its language.
+    const kwLang = /^[\x00-\x7F]+$/.test(word) ? 'en' : lang;
+    await RssKeyword.updateOne(
+      { tenant_id: tenantId, keyword: kw },
+      { $setOnInsert: { tenant_id: tenantId, keyword: kw, language: kwLang, is_active: true, source: 'config', added_by: 'onboarding' } },
+      { upsert: true },
+    ).catch((e) => console.warn(`[onboarding] news keyword "${kw}": ${e.message}`));
+  }
+
+  // Minimal roster with explicit camps — never inferred from a party name.
+  const rows = [];
+  if (leader) {
+    rows.push({ canonical: leader, type: 'person', alignment: 'ally', is_primary_target: true,
+      aliases: listOf(pc.politician_aliases).join(';'), party: (pc.ally_party_codes || [])[0] || party,
+      constituency: pc.constituency || '', role: pc.position_title || '' });
+  }
+  if (party) {
+    rows.push({ canonical: party, type: 'party', alignment: 'ally', aliases: listOf(pc.party_aliases).join(';') });
+  }
+  for (const opp of listOf(pc.opposition_party_codes)) {
+    rows.push({ canonical: opp, type: 'party', alignment: 'opposition' });
+  }
+  const config = { ally_party_codes: pc.ally_party_codes || [], opposition_party_codes: pc.opposition_party_codes || [] };
+  for (let i = 0; i < rows.length; i++) {
+    const { row, errors } = normalizeRow(rows[i], { tenantId, config, source: 'manual', index: i });
+    if (!row || (errors && errors.length)) {
+      console.warn(`[onboarding] roster row "${rows[i].canonical}" skipped: ${(errors || []).join('; ')}`);
+      continue;
+    }
+    await PoliticalEntity.updateOne(
+      { tenant_id: tenantId, key: row.key },
+      { $setOnInsert: { ...row, tenant_id: tenantId } },
+      { upsert: true },
+    ).catch((e) => console.warn(`[onboarding] roster "${row.key}": ${e.message}`));
+  }
+
+  // roster_set is set only by the validation gate, the same as every other roster path.
+  const { validateRoster } = require('../services/stance/rosterValidator');
+  const entities = await PoliticalEntity.find({ tenant_id: tenantId }).lean();
+  const gate = validateRoster({ entities, config: pc });
+  const set = { 'onboarding.roster_set': !!gate.ok, 'political_config.roster_as_of': new Date() };
+  if (gate.ok) set['onboarding.roster_validated_at'] = new Date();
+  else console.warn(`[onboarding] roster gate failed: ${(gate.findings || []).map((f) => f.code).join(', ')}`);
+  await Tenant.updateOne({ id: tenantId }, { $set: set });
+};
 
 // Base domain this app's tenant subdomains live under (e.g. politicalsaga.com →
 // <slug>.politicalsaga.com). Configured per deployment; falls back to saga.in.
@@ -710,9 +787,20 @@ const superAdminController = {
           party_aliases: tenantData.political_config?.party_aliases || tenantData.party_aliases || [],
           constituency: tenantData.political_config?.constituency || tenantData.constituency || '',
           state: tenantData.political_config?.state || tenantData.state || '',
-          monitoring_languages: tenantData.political_config?.monitoring_languages || tenantData.monitoring_languages || ['en'],
+          monitoring_languages: listOf(tenantData.political_config?.monitoring_languages || tenantData.monitoring_languages).length
+            ? listOf(tenantData.political_config?.monitoring_languages || tenantData.monitoring_languages)
+            : defaultLanguagesForState(tenantData.political_config?.state || tenantData.state),
           default_keywords: tenantData.political_config?.default_keywords || tenantData.default_keywords || [],
-          ai_context: tenantData.political_config?.ai_context || tenantData.ai_context || ''
+          ai_context: tenantData.political_config?.ai_context || tenantData.ai_context || '',
+          // Stance configuration. client_in_power decides who an unnamed civic
+          // complaint blames, so it is taken from the form rather than left at the
+          // schema default (true), which would blame an opposition MLA for the state.
+          client_in_power: tenantData.political_config?.client_in_power !== undefined
+            ? tenantData.political_config.client_in_power !== false
+            : true,
+          ally_party_codes: partyCodes(tenantData.political_config?.party_name || tenantData.party_name,
+            tenantData.political_config?.party_aliases || tenantData.party_aliases),
+          opposition_party_codes: listOf(tenantData.political_config?.opposition_parties).map((c) => c.toUpperCase()),
         } : undefined,
         police_config: tenantData.type === 'police' ? {
           department_name: tenantData.police_config?.department_name || tenantData.department_name || '',
@@ -729,7 +817,9 @@ const superAdminController = {
           party_aliases: tenantData.state_config?.party_aliases || [],
           state: tenantData.state_config?.state || tenantData.state || '',
           state_slug: tenantData.state_config?.state_slug || tenantData.state_slug || '',
-          monitoring_languages: tenantData.state_config?.monitoring_languages || ['en'],
+          monitoring_languages: listOf(tenantData.state_config?.monitoring_languages).length
+            ? listOf(tenantData.state_config.monitoring_languages)
+            : defaultLanguagesForState(tenantData.state_config?.state || tenantData.state),
           ai_context: tenantData.state_config?.ai_context || tenantData.ai_context || ''
         } : undefined,
         // location_config: prefer the resolved map-picker selection (authoritative
@@ -739,6 +829,13 @@ const superAdminController = {
         location_config: buildLocationConfigFromSelection(tenantData.location_selection)
           || (tenantData.type === 'state'
               ? buildStatewideLocationConfig(tenantData.state_config?.state_slug || tenantData.state_slug)
+              : null)
+          // A single politician with no seat picked still gets the whole state's
+          // map, so the Constituency Map and location tagging have a state to work
+          // in (instead of an empty config the frontend would read as Telangana).
+          || (tenantData.type === 'political'
+              ? buildStatewideLocationConfig(tenantData.location_selection?.state_slug
+                  || tenantData.political_config?.state_slug || tenantData.state_slug)
               : null)
           || {
           region_type: tenantData.region_type || 'state',
@@ -771,12 +868,14 @@ const superAdminController = {
         onboarding: {
           wizard_completed: true,
           branding_set: !!tenantData.logo_url,
-          location_set: !!tenantData.state_name,
+          location_set: !!(tenantData.location_selection || tenantData.state_slug
+            || tenantData.state_config?.state_slug || tenantData.political_config?.state_slug || tenantData.state_name),
           ai_set: !!tenantData.system_prompt,
           first_login_done: false,
           tutorials_dismissed: [],
           wizard_step: 0,
-          wizard_data: tenantData
+          // Never keep the admin password at rest in the registry.
+          wizard_data: (({ password, admin_password, ...rest }) => rest)(tenantData)
         },
         trial_ends_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days
       });
@@ -826,19 +925,13 @@ const superAdminController = {
       });
       await settings.save();
 
-      // Seed default keywords from political_config
-      if (tenantData.type === 'political' && tenantData.default_keywords) {
-        await Promise.all(
-          tenantData.default_keywords.map(keyword =>
-            new Keyword({
-              id: uuidv4(),
-              tenant_id: tenantId,
-              keyword: keyword,
-              category: 'political',
-              weight: 1
-            }).save()
-          )
-        );
+      // A single-politician tenant starts collecting immediately: its keywords
+      // (or, when none were given, the leader's name + aliases and the party) are
+      // seeded for social monitoring AND news, and a minimal stance roster names
+      // the leader as principal. The roster step that follows onboarding replaces
+      // it with the full roster.
+      if (tenantData.type === 'political') {
+        await seedPoliticalStart(tenantId, tenant.political_config || {});
       }
 
             return { adminUserId: adminUser.id };
@@ -876,7 +969,9 @@ const superAdminController = {
         },
         admin_credentials: {
           email: tenantData.client_email,
-          password: adminPassword,
+          // Returned only when generated here; an admin-set password is already
+          // known to the caller and must not travel back in the response.
+          ...(providedPassword ? {} : { password: adminPassword }),
           temporary: !providedPassword,
           note: providedPassword ? 'Password set by admin' : 'User should change password on first login'
         },
@@ -1387,6 +1482,7 @@ const superAdminController = {
       const set = { updated_at: new Date() };
       ['logo_url', 'politician_photo_url', 'favicon_url', 'primary_color', 'secondary_color', 'accent_color', 'app_name', 'tagline']
         .forEach((key) => { if (req.body[key] !== undefined) set[`branding.${key}`] = req.body[key]; });
+      if (req.body.logo_url) set['onboarding.branding_set'] = true; // same rule as onboarding
 
       const tenant = await Tenant.findOneAndUpdate({ id: tenantId }, { $set: set }, { new: true });
       if (!tenant) return res.status(404).json({ message: 'Tenant not found' });

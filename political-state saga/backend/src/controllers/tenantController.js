@@ -36,11 +36,7 @@ const scopeLocationConfig = async (req, locationConfig) => {
 
 const getTenantConfig = async (req, res) => {
   try {
-    console.log('[getTenantConfig] req.tenantId:', req.tenantId);
-    console.log('[getTenantConfig] req.user:', req.user ? `${req.user.email} (tenant_id: ${req.user.tenant_id})` : 'null');
-
     if (!req.tenantId) {
-      console.log('[getTenantConfig] ERROR: No tenant ID found');
       return res.status(400).json({ message: 'No tenant ID found' });
     }
 
@@ -54,11 +50,29 @@ const getTenantConfig = async (req, res) => {
       { id: req.tenantId },
       { 'location_config.assembly_segments.villages': 0, 'location_config.city_to_district_map': 0 },
     ).lean();
-    console.log('[getTenantConfig] Found tenant:', tenant ? `${tenant.slug} (app_name: ${tenant.branding?.app_name})` : 'null');
-
     if (!tenant) {
-      console.log('[getTenantConfig] ERROR: Tenant not found with id:', req.tenantId);
       return res.status(404).json({ message: 'Tenant not found' });
+    }
+
+    // Unauthenticated (login / forgot / reset pages): identity and branding only.
+    // The AI context, keywords, location vocabulary and feature flags are not
+    // for anyone who can reach the login page.
+    if (!req.user) {
+      const pc = tenant.political_config || {};
+      const sc = tenant.state_config || {};
+      return res.json({
+        id: tenant.id,
+        slug: tenant.slug,
+        name: tenant.name || 'Your App',
+        type: tenant.type,
+        branding: tenant.branding || {},
+        political_config: {
+          politician_name: pc.politician_name, party_name: pc.party_name,
+          constituency: pc.constituency, state: pc.state,
+        },
+        state_config: { party_name: sc.party_name, state: sc.state },
+        public: true,
+      });
     }
 
     res.json({

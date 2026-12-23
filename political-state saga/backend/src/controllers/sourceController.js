@@ -518,6 +518,8 @@ const updateSource = async (req, res) => {
     const query = { ...withTenant(req), ...(source.id ? { id: source.id } : { _id: source._id }) };
 
     const updateData = { ...req.body };
+    // Identity and ownership are never client-editable.
+    delete updateData.tenant_id; delete updateData.id; delete updateData._id;
     if (updateData.category) {
       updateData.category = updateData.category.toLowerCase();
     }
@@ -1101,7 +1103,23 @@ const resolveSourceIdentity = async (req, res) => {
   }
 };
 
+// GET /api/sources/escalation-counts — { [sourceId]: escalated alert count } for the Profiles tables.
+const getEscalationCounts = async (req, res) => {
+  try {
+    const Alert = require('../models/Alert');
+    const rows = await Alert.aggregate([
+      { $match: { ...withTenant(req), status: 'escalated', source_id: { $nin: [null, ''] } } },
+      { $group: { _id: '$source_id', n: { $sum: 1 } } }
+    ]);
+    res.json(Object.fromEntries(rows.map((r) => [r._id, r.n])));
+  } catch (error) {
+    console.error('[Sources] escalation counts failed:', error.message);
+    res.status(500).json({ message: 'Failed to load escalation counts' });
+  }
+};
+
 module.exports = {
+  getEscalationCounts,
   getSources,
   createSource,
   updateSource,

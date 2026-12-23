@@ -44,10 +44,11 @@ const createKeyword = async (req, res) => {
     // Ownership last, so a body cannot claim an owner or publish itself
     // party-wide: a scoped user's keyword is theirs, an admin's is shared.
     const payload = {
-      ...withTenant(req),
       ...(req.body || {}),
+      ...withTenant(req), // after the body: a body cannot file the keyword under another tenant
       ...(await monitoringOwnershipOnCreate(req, req.body || {})),
     };
+    delete payload.id; delete payload._id;
     if (typeof payload.keyword === 'string') payload.keyword = payload.keyword.trim();
     if (!payload.keyword) {
       return res.status(400).json({ message: 'Keyword text is required' });

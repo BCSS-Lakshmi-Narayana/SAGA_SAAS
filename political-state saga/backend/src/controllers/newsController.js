@@ -102,7 +102,9 @@ exports.getArticles = async (req, res) => {
     const filter = { ...withTenant(req), source_domain: { $nin: EXCLUDED_DOMAINS } };
 
     if (search) {
-      const rx = new RegExp(search, 'i');
+      // Typed text is matched literally: a stray "(" or "+" must not error or
+      // turn into a pathological pattern.
+      const rx = new RegExp(escapeRegex(String(search).slice(0, 200)), 'i');
       filter.$or = [
         { title: rx }, { title_english: rx }, { summary: rx },
         { summary_english: rx }, { source_name: rx }, { keywords_matched: rx },

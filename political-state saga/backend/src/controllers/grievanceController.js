@@ -717,6 +717,26 @@ const fetchKeywordGrievances = async (req, res) => {
 };
 
 /**
+ * @desc    Search X once for a hashtag typed in the Mentions search box
+ * @route   POST /api/grievances/fetch-hashtag
+ * @access  Private
+ */
+const fetchHashtagGrievances = async (req, res) => {
+    try {
+        const query = String(req.body.query || '').trim();
+        if (!/^#[\p{L}\p{N}_]{1,80}$/u.test(query)) {
+            return res.status(400).json({ message: 'Enter one hashtag, for example #Mangalagiri' });
+        }
+        const result = await grievanceService.fetchKeywordGrievances('x', req.tenantId, [{ keyword: query, tenant_id: req.tenantId }]);
+        await invalidateGrievanceCaches();
+        await logAudit(req, 'FETCH', 'GRIEVANCE', 'hashtag', `Hashtag fetch ${query}: ${result.newGrievances} new`);
+        res.status(200).json(result);
+    } catch (error) {
+        res.status(500).json({ message: 'Hashtag search failed' });
+    }
+};
+
+/**
  * @desc    Get all grievances with filtering
  * @route   GET /api/grievances
  * @access  Private
@@ -2603,6 +2623,7 @@ module.exports = {
     fetchSourceGrievances,
     fetchAllGrievances,
     fetchKeywordGrievances,
+    fetchHashtagGrievances,
     getGrievances,
     getGrievance,
     deleteGrievance,

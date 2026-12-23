@@ -170,9 +170,11 @@ router.post('/refresh-all', async (req, res) => {
  */
 router.get('/messages', async (req, res) => {
     try {
-        const { stream_id, video_id, sentiment, search, political, after, limit = 100, page = 1 } = req.query;
+        const { stream_id, video_id, sentiment, search, political, after, ids, limit = 100, page = 1 } = req.query;
 
         const filter = {};
+        // Re-read specific messages (the feed refreshes ones still being analysed).
+        if (ids) filter.id = { $in: String(ids).split(',').filter(Boolean).slice(0, 200) };
         if (stream_id) filter.stream_id = String(stream_id);
         if (video_id) filter.video_id = String(video_id);
         if (sentiment && sentiment !== 'all') filter.sentiment = String(sentiment);

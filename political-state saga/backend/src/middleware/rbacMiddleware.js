@@ -22,7 +22,7 @@ const rbacMiddleware = (req, res, next) => {
   const authorized = hasPermission(userRole, requiredPermission);
 
   if (!authorized) {
-    console.log(`[RBAC] Access denied for ${req.user.email} (${userRole}) to ${req.method} ${req.path}`);
+    console.log(`[RBAC] Access denied for ${req.user.id} (${userRole}) to ${req.method} ${req.path}`);
     return res.status(403).json({
       message: 'Insufficient permissions',
       required_permission: requiredPermission,
@@ -30,7 +30,7 @@ const rbacMiddleware = (req, res, next) => {
     });
   }
 
-  console.log(`[RBAC] Access granted for ${req.user.email} (${userRole}) to ${req.method} ${req.path}`);
+  console.log(`[RBAC] Access granted for ${req.user.id} (${userRole}) to ${req.method} ${req.path}`);
   next();
 };
 
@@ -48,7 +48,7 @@ const authorize = (...allowedRoles) => {
     });
 
     if (!hasAllowedRole) {
-      console.log(`[RBAC] Role authorization denied for ${req.user.email} (${req.user.role})`);
+      console.log(`[RBAC] Role authorization denied for ${req.user.id} (${req.user.role})`);
       return res.status(403).json({
         message: 'Insufficient role',
         required_roles: allowedRoles,
@@ -56,7 +56,7 @@ const authorize = (...allowedRoles) => {
       });
     }
 
-    console.log(`[RBAC] Role authorization granted for ${req.user.email} (${req.user.role})`);
+    console.log(`[RBAC] Role authorization granted for ${req.user.id} (${req.user.role})`);
     next();
   };
 };
@@ -73,7 +73,7 @@ const requirePermission = (permission) => {
     const authorized = hasPermission(req.user.role, permission);
 
     if (!authorized) {
-      console.log(`[RBAC] Permission denied: ${permission} for ${req.user.email} (${req.user.role})`);
+      console.log(`[RBAC] Permission denied: ${permission} for ${req.user.id} (${req.user.role})`);
       return res.status(403).json({
         message: 'Insufficient permissions',
         required_permission: permission,
@@ -81,7 +81,7 @@ const requirePermission = (permission) => {
       });
     }
 
-    console.log(`[RBAC] Permission granted: ${permission} for ${req.user.email} (${req.user.role})`);
+    console.log(`[RBAC] Permission granted: ${permission} for ${req.user.id} (${req.user.role})`);
     next();
   };
 };
@@ -155,7 +155,7 @@ const loadUserPermissions = async (req, res, next) => {
     await ensurePermissions(req);
     return next();
   } catch (err) {
-    console.error(`[RBAC] Permission load failed for ${req.user?.email}: ${err.message}`);
+    console.error(`[RBAC] Permission load failed for ${req.user?.id}: ${err.message}`);
     return res.status(500).json({ message: 'Permission check failed' });
   }
 };
@@ -266,7 +266,7 @@ const requireAnyPageAccess = (allowedPages) => {
     try {
       await ensurePermissions(req);
     } catch (err) {
-      console.error(`[RBAC] page check [${label}] failed for ${req.user?.email}: ${err.message}`);
+      console.error(`[RBAC] page check [${label}] failed for ${req.user?.id}: ${err.message}`);
       return res.status(500).json({ message: 'Permission check failed' });
     }
     if (pages.some((p) => hasPageAccess(req, p))) return next();
@@ -299,7 +299,7 @@ const requireFeatureAccess = (page, featureResolver, opts = {}) => {
     try {
       await ensurePermissions(req);
     } catch (err) {
-      console.error(`[RBAC] feature check on ${page} failed for ${req.user?.email}: ${err.message}`);
+      console.error(`[RBAC] feature check on ${page} failed for ${req.user?.id}: ${err.message}`);
       return res.status(500).json({ message: 'Permission check failed' });
     }
 
@@ -344,7 +344,7 @@ const requirePlatformFeatureAccess = (page, platformExtractor) => {
     try {
       await ensurePermissions(req);
     } catch (err) {
-      console.error(`[RBAC] platform check on ${page} failed for ${req.user?.email}: ${err.message}`);
+      console.error(`[RBAC] platform check on ${page} failed for ${req.user?.id}: ${err.message}`);
       return res.status(500).json({ message: 'Permission check failed' });
     }
     if (!hasPageAccess(req, page)) return denyPageAccess(res, [page]);

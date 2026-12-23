@@ -16,7 +16,7 @@ const protect = async (req, res, next) => {
   let decoded;
   try {
     decoded = jwt.verify(token, process.env.JWT_SECRET);
-    console.log('[protect] JWT decoded successfully:', { sub: decoded.sub, email: decoded.email });
+    console.log('[protect] JWT decoded successfully:', { sub: decoded.sub });
   } catch (error) {
     console.error('[protect] Error:', error.message);
     return res.status(401).json({ message: 'Not authorized, token failed' });
@@ -54,7 +54,7 @@ const protect = async (req, res, next) => {
         console.error('[protect] user lookup failed:', error.message);
         return res.status(503).json({ message: 'Authentication temporarily unavailable' });
       }
-      console.log('[protect] User found:', req.user ? `${req.user.email}` : 'null');
+      console.log('[protect] User found:', req.user ? req.user.id : 'null');
 
       if (!req.user) {
         console.log('[protect] User not found, returning 401');

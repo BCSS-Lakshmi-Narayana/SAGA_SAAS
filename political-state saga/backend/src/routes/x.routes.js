@@ -4,7 +4,8 @@ const multer = require('multer');
 const mediaAnalyzerService = require('../services/mediaAnalyzerService');
 const rapidApiXService = require('../services/rapidApiXService');
 const AuditLog = require('../models/AuditLog');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
+const postAdminOnly = authorize('superadmin', 'super_admin', 'admin', 'tenant_admin');
 const { withTenant } = require('../utils/tenantFilter');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 const {
@@ -471,9 +472,8 @@ router.post('/actions/bulk', upload.array('media', 4), async (req, res) => {
     }
 });
 
-// Delete a post from the Content collection — sreenu@gmail.com only
-router.delete('/actions/posts/:contentId', async (req, res) => {
-    if (req.user?.email !== 'sreenu@gmail.com') return res.status(403).json({ error: 'Forbidden' });
+// Delete a post from the Content collection — tenant admins only
+router.delete('/actions/posts/:contentId', postAdminOnly, async (req, res) => {
     try {
         await xActionService.deletePost(req.params.contentId, req);
         return res.json({ success: true });
@@ -482,9 +482,8 @@ router.delete('/actions/posts/:contentId', async (req, res) => {
     }
 });
 
-// Edit a post's text / sentiment / risk_level — sreenu@gmail.com only
-router.patch('/actions/posts/:contentId', async (req, res) => {
-    if (req.user?.email !== 'sreenu@gmail.com') return res.status(403).json({ error: 'Forbidden' });
+// Edit a post's text / sentiment / risk_level — tenant admins only
+router.patch('/actions/posts/:contentId', postAdminOnly, async (req, res) => {
     try {
         const doc = await xActionService.updatePost(req.params.contentId, req.body, req);
         return res.json({ success: true, post: doc });

@@ -8,6 +8,7 @@ const {
     fetchSourceGrievances,
     fetchAllGrievances,
     fetchKeywordGrievances,
+    fetchHashtagGrievances,
     getGrievances,
     getGrievance,
     deleteGrievance,
@@ -40,7 +41,9 @@ const {
     importTweetByUrl,
     intakeFromAlerts
 } = require('../controllers/grievanceController');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
+// Same rule as the UI's canManageRestrictedGrievanceUi: tenant admins only.
+const tenantAdminOnly = authorize('superadmin', 'super_admin', 'admin', 'tenant_admin');
 const { GRIEVANCE_FEATURE_ALIASES } = require('../config/rbacConfig');
 const { requireAnyPageAccess, requireFeatureAccess } = require('../middleware/rbacMiddleware');
 
@@ -102,6 +105,7 @@ router.post('/fetch-all', fetchAllGrievances);
 
 // Fetch grievances by keyword search from Settings
 router.post('/fetch-keywords', fetchKeywordGrievances);
+router.post('/fetch-hashtag', fetchHashtagGrievances);
 router.post('/import-tweet', importTweetByUrl);
 
 // Alerts → Mentions promotion pipeline (Ollama-gated, per tenant).
@@ -133,6 +137,6 @@ router.post('/:id/share', requireFeatureAccess('/grievances', () => 'reports'), 
 // Analysis routes
 router.post('/analyze-all', analyzeAllGrievances);
 router.post('/:id/analyze', analyzeGrievance);
-router.put('/:id/risk-level', updateGrievanceRiskLevel);
+router.put('/:id/risk-level', tenantAdminOnly, updateGrievanceRiskLevel);
 
 module.exports = router;

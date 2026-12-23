@@ -160,7 +160,8 @@ const candidateController = {
       const path = require('path');
       const dir = path.join(__dirname, '../../public/uploads/candidates');
       fs.mkdirSync(dir, { recursive: true });
-      const filename = `${req.tenantId}-cand-${Date.now()}.${ext}`;
+      // Random part: /uploads is public, so the name must not be guessable from the tenant id + time.
+      const filename = `${req.tenantId}-cand-${Date.now()}-${require('crypto').randomBytes(8).toString('hex')}.${ext}`;
       fs.writeFileSync(path.join(dir, filename), buf);
       res.json({ ok: true, url: `/uploads/candidates/${filename}` });
     } catch (error) {

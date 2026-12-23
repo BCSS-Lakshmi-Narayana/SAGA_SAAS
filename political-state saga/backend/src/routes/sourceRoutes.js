@@ -12,7 +12,8 @@ const {
   scanAllSources, 
   createSourcesBulk,
   getInstagramProfile,
-  resolveSourceIdentity
+  resolveSourceIdentity,
+  getEscalationCounts
 } = sourceController;
 
 const { protect } = require('../middleware/authMiddleware');
@@ -30,6 +31,8 @@ router.post('/scan-all', requirePermission('manage:sources'), scanAllSources);
 // Lookup used by the Add Source form before the source exists — same permission
 // as creating one, since it is only reachable from that flow.
 router.post('/resolve-identity', requirePermission('manage:sources'), resolveSourceIdentity);
+
+router.get('/escalation-counts', getEscalationCounts);
 
 router.route('/:id')
   .put(updateSource)

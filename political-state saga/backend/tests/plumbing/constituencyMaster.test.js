@@ -339,7 +339,9 @@ test('D2: every alert producer copies the location from its Content row', () => 
     ['services/monitorService.js', 3],
     ['services/velocityAlertService.js', 2],
     ['controllers/alertController.js', 1],
-    ['routes/youtube.routes.js', 1],
+    // The YouTube channel sync raises no alert of its own any more: it runs the
+    // monitor's scanSourceOnce(), whose alert sites are counted above.
+    ['routes/youtube.routes.js', 0],
   ];
   for (const [file, n] of sites) {
     const src = read(file);
@@ -401,11 +403,11 @@ test('D7: the backfill sweeps every tenant database with ownership guards', () =
 test('D8: the unscoped YouTube alert write was given its tenant', () => {
   // Alert.tenant_id is `required: true` and this call never set it, so every
   // alert this route tried to raise failed validation silently.
+  // That inline alert write is gone: the sync now runs the monitor's scanSourceOnce(),
+  // which writes alerts with the source's tenant.
   const src = read('routes/youtube.routes.js');
-  const i = src.indexOf('await Alert.create({');
-  const call = src.slice(i, i + 700);
-  assert.match(call, /tenant_id: newContent\.tenant_id/);
-  assert.match(src, /const \{ withTenant \} = require\('\.\.\/utils\/tenantFilter'\)/);
+  assert.ok(!src.includes('await Alert.create({'), 'the sync must not write alerts inline again');
+  assert.match(src, /scanSourceOnce\(source\)/);
 });
 
 test('D9: leader popularity still unions all three collections on the same field', () => {

@@ -46,17 +46,66 @@ const app = express();
 app.set('trust proxy', 1);
 
 // Middleware
-app.use(cors({
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'X-Tenant-Slug']
-}));
+// Minimal security headers (no extra dependency).
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// CORS_ORIGINS (comma-separated) pins the browser origins allowed to call this
+// API. A listed origin also admits its subdomains with the same scheme
+// ("https://example.com" covers "https://jsp.example.com"), so tenant sites keep
+// working; a request from the API's own host is always allowed. Unset keeps the
+// previous behaviour (reflect any origin) for local setups.
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim().toLowerCase().replace(/\/$/, '')).filter(Boolean);
+const corsOriginAllowed = (origin, reqHost) => {
+  let o;
+  try { o = new URL(origin); } catch (_) { return false; }
+  const host = o.hostname.toLowerCase();
+  if (reqHost && host === String(reqHost).toLowerCase()) return true;
+  return CORS_ORIGINS.some(entry => {
+    if (origin.toLowerCase() === entry) return true;
+    try {
+      const e = new URL(entry);
+      return e.protocol === o.protocol && host.endsWith(`.${e.hostname.toLowerCase()}`);
+    } catch (_) { return false; }
+  });
+};
+const corsOptionsFor = (req, cb) => {
+  const origin = req.header('Origin');
+  const allowed = !CORS_ORIGINS.length || !origin || corsOriginAllowed(origin, req.hostname);
+  cb(null, {
+    origin: allowed ? (origin || true) : false,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'X-Tenant-Slug']
+  });
+};
+
+app.use(cors(corsOptionsFor));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
+// Production: a 5xx body must not carry raw internals (driver errors, stacks). Many handlers
+// send `{ message, error: err.message }`; the friendly `message` stays, the raw text goes to
+// the server log only.
+app.use(require('./middleware/scrubServerErrors'));
+
 // Serve static files from public directory
-app.use(express.static(require('path').join(__dirname, '../public')));
+// Uploaded files are user content: never let the browser sniff or render
+// script-capable types inline from this origin.
+const ACTIVE_UPLOAD_EXT = /\.(html?|xhtml|svg|xml|js|mjs)$/i;
+app.use(express.static(require('path').join(__dirname, '../public'), {
+  setHeaders: (res, filePath) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (ACTIVE_UPLOAD_EXT.test(filePath) && /[\\/]uploads[\\/]/.test(filePath)) {
+      res.setHeader('Content-Disposition', 'attachment');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
+  }
+}));
 
 // Health check (public, used by Super Admin orchestrator)
 app.get('/api/health', (req, res) => res.json({ ok: true, service: 'political-saga', time: new Date().toISOString() }));
@@ -822,6 +871,12 @@ const startServer = async () => {
     console.error(`[Server] display gate init skipped: ${err.message}`);
   }
 
+  // BACKGROUND_JOBS_ENABLED=false serves the API only: no fetch, monitor, analysis
+  // sweep or watcher loops. For a second API instance, or for checks that must not
+  // pull new content. Default on.
+  const backgroundJobs = String(process.env.BACKGROUND_JOBS_ENABLED || 'true').toLowerCase() !== 'false';
+  if (!backgroundJobs) console.log('[Server] BACKGROUND_JOBS_ENABLED=false -> API only, no background jobs');
+  if (backgroundJobs) {
   // Start Monitoring Service OR temp content processor (engine mode)
   const useEngine = String(process.env.USE_ENGINE || 'false').toLowerCase() === 'true';
   if (useEngine) {
@@ -895,6 +950,8 @@ const startServer = async () => {
     }
   } else {
     console.log('[Server] USE_ENGINE=true -> skipping backend Telegram Auto-Sync (handled by engine)');
+  }
+
   }
 
   // Probe Redis and initialise the Bull queue (no-op when Redis is unreachable)

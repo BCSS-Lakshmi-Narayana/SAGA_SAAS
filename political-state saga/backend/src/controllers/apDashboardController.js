@@ -976,12 +976,14 @@ const getAPGeoHighlights = async (req, res) => {
 const exportAPDashboardPdf = async (req, res) => {
   try {
     const puppeteer = require('puppeteer');
-    const { dashboardUrl, from, to, title = 'AP Political Intelligence Report' } = req.body;
+    // The page to render is fixed server-side: a caller-supplied URL would let
+    // the headless browser (holding this user's token) open any address.
+    const { from, to, title = 'AP Political Intelligence Report' } = req.body;
 
     // Build authenticated dashboard URL
     const token = req.headers.authorization?.replace('Bearer ', '') || '';
     const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const targetUrl = dashboardUrl || `${baseUrl}/andhra-pradesh-map?from=${from || ''}&to=${to || ''}&export=1&token=${encodeURIComponent(token)}`;
+    const targetUrl = `${baseUrl}/andhra-pradesh-map?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}&export=1&token=${encodeURIComponent(token)}`;
 
     const browser = await puppeteer.launch({
       headless: 'new',
@@ -999,7 +1001,7 @@ const exportAPDashboardPdf = async (req, res) => {
     await page.goto(targetUrl, { waitUntil: 'networkidle2', timeout: 60000 });
 
     // Wait for dashboard to load
-    await page.waitForTimeout(4000);
+    await new Promise(r => setTimeout(r, 4000)); // page.waitForTimeout was removed in Puppeteer 22+
 
     // Add print header / footer metadata
     const pdfBuffer = await page.pdf({

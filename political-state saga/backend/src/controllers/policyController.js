@@ -53,7 +53,9 @@ exports.createPolicy = async (req, res) => {
 // @access  Private (Admin)
 exports.updatePolicy = async (req, res) => {
     try {
-        const policy = await PolicyMapping.findOneAndUpdate(withTenant(req, { _id: req.params.id }), req.body, {
+        // Identity and tenant ownership are not editable through this route.
+        const { _id, id, tenant_id, tenantId, createdAt, updatedAt, ...updates } = req.body || {};
+        const policy = await PolicyMapping.findOneAndUpdate(withTenant(req, { _id: req.params.id }), updates, {
             new: true,
             runValidators: true
         });
@@ -62,7 +64,7 @@ exports.updatePolicy = async (req, res) => {
         }
         // Refresh cache
         await mappingService.forceRefresh();
-        logHistory(req, { module: 'policies', action: 'update', recordId: policy._id, recordLabel: policy.category_id, changes: req.body });
+        logHistory(req, { module: 'policies', action: 'update', recordId: policy._id, recordLabel: policy.category_id, changes: updates });
         res.status(200).json({ success: true, data: policy });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });

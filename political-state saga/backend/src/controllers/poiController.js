@@ -229,6 +229,11 @@ const getPoiBySourceId = async (req, res) => {
             if (!poi) {
                 const source = await Source.findOne({ ...withTenant(req), id: sourceId }).lean();
                 const cleanHandle = (handle || source?.identifier || '').replace(/^@/, '');
+                // Nothing to build a profile from (no source of this tenant, no handle): a GET
+                // must not leave an empty "Unknown" profile behind.
+                if (!source && !cleanHandle) {
+                    return res.status(404).json({ message: 'Person of interest not found' });
+                }
                 const poiName = source?.display_name || cleanHandle || 'Unknown';
 
                 poi = await POI.create({

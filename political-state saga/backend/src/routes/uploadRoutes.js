@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const { S3Client, PutObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const axios = require('axios');
+const { assertPublicUrl, safeAxiosOptions } = require('../utils/safeFetch');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -30,9 +31,19 @@ const s3Client = new S3Client({
 
 // Max upload size (per file). Videos are large, so default to 200MB; tune via env.
 const MAX_UPLOAD_MB = Number(process.env.UPLOAD_MAX_MB) || 200;
+// Script-capable types (HTML, SVG, XML, JS) are refused: they would run in the
+// app's origin when opened from /uploads.
+const BLOCKED_UPLOAD = /\.(html?|xhtml|svg|xml|js|mjs|exe|bat|cmd|sh|php)$/i;
+const BLOCKED_MIME = /(text\/html|image\/svg|xml|javascript)/i;
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (BLOCKED_UPLOAD.test(file.originalname || '') || BLOCKED_MIME.test(file.mimetype || '')) {
+      return cb(new Error(`File type not allowed: ${file.originalname}`));
+    }
+    return cb(null, true);
+  },
 });
 
 // Wrap multer so its errors (e.g. file-too-large) come back as a clean JSON
@@ -95,10 +106,16 @@ const saveBufferLocally = (file, req) => {
   };
 };
 
-const uploadBufferToS3 = async (file, customKey = null) => {
+// Every key lives under the tenant's own prefix, so one tenant can never name (and overwrite)
+// another tenant's object.
+const tenantPrefix = (req) => `${process.env.AWS_S3_FOLDER || 'uploads'}/${req.tenantId}/`;
+const isOwnKey = (req, key) => (
+  typeof key === 'string' && key.startsWith(tenantPrefix(req)) && /^[A-Za-z0-9/_.-]+$/.test(key) && !key.includes('..')
+);
+
+const uploadBufferToS3 = async (file, customKey = null, req = null) => {
   const bucket = process.env.AWS_BUCKET_NAME;
-  const folder = process.env.AWS_S3_FOLDER || 'uploads';
-  const key = customKey || `${folder}/${crypto.randomUUID()}-${file.originalname.replace(/\s+/g, '-')}`;
+  const key = customKey || `${tenantPrefix(req)}${crypto.randomUUID()}-${file.originalname.replace(/\s+/g, '-')}`;
 
   loudLog(`------------------------------------------------`);
   loudLog(`⬆️ STARTING S3 UPLOAD`);
@@ -187,9 +204,9 @@ router.post('/s3', uploadArray, async (req, res) => {
       customKey = null;
     }
 
-    // LOUD CONSOLE LOGS - FOR TERMINAL VISIBILITY
-    console.error(`!!!! [S3 AUTHORITY DEBUG] RESOLVED CUSTOM KEY: "${customKey}"`);
-    console.error(`!!!! [S3 AUTHORITY DEBUG] FROM -> Query: "${queryKey}", Header: "${headerKey}", Body: "${bodyKey}"`);
+    if (customKey && !isOwnKey(req, customKey)) {
+      return res.status(400).json({ message: 'Invalid upload key' });
+    }
 
     loudLog(`[S3 POST] Key Resolution - Query: ${queryKey}, Header: ${headerKey}, Body: ${bodyKey} => Final: ${customKey}`);
     loudLog(`[S3 POST] File count: ${req.files.length}`);
@@ -198,7 +215,7 @@ router.post('/s3', uploadArray, async (req, res) => {
       loudLog("[S3 Warning] customKey requested in query but not resolved (was null/undefined string). Using fallback.");
     }
 
-    const uploads = await Promise.all(req.files.map(file => uploadBufferToS3(file, customKey)));
+    const uploads = await Promise.all(req.files.map(file => uploadBufferToS3(file, customKey, req)));
 
     loudLog(`[S3 POST] ✅ All ${req.files.length} files uploaded successfully`);
     res.status(200).json({ uploads });
@@ -214,10 +231,9 @@ router.get('/predict', (req, res) => {
     const { filename } = req.query;
     if (!filename) return res.status(400).json({ message: 'Filename is required' });
 
-    const folder = process.env.AWS_S3_FOLDER || 'uploads';
     const uuid = crypto.randomUUID();
     const cleanFileName = filename.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9-_.]/g, '');
-    const key = `${folder}/${uuid}-${cleanFileName}`;
+    const key = `${tenantPrefix(req)}${uuid}-${cleanFileName}`;
 
     const bucket = process.env.AWS_BUCKET_NAME;
     const region = process.env.AWS_REGION || 'eu-north-1';
@@ -239,18 +255,22 @@ router.get('/proxy', async (req, res) => {
       return res.status(400).send('URL is required');
     }
 
+    try { assertPublicUrl(url); } catch (e) { return res.status(400).send(e.message); }
     const response = await axios({
       method: 'GET',
       url: url,
-      responseType: 'stream'
+      responseType: 'stream',
+      timeout: 60000,
+      ...safeAxiosOptions()
     });
 
     const contentType = response.headers['content-type'];
     // Try to get filename from URL, handle query params if any
-    let filename = url.split('/').pop().split('?')[0];
+    let filename = url.split('/').pop().split('?')[0].replace(/[^\w.\-]/g, '_');
     if (!filename) filename = 'downloaded-file';
 
-    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Type', contentType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 
     response.data.pipe(res);

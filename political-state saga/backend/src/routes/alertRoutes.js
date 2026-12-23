@@ -16,7 +16,9 @@ const {
     getSimilarEscalatedAlerts,
     getTopicClassificationCounts
 } = require('../controllers/alertController');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
+// Same rule as the UI's canManageRestrictedGrievanceUi: tenant admins only.
+const tenantAdminOnly = authorize('superadmin', 'super_admin', 'admin', 'tenant_admin');
 const { requireAnyPageAccess, requireFeatureAccess } = require('../middleware/rbacMiddleware');
 
 const normalizeAlertStatus = (value) => {
@@ -63,14 +65,11 @@ router.post('/public-investigate', (req, res) => {
 });
 router.post('/translate', protect, translateAlertContent);
 router.get('/debug', (req, res) => res.json({ version: '1.0.2', timestamp: new Date() }));
-router.get('/:id', protect, getAlertById);
-router.put('/read', protect, markAllAsRead);
-router.put('/:id', protect, updateAlert);
 router.post('/similar', protect, getSimilarEscalatedAlerts);
 router.get('/:id', getAlertById);
 router.put('/read', requireFeatureAccess('/alerts', () => 'active'), markAllAsRead);
 router.put('/:id', requireFeatureAccess('/alerts', resolveAlertStatusFromBody, { allowWhenMissing: true }), updateAlert);
-router.put('/:id/analysis-override', protect, updateAlertAnalysisOverride);
-router.delete('/:id', protect, deleteAlert);
+router.put('/:id/analysis-override', protect, tenantAdminOnly, updateAlertAnalysisOverride);
+router.delete('/:id', protect, tenantAdminOnly, deleteAlert);
 
 module.exports = router;

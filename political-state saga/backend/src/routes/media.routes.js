@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const axios = require('axios');
+const { assertPublicUrl, safeAxiosOptions } = require('../utils/safeFetch');
 const https = require('https');
 const path = require('path');
 const fs = require('fs');
@@ -446,7 +447,9 @@ router.get('/stream', async (req, res) => {
     const upstream = await axios.get(rawUrl, {
       // Buffer manifests so we can rewrite them; stream everything else.
       responseType: isManifest ? 'arraybuffer' : 'stream',
-      httpsAgent: new https.Agent({ rejectUnauthorized: false }),
+      // Certificates are verified unless MEDIA_PROXY_INSECURE_TLS=true is set
+      // for a CDN known to serve a broken chain.
+      ...safeAxiosOptions({ insecureTls: process.env.MEDIA_PROXY_INSECURE_TLS === 'true' }),
       headers: {
         ...(range ? { Range: range } : {}),
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',

@@ -19,7 +19,7 @@ const createUser = async (req, res) => {
 
     // Validate requester is tenant_admin in same tenant
     const requester = await User.findOne({ ...withTenant(req), id: req.user.id });
-    if (!requester || requester.role !== 'tenant_admin') {
+    if (!requester || !['tenant_admin', 'admin'].includes(requester.role)) {
       return res.status(403).json({ message: 'Only tenant admins can create users' });
     }
 
@@ -65,7 +65,7 @@ const getUsers = async (req, res) => {
     const tenantId = req.tenantId;
 
     const requester = await User.findOne({ ...withTenant(req), id: req.user.id });
-    if (!requester || requester.role !== 'tenant_admin') {
+    if (!requester || !['tenant_admin', 'admin'].includes(requester.role)) {
       return res.status(403).json({ message: 'Only tenant admins can view users' });
     }
 
@@ -88,7 +88,7 @@ const updateUser = async (req, res) => {
 
     // Verify requester is tenant_admin
     const requester = await User.findOne({ id: req.user.id });
-    if (!requester || requester.role !== 'tenant_admin') {
+    if (!requester || !['tenant_admin', 'admin'].includes(requester.role)) {
       return res.status(403).json({ message: 'Only tenant admins can update users' });
     }
 
@@ -128,7 +128,7 @@ const deleteUser = async (req, res) => {
 
     // Verify requester is tenant_admin in same tenant
     const requester = await User.findOne({ ...withTenant(req), id: req.user.id });
-    if (!requester || requester.role !== 'tenant_admin') {
+    if (!requester || !['tenant_admin', 'admin'].includes(requester.role)) {
       return res.status(403).json({ message: 'Only tenant admins can delete users' });
     }
 

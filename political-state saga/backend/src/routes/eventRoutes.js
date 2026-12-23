@@ -26,11 +26,12 @@ router.use(protect, requireAnyPageAccess(['/events']));
 
 router.get('/', listEvents);
 router.get('/report', getEventsReport);
+// Fixed paths before '/:id', or '/:id' captures them ("monitoring-interval" was read as an event id).
+router.get('/monitoring-interval', getMonitoringInterval);
 router.get('/:id', getEvent);
 router.get('/:id/dashboard', getEventDashboard);
 
 router.post('/', authorize('superadmin', 'admin', 'tenant_admin', 'analyst', 'level-1'), createEvent);
-router.get('/monitoring-interval', getMonitoringInterval);
 router.put('/monitoring-interval', authorize('superadmin', 'admin', 'tenant_admin', 'analyst', 'level-1'), updateMonitoringInterval);
 router.post('/generate-keywords', authorize('superadmin', 'admin', 'tenant_admin', 'analyst', 'level-1'), generateKeywords);
 router.put('/:id', authorize('superadmin', 'admin', 'tenant_admin', 'analyst', 'level-1'), updateEvent);

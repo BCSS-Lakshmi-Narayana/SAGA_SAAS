@@ -1,4 +1,5 @@
 const express = require('express');
+const path = require('path');
 const multer = require('multer');
 const axios = require('axios');
 const FormData = require('form-data');
@@ -117,8 +118,10 @@ router.post('/video', upload.single('file'), async (req, res) => {
  */
 router.get('/forensics/:filename', async (req, res) => {
     try {
-        const { filename } = req.params;
-        const imageUrl = `${DEEPFAKE_ML_URL}/static/forensics/${filename}`;
+        // Only a bare file name may reach the ML service's static folder.
+        const filename = path.basename(String(req.params.filename || ''));
+        if (!/^[\w.-]+$/.test(filename) || filename.startsWith('.')) return res.status(400).send('Bad filename');
+        const imageUrl = `${DEEPFAKE_ML_URL}/static/forensics/${encodeURIComponent(filename)}`;
 
         const response = await axios({
             method: 'get',

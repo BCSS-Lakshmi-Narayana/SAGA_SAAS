@@ -2,7 +2,9 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { ENFORCE_SINGLE_SESSION, validateSingleSession } = require('../utils/sessionSecurity');
 
-const PUBLIC_PATHS = ['/api/media/stream'];
+// Used directly in <img>/<video> tags and plain downloads, which cannot send a token. Both serve
+// public social-media files only (platform post ids; numeric tweet ids).
+const PUBLIC_PATHS = ['/api/media/stream', '/api/media/proxy/', '/api/media/twitter-video'];
 
 // Only rewrite last_active_at when it is this stale, so an active user doesn't
 // cause a DB write on every request.
@@ -26,7 +28,7 @@ const jwtMiddleware = async (req, res, next) => {
     }
 
     decoded = jwt.verify(token, process.env.JWT_SECRET);
-    console.log('[jwtMiddleware] Token verified for:', decoded.email);
+    console.log('[jwtMiddleware] Token verified for:', decoded.sub);
   } catch (error) {
     console.log('[jwtMiddleware] Error:', error.message);
     return res.status(401).json({ error: 'Invalid token' });

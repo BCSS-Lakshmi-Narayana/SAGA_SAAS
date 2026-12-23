@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { assertPublicUrl, safeAxiosOptions } = require('../utils/safeFetch');
 const Alert = require('../models/Alert');
 const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
@@ -1111,7 +1112,9 @@ const path = require('path');
 const resolveShortenedUrl = async (url, maxRedirects = 3) => {
   if (maxRedirects === 0) return url;
   try {
+    assertPublicUrl(url);
     const res = await axios.head(url, {
+      ...safeAxiosOptions(),
       maxRedirects: 0,
       validateStatus: (status) => status >= 300 && status < 400,
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
@@ -1130,7 +1133,9 @@ const resolveShortenedUrl = async (url, maxRedirects = 3) => {
 const fetchGenericLinkMetadata = async (url) => {
   try {
     console.log(`[Investigation] Fetching generic metadata for: ${url}`);
+    assertPublicUrl(url);
     const response = await axios.get(url, {
+      ...safeAxiosOptions(),
       timeout: 10000,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -1176,7 +1181,7 @@ const investigateLink = async (req, res) => {
       }
     }
 
-    console.log(`[Investigation] Starting on-demand check for: ${resolvedUrl} (User: ${req.user?.email || 'unknown'})`);
+    console.log(`[Investigation] Starting on-demand check for: ${resolvedUrl} (User: ${req.user?.id || 'unknown'})`);
 
     let platform = '';
     let contentId = '';

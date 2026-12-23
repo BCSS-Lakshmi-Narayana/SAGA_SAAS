@@ -17,6 +17,25 @@ const resolveSlugFromHost = (req) => {
   return req.headers['x-tenant-slug'] || process.env.DEFAULT_TENANT_SLUG || null;
 };
 
+// A subdomain label of a hostname ("acme.blurasaga.com", "acme.localhost"), or null.
+const subdomainOf = (hostname) => {
+  const h = String(hostname || '').toLowerCase();
+  if (!h || /^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return null;
+  const labels = h.split('.');
+  const isLocal = labels[labels.length - 1] === 'localhost';
+  if (labels.length < (isLocal ? 2 : 3) || labels[0] === 'www') return null;
+  return labels[0];
+};
+
+// When the API is called on a bare host (dev :3002 → localhost:8002, or an IP),
+// the request host carries no tenant, but the page that made the call does: a
+// browser on "acme.localhost:3002" sends Origin "http://acme.localhost:3002".
+// That subdomain names the tenant, so a subdomain always opens its own tenant.
+// Never consulted when the request host has a subdomain of its own.
+const originSlug = (req) => {
+  try { return req.headers.origin ? subdomainOf(new URL(req.headers.origin).hostname) : null; } catch (_) { return null; }
+};
+
 const tenantMiddleware = async (req, res, next) => {
   try {
     // An explicit domain on the tenant record wins over every convention below.
@@ -24,10 +43,11 @@ const tenantMiddleware = async (req, res, next) => {
     // express — a vanity domain, or plain "localhost" so a developer can switch
     // which tenant local requests land on by editing one column.
     const host = hostOf(req);
-    let tenant = host ? await findTenantByDomain(host) : null;
+    const fromOrigin = subdomainOf(host) ? null : originSlug(req);
+    let tenant = host && !fromOrigin ? await findTenantByDomain(host) : null;
 
     if (!tenant) {
-      const slug = resolveSlugFromHost(req);
+      const slug = fromOrigin || resolveSlugFromHost(req);
 
       if (!slug) {
         console.log('[tenantMiddleware] No tenant slug resolved from host:', req.headers.host);
