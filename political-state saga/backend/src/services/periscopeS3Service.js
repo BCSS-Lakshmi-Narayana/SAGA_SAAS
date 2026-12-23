@@ -32,7 +32,8 @@ const PERISCOPE_FOLDER = 'periscope-documents';
 const uploadPeriscopeToS3 = async (buffer, dateStr, originalFilename) => {
     // Sanitize filename for S3 key
     const safeName = originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const key = `${PERISCOPE_FOLDER}/${dateStr}/${safeName}`;
+    // Tenant in the key: same date + file name from two tenants must not overwrite each other.
+    const key = `${PERISCOPE_FOLDER}/${require('../config/tenantContext').getTenantId() || 'shared'}/${dateStr}/${safeName}`;
 
     await s3Client.send(new PutObjectCommand({
         Bucket: BUCKET,

@@ -135,7 +135,8 @@ const run = (fn, opts = {}) => {
   return new Promise((resolve, reject) => {
     const lane = lanes[priority];
     if (!lane.has(key)) lane.set(key, []);
-    lane.get(key).push({ fn, resolve, reject });
+    // Bound to the caller's async context, so the job runs in ITS tenant scope, not the previous job's.
+    lane.get(key).push({ fn: require('async_hooks').AsyncResource.bind(fn), resolve, reject });
     queuedCount += 1;
     pump();
   });

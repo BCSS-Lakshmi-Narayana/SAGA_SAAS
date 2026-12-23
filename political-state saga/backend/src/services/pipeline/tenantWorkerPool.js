@@ -74,7 +74,8 @@ const submit = (key, fn, opts = {}) => {
     queue.push({
       key,
       resolve,
-      run: () => withTimeout(Promise.resolve().then(fn), timeoutMs, key),
+      // Bound to the submitter's async context (its tenant scope), whoever pumps the queue.
+      run: require('async_hooks').AsyncResource.bind(() => withTimeout(Promise.resolve().then(fn), timeoutMs, key)),
     });
     pump();
   });

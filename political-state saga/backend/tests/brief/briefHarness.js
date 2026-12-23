@@ -112,7 +112,9 @@ const fakeModel = (rows, log) => ({
    ════════════════════════════════════════════════════════════════════════════════════ */
 
 const DAY = 86400000;
-const NOW = new Date('2026-12-09T12:00:00.000Z');
+// Today at 12:00 UTC: buildBrief's window runs back from the real clock, so a fixed
+// date here drops the seeded rows out of the window as the calendar moves on.
+const NOW = new Date(Math.floor(Date.now() / DAY) * DAY + DAY / 2);
 const ago = (d) => new Date(NOW.getTime() - d * DAY);
 
 /**

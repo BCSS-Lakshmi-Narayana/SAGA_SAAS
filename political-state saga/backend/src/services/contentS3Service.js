@@ -9,6 +9,7 @@
 
 const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const axios = require('axios');
+const { assertPublicUrl, safeAxiosOptions } = require('../utils/safeFetch');
 const { randomUUID } = require('crypto');
 
 // ─── S3 Client (re-uses the same env vars as storyS3Service) ──────────────
@@ -23,7 +24,7 @@ const s3Client = new S3Client({
 const BUCKET = process.env.AWS_BUCKET_NAME;
 const CONTENT_FOLDER = 'instagram-content'; // separate folder from stories
 const TWITTER_FOLDER = 'twitter-content';
-const MEDIA_DOWNLOAD_URL = process.env.MEDIA_ANALYZER_URL || 'http://localhost:8005';
+const MEDIA_DOWNLOAD_URL = process.env.MEDIA_ANALYZER_URL || 'http://127.0.0.1:8501';
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -79,9 +80,11 @@ const uploadToS3 = async (buffer, key, contentType = 'application/octet-stream')
  */
 const downloadMedia = async (mediaUrl) => {
   try {
+    assertPublicUrl(mediaUrl);
     const response = await axios({
       method: 'GET',
       url: mediaUrl,
+      ...safeAxiosOptions(),
       responseType: 'arraybuffer',
       timeout: 60000, // 60 s – videos can be large
       headers: {

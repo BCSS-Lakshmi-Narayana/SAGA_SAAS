@@ -363,7 +363,7 @@ async function upsertGrievanceFromTemp(item) {
   const existing = await Grievance.findOne({ tweet_id: n.canonicalId });
   if (existing) return existing;
 
-  const keywords = await getActiveKeywordsCached();
+  const keywords = await getActiveKeywordsCached(require('../config/tenantContext').getTenantId());
   if (!textMatchesAnyKeyword(n.text, keywords)) {
     console.log(`[TempProcessor] Skipping grievance ${n.canonicalId}: no keyword match in "${String(n.text).substring(0, 80)}..."`);
     return null;

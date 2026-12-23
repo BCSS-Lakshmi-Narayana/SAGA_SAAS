@@ -87,6 +87,11 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
       const result = await analyzeContent(text, {
         platform: 'rss',
         skipForensics: true,
+        // The attack check asks "does the AUTHOR attack the client?". A news report's
+        // author is the paper, which reports an attack rather than making one, so the
+        // check turned "Opposition accuses <client> of a scam" into neutral. Coverage
+        // that is negative about the client is negative for the client, whoever voiced it.
+        skipAttackCheck: true,
         tenantContext,
         // Shared-Ollama scheduling: this is a continuous background backfill, so
         // it runs in the 'bulk' lane and can never sit in front of a user's live
@@ -159,6 +164,13 @@ const buildAnalysisUpdate = async (article, tenantId, { tenantContext, locCfg })
             lat: null,
             lng: null,
           };
+        } else if (article.detected_location?.location_found) {
+          // The tenant's own map is the authority. The news engine's district list
+          // is a fixed Telangana one, so its guess is cleared rather than kept.
+          $set.detected_location = {
+            tenant_id: tenantId, location_found: false, constituency: '', district: '', city: '',
+            state: locCfg.stateName || '', keyword_matched: '', confidence: 0, source: 'tenant_match', lat: null, lng: null,
+          };
         }
       }
     } catch (err) {
@@ -183,7 +195,9 @@ const analyzePendingForTenant = async (tenantId, limit = BATCH) => {
 
   // Built once per tenant per batch (both are cached internally).
   const [tenantContext, locCfg] = await Promise.all([
-    tenantContextService.getContext(tenantId).catch(() => null),
+    // The engine reads the CLIENT PROFILE (party, leader, camps), which is the
+    // context's `aiContext`; the whole tenant record left news unaware of the client.
+    tenantContextService.getContext(tenantId).then((c) => (c && c.aiContext) || null).catch(() => null),
     buildTenantLocationConfig(tenantId).catch(() => null),
   ]);
 

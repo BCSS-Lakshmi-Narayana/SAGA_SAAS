@@ -376,6 +376,10 @@ const monitorYoutubeSource = async (source) => {
       const scrapedContent = await extractAndFetchUrlContent(baseText);
 
       const content = new Content({
+        // Pending until analysed: if the process stops before the analysis below
+        // runs (a deploy, a crash), the retry sweep still finds it.
+        analysis_status: 'pending',
+        analysis_last_attempt_at: new Date(),
         source_id: source.id,
         tenant_id: source.tenant_id,
         candidate_id: source.candidate_id || null,
@@ -667,6 +671,10 @@ const monitorXSource = async (source, options = {}) => {
       const shouldArchive = hasAnyTwitterMedia(incomingMedia, incomingQuoted);
 
       const content = new Content({
+        // Pending until analysed: if the process stops before the analysis below
+        // runs (a deploy, a crash), the retry sweep still finds it.
+        analysis_status: 'pending',
+        analysis_last_attempt_at: new Date(),
         source_id: source.id,
         tenant_id: source.tenant_id,
         candidate_id: source.candidate_id || null,
@@ -1215,6 +1223,10 @@ const monitorInstagramSource = async (source, accessToken) => {
         } else {
           // ── CREATE new content ────────────────────────────────────────────
           content = new Content({
+            // Pending until analysed: if the process stops before the analysis below
+            // runs (a deploy, a crash), the retry sweep still finds it.
+            analysis_status: 'pending',
+            analysis_last_attempt_at: new Date(),
             source_id: source.id,
             tenant_id: source.tenant_id,
             candidate_id: source.candidate_id || null,
@@ -1329,6 +1341,10 @@ const monitorInstagramSource = async (source, accessToken) => {
           }
 
           const storyContent = new Content({
+            // Pending until analysed: if the process stops before the analysis below
+            // runs (a deploy, a crash), the retry sweep still finds it.
+            analysis_status: 'pending',
+            analysis_last_attempt_at: new Date(),
             source_id: source.id,
             tenant_id: source.tenant_id,
             candidate_id: source.candidate_id || null,
@@ -1472,6 +1488,10 @@ const monitorFacebookSource = async (source, accessToken, options = {}) => {
           : [];
 
         content = new Content({
+          // Pending until analysed: if the process stops before the analysis below
+          // runs (a deploy, a crash), the retry sweep still finds it.
+          analysis_status: 'pending',
+          analysis_last_attempt_at: new Date(),
           source_id: source.id,
           tenant_id: source.tenant_id,
           candidate_id: source.candidate_id || null,
@@ -1556,13 +1576,13 @@ const velocityFloorFor = (priority, content, settings) => {
 const scanSourceOnce = async (source, options = {}) => {
   if (!source) throw new Error('Source is required');
 
-  // Per-tenant context (preferred). Falls back to legacy global settings only if a
-  // caller hasn't supplied a tenant context (kept for backward-compatibility / one-offs).
-  const ctx = options.context || null;
+  // Per-tenant context. A manual scan (Sources "Scan now", YouTube sync) passes none,
+  // so it is loaded here: without it the post was analysed with no client profile.
+  const ctx = options.context
+    || (source.tenant_id ? await tenantContextService.getContext(source.tenant_id).catch(() => null) : null);
   const settings = ctx?.settings || await Settings.findOne({ id: 'global_settings' });
   if (!settings) throw new Error('Settings not found');
 
-  const xBearerToken = process.env.X_BEARER_TOKEN || settings.x_bearer_token;
   const fbAccessToken = settings.facebook_access_token || process.env.FACEBOOK_ACCESS_TOKEN;
 
   // THE PLATFORM KEYS USED TO BE COPIED INTO process.env HERE.
@@ -1580,10 +1600,8 @@ const scanSourceOnce = async (source, options = {}) => {
   // configuration, inside the tenant scope the pipeline already establishes, so
   // there is nowhere for it to leak to.
   //
-  // X_BEARER_TOKEN stays: it belongs to the official X API, a separate fallback
-  // transport that does not go through the gateway. It is the last of these
-  // writes, and the same concurrency caveat still applies to it.
-  if (xBearerToken) process.env.X_BEARER_TOKEN = xBearerToken;
+  // X_BEARER_TOKEN is no longer written either: the official-X fallback uses only the
+  // server's own env value, never one tenant's token for every tenant.
 
   // Tenant keywords when context is present; else legacy global keywords.
   const keywords = ctx?.keywords ? ctx.keywords : await Keyword.find({ is_active: true });
@@ -2150,6 +2168,9 @@ const performFullAnalysis = async (content, settings, keywords, options = {}) =>
     if (!options.skipAlert) {
       const alert = new Alert({
         content_id: content.id,
+        // Required by the schema. Missing here, every post that reached the retry
+        // sweep failed validation and ended as `failed` after 6 attempts.
+        tenant_id: options.tenantId || content.tenant_id,
         candidate_id: content.candidate_id || null,
         // Where the post happened — see Alert.detected_location. Undefined (not
         // an empty object) when the post was never placed, so the schema default

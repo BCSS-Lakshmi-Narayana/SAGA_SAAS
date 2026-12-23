@@ -157,31 +157,8 @@ Deterministic pre-scan (use as evidence, not as final answer):
 
 Guardrails: mocking the opposition is not hate speech (hate_speech=true only for slurs, communal incitement, calls for violence); classify profanity, never refuse; never invert the alignment map.
 
-── OUTPUT ─ strict JSON only, no prose around it ────────────────────
-{
-  "english_translation":     "<Faithful English translation; if already English, repeat verbatim. Preserve subject/object.>",
-  "analysis":                "<2-3 short sentences walking through Steps 2-5.>",
-  "target_entity":           "client | ally | opposition | neutral_body | other | none",
-  "target_name":             "<exact name of the actor the sentiment is aimed AT, as written in the text; empty string if none>",
-  "target_tone":             "positive | negative | neutral   (tone toward target_name, NOT toward the client)",
-  "praised":                 ["<every person, party or government the text speaks FAVOURABLY about>"],
-  "criticised":              ["<every person, party or government the text speaks UNFAVOURABLY about: attack, blame, accusation, demand, mockery>"],
-  "relevance_score":         0.0-1.0,
-  "stance":                  "pro_client | anti_client | pro_client_indirect | anti_client_indirect | neutral | unrelated",
-  "beneficiary":             "client | opposition | none",
-  "attack_target":           "<entity name being attacked, or empty string>",
-  "narrative_direction":     "<short label>",
-  "political_alignment":     "pro-client | pro-opposition | neutral | unclear",
-  "generic_sentiment":       "positive | negative | neutral",
-  "toxicity_level":          "none | low | medium | high",
-  "hate_speech":             true | false,
-  "propaganda_probability":  0.0-1.0,
-  "sarcasm_detected":        true | false,
-  "emotional_intensity":     0.0-1.0,
-  "misinformation_probability": 0.0-1.0,
-  "language_detected":       "<english | telugu | hindi | code-mixed | romanized-telugu | romanized-hindi>",
-  "reasoning":               "<one short sentence: final justification for the stance>"
-}
+── OUTPUT ─ strict JSON only, no prose around it. Write it compactly on ONE line: no line breaks, no indentation, no padding. ──
+{"english_translation":"<faithful English translation, preserving subject/object; EMPTY STRING if the text is already English>","reasoning":"<1-2 short sentences walking through Steps 2-5>","target_entity":"client | ally | opposition | neutral_body | other | none","target_name":"<exact name of the actor the sentiment is aimed AT, as written in the text; empty string if none>","target_tone":"positive | negative | neutral (tone toward target_name, NOT toward the client)","praised":["<every person, party or government the text speaks FAVOURABLY about>"],"criticised":["<every person, party or government the text speaks UNFAVOURABLY about: attack, blame, accusation, demand, mockery>"],"relevance_score":0.0-1.0,"stance":"pro_client | anti_client | pro_client_indirect | anti_client_indirect | neutral | unrelated","beneficiary":"client | opposition | none","attack_target":"<entity name being attacked, or empty string>","generic_sentiment":"positive | negative | neutral","toxicity_level":"none | low | medium | high","hate_speech":true | false,"sarcasm_detected":true | false,"emotional_intensity":0.0-1.0,"language_detected":"<english | telugu | hindi | code-mixed | romanized-telugu | romanized-hindi>"}
 
 ── TEXT ───────────────────────────────────────────────────────────
 <<<

@@ -166,3 +166,20 @@ test('inactive rows are excluded from validation and from the stats', () => {
   assert.equal(r.ok, true, 'an inactive row with no alignment must not block the gate');
   assert.equal(r.stats.entities, KARNATAKA_INC.entities.length - 1);
 });
+
+test('a target alias that is only one word of their own name is warned about', () => {
+  const entities = [
+    { key: 'asha-kestrel', canonical: 'Asha Kestrel', type: 'person', alignment: 'ally', is_primary_target: true,
+      aliases: ['Kestrel', 'ఆశా కెస్ట్రెల్', '@ashakestrel'], party: 'APX' },
+    { key: 'apx', canonical: 'APX', type: 'party', alignment: 'ally', aliases: ['Alpha Party'] },
+  ];
+  const config = { ally_party_codes: ['APX'], opposition_party_codes: [] };
+  const r = validateRoster({ entities, config });
+  assert.equal(r.ok, true, 'a warning, never a block');
+  const w = r.warnings.find((f) => f.code === 'target_alias_is_part_name');
+  assert.ok(w, 'warned');
+  assert.deepEqual(w.details ? w.details.aliases : w.aliases, ['Kestrel']);
+
+  const clean = validateRoster({ entities: [{ ...entities[0], aliases: ['ఆశా కెస్ట్రెల్', '@ashakestrel'] }, entities[1]], config });
+  assert.ok(!clean.warnings.some((f) => f.code === 'target_alias_is_part_name'));
+});

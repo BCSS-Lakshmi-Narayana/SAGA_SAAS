@@ -1,4 +1,16 @@
 const nodemailer = require('nodemailer');
+const { getTenantContext } = require('../config/tenantContext');
+
+// Mail goes out under the tenant's own Application Name (Super Admin branding),
+// never a vendor wordmark: one backend sends for every tenant.
+const brandName = () => {
+  const t = (getTenantContext() || {}).tenant || {};
+  return String((t.branding && t.branding.app_name) || t.name || process.env.SMTP_FROM_NAME || 'Political Watch').trim();
+};
+// Alert fields are scraped text; escape them before they enter the HTML body.
+const esc = (v) => String(v === null || v === undefined ? '' : v)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const safeHref = (u) => (/^https?:\/\//i.test(String(u || '')) ? esc(u) : '#');
 
 const sendAlertEmail = async (smtpConfig, toEmails, alertData) => {
   try {
@@ -18,6 +30,8 @@ const sendAlertEmail = async (smtpConfig, toEmails, alertData) => {
     });
 
     const riskColor = alertData.risk_level === 'high' ? '#dc2626' : '#f59e0b';
+    const brand = brandName();
+    const risk = esc(String(alertData.risk_level || '').toUpperCase());
 
     const htmlBody = `
       <html>
@@ -34,37 +48,37 @@ const sendAlertEmail = async (smtpConfig, toEmails, alertData) => {
           </head>
           <body>
               <div class="header">
-                  <h1>BLURA HUB Security Alert</h1>
+                  <h1>${esc(brand)} Alert</h1>
               </div>
               <div class="content">
-                  <h2 style="color: ${riskColor}">${alertData.risk_level.toUpperCase()} RISK DETECTED</h2>
+                  <h2 style="color: ${riskColor}">${risk} RISK DETECTED</h2>
                   
                   <div class="info">
-                      <span class="label">Platform:</span> ${alertData.platform.toUpperCase()}
+                      <span class="label">Platform:</span> ${esc(String(alertData.platform || '').toUpperCase())}
                   </div>
                   
                   <div class="info">
-                      <span class="label">Author:</span> ${alertData.author}
+                      <span class="label">Author:</span> ${esc(alertData.author)}
                   </div>
                   
                   <div class="info">
-                      <span class="label">Content URL:</span> <a href="${alertData.content_url}">${alertData.content_url}</a>
+                      <span class="label">Content URL:</span> <a href="${safeHref(alertData.content_url)}">${esc(alertData.content_url)}</a>
                   </div>
                   
                   <div class="info">
-                      <span class="label">Description:</span> ${alertData.description}
+                      <span class="label">Description:</span> ${esc(alertData.description)}
                   </div>
                   
                   <div class="info">
-                      <span class="label">Triggered Keywords:</span> ${alertData.triggered_keywords.join(', ')}
+                      <span class="label">Triggered Keywords:</span> ${esc((alertData.triggered_keywords || []).join(', '))}
                   </div>
                   
                   <div class="info">
-                      <span class="label">Alert Time:</span> ${alertData.created_at}
+                      <span class="label">Alert Time:</span> ${esc(alertData.created_at)}
                   </div>
                   
                   <p style="margin-top: 30px;">
-                      <strong>Action Required:</strong> Please review this alert in the Blura Hub dashboard immediately.
+                      <strong>Action Required:</strong> Please review this alert in the ${esc(brand)} dashboard immediately.
                   </p>
               </div>
           </body>
@@ -72,9 +86,9 @@ const sendAlertEmail = async (smtpConfig, toEmails, alertData) => {
     `;
 
     const info = await transporter.sendMail({
-      from: smtpConfig.username,
+      from: `"${brand.replace(/"/g, '')}" <${smtpConfig.username}>`,
       to: toEmails.join(', '),
-      subject: `[BLURA HUB] ${alertData.risk_level.toUpperCase()} Risk Alert`,
+      subject: `[${brand}] ${risk} Risk Alert`,
       html: htmlBody,
     });
 
@@ -94,7 +108,11 @@ const sendPasswordResetEmail = async (smtpConfig, toEmail, resetUrl, userName) =
     const password = smtpConfig?.password || process.env.SMTP_PASS;
 
     if (!host || !username || !password) {
-      console.warn(`\n[DEV BYPASS] SMTP not configured. Password Reset URL for ${toEmail} is:\n${resetUrl}\n`);
+      if (process.env.NODE_ENV === 'production') {
+        console.warn(`[Email] SMTP not configured: password reset mail for ${toEmail} not sent.`);
+      } else {
+        console.warn(`\n[DEV BYPASS] SMTP not configured. Password Reset URL for ${toEmail} is:\n${resetUrl}\n`);
+      }
       return false;
     }
 
@@ -128,10 +146,10 @@ const sendPasswordResetEmail = async (smtpConfig, toEmail, resetUrl, userName) =
           <body>
               <div class="wrap">
                   <div class="header">
-                      <h2>BLURA HUB</h2>
+                      <h2>${esc(brandName())}</h2>
                   </div>
                   <div class="content">
-                      <p>Hello <strong>${userName || 'User'}</strong>,</p>
+                      <p>Hello <strong>${esc(userName || 'User')}</strong>,</p>
                       <p>We received a request to reset the password for your account. Click the button below to set a new password:</p>
                       <p style="text-align: center;">
                           <a href="${resetUrl}" class="btn">Reset My Password</a>
@@ -145,7 +163,7 @@ const sendPasswordResetEmail = async (smtpConfig, toEmail, resetUrl, userName) =
                       </p>
                   </div>
                   <div class="footer">
-                      &copy; ${new Date().getFullYear()} Blura Hub &bull; Secure Connection
+                      &copy; ${new Date().getFullYear()} ${esc(brandName())} &bull; Secure Connection
                   </div>
               </div>
           </body>
@@ -153,9 +171,9 @@ const sendPasswordResetEmail = async (smtpConfig, toEmail, resetUrl, userName) =
     `;
 
     const info = await transporter.sendMail({
-      from: `"${process.env.SMTP_FROM_NAME || 'BLURA HUB'}" <${username}>`,
+      from: `"${brandName().replace(/"/g, '')}" <${username}>`,
       to: toEmail,
-      subject: `[BLURA HUB] Password Reset Request`,
+      subject: `[${brandName()}] Password Reset Request`,
       html: htmlBody,
     });
 
