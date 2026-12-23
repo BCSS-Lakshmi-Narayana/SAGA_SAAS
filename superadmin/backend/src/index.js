@@ -16,6 +16,8 @@ const superAdminRoutes = require('./routes/superAdminRoutes');
 const logger = require('./utils/logger');
 
 const app = express();
+// Behind nginx: rate limits must see the visitor's address, not the proxy's.
+app.set('trust proxy', 1);
 
 // Middleware
 // Allowed CORS origins are configured via env (comma-separated). CORS_ORIGINS

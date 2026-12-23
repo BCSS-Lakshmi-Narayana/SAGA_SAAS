@@ -5,7 +5,7 @@ import VoterProfilePanel from '../components/VoterProfilePanel';
 import SocialNarrativePanel from '../components/SocialNarrativePanel';
 import CompareModal from '../components/compare/CompareModal';
 import { getMlaByConstituency } from '../data/apMLAs';
-import api, { resolveMediaUrl } from '../lib/api';
+import api, { resolveMediaUrl, BACKEND_URL } from '../lib/api';
 import { getTenantScope, describeScope, normAC } from '../lib/tenantScope';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -18,7 +18,6 @@ import { useTenant } from '../context/TenantContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
 import { toast } from 'sonner';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
 const PARTY_STYLES = {
   TDP: 'bg-yellow-100 text-yellow-800 border-yellow-300',
@@ -37,7 +36,7 @@ const getProxiedMediaUrl = (rawUrl) => {
   if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
   if (rawUrl.startsWith('/api/media/stream') || rawUrl.startsWith('/api/media/proxy'))
     return `${BACKEND_URL}${rawUrl}`;
-  if (rawUrl.startsWith('/') || rawUrl.startsWith(BACKEND_URL)) return rawUrl;
+  if (rawUrl.startsWith('/') || (BACKEND_URL && rawUrl.startsWith(BACKEND_URL))) return rawUrl;
   const needsProxy =
     rawUrl.includes('twimg.com') ||
     rawUrl.includes('fbcdn.net') ||

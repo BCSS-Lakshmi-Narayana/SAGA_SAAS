@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import api, { extractLocationsBatch } from '../lib/api';
+import api, { extractLocationsBatch, BACKEND_URL } from '../lib/api';
 import { useTenantLanguages, WILDCARD } from '../lib/tenantLanguages';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../context/TenantContext';
@@ -187,7 +187,6 @@ const Grievances = () => {
     // NOTE: the news Location filter no longer uses the tenant's configured
     // district list — it is built from the locations the pipeline actually
     // detected in this tenant's articles (see rssFacets / GET /news/facets).
-    const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
     // Get logged-in user from AuthContext (full_name is the canonical field)
     const { user: authUser } = useAuth();
@@ -209,7 +208,7 @@ const Grievances = () => {
     const getProxiedMediaUrl = useCallback((rawUrl) => {
         if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
         if (rawUrl.startsWith('/api/media/stream') || rawUrl.startsWith('/api/media/proxy')) return `${BACKEND_URL}${rawUrl}`;
-        if (rawUrl.startsWith('/') || rawUrl.startsWith(BACKEND_URL)) return rawUrl;
+        if (rawUrl.startsWith('/') || (BACKEND_URL && rawUrl.startsWith(BACKEND_URL))) return rawUrl;
         const needsProxy = (
             rawUrl.includes('twimg.com') ||
             rawUrl.includes('fbcdn.net') ||
@@ -221,7 +220,7 @@ const Grievances = () => {
             return `${BACKEND_URL}/api/media/stream?url=${encodeURIComponent(rawUrl)}`;
         }
         return rawUrl;
-    }, [BACKEND_URL]);
+    }, []);
 
     const triggerBlobDownload = useCallback(async (url, filename) => {
         try {
@@ -255,7 +254,7 @@ const Grievances = () => {
         } catch (error) {
             return false;
         }
-    }, [BACKEND_URL]);
+    }, []);
 
     const downloadMediaForGrievance = async (grievance) => {
         const grievanceId = grievance?.id;

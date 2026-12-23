@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../lib/api';
+import api, { BACKEND_URL } from '../lib/api';
 import {
   Plus, Trash2, Youtube, Twitter, Instagram, Facebook,
   ExternalLink, Play, Pause, RefreshCw, Search, Clock,
@@ -64,11 +64,10 @@ const normalizeBulkPlatform = (raw) => {
 const splitMulti = (raw) => String(raw ?? '')
   .split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8000';
 
 const proxyUrl = (rawUrl) => {
   if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
-  if (rawUrl.startsWith('/') || rawUrl.startsWith(BACKEND_URL)) return rawUrl;
+  if (rawUrl.startsWith('/') || (BACKEND_URL && rawUrl.startsWith(BACKEND_URL))) return rawUrl;
   if (
     rawUrl.includes('cdninstagram.com') ||
     rawUrl.includes('fbcdn.net') ||
