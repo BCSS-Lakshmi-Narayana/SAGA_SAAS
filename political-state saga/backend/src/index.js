@@ -580,7 +580,7 @@ const grievanceFetchTenant = async (tenant) => {
       if (isDue(platform, 60)) {
         timers[platform] = now;
         jobs.push(
-          grievanceService.fetchAllGrievances(todayStr, todayStr, tenant.id, platform)
+          grievanceService.fetchAllGrievances(todayStr, todayStr, tenant.id, platform, { catchUp: true })
             .catch(err => console.error(`[Grievance] tenant=${tenant.slug || tenant.id} ${platform} fetch error:`, err.message))
         );
       }

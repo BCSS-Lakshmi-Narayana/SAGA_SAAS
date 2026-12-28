@@ -94,7 +94,7 @@ const rapidRequestX = async (config, retryCount = 0) => {
                 // stored text (preferCleanText keeps a clean copy over a corrupt one).
                 console.error('[BluGate:X] 🔤 Response still garbled after retries — text from this batch may be unusable.');
             }
-            adaptXPayload(response.data);
+            adaptXPayload(response.data, endpoint);
         }
 
         return response;

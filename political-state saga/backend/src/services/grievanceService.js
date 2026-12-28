@@ -11,6 +11,7 @@ const rapidApiFacebookService = require('./rapidApiFacebookService');
 const rapidApiInstagramService = require('./rapidApiInstagramService');
 const rapidApiXService = require('./rapidApiXService');
 const blugate = require('./blugate');
+const { adaptXPayload } = require('../utils/xLegacyAdapter');
 const youtubeService = require('./youtube.service');
 const { archiveTwitterMedia } = require('./contentS3Service');
 const { generateComplaintCode } = require('./complaintCodeService');
@@ -815,8 +816,9 @@ const analyzeGrievanceContent = async (grievanceId, text, platform, opts = {}) =
  *
  * Keeps the axios `{ data }` envelope, so the parsers below read unchanged.
  */
+// The provider changes its layout without notice, so every answer goes through the adapter.
 const rapidGetX = async (path, params = {}) => ({
-    data: await blugate.callByPath('x', path, params, { timeout: 90000 })
+    data: adaptXPayload(await blugate.callByPath('x', path, params, { timeout: 90000 }), path)
 });
 
 /**
@@ -1072,12 +1074,9 @@ const fetchTweetById = async (tweetId, cache = null) => {
 
     // Attempt 1: provider-specific tweet endpoint (if available)
     const endpointAttempts = [
-        { path: '/tweet', params: { id: key } },
-        { path: '/tweet', params: { tweet_id: key } },
-        // Was '/tweet-details', which the gateway does not expose. '/tweet-v2'
-        // is the provider's current route for one post by id.
-        { path: '/tweet-v2', params: { id: key } },
-        { path: '/tweet-v2', params: { tweet_id: key } }
+        // Both routes take the post id as `pid`; any other name is refused.
+        { path: '/tweet-v2', params: { pid: key } },
+        { path: '/tweet', params: { pid: key } }
     ];
 
     for (const attempt of endpointAttempts) {
@@ -1086,6 +1085,7 @@ const fetchTweetById = async (tweetId, cache = null) => {
 
             const tweetResult = res.data?.result?.tweet ||
                 res.data?.result?.tweet_results?.result ||
+                res.data?.result?.tweet_result_by_rest_id?.result ||
                 res.data?.tweet_results?.result ||
                 res.data?.result;
 
@@ -1178,8 +1178,10 @@ const formatDateForSearch = (dateStr) => {
  * @param {number} limit - Maximum number of tweets to fetch
  * @param {string} startDate - Start date for search (YYYY-MM-DD)
  * @param {string} endDate - End date for search (YYYY-MM-DD)
+ * @param {object} opts - cursor: next page; storedIds: async (ids) => Set of posts already saved
+ * @returns {Array} posts, with `nextCursor`, and `searchOk` only when the answer could be read
  */
-const searchMentions = async (handle, limit = 50, startDate = null, endDate = null) => {
+const searchMentions = async (handle, limit = 50, startDate = null, endDate = null, opts = {}) => {
     try {
         const cleanHandle = handle.replace('@', '').trim();
 
@@ -1211,13 +1213,12 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
         const response = await rapidGetX('/search', {
             query: searchQuery,
             type: 'Latest',
-            count: adjustedLimit
+            count: adjustedLimit,
+            ...(opts.cursor ? { cursor: opts.cursor } : {})
         });
 
-
-        // Log raw response structure for debugging
-        if (response.data) {
-        }
+        // Not "no mentions": the caller must not count these days as fetched.
+        if (response.data?.unreadable) throw new Error('answer in an unknown format');
 
         // Parse the timeline entries - handle multiple response structures
         const instructions = response.data?.result?.timeline?.instructions ||
@@ -1233,6 +1234,9 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
         const tweets = [];
         const processedIds = new Set();
         const parentTweetCache = new Map();
+        // Posts already saved are skipped by the caller: do not spend calls on what they reply to.
+        const pageIds = timelineEntries.map((e) => String(e.entryId || '').replace(/^tweet-/, '')).filter((id) => /^\d+$/.test(id));
+        const stored = opts.storedIds ? await opts.storedIds(pageIds) : new Set();
 
         for (const entry of timelineEntries) {
             // Skip cursor entries
@@ -1300,7 +1304,7 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
             }
             if (rawQuote) {
                 quoted = extractTweetSnapshot(rawQuote);
-            } else if (legacy.quoted_status_id_str) {
+            } else if (legacy.quoted_status_id_str && !stored.has(legacy.id_str)) {
                 quoted = await fetchTweetById(legacy.quoted_status_id_str, parentTweetCache);
             }
 
@@ -1310,7 +1314,7 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
 
             let inReplyTo = null;
             if (inReplyToId) {
-                inReplyTo = await fetchTweetById(inReplyToId, parentTweetCache);
+                inReplyTo = stored.has(legacy.id_str) ? null : await fetchTweetById(inReplyToId, parentTweetCache);
                 if (!inReplyTo) {
                     const fallbackUrl = inReplyToHandle
                         ? `https://x.com/${inReplyToHandle}/status/${inReplyToId}`
@@ -1370,6 +1374,8 @@ const searchMentions = async (handle, limit = 50, startDate = null, endDate = nu
             });
         }
 
+        tweets.nextCursor = timelineEntries.find((e) => /^cursor-bottom/i.test(String(e?.entryId || '')) || e?.content?.cursorType === 'Bottom')?.content?.value || null;
+        tweets.searchOk = true;
         return tweets;
     } catch (error) {
         const status = error.response?.status;
@@ -1506,6 +1512,32 @@ const archiveMentionMediaForStorage = async (mention, archiveMediaFn = archiveTw
     return prepared;
 };
 
+/**
+ * Mentions of one tracked account. A search page holds about 25 posts, so a busy account needs
+ * more than one: keep going while a page still brings new posts. When catching up, read on to
+ * the first day asked for, because missed days lie behind newer posts that are saved already.
+ */
+const MENTION_MAX_PAGES = 3;
+const CATCH_UP_MAX_PAGES = 40;
+const CATCH_UP_BATCH = 10;
+const searchMentionPages = async (searchFn, source, startDate, endDate, GrievanceModel, catchUp) => {
+    const storedIds = async (ids) => new Set((await GrievanceModel.find({ tweet_id: { $in: ids }, tenant_id: source.tenant_id }).select('tweet_id').lean()).map((g) => g.tweet_id));
+    const all = [];
+    all.searchOk = true;
+    let cursor = null;
+    for (let page = 0; page < (catchUp ? CATCH_UP_MAX_PAGES : MENTION_MAX_PAGES); page += 1) {
+        const found = await searchFn(source.handle, 100, startDate, endDate, { storedIds, ...(cursor ? { cursor } : {}) });
+        all.push(...found);
+        if (!found.searchOk) all.searchOk = false;
+        cursor = found.nextCursor;
+        if (catchUp && cursor) continue;
+        if (!cursor || !found.length) break;
+        const stored = await storedIds(found.map((m) => m.tweet_id));
+        if (found.every((m) => stored.has(m.tweet_id))) break;
+    }
+    return all;
+};
+
 const upsertXGrievancesForSource = async (source, startDate = null, endDate = null, deps = {}) => {
     const searchMentionsFn = deps.searchMentionsFn || searchMentions;
     const GrievanceModel = deps.GrievanceModel || Grievance;
@@ -1513,14 +1545,17 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
     const archiveMediaFn = deps.archiveMediaFn || archiveTwitterMedia;
     const complaintCodeFn = deps.complaintCodeFn || generateComplaintCode;
 
-    const mentions = await searchMentionsFn(source.handle, 100, startDate, endDate);
+    const mentions = await searchMentionPages(searchMentionsFn, source, startDate, endDate, GrievanceModel, deps.catchUp);
     console.log(`[Grievance][X] API returned ${mentions.length} mention(s) for ${source.handle} (date: ${startDate}→${endDate})`);
 
     // ── Filter to only new, in-range mentions before launching parallel work ──
     const toProcess = [];
     let skippedRange = 0;
     let skippedExisting = 0;
+    const seen = new Set();
     for (const mention of mentions) {
+        if (seen.has(mention.tweet_id)) continue; // the same post can be on two pages
+        seen.add(mention.tweet_id);
         const postDate = toSafeDate(mention.created_at);
         if ((startDate || endDate) && !isWithinDateRange(postDate, startDate, endDate)) { skippedRange++; continue; }
         // Scope dedup to THIS tenant so ghost-tenant data doesn't block ingestion
@@ -1530,14 +1565,14 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
     }
 
     console.log(`[Grievance][X] ${source.handle}: ${toProcess.length} to process  (skipped: ${skippedRange} out-of-range, ${skippedExisting} already in DB)`);
-    if (toProcess.length === 0) return { newCount: 0, totalFetched: mentions.length };
+    if (toProcess.length === 0) return { newCount: 0, totalFetched: mentions.length, fetchOk: mentions.searchOk };
 
     console.log(`[Grievance][X] ${toProcess.length} new mention(s) for ${source.handle} — processing in parallel (analyze then save)`);
 
     // All tweets run in parallel. Each one: archive → analyze → save.
     // Every tweet appears on the frontend as soon as its own analysis is done.
     let newCount = 0;
-    await Promise.allSettled(toProcess.map(async ({ mention, postDate }) => {
+    const saveOne = async ({ mention, postDate }) => {
         try {
             const preparedMention = await archiveMentionFn(mention, archiveMediaFn);
             if (preparedMention.upload_failures > 0) {
@@ -1599,9 +1634,12 @@ const upsertXGrievancesForSource = async (source, startDate = null, endDate = nu
         } catch (err) {
             console.error(`[Grievance][X] Failed to process tweet ${mention.tweet_id}: ${err.message}`);
         }
-    }));
+    };
+    // Several missed days can be hundreds of posts: a few at a time, so they do not crowd out other tenants.
+    const batch = deps.catchUp ? CATCH_UP_BATCH : toProcess.length;
+    for (let i = 0; i < toProcess.length; i += batch) await Promise.allSettled(toProcess.slice(i, i + batch).map(saveOne));
 
-    return { newCount, totalFetched: mentions.length };
+    return { newCount, totalFetched: mentions.length, fetchOk: mentions.searchOk };
 };
 
 const upsertFacebookGrievancesForSource = async (source, startDate = null, endDate = null) => {
@@ -1784,21 +1822,36 @@ const upsertFacebookGrievancesForSource = async (source, startDate = null, endDa
         }
     }
 
-    return { newCount, totalFetched };
+    return { newCount, totalFetched, fetchOk: posts.length > 0 };
 };
 
-const upsertGrievancesForSource = async (source, startDate = null, endDate = null) => {
+const upsertGrievancesForSource = async (source, startDate = null, endDate = null, opts = {}) => {
     const platform = (source.platform || 'x').toLowerCase();
     if (platform === 'facebook') {
         return upsertFacebookGrievancesForSource(source, startDate, endDate);
     }
-    return upsertXGrievancesForSource(source, startDate, endDate);
+    return upsertXGrievancesForSource(source, startDate, endDate, opts);
 };
 
 /**
- * Fetch and process grievances for all active sources with optional date filter
+ * First day the scheduled fetch must ask for: the day of this account's last fetch that really
+ * worked, so days missed by an outage, a refused key or a changed format come in by themselves.
+ * At most a week back, and never before the account was added.
  */
-const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = null, platformFilter = null) => {
+const CATCH_UP_DAYS = 7;
+const catchUpStart = (source, today) => {
+    const oldest = new Date(`${today}T00:00:00Z`);
+    oldest.setUTCDate(oldest.getUTCDate() - CATCH_UP_DAYS);
+    const last = new Date(source.last_fetch_ok || source.created_at || oldest);
+    const day = (last > oldest ? last : oldest).toISOString().split('T')[0];
+    return day < today ? day : today;
+};
+
+/**
+ * Fetch and process grievances for all active sources with optional date filter.
+ * `catchUp` (the scheduler): also fetch the days since each account's last working fetch.
+ */
+const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = null, platformFilter = null, { catchUp = false } = {}) => {
     try {
         const sourceQuery = { is_active: true };
         if (tenantId) sourceQuery.tenant_id = tenantId;
@@ -1811,16 +1864,20 @@ const fetchAllGrievances = async (startDate = null, endDate = null, tenantId = n
         // All sources processed in parallel — each fetches, analyzes, and saves independently
         await Promise.allSettled(sources.map(async (source) => {
             let newCount = 0;
+            let fetchOk = false;
+            const startedAt = new Date();
+            const from = catchUp ? catchUpStart(source, startDate) : startDate;
             try {
-                const result = await upsertGrievancesForSource(source, startDate, endDate);
+                const result = await upsertGrievancesForSource(source, from, endDate, { catchUp: catchUp && from < startDate });
                 newCount = result.newCount;
+                fetchOk = !!result.fetchOk;
                 totalNew += newCount;
             } catch (sourceErr) {
                 console.error(`[Grievance] fetch error for source "${source.handle}": ${sourceErr.message}`);
             }
             await GrievanceSource.findOneAndUpdate(
                 { id: source.id },
-                { $inc: { total_grievances: newCount }, last_fetched: new Date() }
+                { $inc: { total_grievances: newCount }, last_fetched: new Date(), ...(catchUp && fetchOk ? { last_fetch_ok: startedAt } : {}) }
             );
         }));
 
@@ -2702,6 +2759,8 @@ module.exports = {
         indexLocationConfig,
         archiveMentionMediaForStorage,
         upsertXGrievancesForSource,
+        catchUpStart,
+        fetchTweetById,
         // The offline matcher, exposed for tests only. It takes a cfg object and
         // returns a verdict with no database and no network, so the tier order
         // (village > mandal > AC > keyword) can be pinned directly instead of
