@@ -52,7 +52,7 @@ const log = (label, status, detail) => {
 
   const Tenant = require('../src/models/Tenant');
   const { runWithTenant } = require('../src/config/tenantContext');
-  const { forTenant } = require('../src/config/tenantConnections');
+  const { openTenant } = require('../src/config/tenantConnections');
   const blugate = require('../src/services/blugate');
 
   const tenants = await Tenant.find({ type: { $in: Tenant.OWNED_TYPES } })
@@ -80,7 +80,7 @@ const log = (label, status, detail) => {
   console.log(`\n🔍  BluGate platform preflight — ${tenant.slug || tenant.id} (${tenant.name || 'unnamed'})\n`);
   console.log('──────────── PLATFORM PROBES ────────────');
 
-  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, async () => {
     for (const [slug, label, endpointKey, params] of PROBES) {
       if (!(await blugate.isConfigured(slug))) {
         log(label, SKIP, 'no BluGate credentials for this tenant');

@@ -3,7 +3,7 @@ const User = require('../models/User');
 const { hasAnyRole } = require('../utils/authIdentity');
 const { ENFORCE_SINGLE_SESSION, validateSingleSession } = require('../utils/sessionSecurity');
 const { getTenantContext, runWithTenant } = require('../config/tenantContext');
-const { forTenant, isPerTenant } = require('../config/tenantConnections');
+const { openTenant, isPerTenant } = require('../config/tenantConnections');
 const { findActiveTenantById } = require('../services/tenantLookupService');
 
 const protect = async (req, res, next) => {
@@ -121,7 +121,7 @@ const protect = async (req, res, next) => {
     if (!tenant) {
       return res.status(403).json({ message: 'Tenant not found or inactive' });
     }
-    return runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, authorizeRequest);
+    return runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, authorizeRequest);
   }
 
   return authorizeRequest();

@@ -19,7 +19,7 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
-const { forTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
+const { openTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -58,7 +58,7 @@ const line = (severity, check, detail = '') => {
     const label = `${t.slug} (${t.type || '?'}, ${t.status || '?'})`;
     console.log(`TENANT ${label}  id=${t.id}${perTenant ? `  db=${dbNameFor(t)}` : ''}`);
     const scope = { tenant_id: t.id };
-    const db = forTenant(t).db;
+    const db = (await openTenant(t)).db;
     const col = (name) => db.collection(name);
 
     /* ── CONFIG ─────────────────────────────────────────────────────────── */

@@ -58,7 +58,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const Tenant = require('../models/Tenant');
 const Content = require('../models/Content');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 const { analyzeContent } = require('../services/analysisService');
 const ctxSvc = require('../services/pipeline/tenantContextService');
 const {
@@ -236,7 +236,7 @@ const main = async () => {
   for (const t of tenants) {
     // Content is a tenantModel: it resolves its collection from the tenant in
     // AsyncLocalStorage. Without this wrapper every query would fail closed.
-    await runWithTenant({ tenant: t, tenantId: t.id, connection: forTenant(t) }, async () => {
+    await runWithTenant({ tenant: t, tenantId: t.id, connection: await openTenant(t) }, async () => {
       const r = await backfillTenant(t, cutoff);
       Object.keys(totals).forEach((k) => { totals[k] += r[k]; });
     });

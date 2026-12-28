@@ -49,7 +49,7 @@ const shapeOf = (value) => {
 
   const Tenant = require('../src/models/Tenant');
   const { runWithTenant } = require('../src/config/tenantContext');
-  const { forTenant } = require('../src/config/tenantConnections');
+  const { openTenant } = require('../src/config/tenantConnections');
   const blugate = require('../src/services/blugate');
   const ig = require('../src/services/rapidApiInstagramService');
 
@@ -80,7 +80,7 @@ const shapeOf = (value) => {
   console.log(`username: @${TEST_USERNAME}`);
   console.log(`transport: ${preview(blugate.transport())}\n`);
 
-  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, async () => {
     // [1] Configuration. A false here is the answer, not a failure of the
     // script: it means no one has entered this tenant's BluGate credentials.
     const configured = await ig.isInstagramConfigured();

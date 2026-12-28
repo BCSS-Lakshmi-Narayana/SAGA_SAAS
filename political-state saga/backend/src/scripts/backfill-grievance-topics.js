@@ -31,7 +31,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const Tenant = require('../models/Tenant');
 const Grievance = require('../models/Grievance');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 const { BASE_URL, MODEL } = require('../services/pipeline/ollamaConfig');
 const ollamaQueue = require('../services/pipeline/ollamaQueue');
 const { CAMPAIGN_TOPICS, TOPIC_TAXONOMY_VERSION, normalizeCampaignTopic } = require('../services/llmService');
@@ -199,7 +199,7 @@ const main = async () => {
   // Sequential across tenants: they contend for the same Ollama slots, so running them
   // in parallel would not finish sooner and would make the per-tenant ETA meaningless.
   for (const t of tenants) {
-    await runWithTenant({ tenant: t, tenantId: t.id, connection: forTenant(t) }, async () => {
+    await runWithTenant({ tenant: t, tenantId: t.id, connection: await openTenant(t) }, async () => {
       const { stats, dist } = await backfillTenant(t, cutoff);
       Object.keys(totals).forEach((k) => { totals[k] += stats[k]; });
       dist.forEach((v, k) => allDist.set(k, (allDist.get(k) || 0) + v));

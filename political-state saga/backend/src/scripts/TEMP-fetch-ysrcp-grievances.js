@@ -26,7 +26,7 @@ const Tenant = require('../models/Tenant');
 const Keyword = require('../models/Keyword');
 const Grievance = require('../models/Grievance');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant, dbNameFor } = require('../config/tenantConnections');
+const { openTenant, dbNameFor } = require('../config/tenantConnections');
 const { fetchKeywordGrievances } = require('../services/grievanceService');
 
 const argv = process.argv.slice(2);
@@ -56,7 +56,7 @@ const main = async () => {
   }
   log(`tenant ${tenant.slug} (${tenant.id}) → ${dbNameFor(tenant)}`);
 
-  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, async () => {
     for (const k of KEYWORDS) {
       await Keyword.updateOne(
         { tenant_id: tenant.id, keyword: k },

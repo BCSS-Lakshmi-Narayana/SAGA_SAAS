@@ -10,7 +10,8 @@ const AuditLog = require('../models/AuditLog');
 const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const jwt = require('jsonwebtoken');
-const { isPerTenant, forTenant } = require('../config/tenantConnections');
+const { isPerTenant, hasOwnLogins, openTenant, closeTenant, dbNameFor } = require('../config/tenantConnections');
+const tenantDbUsers = require('../services/tenantDbUsers');
 const { runWithTenant } = require('../config/tenantContext');
 const { defaultLanguagesForState } = require('../utils/stateLanguages');
 
@@ -347,7 +348,7 @@ const superAdminController = {
           if (!isPerTenant() || tenant.db_provisioned_at) {
             try {
               userCount = await runWithTenant(
-                { tenant, tenantId: tenant.id, connection: forTenant(tenant) },
+                { tenant, tenantId: tenant.id, connection: await openTenant(tenant) },
                 () => User.countDocuments({ tenant_id: tenant.id })
               );
             } catch (err) {
@@ -893,14 +894,16 @@ const superAdminController = {
       // admin user cannot be logged into and cannot be created a second time —
       // its slug and client email are already taken — so leaving it behind turns
       // a retryable failure into one that needs manual cleanup in the database.
-      const { provisionTenantDatabase } = require('../services/tenantProvisioningService');
+      const { provisionTenantDatabase, undoProvision } = require('../services/tenantProvisioningService');
 
       let seeded;
+      let provisioned = false;
       try {
         await provisionTenantDatabase(tenant.toObject ? tenant.toObject() : tenant);
+        provisioned = true;
 
         seeded = await runWithTenant(
-          { tenant, tenantId, connection: forTenant(tenant) },
+          { tenant, tenantId, connection: await openTenant(tenant) },
           async () => {
       // Create admin user for this tenant
       const adminUser = new User({
@@ -938,6 +941,8 @@ const superAdminController = {
           }
         );
       } catch (err) {
+        // Its slug can be used again only if the half-made database goes too.
+        if (provisioned) await undoProvision(tenant).catch((e) => console.error('[completeOnboarding] database left behind:', e.message));
         await Tenant.deleteOne({ id: tenantId }).catch((e) =>
           console.error('[completeOnboarding] rollback failed, tenant record left behind:', e.message));
         console.error(`[completeOnboarding] provisioning failed for "${slug}", tenant rolled back:`, err.message);
@@ -1555,12 +1560,11 @@ const superAdminController = {
           // that database. Deleting row by row would clear six collections and
           // silently leave the other forty-odd behind, and an emptied database
           // still occupies the cluster's collection budget.
-          const connection = forTenant(tenant);
-          const dbName = connection.name;
-          await connection.dropDatabase();
+          const dbName = dbNameFor(tenant);
+          if (!hasOwnLogins()) await (await openTenant(tenant)).dropDatabase();
           purged = { database: dbName, dropped: true };
         } else {
-          const scope = { tenant, tenantId, connection: forTenant(tenant) };
+          const scope = { tenant, tenantId, connection: await openTenant(tenant) };
           const [users, grievances, alerts, content, keywords, settings] = await Promise.all([
             runWithTenant(scope, () => User.deleteMany({ tenant_id: tenantId })),
             runWithTenant(scope, () => Grievance.deleteMany({ tenant_id: tenantId })),
@@ -1578,6 +1582,12 @@ const superAdminController = {
             settings: settings.deletedCount
           };
         }
+      }
+
+      // A tenant's login goes with the tenant, also when its data is kept.
+      if (hasOwnLogins()) {
+        await closeTenant(tenant);
+        await tenantDbUsers.removeTenantDatabase(tenant, dbNameFor(tenant), { dropData: purge });
       }
 
       await Tenant.deleteOne({ id: tenantId });

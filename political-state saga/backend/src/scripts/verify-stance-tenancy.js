@@ -27,7 +27,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(name);
@@ -112,7 +112,7 @@ const PROBE = {
 
   for (const t of tenants) {
     const label = t.slug || t.id;
-    const context = { tenant: t, tenantId: t.id, connection: forTenant(t) };
+    const context = { tenant: t, tenantId: t.id, connection: await openTenant(t) };
 
     console.log(`\nTENANT ${label}  (${t.type || 'unknown type'})`);
 

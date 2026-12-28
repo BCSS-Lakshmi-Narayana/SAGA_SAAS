@@ -20,6 +20,7 @@ import AccessManager from '../components/AccessManager';
 import TemplatesManager from '../components/TemplatesManager';
 import PoliciesManager from '../components/PoliciesManager';
 import PlatformsManager from '../components/PlatformsManager';
+import TenantDatabaseCard from '../components/TenantDatabaseCard';
 import TenantConfigCard from '../components/TenantConfigCard';
 import TenantAccountCard from '../components/TenantAccountCard';
 import BrandingManager from '../components/BrandingManager';
@@ -398,6 +399,8 @@ const TenantDetail = () => {
               { key: 'grievances', label: 'Grievances', icon: MessageSquare },
               { key: 'thresholds', label: 'Thresholds', icon: Gauge },
               { key: 'platforms', label: 'BluGate Keys', icon: KeyRound },
+              ...(['state', 'political'].includes(type)
+                ? [{ key: 'database', label: 'Database', icon: Database }] : []),
               { key: 'access', label: 'Access', icon: ShieldCheck },
               // Report templates + Policy Manager are police-saga features.
               ...(type === 'police' ? [{ key: 'templates', label: 'Report Templates', icon: FileText }] : []),
@@ -480,6 +483,10 @@ const TenantDetail = () => {
 
           {configTab === 'platforms' && (
             <PlatformsManager tenantId={tenant.id} type={type} />
+          )}
+
+          {configTab === 'database' && (
+            <TenantDatabaseCard apiBase={base} showToast={showToast} />
           )}
 
           {configTab === 'access' && (

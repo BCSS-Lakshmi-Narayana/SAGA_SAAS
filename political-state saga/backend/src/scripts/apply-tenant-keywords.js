@@ -29,7 +29,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const Tenant = require('../models/Tenant');
 const Keyword = require('../models/Keyword');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 
 const argv = process.argv.slice(2);
 const DRY_RUN = argv.includes('--dry-run');
@@ -100,7 +100,7 @@ const main = async () => {
   if (!tenant) { log(`no tenant with slug "${SLUG}"`); await mongoose.disconnect(); return; }
   log(`tenant ${tenant.slug} (${tenant.id}) dryRun=${DRY_RUN}`);
 
-  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, async () => {
     const before = await Keyword.find({ tenant_id: tenant.id }).select('keyword is_active').lean();
     log(`existing: ${before.length} (${before.filter((k) => k.is_active).length} active)`);
 

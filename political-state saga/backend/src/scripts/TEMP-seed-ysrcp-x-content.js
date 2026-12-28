@@ -28,7 +28,7 @@ const Tenant = require('../models/Tenant');
 const Content = require('../models/Content');
 const Keyword = require('../models/Keyword');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant, dbNameFor } = require('../config/tenantConnections');
+const { openTenant, dbNameFor } = require('../config/tenantConnections');
 const x = require('../services/rapidApiXService');
 
 // ── args ─────────────────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ const main = async () => {
   // 3 ── keywords + content (tenant DB). Content and Keyword are tenantModels, so
   //      they resolve their collection from the tenant in AsyncLocalStorage —
   //      without this wrapper every write fails closed.
-  await runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, async () => {
+  await runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, async () => {
     let kw = 0;
     for (const k of KEYWORDS) {
       await Keyword.updateOne(

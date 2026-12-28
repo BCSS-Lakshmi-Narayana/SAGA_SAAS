@@ -50,10 +50,11 @@ const getConnection = () => getTenantContext()?.connection || null;
 const forEachTenant = async (tenants, fn) => {
   const results = [];
   for (const entry of tenants) {
-    const context = typeof entry.connection === 'undefined'
-      ? { tenant: entry, tenantId: entry.id, connection: require('./tenantConnections').forTenant(entry) }
-      : entry;
+    let context = { tenantId: entry.tenantId || entry.id };
     try {
+      context = typeof entry.connection === 'undefined'
+        ? { tenant: entry, tenantId: entry.id, connection: await require('./tenantConnections').openTenant(entry) }
+        : entry;
       results.push({ tenantId: context.tenantId, value: await runWithTenant(context, () => fn(context.tenant)) });
     } catch (error) {
       // One tenant's failure must not stop the sweep for the others.

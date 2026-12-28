@@ -11,7 +11,7 @@
 require('dotenv').config();
 const connectDB = require('../src/config/db');
 const { runWithTenant } = require('../src/config/tenantContext');
-const { forTenant, isPerTenant, dbNameFor } = require('../src/config/tenantConnections');
+const { openTenant, isPerTenant, dbNameFor } = require('../src/config/tenantConnections');
 const Tenant = require('../src/models/Tenant');
 const PolicyMapping = require('../src/models/PolicyMapping');
 
@@ -259,7 +259,7 @@ const categories = [
 // Seed one tenant. The caller supplies the tenant context; the model resolves to
 // that tenant's database on its own (see models/tenantModel.js).
 const seedTenant = async (tenant) => {
-  const connection = forTenant(tenant);
+  const connection = await openTenant(tenant);
   const dbLabel = isPerTenant() ? dbNameFor(tenant) : connection.name;
   console.log(`\ntenant "${tenant.slug}"  →  ${dbLabel}`);
 

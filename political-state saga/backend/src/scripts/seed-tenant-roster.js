@@ -69,7 +69,7 @@ const die = (msg) => { console.error(`\n${msg}\n`); process.exit(1); };
   const Tenant = require('../models/Tenant');
   const PoliticalEntity = require('../models/PoliticalEntity');
   const { runWithTenant } = require('../config/tenantContext');
-  const { forTenant, dbNameFor } = require('../config/tenantConnections');
+  const { openTenant, dbNameFor } = require('../config/tenantConnections');
   const { prepare } = require('../services/stance/rosterImport');
   const { validateRoster } = require('../services/stance/rosterValidator');
   const engineCtx = require('../services/stance/tenantEngineContext');
@@ -115,7 +115,7 @@ const die = (msg) => { console.error(`\n${msg}\n`); process.exit(1); };
   const effectiveConfig = { ...baseConfig, ...(prepared.config || {}) };
 
   let existing = [];
-  const context = { tenant, tenantId: tenant.id, connection: forTenant(tenant) };
+  const context = { tenant, tenantId: tenant.id, connection: await openTenant(tenant) };
   await runWithTenant(context, async () => {
     existing = await PoliticalEntity.find({ tenant_id: tenant.id, active: true }).lean();
   });
