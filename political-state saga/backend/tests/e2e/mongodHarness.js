@@ -43,13 +43,16 @@ const createLogins = async (MongoClient, port) => {
   await root.connect();
   await root.db('admin').command({ createUser: 'saga_provisioner', pwd: 'provisioner-pass', roles: ['userAdminAnyDatabase', 'dbAdminAnyDatabase'] });
   await root.db('saga-super-admin').command({ createUser: 'saga_registry', pwd: 'registry-pass', roles: [{ role: 'readWrite', db: 'saga-super-admin' }] });
+  await root.db('admin').command({ createUser: 'saga_superadmin', pwd: 'superadmin-pass', roles: [{ role: 'readWrite', db: 'saga-super-admin' }] });
+  // Another application on the same server.
+  await root.db('clone_app').collection('voters').insertOne({ name: 'not ours' });
   await root.close();
 };
 
 const appEnv = (port) => ({
   TENANT_DB_MODE: 'per-tenant', TENANT_DB_PREFIX: 'state_tenant_', DB_NAME: 'saga-super-admin',
   MONGODB_URI: uri(port, 'saga_registry:registry-pass', 'saga-super-admin'), TENANT_DB_ADMIN_URI: uri(port, 'saga_provisioner:provisioner-pass', 'admin'),
-  PLATFORM_SECRETS_KEY: 'test-secrets-key',
+  PLATFORM_SECRETS_KEY: 'test-secrets-key', TENANT_DB_READER: 'saga_superadmin',
 });
 
 /** Every model, as the running server has them: provisioning builds what is registered. */

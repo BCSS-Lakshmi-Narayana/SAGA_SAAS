@@ -9,7 +9,13 @@
  *   TENANT_DB_ADMIN_URI   login that may create users and drop databases. Used only
  *                         here, for the moment it is needed, never to serve requests.
  *                         Setting it turns the feature on (with TENANT_DB_MODE=per-tenant).
+ *   TENANT_DB_READER      optional. The superadmin app's own login, a user of the `admin`
+ *                         database. It is given read access to each tenant's database as
+ *                         that is created (backups need it), and to nothing else.
  *   MONGODB_URI           login of the control plane: the tenant registry only.
+ *
+ * The MongoDB server may hold databases of other applications. Everything here refuses
+ * a database whose name does not start with TENANT_DB_PREFIX.
  *
  * Users are created inside the tenant's own database, so `authSource` is that
  * database — the same convention as the single-client apps (MONGODB_OPERATIONS.md).
@@ -27,7 +33,21 @@ const UNAUTHORIZED = 13;
 
 const adminUri = () => String(process.env.TENANT_DB_ADMIN_URI || '').trim();
 const registryDb = () => String(process.env.DB_NAME || '').trim() || 'saga-super-admin';
-const isReserved = (dbName) => ['admin', 'local', 'config', 'saga-super-admin', registryDb()].includes(dbName);
+const readerUser = () => String(process.env.TENANT_DB_READER || '').trim();
+const prefix = () => String(process.env.TENANT_DB_PREFIX || 'saga_tenant_').trim();
+
+/** Only a database made for a tenant may be handed out, changed or removed here. */
+const assertTenantDatabase = (dbName) => {
+  const name = String(dbName || '');
+  if (!prefix() || !name.startsWith(prefix()) || name === prefix() || name === registryDb()) {
+    throw new Error(`[tenantDbUsers] refused: "${name}" is not a tenant database (its name must start with "${prefix()}")`);
+  }
+};
+
+/** Superadmin's read access to one tenant database. */
+const setReader = (client, dbName, on) => (readerUser()
+  ? client.db('admin').command({ [on ? 'grantRolesToUser' : 'revokeRolesFromUser']: readerUser(), roles: [{ role: 'read', db: dbName }] })
+  : null);
 
 const newPassword = () => crypto.randomBytes(PASSWORD_BYTES).toString('hex');
 const usernameFor = (tenant, dbName) => `${String(tenant.slug || dbName).replace(/[^A-Za-z0-9_-]/g, '_')}_app`;
@@ -78,14 +98,15 @@ const verifyLogin = (uri, dbName) => withClient(uri, async (client) => {
 const setPassword = (client, dbName, username, password) => client.db(dbName).command({ updateUser: username, pwd: password });
 
 /** Whether the database already holds anything. */
-const hasData = (dbName) => withAdmin(async (client) => (
-  (await client.db(dbName).listCollections({}, { nameOnly: true }).toArray()).length > 0
-));
+const hasData = async (dbName) => {
+  assertTenantDatabase(dbName);
+  return withAdmin(async (client) => (await client.db(dbName).listCollections({}, { nameOnly: true }).toArray()).length > 0);
+};
 
 /** Create the tenant's login if it has none. Returns its (passwordless) record. */
 const ensureTenantLogin = async (tenant, dbName) => {
   if (!tenant?.id || !dbName) throw new Error('[tenantDbUsers] a tenant and its database name are required');
-  if (isReserved(dbName)) throw new Error(`[tenantDbUsers] "${dbName}" is a system database and cannot belong to a tenant`);
+  assertTenantDatabase(dbName);
 
   const taken = await TenantDbCredential.findOne({ $or: [{ tenant_id: tenant.id }, { db_name: dbName }] }).lean();
   if (taken) {
@@ -107,9 +128,11 @@ const ensureTenantLogin = async (tenant, dbName) => {
     }
     try {
       await verifyLogin(uriFor({ username, password, dbName }), dbName);
+      await setReader(client, dbName, true);
       await TenantDbCredential.create({ tenant_id: tenant.id, db_name: dbName, username, password_enc: encryptSecret(password) });
     } catch (error) {
       await db.command({ dropUser: username }).catch(() => {});
+      await Promise.resolve(setReader(client, dbName, false)).catch(() => {});
       throw error;
     }
   });
@@ -119,6 +142,7 @@ const ensureTenantLogin = async (tenant, dbName) => {
 
 /** The address a tenant's own connection uses. Throws when the tenant has no usable login. */
 const connectionStringFor = async (tenant, dbName) => {
+  assertTenantDatabase(dbName);
   const row = await TenantDbCredential.findOne({ db_name: dbName }).select('+password_enc').lean();
   if (!row) throw new Error(`"${dbName}" has no database login yet`);
   if (tenant?.id && row.tenant_id !== tenant.id) throw new Error(`"${dbName}" belongs to another tenant`);
@@ -148,7 +172,7 @@ const rotatePassword = async (tenant, dbName) => {
 
 /** Remove the tenant's login, and its database when `dropData` is set. */
 const removeTenantDatabase = async (tenant, dbName, { dropData = false } = {}) => {
-  if (!dbName || isReserved(dbName)) throw new Error(`[tenantDbUsers] refusing to remove "${dbName}"`);
+  assertTenantDatabase(dbName);
   const row = await TenantDbCredential.findOne({ db_name: dbName }).lean();
   if (row && row.tenant_id !== tenant.id) throw new Error(`"${dbName}" belongs to another tenant`);
   await withAdmin(async (client) => {
@@ -157,6 +181,8 @@ const removeTenantDatabase = async (tenant, dbName, { dropData = false } = {}) =
     if (row) {
       await db.command({ dropUser: row.username }).catch((error) => { if (error.code !== USER_NOT_FOUND) throw error; });
     }
+    // Data that is kept stays readable for a backup; removed data needs no access.
+    if (dropData) await setReader(client, dbName, false);
   });
   await TenantDbCredential.deleteOne({ tenant_id: tenant.id, db_name: dbName });
 };
