@@ -118,10 +118,32 @@ test('tenant database logins', { skip: mongod ? false : 'mongod is not installed
     await provisionTenantDatabase(d); // and it can be created again
   });
 
+  await t.test('superadmin reads every tenant and the registry, and does not see other applications', async () => {
+    const c = new MongoClient(at('saga_superadmin:superadmin-pass', 'admin')); await c.connect();
+    const { databases } = await c.db().admin().listDatabases();
+    assert.deepEqual(databases.map((d) => d.name).sort(), ['saga-super-admin', 'state_tenant_alpha', 'state_tenant_beta', 'state_tenant_delta']);
+    assert.ok(databases.every((d) => d.sizeOnDisk > 0), 'with their sizes, which the backup screen needs');
+    assert.equal(await c.db('state_tenant_alpha').collection('users').countDocuments(), 1);
+    await assert.rejects(c.db('state_tenant_alpha').collection('users').deleteMany({}), refused);
+    await assert.rejects(c.db('clone_app').collection('voters').findOne(), refused);
+    await c.close();
+  });
+
+  await t.test('databases of other applications are out of reach, even with a wrong tenant record', async () => {
+    const wrong = await make('omega');
+    await Tenant.updateOne({ id: wrong.id }, { $set: { db_name: 'clone_app' } });
+    const bad = { ...wrong, db_name: 'clone_app' };
+    await assert.rejects(provisionTenantDatabase(bad), /not a tenant database/);
+    await assert.rejects(dbUsers.ensureTenantLogin(bad, 'clone_app'), /not a tenant database/);
+    await assert.rejects(dbUsers.removeTenantDatabase(bad, 'clone_app', { dropData: true }), /not a tenant database/);
+    await assert.rejects(openTenant(bad), /not a tenant database/);
+    assert.equal(await root((c) => c.db('clone_app').collection('voters').countDocuments()), 1);
+  });
+
   await t.test('system databases and databases of others cannot be given to a tenant', async () => {
-    await assert.rejects(dbUsers.ensureTenantLogin({ id: 'z', slug: 'z' }, 'saga-super-admin'), /system database/);
+    await assert.rejects(dbUsers.ensureTenantLogin({ id: 'z', slug: 'z' }, 'saga-super-admin'), /not a tenant database/);
     await assert.rejects(dbUsers.ensureTenantLogin({ id: 'z', slug: 'z' }, 'state_tenant_alpha'), /linked elsewhere/);
-    await assert.rejects(dbUsers.removeTenantDatabase(a, 'admin', { dropData: true }), /refusing/);
+    await assert.rejects(dbUsers.removeTenantDatabase(a, 'admin', { dropData: true }), /not a tenant database/);
     await assert.rejects(dbUsers.removeTenantDatabase(a, 'state_tenant_beta', { dropData: true }), /another tenant/);
   });
 
@@ -155,5 +177,8 @@ test('tenant database logins', { skip: mongod ? false : 'mongod is not installed
     assert.equal((await call('DELETE', `${a.id}?purge=true`)).status, 200);
     assert.deepEqual(await root(async (r) => [(await r.db('state_tenant_alpha').command({ usersInfo: 1 })).users.length, (await r.db('state_tenant_alpha').listCollections().toArray()).length]), [0, 0]);
     assert.equal(await Credential.countDocuments({ tenant_id: { $in: [a.id, b.id] } }), 0);
+    const reads = (await root((r) => r.db('admin').command({ usersInfo: 'saga_superadmin' }))).users[0].roles.map((x) => x.db).sort();
+    assert.deepEqual(reads, ['saga-super-admin', 'state_tenant_beta', 'state_tenant_delta']);
+    assert.equal(await root((r) => r.db('clone_app').collection('voters').countDocuments()), 1);
   });
 });
