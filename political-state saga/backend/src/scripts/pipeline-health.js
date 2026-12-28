@@ -12,7 +12,7 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
-const { forTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
+const { openTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -52,7 +52,7 @@ const spread = (rows) => rows.map((r) => `${r._id ?? 'none'} ${r.n}`).join(' · 
 
   for (const t of tenants) {
     console.log(`TENANT ${t.slug} (${t.type}, ${t.status})${isPerTenant() ? `  db=${dbNameFor(t)}` : ''}`);
-    const db = forTenant(t).db;
+    const db = (await openTenant(t)).db;
 
     for (const s of STREAMS) {
       const c = db.collection(s.col);

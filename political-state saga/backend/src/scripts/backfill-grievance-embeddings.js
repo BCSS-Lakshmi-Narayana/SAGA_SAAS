@@ -29,7 +29,7 @@ require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const Tenant = require('../models/Tenant');
 const Grievance = require('../models/Grievance');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 const embeddings = require('../services/rag/embeddingService');
 
 const argv = process.argv.slice(2);
@@ -159,7 +159,7 @@ const main = async () => {
   // Sequential: with the xenova provider they all share one CPU-bound pipeline, so
   // running tenants in parallel would not finish sooner.
   for (const t of tenants) {
-    await runWithTenant({ tenant: t, tenantId: t.id, connection: forTenant(t) }, async () => {
+    await runWithTenant({ tenant: t, tenantId: t.id, connection: await openTenant(t) }, async () => {
       const r = await backfillTenant(t, cutoff);
       Object.keys(totals).forEach((k) => { totals[k] += r[k]; });
     });

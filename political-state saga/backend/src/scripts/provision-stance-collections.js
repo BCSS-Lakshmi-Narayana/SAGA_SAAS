@@ -63,7 +63,7 @@ const ONLY = arg('--tenant');
 
   const Tenant = require('../models/Tenant');
   const tenantSchemas = require('../config/tenantSchemas');
-  const { forTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
+  const { openTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
 
   console.log(`registered schemas: ${tenantSchemas.size()}`);
   if (!tenantSchemas.names().includes('PoliticalEntity')) {
@@ -86,7 +86,7 @@ const ONLY = arg('--tenant');
   for (const t of tenants) {
     const label = `${dbNameFor(t)}  [${t.slug || t.id}]`;
     try {
-      const connection = forTenant(t);
+      const connection = await openTenant(t);
       const existing = (await connection.db.listCollections().toArray()).map((c) => c.name);
       const hasRoster = existing.includes('politicalentities');
 

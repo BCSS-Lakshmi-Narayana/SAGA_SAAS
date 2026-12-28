@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const superAdminController = require('../controllers/superAdminController');
 const superAdminRosterController = require('../controllers/superAdminRosterController');
+const tenantDatabaseController = require('../controllers/tenantDatabaseController');
 
 // Service-to-service guard: the Super Admin orchestrator calls these endpoints
 // with a shared service key. No tenant/user JWT is involved here.
@@ -37,7 +38,7 @@ router.use(serviceKeyAuth);
 // answers with its own 404 shape.
 const Tenant = require('../models/Tenant');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 
 router.param('tenantId', async (req, res, next, tenantId) => {
   try {
@@ -50,7 +51,16 @@ router.param('tenantId', async (req, res, next, tenantId) => {
     );
     if (!tenant) return next();
     req.superAdminTenant = tenant;
-    runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, next);
+    let connection;
+    try {
+      connection = await openTenant(tenant);
+    } catch (error) {
+      // A tenant whose database cannot be opened must still be listed, repaired and
+      // deleted. Without a scope, anything that needs its data refuses to run.
+      console.error(`[superAdminRoutes] ${tenant.slug}: ${error.message}`);
+      return next();
+    }
+    runWithTenant({ tenant, tenantId: tenant.id, connection }, next);
   } catch (error) {
     console.error(`[superAdminRoutes] tenant scope for ${tenantId}:`, error.message);
     next(error);
@@ -71,6 +81,12 @@ router.put('/tenants/:tenantId/location', superAdminController.updateTenantLocat
 // reads report "set / not set" only, so a key never reaches a browser or a
 // proxy log. The test route spends one real gateway call on purpose: a wrong
 // key is otherwise found hours later by a monitoring cycle failing quietly.
+// Tenant database: its login, size, password change and Compass address.
+router.get('/tenants/:tenantId/database', tenantDatabaseController.get);
+router.post('/tenants/:tenantId/database/login', tenantDatabaseController.createLogin);
+router.post('/tenants/:tenantId/database/rotate-password', tenantDatabaseController.rotatePassword);
+router.post('/tenants/:tenantId/database/connection-string', tenantDatabaseController.connectionString);
+
 router.get('/tenants/:tenantId/blugate', superAdminController.getTenantBlugate);
 router.put('/tenants/:tenantId/blugate', superAdminController.updateTenantBlugate);
 router.delete('/tenants/:tenantId/blugate', superAdminController.deleteTenantBlugate);

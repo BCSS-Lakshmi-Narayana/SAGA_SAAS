@@ -8,12 +8,16 @@
  * first request into a brand-new tenant is not the one paying for index builds,
  * and a tenant with no traffic yet still shows up in backups and monitoring.
  *
+ * With TENANT_DB_ADMIN_URI set, the tenant's own database login is created first
+ * and everything after it runs as that login (see services/tenantDbUsers.js).
+ *
  * Safe to re-run: creating an existing collection is ignored and syncIndexes is
  * idempotent.
  */
 const Tenant = require('../models/Tenant');
 const tenantSchemas = require('../config/tenantSchemas');
-const { forTenant, dbNameFor, isPerTenant } = require('../config/tenantConnections');
+const { openTenant, closeTenant, dbNameFor, isPerTenant, hasOwnLogins } = require('../config/tenantConnections');
+const tenantDbUsers = require('./tenantDbUsers');
 const { invalidateTenant } = require('./tenantLookupService');
 
 /**
@@ -38,7 +42,34 @@ const provisionTenantDatabase = async (tenant, { force = false } = {}) => {
   }
 
   const started = Date.now();
-  const connection = forTenant(tenant);
+  const created = hasOwnLogins() && !(await tenantDbUsers.getLogin(tenant));
+  if (created) {
+    // A tenant deleted with its data kept leaves its database behind. A new tenant
+    // with the same slug must not be handed that data.
+    if (await tenantDbUsers.hasData(dbName)) {
+      throw new Error(`the database "${dbName}" already holds data from an earlier tenant. Use another slug, or remove that database first.`);
+    }
+    await tenantDbUsers.ensureTenantLogin(tenant, dbName);
+  }
+
+  try {
+    return await buildDatabase(tenant, dbName, started);
+  } catch (error) {
+    // The database was empty before this run, so nothing of value is removed.
+    if (created) await undoProvision(tenant).catch((e) => console.error(`[provision] clean-up of "${dbName}" failed:`, e.message));
+    throw error;
+  }
+};
+
+/** Take back a database that was provisioned moments ago for a tenant that is not going ahead. */
+const undoProvision = async (tenant) => {
+  if (!hasOwnLogins()) return;
+  await closeTenant(tenant);
+  await tenantDbUsers.removeTenantDatabase(tenant, dbNameFor(tenant), { dropData: true });
+};
+
+const buildDatabase = async (tenant, dbName, started) => {
+  const connection = await openTenant(tenant);
   const results = await tenantSchemas.syncAllIndexes(connection);
   const failed = results.filter((r) => !r.ok);
 
@@ -89,4 +120,4 @@ const provisionTenantDatabase = async (tenant, { force = false } = {}) => {
   return summary;
 };
 
-module.exports = { provisionTenantDatabase };
+module.exports = { provisionTenantDatabase, undoProvision };

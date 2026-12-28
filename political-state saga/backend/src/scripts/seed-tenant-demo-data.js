@@ -19,7 +19,7 @@ const path = require('path');
 
 const connectDB = require('../config/db');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant, isPerTenant, dbNameFor } = require('../config/tenantConnections');
+const { openTenant, isPerTenant, dbNameFor } = require('../config/tenantConnections');
 
 // Registering every model is what lets a tenant connection resolve refs.
 for (const f of fs.readdirSync(path.join(__dirname, '..', 'models'))) {
@@ -73,7 +73,7 @@ const main = async () => {
 
   const tenantId = tenant.id;
   const P = `demo-${slug}`;                 // id prefix — the handle for --wipe
-  const connection = forTenant(tenant);
+  const connection = await openTenant(tenant);
   console.log(`tenant "${slug}" (${tenant.type})  →  ${isPerTenant() ? dbNameFor(tenant) : connection.name}\n`);
 
   await runWithTenant({ tenant, tenantId, connection }, async () => {

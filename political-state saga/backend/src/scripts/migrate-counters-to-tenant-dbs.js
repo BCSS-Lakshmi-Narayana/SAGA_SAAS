@@ -22,7 +22,7 @@ const path = require('path');
 
 const connectDB = require('../config/db');
 const { runWithTenant } = require('../config/tenantContext');
-const { forTenant, isPerTenant, dbNameFor } = require('../config/tenantConnections');
+const { openTenant, isPerTenant, dbNameFor } = require('../config/tenantConnections');
 
 for (const f of fs.readdirSync(path.join(__dirname, '..', 'models'))) {
   if (f.endsWith('.js')) { try { require(`../models/${f}`); } catch (_) { /* not a model */ } }
@@ -60,7 +60,7 @@ const main = async () => {
   console.log(`\n${tenants.length} tenant(s) in this product's registry\n`);
 
   for (const t of tenants) {
-    const connection = forTenant(t);
+    const connection = await openTenant(t);
     console.log(`${t.slug}  →  ${dbNameFor(t)}`);
 
     await runWithTenant({ tenant: t, tenantId: t.id, connection }, async () => {

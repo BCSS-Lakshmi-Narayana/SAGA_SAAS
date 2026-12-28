@@ -19,7 +19,7 @@
  */
 
 const { runWithTenant } = require('../../config/tenantContext');
-const { forTenant } = require('../../config/tenantConnections');
+const { openTenant } = require('../../config/tenantConnections');
 
 const MAX = Math.max(1, Number(process.env.TENANT_CONCURRENCY) || 3);
 const DEFAULT_TIMEOUT = Math.max(5000, Number(process.env.TENANT_JOB_TIMEOUT_MS) || 120000);
@@ -99,7 +99,7 @@ const runForTenants = async (tenants = [], jobFn, opts = {}) => {
       // down — then resolves to that tenant's database.
       submit(
         `${keyPrefix}${tenant.id}`,
-        () => runWithTenant({ tenant, tenantId: tenant.id, connection: forTenant(tenant) }, () => jobFn(tenant)),
+        async () => runWithTenant({ tenant, tenantId: tenant.id, connection: await openTenant(tenant) }, () => jobFn(tenant)),
         { timeoutMs: opts.timeoutMs }
       ).then((o) => ({
         tenant: tenant.slug || tenant.id,

@@ -12,7 +12,7 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant } = require('../config/tenantConnections');
 const { runWithTenant } = require('../config/tenantContext');
 
 const arg = (name) => {
@@ -47,7 +47,7 @@ const rule = (title) => console.log(`\n── ${title} ${'─'.repeat(Math.max(0
   const { buildPrompt } = require('../services/politicalSentimentService');
   const { buildSentimentSection } = require('../services/llmService');
 
-  const context = { tenant, tenantId: tenant.id, connection: forTenant(tenant) };
+  const context = { tenant, tenantId: tenant.id, connection: await openTenant(tenant) };
   await runWithTenant(context, async () => {
     const tc = await loadClientContext(tenant);
     let engine = null;

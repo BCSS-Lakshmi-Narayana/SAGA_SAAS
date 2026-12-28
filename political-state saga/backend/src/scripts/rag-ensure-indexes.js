@@ -23,7 +23,7 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 
 const Tenant = require('../models/Tenant');
-const { forTenant, dbNameFor } = require('../config/tenantConnections');
+const { openTenant, dbNameFor } = require('../config/tenantConnections');
 const atlas = require('../services/rag/atlasIndexes');
 const cfg = require('../services/rag/embeddingConfig');
 
@@ -46,7 +46,7 @@ const main = async () => {
   // same database and creating the index once is both correct and all the tier allows.
   const byDb = new Map();
   for (const t of tenants) {
-    const conn = forTenant(t);
+    const conn = await openTenant(t);
     const name = conn.name || dbNameFor(t) || mongoose.connection.name;
     if (!byDb.has(name)) byDb.set(name, { conn, tenants: [] });
     byDb.get(name).tenants.push(t.slug || t.id);

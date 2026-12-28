@@ -106,6 +106,11 @@ router.put('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminCont
 router.delete('/tenants/:tenantId/:type/events/:eventId', canManage, superAdminController.deleteTenantEvent);
 router.post('/tenants/:tenantId/:type/events/:eventId/:action', canManage, superAdminController.eventActionTenantEvent);
 
+// Tenant database: login, size, password change, Compass address (proxied to the Saga backend).
+// Managers only, reading included: this is where a tenant's data can be opened directly.
+router.get('/tenants/:tenantId/:type/database', canManage, superAdminController.tenantDatabase);
+router.post('/tenants/:tenantId/:type/database/:action', canManage, superAdminController.tenantDatabase);
+
 // Tenant BluGate credentials (proxied to the tenant's Saga backend).
 // One API key + client code per tenant, shared by every platform, stored in the
 // tenant's own database. Write-only — reads report "set / not set" only.

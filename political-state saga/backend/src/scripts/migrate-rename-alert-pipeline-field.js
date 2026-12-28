@@ -28,7 +28,7 @@ const APPLY = process.argv.includes('--apply');
 
   const Tenant = require('../models/Tenant');
   const { forEachTenant } = require('../config/tenantContext');
-  const { forTenant } = require('../config/tenantConnections');
+  const { openTenant } = require('../config/tenantConnections');
 
   const tenants = await Tenant.find({ type: { $in: Tenant.OWNED_TYPES } }).lean();
   console.log(`${APPLY ? 'APPLYING' : 'DRY RUN'} across ${tenants.length} tenant(s)\n`);
@@ -38,7 +38,7 @@ const APPLY = process.argv.includes('--apply');
     // forTenant takes the tenant RECORD, not its id: it reads db_name, then
     // slug, then id off it to resolve the database. Passing the id string made
     // all three undefined and threw "cannot resolve a database name".
-    const conn = forTenant(t);
+    const conn = await openTenant(t);
     const coll = conn.collection('alerts');
     const filter = { bsk_pipeline: { $exists: true } };
     const n = await coll.countDocuments(filter);

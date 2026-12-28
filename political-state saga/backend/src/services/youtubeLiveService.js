@@ -30,7 +30,7 @@
 const { runWithTenant, getTenantContext, getTenantId } = require('../config/tenantContext');
 const { withTenantId } = require('../utils/tenantFilter');
 const { scheduleTenantPipeline } = require('./pipeline/tenantScheduler');
-const { forTenant } = require('../config/tenantConnections');
+const { openTenant, latest } = require('../config/tenantConnections');
 const { getEngine } = require('./stance/tenantEngineContext');
 const { buildPoliticalContext } = require('./politicalContextService');
 const { analyzeFast, tokenize } = require('./liveChat/lexicon');
@@ -387,13 +387,14 @@ const startPoller = async (streamDoc) => {
     const key = pollerKey(tenantId, streamDoc.id);
     if (pollers.has(key)) return pollers.get(key);
 
-    // Captured once. `forTenant` is memoised per tenant, so re-deriving the
-    // connection here is cheap and keeps the poller independent of the request
-    // or tick that happened to start it.
+    // Captured once, so the poller does not depend on the request or tick that
+    // started it. The connection itself is looked up on each use: a poller can
+    // outlive a change of the tenant's database password.
+    const opened = ctxNow ? ctxNow.connection : await openTenant({ id: tenantId });
     const scope = {
         tenant: ctxNow ? ctxNow.tenant : null,
         tenantId,
-        connection: ctxNow ? ctxNow.connection : forTenant({ id: tenantId }),
+        get connection() { return latest(opened); },
     };
 
     let stopped = false;

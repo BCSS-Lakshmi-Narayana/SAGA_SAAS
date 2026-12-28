@@ -1503,6 +1503,33 @@ const superAdminController = {
   // report whether a value is set, never the value, so nothing sensitive
   // reaches the dashboard or its network log.
 
+  // GET .../database and POST .../database/{login|rotate-password|connection-string}
+  tenantDatabase: async (req, res) => {
+    try {
+      const { tenantId, type, action } = req.params;
+      if (!['political', 'police', 'state'].includes(type)) {
+        return res.status(400).json({ message: 'Invalid tenant type' });
+      }
+      if (!req.superAdmin.permissions?.[permKeyFor(type)]) {
+        return res.status(403).json({ message: `No permission to manage ${type} tenants` });
+      }
+      if (action && !['login', 'rotate-password', 'connection-string'].includes(action)) {
+        return res.status(404).json({ message: 'Unknown action' });
+      }
+      const endpoint = `${await apiForTenant(tenantId, type)}/api/super-admin/tenants/${encodeURIComponent(tenantId)}/database${action ? `/${action}` : ''}`;
+      const response = await axios({
+        method: req.method, url: endpoint, timeout: 45000,
+        headers: { ...svcHeaders(), 'x-super-admin': req.superAdmin.email || '' },
+        ...(req.method === 'POST' ? { data: {} } : {}),
+      });
+      res.set('Cache-Control', 'no-store');
+      res.json({ ok: true, ...response.data, system: type });
+    } catch (error) {
+      console.error('[tenantDatabase]', error.response?.data?.message || error.message);
+      res.status(error.response?.status || 500).json({ message: error.response?.data?.message || error.message });
+    }
+  },
+
   getTenantBlugate: async (req, res) => {
     try {
       const { tenantId, type } = req.params;
