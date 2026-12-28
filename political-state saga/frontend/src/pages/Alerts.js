@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { useNotification } from '../context/NotificationContext';
 import api from '../lib/api';
-import { AlertTriangle, CheckCircle, Flag, XCircle, Zap, Activity, MessageSquare, Filter, ExternalLink, Search, Calendar, Download, Loader2, ArrowUpCircle, Plus, LayoutGrid, LayoutList, Tag, Users, Shield } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Flag, XCircle, Zap, Activity, MessageSquare, Filter, ExternalLink, Search, Calendar, Download, Loader2, ArrowUpCircle, Plus, LayoutGrid, LayoutList, Tag, Users } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Skeleton } from '../components/ui/skeleton';
@@ -36,20 +36,6 @@ const ALERTS_CACHE_KEY = 'alertsCache_v2';
 const ALERTS_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const ENGAGER_AUTO_QUEUE_TRIGGER_KEY = 'engagerAutoQueueLastTriggerAt';
 const ENGAGER_AUTO_QUEUE_TRIGGER_TTL = 60 * 60 * 1000; // 1 hour
-/**
- * Client-impact chips. `key` is the label the backend's stanceFilter expands
- * (supportive -> pro_client, pro_client_indirect, and the legacy pro_target family),
- * EXCEPT 'unscored', which is a coverage bucket rather than a verdict and has no
- * stored stance to filter on - it maps to the records with no stance at all.
- */
-const STANCE_CHIPS = [
-  { key: 'all', label: 'All', activeClass: 'bg-slate-700 text-white' },
-  { key: 'opposing', label: 'Against you', activeClass: 'bg-rose-600 text-white' },
-  { key: 'supportive', label: 'For you', activeClass: 'bg-emerald-600 text-white' },
-  { key: 'neutral', label: 'Neutral', activeClass: 'bg-slate-500 text-white' },
-  { key: 'unrelated', label: 'Unrelated', activeClass: 'bg-slate-400 text-white' },
-  { key: 'unscored', label: 'Not analysed', activeClass: 'bg-amber-600 text-white' },
-];
 
 const ALERTS_PAGE_SIZE = 20;
 
@@ -67,7 +53,6 @@ const Alerts = () => {
   const [viewMode, setViewMode] = useState('grid');
   const [alertCategory, setAlertCategory] = useState('all'); // 'all', 'risk', 'viral', 'new_post'
   const [totalResults, setTotalResults] = useState(0);
-  const [alertStats, setAlertStats] = useState(null);
   const [downloadStates, setDownloadStates] = useState({});
   const [newAlertCount, setNewAlertCount] = useState(0); // Count of new alerts since last scroll-to-top
   const [pendingNewAlerts, setPendingNewAlerts] = useState([]); // Buffer for new alerts during polling
@@ -83,13 +68,6 @@ const Alerts = () => {
   const [sourceCategoryFilter, setSourceCategoryFilter] = useState('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const [topicClassificationFilter, setTopicClassificationFilter] = useState('all');
-  /**
-   * Client-impact filter: 'all' | 'supportive' | 'opposing' | 'neutral' | 'unrelated'.
-   * Sent as ?stance=<label>; the backend expands the label to every stored stance value
-   * that displays as it (utils/stanceFilter.js), including the legacy pro_target family,
-   * so the filtered list agrees with the count on the chip.
-   */
-  const [stanceFilter, setStanceFilter] = useState('all');
   const [topicCounts, setTopicCounts] = useState([]);
   const [instagramContentFilter, setInstagramContentFilter] = useState('all_posts_reels');
   const [instagramStoriesStatusFilter, setInstagramStoriesStatusFilter] = useState('all');
@@ -148,13 +126,12 @@ const Alerts = () => {
       'keyword', keywordFilter,
       'sourceCat', sourceCategoryFilter,
       'topicClass', topicClassificationFilter,
-      'stance', stanceFilter,
       'start', dateRange.start || '',
       'end', dateRange.end || '',
       'igContent', instagramContentFilter,
       'igStories', instagramStoriesStatusFilter
     ].join('|');
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, topicClassificationFilter, stanceFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, topicClassificationFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter]);
 
   const readCache = useCallback((key) => {
     try {
@@ -372,13 +349,6 @@ const Alerts = () => {
 
     fetchKeywords();
 
-    // Prefetch lightweight summary so counts are available immediately
-    api.get('/alerts/summary').then(res => {
-      if (res.data) {
-        setAlertStats(prev => prev || res.data);
-      }
-    }).catch(() => { });
-
     // Fetch topic classification counts
     fetchTopicCounts();
   }, [fetchTopicCounts]);
@@ -424,13 +394,11 @@ const Alerts = () => {
       const params = {
         page: isLoadMore ? page + 1 : 1,
         limit: ALERTS_PAGE_SIZE,
-        includeStats: !isLoadMore,
         status: 'all',
         search: debouncedSearchQuery || undefined,
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
         topic_classification: topicClassificationFilter !== 'all' ? topicClassificationFilter : undefined,
-        stance: stanceFilter !== 'all' ? stanceFilter : undefined,
         startDate: dateRange.start || undefined,
         endDate: dateRange.end || undefined,
         keyword: keywordFilter !== 'all' ? keywordFilter : undefined
@@ -455,8 +423,6 @@ const Alerts = () => {
       setNextCursor(pagination.nextCursor || null);
       setPage((prev) => (isLoadMore ? prev + 1 : 1));
 
-      if (response.data.stats) setAlertStats(response.data.stats);
-
       if (isLoadMore) {
         setAlerts((prev) => {
           const existingIds = new Set(prev.map((a) => a.id));
@@ -470,8 +436,7 @@ const Alerts = () => {
         writeCache(buildCacheKey(), {
           alerts: newAlerts,
           totalResults: pagination.total || 0,
-          totalPages: pagination.totalPages || 1,
-          alertStats: response.data.stats || null
+          totalPages: pagination.totalPages || 1
         });
       }
 
@@ -492,7 +457,7 @@ const Alerts = () => {
         isFetchingRef.current = false;
       }
     }
-  }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, stanceFilter, buildCacheKey, writeCache, page]);
+  }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, buildCacheKey, writeCache, page]);
 
   const fetchCapturedStories = useCallback(async () => {
     if (!isCapturedStoriesView) {
@@ -548,40 +513,6 @@ const Alerts = () => {
     fetchCapturedStories();
   }, [fetchCapturedStories]);
 
-  const fetchAlertStats = useCallback(async () => {
-    // We now fetch stats always (for the Escalated pending count), 
-    // relying on the JSX to hide regular status counts if no search is active.
-    try {
-      const params = {
-        search: debouncedSearchQuery || undefined,
-        platform: platformFilter !== 'all' ? platformFilter : undefined,
-        category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
-        startDate: dateRange.start || undefined,
-        endDate: dateRange.end || undefined,
-        alert_type: alertCategory === 'viral' ? 'velocity' : undefined,
-        keyword: keywordFilter !== 'all' ? keywordFilter : undefined
-      };
-
-      // Topic classification filter for stats
-      if (topicClassificationFilter !== 'all') {
-        params.topic_classification = topicClassificationFilter;
-      }
-
-      if (alertCategory === 'viral') {
-        params.alert_type = 'velocity';
-      } else if (alertCategory === 'risk') {
-        params.alert_type = 'risk';
-      } else if (['high', 'medium', 'low', 'critical'].includes(alertCategory)) {
-        params.risk_level = alertCategory;
-      }
-
-      const response = await api.get('/alerts/stats', { params });
-      setAlertStats(response.data);
-    } catch (error) {
-      console.error('Failed to fetch alert stats:', error);
-    }
-  }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, stanceFilter]);
-
   // Initial load or Filter change
   // Debounce Search Query so the alerts search reacts to any detail the user types.
   useEffect(() => {
@@ -598,7 +529,7 @@ const Alerts = () => {
     setNextCursor(null);
     setHasMore(true);
     fetchAlerts(false);
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, dateRange, sourceCategoryFilter, topicClassificationFilter, stanceFilter]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, dateRange, sourceCategoryFilter, topicClassificationFilter]);
 
   // Infinite-scroll: load more when sentinel becomes visible
   useEffect(() => {
@@ -648,7 +579,6 @@ const Alerts = () => {
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
         topic_classification: topicClassificationFilter !== 'all' ? topicClassificationFilter : undefined,
-        stance: stanceFilter !== 'all' ? stanceFilter : undefined,
         search: debouncedSearchQuery || undefined,
         keyword: keywordFilter !== 'all' ? keywordFilter : undefined
       };
@@ -686,14 +616,13 @@ const Alerts = () => {
         }
         return currentAlerts;
       });
-      if (response.data?.stats) setAlertStats(response.data.stats);
 
     } catch (e) {
       console.error("Polling error:", e); // Silent fail
     } finally {
       isPollingRef.current = false;
     }
-  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, sourceCategoryFilter, topicClassificationFilter, stanceFilter, hasAnyAlertFeature, page, isCapturedStoriesView]);
+  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, sourceCategoryFilter, topicClassificationFilter, hasAnyAlertFeature, page, isCapturedStoriesView]);
 
   // Resolve the <main> scroll container from Layout
   useEffect(() => {
@@ -790,22 +719,21 @@ const Alerts = () => {
     }, 120000);
 
     return () => clearInterval(interval);
-  }, [checkForNewAlerts, fetchAlerts, fetchAlertStats, fetchSourcesMetadata, fetchCapturedStories, isCapturedStoriesView]);
+  }, [checkForNewAlerts, fetchAlerts, fetchSourcesMetadata, fetchCapturedStories, isCapturedStoriesView]);
 
   // The header Refresh must reload the whole screen, not just the list: the
-  // alert page, the stat counters, the topic-classification counts, the
+  // alert page, the topic-classification counts, the
   // monitored handles and (when that view is open) the captured stories. Each
   // fetcher already carries the filters it sends to the server in its own
-  // useCallback deps, so listing the five identities keeps this closure current.
+  // useCallback deps, so listing the four identities keeps this closure current.
   useRegisterRefresh(
     () => Promise.all([
       fetchAlerts(false),
-      fetchAlertStats(),
       fetchTopicCounts(),
       fetchSourcesMetadata(),
       fetchCapturedStories()
     ]),
-    [fetchAlerts, fetchAlertStats, fetchTopicCounts, fetchSourcesMetadata, fetchCapturedStories]
+    [fetchAlerts, fetchTopicCounts, fetchSourcesMetadata, fetchCapturedStories]
   );
 
 
@@ -833,7 +761,6 @@ const Alerts = () => {
     )));
 
     toast.success(`Alert moved to ${newStatus?.replace('_', ' ') || 'updated'}`);
-    fetchAlertStats();
   };
 
   // Patch an alert across both list states + nested content.analysis (so the
@@ -875,7 +802,6 @@ const Alerts = () => {
         }
       });
       toast.success(`Risk level updated to ${newLevel.toUpperCase()} (${newScore}%)`);
-      fetchAlertStats();
       return res?.data;
     } catch (error) {
       console.error('Failed to update risk level:', error);
@@ -909,7 +835,6 @@ const Alerts = () => {
       setAlerts(prev => prev.filter(a => a.id !== alert.id));
       setInvestigatedAlerts(prev => prev.filter(a => a.id !== alert.id));
       toast.success('Alert deleted');
-      fetchAlertStats();
     } catch (error) {
       console.error('Failed to delete alert:', error);
       toast.error('Failed to delete alert');
@@ -942,9 +867,6 @@ const Alerts = () => {
       setNextCursor(null);
       setHasMore(true);
       fetchAlerts(false);
-
-      // Also refresh stats to update counts
-      fetchAlertStats();
 
       // Scroll to top to see the new result
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1065,7 +987,7 @@ const Alerts = () => {
 
       return true;
     });
-  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, dateRange, topicClassificationFilter, stanceFilter, accessibleAlertFeatures]);
+  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, dateRange, topicClassificationFilter, accessibleAlertFeatures]);
 
 
   const allFilteredAlerts = useMemo(() => {
@@ -1548,70 +1470,6 @@ const Alerts = () => {
                       </span>
                     </button>
                   ))}
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* ── Client Impact (stance) ───────────────────────────────────────────────
-            * A SEPARATE axis from Risk above. Risk is how loud a post is; this is
-            * whether it helps or hurts the client. An attack on the opposition is
-            * high-risk AND supportive, which is why these cannot be one control.
-            *
-            * Counts come from the alerts stats endpoint, which applies every OTHER
-            * active filter but not this one — so the unselected chips show what
-            * picking them would actually return instead of zeros.
-            *
-            * `unscored` is shown rather than hidden: with a re-analysis still pending
-            * on much of the archive, "we have not judged these yet" is a real and
-            * actionable bucket, and folding it into neutral would overstate coverage.
-            */}
-          {alertStats?.stance?.total > 0 && (
-            <>
-              <div className="border-t border-border/50" />
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground font-medium uppercase tracking-wider">
-                  <Shield className="h-3 w-3" />
-                  <span>Client Impact</span>
-                  {alertStats.stance_coverage?.client_relative_pct !== undefined
-                    && alertStats.stance_coverage.client_relative_pct < 60 && (
-                    <span
-                      className="normal-case tracking-normal text-[10px] text-amber-600 dark:text-amber-400 font-semibold"
-                      title={`Only ${alertStats.stance_coverage.client_relative_pct}% of these alerts carry a stance verdict. The rest fall back to the tone of the text, which does not say whether a post helps or hurts you.`}
-                    >
-                      · {alertStats.stance_coverage.client_relative_pct}% analysed
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 text-sm overflow-x-auto no-scrollbar">
-                  {STANCE_CHIPS.map(({ key, label, activeClass }) => {
-                    const count = key === 'all'
-                      ? alertStats.stance.total
-                      : (alertStats.stance[key] || 0);
-                    const isActive = stanceFilter === key;
-                    return (
-                      <button
-                        key={key}
-                        onClick={() => setStanceFilter(isActive ? 'all' : key)}
-                        disabled={key !== 'all' && count === 0}
-                        title={key === 'unscored'
-                          ? 'Alerts the political pipeline has not judged yet'
-                          : undefined}
-                        className={`px-3 py-1 font-medium transition-all rounded-full text-xs whitespace-nowrap flex items-center gap-1.5 ${
-                          isActive
-                            ? `${activeClass} shadow-sm`
-                            : 'text-muted-foreground hover:text-foreground hover:bg-accent border border-transparent hover:border-border disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed'
-                        }`}
-                      >
-                        {label}
-                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
-                          isActive ? 'bg-white/20 text-white' : 'bg-muted text-muted-foreground'
-                        }`}>
-                          {count}
-                        </span>
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
             </>
