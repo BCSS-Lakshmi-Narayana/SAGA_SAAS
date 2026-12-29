@@ -34,7 +34,7 @@ const IntelProcessed = lazy(() => import('./pages/IntelProcessed'));
 const CaseReports = lazy(() => import('./pages/CaseReports'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 const HistoryLog = lazy(() => import('./pages/HistoryLog'));
-const HelpGuide = lazy(() => import('./pages/HelpGuide'));
+const HelpGuide = lazy(() => import('./pages/Help'));
 const GlobalSearch = lazy(() => import('./pages/GlobalSearch'));
 const Events = lazy(() => import('./pages/Events'));
 const Candidates = lazy(() => import('./pages/Candidates'));
