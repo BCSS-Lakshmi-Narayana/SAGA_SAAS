@@ -170,6 +170,31 @@ test('risk elevation follows the matrix, not the model', async (t) => {
     }
   });
 
+  await t.test('a rival\'s own account: its attack stands, even when the check reads it as harmless', async () => {
+    llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
+    attackReply = { attacks: false, quote: '' };
+    const { isRivalAccount } = require('../../src/services/stance/stanceGuards');
+    const engine = await runWithTenant({ tenant: { id: KARNATAKA_BJP.tenantId }, tenantId: KARNATAKA_BJP.tenantId }, () => engineCtx.getEngineFor(KARNATAKA_BJP.tenantId));
+    const rival = engine.entityList.flatMap((e) => (e.alignment === 'opposition' ? (e.handles || []).map((h) => h.handle || h) : []))[0];
+    const ally = engine.entityList.flatMap((e) => (e.alignment === 'ally' ? (e.handles || []).map((h) => h.handle || h) : []))[0];
+    assert.ok(rival && ally, 'the fixture roster has accounts on both sides');
+    assert.equal(isRivalAccount(engine, { handle: rival }), true);
+    assert.equal(isRivalAccount(engine, { handle: ally }), false);
+    assert.equal(isRivalAccount(engine, { handle: 'somebody' }), false);
+    assert.equal(isRivalAccount(engine, {}), false);
+    const says = { target_name: 'BJP', target_tone: 'negative', generic_sentiment: 'negative' };
+    try {
+      for (const options of [{ authorHandle: rival }, { content: { author_handle: rival, author: 'x' } }]) {
+        const r = await analyse(KARNATAKA_BJP.tenantId, 'BJP, do you not see this destruction?', says, options);
+        assert.equal(r.stance, 'anti_client');
+      }
+      const other = await analyse(KARNATAKA_BJP.tenantId, 'BJP, do you not see this destruction?', says, { authorHandle: 'somebody' });
+      assert.equal(other.stance, 'neutral', 'anybody else is still checked');
+    } finally {
+      attackReply = null;
+    }
+  });
+
   await t.test('the model said pro, the matrix said anti_client → neutral + review, no elevation', async () => {
     llmReply = { category: 'Normal', reasoning: 'stub', risk_level: 'low', risk_score: 10 };
     attackReply = { attacks: true, quote: 'would be ignored' };

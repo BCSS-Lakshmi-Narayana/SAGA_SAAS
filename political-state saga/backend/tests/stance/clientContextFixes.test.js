@@ -197,7 +197,7 @@ test('G. the attack check guards anti_client before it raises an alert', async (
   });
   await t.test('G5 analyzeContent runs the check on anti_client BEFORE the risk elevation', () => {
     const src = require('node:fs').readFileSync(require.resolve('../../src/services/analysisService.js'), 'utf8');
-    const check = src.indexOf("if (political.stance === 'anti_client' && !options.skipAttackCheck)");
+    const check = src.indexOf("if (political.stance === 'anti_client' && !options.skipAttackCheck");
     const elevate = src.indexOf('// ── Political-risk elevation');
     assert.ok(check > 0 && elevate > check, 'the check must settle the stance before risk is raised from it');
     assert.match(src, /needs_review: true,[\s\S]{0,80}validation_status: 'needs_review'/);

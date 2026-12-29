@@ -14,6 +14,15 @@ router.get('/health', superAdminController.getSystemHealth);
 // Protected routes - require authentication
 router.use(protect);
 
+// From here on the super admin IS signed in, so a 401 can only be one a saga backend gave us (it
+// answers 401 for a missing logo file, for example). The browser signs out on any 401, so that
+// answer must not reach it as one.
+router.use((req, res, next) => {
+  const status = res.status.bind(res);
+  res.status = (code) => status(code === 401 ? 502 : code);
+  next();
+});
+
 // Tenant management
 const canManage = authorize('manage_political_tenants', 'manage_police_tenants', 'manage_state_tenants');
 

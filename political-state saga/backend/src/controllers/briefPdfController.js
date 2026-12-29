@@ -41,6 +41,8 @@
  *    the tenant's own words.
  */
 
+const path = require('path');
+const { fork } = require('child_process');
 const puppeteer = require('puppeteer');
 const { embedFonts, fontStatus } = require('../utils/pdfFonts');
 
@@ -88,42 +90,10 @@ const chromeRow = (left, right, extra = '') => (
 
 const PAGE_OF = 'Page <span class="pageNumber"></span> of <span class="totalPages"></span>';
 
-/**
- * @route POST /api/brief/pdf
- * @body  {
- *   html:     string              the document to render (required)
- *   filename: string              download name, sanitised
- *   layout:   'deck'|'brief'|undefined
- *   footer:   'page'|undefined    centred "Page N of M"
- *   chrome:   { headerLeft, headerRight, footerLeft }
- * }
- *
- * layout 'deck'  — landscape A4 slides that draw their own header and footer
- * layout 'brief' — the same for portrait A4
- * Both take no margins and no running header from here, because the template owns them.
- */
-const renderBriefPdf = async (req, res) => {
-  const {
-    html, filename, footer, chrome, layout,
-  } = req.body || {};
-
-  if (typeof html !== 'string' || !html.trim()) {
-    return res.status(400).json({ message: 'html is required' });
-  }
-  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
-    return res.status(413).json({ message: 'Report too large to render' });
-  }
-
-  /**
-   * Warn once per request when no fonts are embedded, rather than producing a report full
-   * of boxes and letting the operator discover it. The export still proceeds — a report
-   * with system fallbacks beats no report — but the server log says why it looks wrong.
-   */
-  const fonts = fontStatus();
-  if (!fonts || !fonts.ok) {
-    console.warn('[BriefPdf] rendering with NO embedded fonts; Indic text may print as boxes');
-  }
-
+/** Render one HTML document to a PDF Buffer, in this process. */
+const renderOnce = async (html, {
+  footer, chrome, layout, fit,
+} = {}) => {
   let browser;
   try {
     browser = await puppeteer.launch({
@@ -171,6 +141,22 @@ const renderBriefPdf = async (req, res) => {
       waitUntil: 'load',
       timeout: RENDER_TIMEOUT_MS,
     });
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+
+    /**
+     * Fixed-height pages (`fit`): a page whose text runs a little long is scaled to end above its
+     * footer, so nothing is printed over it or cut off.
+     */
+    if (fit) {
+      await page.evaluate(() => {
+        for (const s of document.querySelectorAll('section')) {
+          const box = s.querySelector('.fit'); const foot = s.querySelector('footer');
+          if (!box || !foot) continue;
+          const room = foot.getBoundingClientRect().top - box.getBoundingClientRect().top - 6;
+          for (let z = 1; z > 0.8 && box.getBoundingClientRect().height > room; z -= 0.01) box.style.zoom = z;
+        }
+      });
+    }
 
     const ch = chrome && typeof chrome === 'object' ? chrome : null;
     const selfChrome = layout === 'deck' || layout === 'brief';
@@ -236,15 +222,7 @@ const renderBriefPdf = async (req, res) => {
     if (!body.length || body.subarray(0, 4).toString() !== '%PDF') {
       throw new Error('renderer produced something that is not a PDF');
     }
-
-    const safe = String(filename || 'brief').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safe}.pdf"`);
-    res.setHeader('Content-Length', body.length);
-    return res.end(body);
-  } catch (err) {
-    console.error(`[BriefPdf] render failed: ${err.message}`);
-    return res.status(500).json({ message: `PDF render failed: ${err.message}` });
+    return body;
   } finally {
     /**
      * Always, including on the timeout path. A leaked Chrome holds hundreds of megabytes
@@ -252,6 +230,85 @@ const renderBriefPdf = async (req, res) => {
      * shared Ollama among them.
      */
     if (browser) await browser.close().catch(() => {});
+  }
+};
+
+/** The same, once more with a new browser when the first one hung. */
+const renderPdf = async (html, options) => {
+  try {
+    return await renderOnce(html, options);
+  } catch (err) {
+    if (!/time(d )?out|closed|crash|disconnected/i.test(err.message)) throw err;
+    console.warn(`[BriefPdf] ${err.message}; trying again with a new browser`);
+    return renderOnce(html, options);
+  }
+};
+
+/**
+ * The same in a process of its own (utils/pdfWorker). The browser needs a reply from Node at every
+ * step; inside a backend busy with fetching and analysis those replies wait, and the page times out.
+ */
+const htmlToPdf = (html, options = {}) => new Promise((resolve, reject) => {
+  const worker = fork(path.join(__dirname, '../utils/pdfWorker.js'), [], { serialization: 'advanced', execArgv: [] });
+  let timer;
+  const done = (err, pdf) => { clearTimeout(timer); if (err) reject(err); else resolve(pdf); };
+  timer = setTimeout(() => { done(new Error('PDF renderer took too long')); if (worker.connected) worker.disconnect(); }, 3 * RENDER_TIMEOUT_MS);
+  worker.once('message', (m) => done(m.error ? new Error(m.error) : null, m.pdf && Buffer.from(m.pdf)));
+  worker.once('error', done);
+  worker.once('exit', (code) => done(new Error(`PDF renderer stopped (${code})`)));
+  worker.send({ html, options }, (e) => e && done(e));
+});
+
+/** Send a PDF Buffer as a download. */
+const sendPdf = (res, body, filename) => {
+  const safe = String(filename || 'brief').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${safe}.pdf"`);
+  res.setHeader('Content-Length', body.length);
+  return res.end(body);
+};
+
+/**
+ * @route POST /api/brief/pdf
+ * @body  {
+ *   html:     string              the document to render (required)
+ *   filename: string              download name, sanitised
+ *   layout:   'deck'|'brief'|undefined
+ *   footer:   'page'|undefined    centred "Page N of M"
+ *   chrome:   { headerLeft, headerRight, footerLeft }
+ * }
+ *
+ * layout 'deck'  — landscape A4 slides that draw their own header and footer
+ * layout 'brief' — the same for portrait A4
+ * Both take no margins and no running header from here, because the template owns them.
+ */
+const renderBriefPdf = async (req, res) => {
+  const {
+    html, filename, footer, chrome, layout,
+  } = req.body || {};
+
+  if (typeof html !== 'string' || !html.trim()) {
+    return res.status(400).json({ message: 'html is required' });
+  }
+  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
+    return res.status(413).json({ message: 'Report too large to render' });
+  }
+
+  /**
+   * Warn once per request when no fonts are embedded, rather than producing a report full
+   * of boxes and letting the operator discover it. The export still proceeds — a report
+   * with system fallbacks beats no report — but the server log says why it looks wrong.
+   */
+  const fonts = fontStatus();
+  if (!fonts || !fonts.ok) {
+    console.warn('[BriefPdf] rendering with NO embedded fonts; Indic text may print as boxes');
+  }
+
+  try {
+    return sendPdf(res, await htmlToPdf(html, { footer, chrome, layout }), filename);
+  } catch (err) {
+    console.error(`[BriefPdf] render failed: ${err.message}`);
+    return res.status(500).json({ message: `PDF render failed: ${err.message}` });
   }
 };
 
@@ -275,6 +332,9 @@ const getPdfStatus = async (req, res) => {
 
 module.exports = {
   renderBriefPdf,
+  renderPdf,
+  htmlToPdf,
+  sendPdf,
   getPdfStatus,
   // for tests
   MAX_HTML_BYTES,

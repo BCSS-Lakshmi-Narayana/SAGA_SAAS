@@ -39,10 +39,11 @@ const TEXT_ANALYSIS_CACHE_TTL_SECONDS = Number(
  * entry rather than serving an object that is missing fields the readers now
  * expect. v1 = pre-Stage-5; v2 = carries target/target_tone/validation/
  * needs_review/stance_source. v3 = client-context fixes of 18 Dec 2026 (explicit neutral
- * tone, @alias authors, nested aliases, courtesy, speaker rules) — bump on any verdict-logic
+ * tone, @alias authors, nested aliases, courtesy, speaker rules). v4 = a rival account's attack
+ * is not softened by the attack check — bump on any verdict-logic
  * change so old answers are not served.
  */
-const CACHE_SHAPE_VERSION = 'v3';
+const CACHE_SHAPE_VERSION = 'v4';
 
 /**
  * @param {object} args

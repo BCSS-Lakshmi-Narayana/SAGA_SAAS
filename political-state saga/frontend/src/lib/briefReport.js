@@ -74,6 +74,54 @@ export const downloadBriefReport = (html, filename = 'report') => {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 };
 
+const saveBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+};
+
+const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
+/**
+ * Make the Narrative Brief for a period on the server and download it as a PDF.
+ *
+ * The first report on a long period reads every post that takes a side, which can take minutes.
+ * So it is started, followed, and downloaded when it is ready, instead of one long request.
+ *
+ * @param {object}   p             { from, to } as YYYY-MM-DD
+ * @param {object}   [opts]
+ * @param {Function} [opts.onProgress] called with { state, stage, done, total }
+ * @param {Function} [opts.isCancelled] stop waiting when it returns true
+ * @returns {Promise<object|null>} what was read for it, or null when cancelled
+ */
+export const exportNarrativeBrief = async ({ from, to }, { onProgress = () => {}, isCancelled = () => false } = {}) => {
+  let { data: job } = await api.post('/brief/narrative', { from, to });
+  let misses = 0;
+  while (job.state !== 'done') {
+    if (job.state === 'failed') throw new Error(job.message || 'The report could not be made.');
+    onProgress(job);
+    await wait(1500);
+    if (isCancelled()) return null;
+    try {
+      job = (await api.get(`/brief/narrative/${job.id}`)).data;
+      misses = 0;
+    } catch (err) {
+      // One lost answer must not lose a report that is still being made.
+      misses += 1;
+      if (err?.response?.status === 404 || misses > 5) throw err;
+    }
+  }
+  const res = await api.get(`/brief/narrative/${job.id}/pdf`, { responseType: 'blob' });
+  const named = /filename="([^"]+)"/.exec(res.headers?.['content-disposition'] || '')?.[1];
+  saveBlob(res.data, named || `Narrative-Brief_${from}${from === to ? '' : `_to_${to}`}.pdf`);
+  return job.review || {};
+};
+
 /**
  * Render a report to PDF on the server and download it.
  *

@@ -125,7 +125,9 @@ const buildTables = (engine) => {
     if (!voice) continue;
 
     let handleCount = 0;
-    for (const h of entity.handles || []) {
+    // An alias written "@name" IS an account: rosters carry them both ways.
+    const accounts = [...(entity.handles || []), ...(entity.aliases || []).filter((a) => /^@\S+$/.test(String(a || '').trim()))];
+    for (const h of accounts) {
       const key = normHandle((h && h.handle) || h);
       if (!key) continue;
       // First writer wins: the roster is ordered by priority, so a leader's own handle
@@ -151,6 +153,15 @@ const buildTables = (engine) => {
   }
 
   return { byHandle, byName, counts };
+};
+
+/**
+ * True when the platform gave no account name of its own. Facebook rows repeat the page's title in
+ * the handle field and YouTube rows carry a channel id, so for them the title is all there is.
+ */
+const hasNoHandle = (handle, displayName) => {
+  const h = normHandle(handle);
+  return !h || /^uc[\w-]{22}$/.test(h) || (/\s/.test(h) && normName(h) === normName(displayName));
 };
 
 /** engine → tables. A WeakMap so a replaced engine's tables are collectable. */
@@ -219,7 +230,7 @@ const classify = (engine, handle, displayName) => {
    * recorded reads as `organic` and is COUNTED as public. Over-matching would exclude a
    * real member of the public instead, and that is the direction that corrupts the figure.
    */
-  if (!h) {
+  if (hasNoHandle(handle, displayName)) {
     const n = normName(displayName);
     if (n) {
       const hit = byName.get(n);

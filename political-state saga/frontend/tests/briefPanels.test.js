@@ -127,7 +127,6 @@ const render = (name, element) => {
 
 /** Every panel with the props the page passes it, so the test matches the real call. */
 const CALLS = (v) => ({
-  Caveats: { c: v.caveats },
   Card: { Icon: null, title: 'A card', children: 'body' },
   Kpi: {
     label: 'Total items', value: helpers.n(999), share: 42,
@@ -183,7 +182,7 @@ test('every component the page body renders is exported or a known primitive', (
     // icons
     'RefreshCw', 'Download', 'AlertTriangle', 'Info', 'Activity', 'Siren', 'Shield',
     'Smile', 'Frown', 'Layers', 'Megaphone', 'MessageSquare', 'Newspaper', 'Users',
-    'MapPin', 'PieIcon', 'ChevronRight', 'Sparkles', 'ShieldAlert',
+    'MapPin', 'PieIcon', 'ChevronRight', 'Sparkles',
   ]);
   for (const name of used) {
     assert.ok(panels[name] || ALLOW.has(name),
@@ -313,13 +312,6 @@ test('a mention label is mapped to a stance word, never derived from a score', (
   if (supportive >= 0) assert.equal(V.recent[supportive].stance, 'pro');
 });
 
-test('caveats come from the backend and are not invented here', () => {
-  assert.equal(V.caveats.registry_unusable, BRIEF.voice.registry.usable === false);
-  assert.equal(V.caveats.handles, BRIEF.voice.registry.handles);
-  assert.equal(V.caveats.not_comparable, BRIEF.counts.comparable === false);
-  assert.equal(V.caveats.floor, BRIEF.min_confident);
-});
-
 /* ════════════════════════════════════════════════════════════════════════════════════
    C. EMPTY, NULL AND MISSING — the states a real tenant hits on day one
    ════════════════════════════════════════════════════════════════════════════════════ */
@@ -410,21 +402,6 @@ test('an issue row prints its topic, its volume and its net', () => {
   assert.ok(html.includes(helpers.n(t.total)), 'the mention count is missing');
 });
 
-test('the caveat band prints the roster gap verbatim when the registry is unusable', () => {
-  const html = render('Caveats', React.createElement(panels.Caveats, {
-    c: { registry_unusable: true, handles: 0 },
-  }));
-  assert.ok(/cannot be separated/i.test(html), 'the registry caveat is missing');
-  assert.ok(/roster/i.test(html), 'the caveat must say how to fix it');
-});
-
-test('no caveat band renders when there is nothing to caveat', () => {
-  const html = render('Caveats', React.createElement(panels.Caveats, {
-    c: { registry_unusable: false, low_volume: false, not_comparable: false },
-  }));
-  assert.equal(html, '', 'a clean window must not print an empty warning box');
-});
-
 /* ════════════════════════════════════════════════════════════════════════════════════
    E. LINKS ONLY CLAIM FILTERS THE DESTINATION APPLIES
    ════════════════════════════════════════════════════════════════════════════════════ */
@@ -500,7 +477,7 @@ test('every campaign topic has its own icon, and an unknown one still renders', 
 });
 
 /* ════════════════════════════════════════════════════════════════════════════════════
-   G. THE PRINCIPAL SCOPE IS VISIBLE, NOT SILENT
+   G. THE PRINCIPAL SCOPE
    ════════════════════════════════════════════════════════════════════════════════════ */
 
 test('a principal-scoped payload is marked as scoped', () => {
@@ -509,28 +486,19 @@ test('a principal-scoped payload is marked as scoped', () => {
   assert.equal(toView({ ...BRIEF, scope: { kind: 'state' } }).scoped, false);
 });
 
-test('the page says how much the scope held back, rather than showing a smaller number', () => {
-  /**
-   * The figure on screen is smaller than the tenant's own Mentions page, on purpose.
-   * Unexplained, that is the exact shape of a bug report. The caveat is the difference
-   * between "filtered" and "broken".
-   */
-  assert.ok(V.caveats.scope_excluded, 'the fixture excludes rows, so the caveat must fire');
-  const html = render('Caveats', React.createElement(panels.Caveats, { c: V.caveats }));
-  assert.ok(html.includes(helpers.n(BRIEF.scope.in_scope)), 'the in-scope count is missing');
-  assert.ok(html.includes(helpers.n(BRIEF.scope.of_total)), 'the total is missing');
-  assert.ok(html.includes(BRIEF.scope.leader), 'the caveat must name who it scoped to');
-  assert.ok(/mentions page/i.test(html), 'it must say where the excluded rows still are');
-});
-
-test('no scope caveat when the scope excluded nothing', () => {
-  const v = toView({ ...BRIEF, scope: { ...BRIEF.scope, in_scope: 40, of_total: 40 } });
-  assert.equal(v.caveats.scope_excluded, null,
-    'a scope that kept everything must not claim it filtered');
+test('an account is shown the way its platform names it', () => {
+  const { accountLabel: a, shortRole, placeName, count } = helpers;
+  assert.equal(a({ handle: 'ram4', platform: 'x' }), '@ram4');
+  assert.equal(a({ handle: 'Some Page', name: 'Some Page', platform: 'facebook' }), 'Some Page');
+  assert.equal(a({ handle: 'UCE5RIa7b_JIK0a31Uaq4xRw', name: 'RTV ', platform: 'youtube' }), 'RTV');
+  assert.equal(a({ handle: 'UCE5RIa7b_JIK0a31Uaq4xRw', platform: 'youtube' }), 'YouTube channel');
+  assert.equal(shortRole('Deputy Chief Minister (since 2024); party president'), 'Deputy Chief Minister');
+  assert.equal(shortRole(null), '');
+  assert.equal(placeName('EAST GODAVARI'), 'East Godavari');
+  assert.equal(count(1, 'alert'), '1\u00a0alert'); assert.equal(count(0, 'alert'), '0\u00a0alerts');
 });
 
 test('a statewide brief never claims a scope it did not apply', () => {
   const v = toView({ ...BRIEF, scope: { kind: 'state', reason: 'no_principal_in_roster' } });
   assert.equal(v.scoped, false);
-  assert.equal(v.caveats.scope_excluded, null);
 });

@@ -59,7 +59,8 @@ export function useDashboardData() {
   });
 
   const [errors, setErrors] = useState({});
-  const abortRef = useRef(null);
+  // The newest request of each section: a slow answer for earlier dates must not replace it.
+  const latestRef = useRef({});
 
   const buildParams = useCallback((extra = {}) => {
     const p = {};
@@ -72,15 +73,19 @@ export function useDashboardData() {
   }, [filters]);
 
   const fetchSection = useCallback(async (key, endpoint, params = {}) => {
+    const id = (latestRef.current[key] || 0) + 1;
+    latestRef.current[key] = id;
+    const isLatest = () => latestRef.current[key] === id;
     setLoading(prev => ({ ...prev, [key]: true }));
     try {
       const res = await api.get(endpoint, { params: buildParams(params) });
+      if (!isLatest()) return;
       setData(prev => ({ ...prev, [key]: res.data }));
       setErrors(prev => ({ ...prev, [key]: null }));
     } catch (err) {
-      setErrors(prev => ({ ...prev, [key]: err.message }));
+      if (isLatest()) setErrors(prev => ({ ...prev, [key]: err.message }));
     } finally {
-      setLoading(prev => ({ ...prev, [key]: false }));
+      if (isLatest()) setLoading(prev => ({ ...prev, [key]: false }));
     }
   }, [buildParams]);
 

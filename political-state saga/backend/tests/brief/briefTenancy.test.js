@@ -48,10 +48,10 @@ test('buildBrief runs and returns every documented section', async () => {
 
 test('the headline counts the public and nobody else', async () => {
   const brief = await buildBrief(reqFor(TENANTS.alpha));
-  // 30 public posts in window; 2 ours and 3 opposition are excluded from the public tally.
+  // 30 public posts in window; 3 ours and 3 opposition are excluded from the public tally.
   assert.equal(brief.headline.public.total, 30);
-  assert.equal(brief.headline.mentions, 35, 'all 35 in-window mentions should be counted as mentions');
-  assert.equal(brief.voice.counts.ours, 2);
+  assert.equal(brief.headline.mentions, 36, 'all 36 in-window mentions should be counted as mentions');
+  assert.equal(brief.voice.counts.ours, 3);
   assert.equal(brief.voice.counts.opposition, 3);
   assert.equal(brief.voice.counts.organic, 30);
   // 11 supportive vs 16 opposing among the public => net (11-16)/27 = -19
@@ -148,10 +148,10 @@ test('the same handle is "ours" to one tenant and ordinary public to the other',
   const brief = await buildBrief(crossReq);
   // alphaleader is on ALPHA's roster only. Beta has no row from it at all, so the check
   // that matters is the inverse: beta's own handle is ours to beta.
-  assert.equal(brief.voice.counts.ours, 2);
+  assert.equal(brief.voice.counts.ours, 3);
 
   const alpha = await buildBrief(reqFor(TENANTS.alpha));
-  assert.equal(alpha.voice.counts.ours, 2);
+  assert.equal(alpha.voice.counts.ours, 3);
   assert.notEqual(alpha.voice.registry, brief.voice.registry);
 });
 
@@ -250,10 +250,10 @@ test('counts pairs every volume with its baseline, and says when there is none',
   const brief = await buildBrief(reqFor(TENANTS.alpha));
   const c = brief.counts;
   assert.equal(c.public, 30, 'organic only');
-  assert.equal(c.public_total, 35, 'and every mention, separately');
+  assert.equal(c.public_total, 36, 'and every mention, separately');
   assert.equal(c.prev_public, 8);
   assert.equal(c.press, 4);
-  assert.equal(c.alerts, 3);
+  assert.equal(c.alerts, 4);
 
   /**
    * The fixture's oldest post is 40 days old and the baseline window opens at 60 days,
@@ -284,8 +284,8 @@ test('combined adds the three streams and keeps its own denominator', async () =
   const { public: pub, press, alerts } = brief.by_source;
   assert.equal(brief.combined.supportive, pub.supportive + press.supportive + alerts.supportive);
   assert.equal(brief.combined.opposing, pub.opposing + press.opposing + alerts.opposing);
-  assert.equal(brief.combined.total, 37);
-  assert.equal(brief.combined.net, -27);
+  assert.equal(brief.combined.total, 38);
+  assert.equal(brief.combined.net, -24);
   assert.ok(brief.combined.analysed_share !== undefined,
     'a roll-up must not be quotable without saying how much of it was analysed');
   assert.notEqual(brief.combined.net, brief.headline.public.net,
@@ -297,7 +297,7 @@ test('by_source reports each stream separately, with the alert risk on the alert
   assert.equal(brief.by_source.public.organic_only, true);
   assert.equal(brief.by_source.public.total, 30);
   assert.equal(brief.by_source.press.total, 4);
-  assert.equal(brief.by_source.alerts.total, 3);
+  assert.equal(brief.by_source.alerts.total, 4);
   assert.equal(brief.by_source.alerts.hostile, 2);
   assert.equal(brief.by_source.alerts.risk.critical, 1);
 });
@@ -404,7 +404,7 @@ test('district pressure is taken over what was scored, not what was collected', 
 test('threats separate hostility, a route to act, and what nobody has looked at', async () => {
   const brief = await buildBrief(reqFor(TENANTS.alpha));
   const t = brief.threats;
-  assert.equal(t.total, 3);
+  assert.equal(t.total, 4);
   assert.equal(t.hostile, 2, 'two of the three carry a stated intent');
   assert.equal(t.legal_ready, 1);
   assert.equal(t.policy_ready, 1);
@@ -466,7 +466,9 @@ test('the party block and its rivals come from the roster, per tenant', async ()
   const alpha = await buildBrief(reqFor(TENANTS.alpha));
   assert.equal(alpha.party.name, TENANTS.alpha.party);
   assert.equal(alpha.party.found, true);
-  assert.equal(alpha.party.total, 3);
+  // Three posts about it and one that only names it, outside the leader's scope; our own account's post is not public.
+  assert.equal(alpha.party.total, 4);
+  assert.deepEqual([alpha.party.supportive, alpha.party.opposing], [3, 1]);
   assert.deepEqual(alpha.party.rivals.map((r) => r.name), [TENANTS.alpha.rivalParty]);
 
   const beta = await buildBrief(reqFor(TENANTS.beta));
@@ -709,4 +711,16 @@ test('a leader filter replaces the principal scope rather than stacking with it'
   const brief = await buildBrief(reqFor(TENANTS.alpha, { leader: TENANTS.alpha.rival }));
   assert.equal(brief.scope.kind, 'leader');
   assert.equal(brief.scope.leader, TENANTS.alpha.rival);
+});
+
+test('an alert is judged by its post: the text decides the scope, the verdict decides the side', async () => {
+  // Alert titles name only the account, and most alerts carry no verdict of their own.
+  const brief = await buildBrief(reqFor(TENANTS.alpha));
+  const a = brief.by_source.alerts;
+  assert.equal(a.total, 4, 'the alert whose post names the leader is in, the one about the weather is not');
+  assert.equal(a.opposing, 2, 'the verdict stored on the alert');
+  assert.equal(a.supportive, 1, 'the verdict of the post, when the alert has none');
+  const state = await buildBrief(reqFor(TENANTS.alpha, { scope: 'state' }));
+  assert.equal(state.by_source.alerts.total, 5);
+  assert.equal(state.by_source.alerts.opposing, 3);
 });

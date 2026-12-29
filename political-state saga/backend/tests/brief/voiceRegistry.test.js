@@ -260,3 +260,35 @@ test('an alias shorter than 4 characters is not indexed', () => {
   assert.equal(t.byName.has('dks'), false, 'a 3-character alias must be dropped');
   assert.equal(t.byName.get('shivakumar').voice, 'ours');
 });
+
+/* ── accounts a roster really carries, and platforms that give no account name ────────── */
+{
+  const { classify: cls, registryStats: stats } = require('../../src/services/brief/voiceRegistry');
+  const roster = () => ({
+    clientInPower: false,
+    entityList: [
+      { key: 'p', canonical: 'Alpha Party', alignment: 'ally', type: 'party', handles: [], aliases: ['@AlphaParty', '@61500000000001', 'APX', 'not @an account'] },
+      { key: 'r', canonical: 'Beta Party', alignment: 'opposition', type: 'party', handles: [{ handle: 'betaparty' }], aliases: [] },
+    ],
+  });
+
+  test('an alias written "@name" is an account of that entity, on any platform', () => {
+    const e = roster();
+    assert.equal(cls(e, 'alphaparty', 'Anything').voice, 'ours');
+    assert.equal(cls(e, '61500000000001', 'Anything').voice, 'ours');
+    assert.equal(cls(e, 'betaparty', '').voice, 'opposition');
+    assert.equal(cls(e, 'apx', 'x').voice, 'organic', 'a plain alias is a name, not an account');
+    assert.equal(stats(e).handles, 3);
+  });
+
+  test('a page title or channel id is not an account name, so the title decides', () => {
+    const e = roster();
+    assert.equal(cls(e, 'Alpha Party', 'Alpha Party').voice, 'ours', 'Facebook repeats the title');
+    assert.equal(cls(e, 'UCrkeVlqtCGUP2kZ-we0PWZQ', 'Alpha Party').voice, 'ours', 'YouTube gives a channel id');
+    assert.equal(cls(e, 'Alpha Party Fans', 'Alpha Party Fans').voice, 'organic', 'a longer title is somebody else');
+  });
+
+  test('a real account name still beats a borrowed display name', () => {
+    assert.equal(cls(roster(), 'random_person', 'Alpha Party').voice, 'organic');
+  });
+}

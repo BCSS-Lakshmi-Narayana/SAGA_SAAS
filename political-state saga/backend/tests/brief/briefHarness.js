@@ -78,10 +78,25 @@ const sortRows = (rows, spec) => {
 
 /** A stand-in for a tenant-routed mongoose model. */
 const fakeModel = (rows, log) => ({
-  find(filter) {
+  find(filter, projection) {
     log.push({ op: 'find', filter });
+    // Only what was asked for comes back, as from the database: a field left out of the
+    // projection must be missing here too, or a panel reading it looks fine only in tests.
+    const pick = (r) => {
+      if (!projection) return clone(r);
+      const o = {};
+      for (const f of Object.keys(projection)) {
+        const path = f.split('.'); let from = r;
+        for (const k of path) from = from === undefined || from === null ? undefined : from[k];
+        if (from === undefined) continue;
+        let to = o;
+        for (const k of path.slice(0, -1)) { to[k] = to[k] || {}; to = to[k]; }
+        to[path[path.length - 1]] = clone(from);
+      }
+      return o;
+    };
     const out = rows.filter((r) => matches(r, filter));
-    return { lean: async () => out.map(clone) };
+    return { lean: async () => out.map(pick) };
   },
   /**
    * `findOne().sort().lean()` — the chain `counts.earliest_seen` uses. The sort is real,
@@ -260,6 +275,17 @@ const seed = (t) => {
     }));
   }
 
+  // Names our party while its subject is nobody on the roster, away from the leader's seat.
+  mentions.push(mention(t, i += 1, {
+    stance: 'pro_client', handle: t.publicHandle, topic: null,
+    district: `${t.marker} Faraway`, target: 'Somebody Else', text: `volunteers of ${t.party} cleaned the lake`,
+  }));
+  // Our own account naming the party is publicity, not the public.
+  mentions.push(mention(t, i += 1, {
+    stance: 'pro_client', handle: t.ownHandle, topic: null,
+    district: `${t.marker} Faraway`, target: t.party, text: `${t.party} rally today`,
+  }));
+
   const news = Array.from({ length: 4 }, (_, k) => ({
     tenant_id: t.id,
     published_date: ago(2),
@@ -294,7 +320,7 @@ const seed = (t) => {
       threat_details: { intent: `${t.marker}_incitement` },
       legal_sections: ['153A'],
       // Attributed to the principal: the scope's first rule.
-      analysis: {
+      political: {
         stance: 'anti_client', needs_review: true, stance_source: 'matrix',
         analyzed_at: ago(1), target_entity_canonical: t.leader,
       },
@@ -309,7 +335,7 @@ const seed = (t) => {
       title: `${t.marker} alert 2 naming ${t.leader}`,
       threat_details: { intent: `${t.marker}_abuse` },
       violated_policies: ['hateful_conduct'],
-      analysis: { stance: 'anti_client', stance_source: 'matrix', analyzed_at: ago(1) },
+      political: { stance: 'anti_client' },
     },
     {
       tenant_id: t.id,
@@ -320,15 +346,32 @@ const seed = (t) => {
       // rather than by coincidence — the two are different findings.
       risk_level: 'high',
       title: `${t.marker} alert 3`,
-      analysis: {
+      political: {
         stance: 'neutral', stance_source: 'matrix', analyzed_at: ago(1),
         target_entity_canonical: t.leader,
       },
     },
+    /**
+     * As most alerts really are: the title names only the account, no verdict was copied, and
+     * both what was said and the verdict are on the post.
+     */
+    {
+      tenant_id: t.id, created_at: ago(1), id: `${t.id}-alert-4`, alert_type: 'ai_risk', risk_level: 'low', status: 'active',
+      title: 'LOW Risk: @someone', description: 'Routine content analysis complete.', content_id: `${t.id}-post-4`, threat_details: {},
+    },
+    {
+      tenant_id: t.id, created_at: ago(1), id: `${t.id}-alert-5`, alert_type: 'ai_risk', risk_level: 'low', status: 'active',
+      title: 'LOW Risk: @someone', description: 'Routine content analysis complete.', content_id: `${t.id}-post-5`, threat_details: {},
+    },
+  ];
+
+  const contents = [
+    { tenant_id: t.id, id: `${t.id}-post-4`, text: `${t.marker} thanks ${t.leader} for the lake`, political: { stance: 'pro_client' } },
+    { tenant_id: t.id, id: `${t.id}-post-5`, text: `${t.marker} the weather is fine`, political: { stance: 'anti_client' } },
   ];
 
   const events = [{ tenant_id: t.id, created_at: ago(5), title: `${t.marker} event` }];
-  return { mentions, news, alerts, events };
+  return { mentions, news, alerts, contents, events };
 };
 
 const DATA = { alpha: seed(TENANTS.alpha), beta: seed(TENANTS.beta) };
@@ -336,6 +379,7 @@ const ALL = {
   mentions: [...DATA.alpha.mentions, ...DATA.beta.mentions],
   news: [...DATA.alpha.news, ...DATA.beta.news],
   alerts: [...DATA.alpha.alerts, ...DATA.beta.alerts],
+  contents: [...DATA.alpha.contents, ...DATA.beta.contents],
   events: [...DATA.alpha.events, ...DATA.beta.events],
 };
 
@@ -359,7 +403,9 @@ const engineFor = (t) => {
     { key: 'deputy', canonical: `${t.marker} Deputy`, alignment: 'ally', role: 'deputy',
       type: 'person', handles: [], aliases: [] },
     // The parties, so the party rollup and its rival list are roster-driven.
-    { key: 'ourparty', canonical: t.party, alignment: 'ally', type: 'party', handles: [], aliases: [] },
+    { key: 'ourparty', canonical: t.party, alignment: 'ally', type: 'party', party: `${t.marker.toLowerCase()}p`, handles: [], aliases: [] },
+    // An alliance partner is on our side and is still not our party.
+    { key: 'partnerparty', canonical: `${t.marker} Partner Front`, alignment: 'ally', type: 'party', party: 'ppf', handles: [], aliases: [] },
     { key: 'rivalparty', canonical: t.rivalParty, alignment: 'opposition', type: 'party', handles: [], aliases: [] },
     // Padding so the registry clears its usable floor of five handles, which is what the
     // real thing requires before it will claim it can separate our voice from the public.
@@ -373,7 +419,8 @@ const engineFor = (t) => {
     entityList,
     entities,
     primaryTargetKey: 'leader',
-    clientPartyKey: 'ourparty',
+    // As the real engine gives it: a party code. No tenant has clientPartyKey set.
+    clientPartyCode: `${t.marker.toUpperCase()}P`,
     clientInPower: false,
     stateName: t.state,
     resolveEntityKey: (name) => entityList.find(
@@ -423,6 +470,7 @@ const stub = (relative, exports) => {
 stub('models/Grievance', fakeModel(ALL.mentions, queryLog));
 stub('models/NewsArticle', fakeModel(ALL.news, queryLog));
 stub('models/Alert', fakeModel(ALL.alerts, queryLog));
+stub('models/Content', fakeModel(ALL.contents, queryLog));
 stub('models/Event', fakeModel(ALL.events, queryLog));
 stub('models/CampaignSuggestion', fakeModel([], queryLog));
 stub('models/POI', fakeModel([], queryLog));
