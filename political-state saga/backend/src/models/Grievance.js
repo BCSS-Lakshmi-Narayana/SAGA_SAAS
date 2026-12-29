@@ -500,6 +500,9 @@ const grievanceSchema = new mongoose.Schema({
     }
   },
   // Detected location from tweet text/user profile/hashtags
+  // What the post says, in one English line, for the Narrative Brief (services/narrative/postReader).
+  // Not returned by ordinary queries: only the brief asks for it.
+  narrative_reading: { type: mongoose.Schema.Types.Mixed, default: undefined, select: false },
   detected_location: {
     location_found: { type: Boolean, default: false },
     city: { type: String },

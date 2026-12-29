@@ -26,17 +26,7 @@
  *
  * ═══ WHAT THIS PRODUCT ADDS OVER THE CLONE ══════════════════════════════════
  * The clone briefs a sitting Chief Minister. This one briefs whoever the tenant
- * configured — the party leader when the client is out of power. It therefore
- * has to say how much to trust each figure, and it takes every caveat from the
- * backend rather than deciding for itself:
- *
- *   voice.registry.usable   can our own accounts be told apart from the public?
- *   headline.analysed_share how much of the window was actually scored?
- *   counts.comparable       does this period-on-period change mean anything?
- *
- * Those render as a caveat band ABOVE band A, in this page's own visual idiom.
- * A figure whose caveat is one hover away is a figure that gets screenshotted
- * without it.
+ * configured — the party leader when the client is out of power.
  *
  * ═══ THE ONE RULE ═══════════════════════════════════════════════════════════
  * Labels arrive RESOLVED from the backend. This file maps a label word to a
@@ -63,7 +53,7 @@ import {
   MessageSquare, Users, Sparkles, Info, Activity, PieChart as PieIcon,
   Siren, MapPin, Building2, Vote, GraduationCap, Gavel, HeartPulse, Wheat,
   Zap, Droplets, Route, Briefcase, Home, Shield, Wallet, Leaf, Trash2,
-  CircleDot, Layers, ExternalLink, ShieldAlert,
+  CircleDot, Layers, ExternalLink,
 } from 'lucide-react';
 import { fetchBrief } from '../lib/briefReport';
 import BriefExportDialog from '../components/brief/BriefExportDialog';
@@ -265,7 +255,8 @@ export const toView = (d) => {
       ...x, social_anti: x.social_adverse || 0,
     })),
 
-    decisions: d.findings || [],
+    // A note about our own roster setup is not a finding for the reader of this page.
+    decisions: (d.findings || []).filter((f) => f.key !== 'voice_registry_empty'),
 
     outlets: (d.narrative?.outlets || []).map((o) => ({
       outlet: o.outlet,
@@ -277,7 +268,7 @@ export const toView = (d) => {
 
     recent: (d.recent_mentions || []).map((m, i) => ({
       ref: m.url || `${m.handle || 'row'}-${i}`,
-      url: m.url, text: m.text, handle: m.handle, platform: m.platform,
+      url: m.url, text: m.text, handle: m.handle, name: m.display_name, platform: m.platform,
       topic: m.topic, district: m.district, date: m.posted_at,
       // Labels arrive resolved — mapped to a word, never re-derived.
       stance: m.label === 'supportive' ? 'pro'
@@ -287,26 +278,6 @@ export const toView = (d) => {
 
     available_leaders: d.available_leaders || [],
     available_handles: d.available_handles || [],
-
-    // Caveats, straight from the backend — this page never decides them.
-    caveats: {
-      registry_unusable: d.voice?.registry?.usable === false,
-      handles: d.voice?.registry?.handles ?? 0,
-      analysed_share: d.combined?.analysed_share ?? null,
-      low_volume: (d.by_source?.public?.total || 0) < (d.min_confident || 0),
-      public_total: d.by_source?.public?.total || 0,
-      floor: d.min_confident,
-      not_comparable: d.counts?.comparable === false,
-      reason: d.counts?.reason || null,
-      // How much the principal scope held back. Shown whenever it excluded anything,
-      // because the alternative is a reader comparing this page to Mentions and
-      // concluding one of them is broken.
-      scope_excluded: (d.scope || {}).kind === 'principal'
-        && Number.isFinite(d.scope.of_total)
-        && d.scope.of_total > d.scope.in_scope
-        ? { in_scope: d.scope.in_scope, of_total: d.scope.of_total, leader: d.scope.leader }
-        : null,
-    },
   };
 };
 
@@ -361,21 +332,21 @@ export const Kpi = ({ label, value, share, footer, color, bg, Icon, to }) => {
   const Wrap = to ? Link : 'div';
   return (
     <Wrap {...(to ? { to } : {})}
-      className={`bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-3.5 flex flex-col h-full ${
+      className={`bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-4 flex flex-col h-full ${
         to ? 'hover:border-indigo-300 hover:shadow-[0_4px_12px_rgba(16,24,40,0.08)] transition-all' : ''}`}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2.5">
         <span className="h-8 w-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: bg }}>
           <Glyph className="h-4 w-4" style={{ color }} />
         </span>
-        <div className="text-[12px] font-medium truncate text-right" style={{ color }}>{label}</div>
+        <span className="text-[12.5px] font-medium text-slate-600 truncate">{label}</span>
       </div>
-      <div className="flex items-baseline gap-1.5 mt-2.5">
-        <span className="text-[26px] font-bold tracking-[-0.02em] text-slate-900 tabular-nums leading-none">{value}</span>
+      <div className="flex items-baseline gap-2 mt-3">
+        <span className="text-[28px] font-bold tracking-[-0.02em] text-slate-900 tabular-nums leading-none">{value}</span>
         {share !== undefined && share !== null && (
-          <span className="text-[12px] text-slate-500 tabular-nums">({share}%)</span>
+          <span className="text-[12.5px] font-medium tabular-nums" style={{ color }}>{share}%</span>
         )}
       </div>
-      <div className="mt-auto pt-2.5 h-[24px] flex items-center gap-2 text-[11px] text-slate-500 truncate">{footer}</div>
+      <div className="mt-auto pt-3 text-[11px] leading-snug text-slate-500">{footer}</div>
     </Wrap>
   );
 };
@@ -472,24 +443,24 @@ export const Spotlight = ({ Icon, accent, eyebrow, title, pill, pillTone, figure
   <div className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden flex flex-col h-full">
     <div className="h-1 w-full shrink-0" style={{ background: accent }} />
     <div className="p-4 flex flex-col flex-1">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <span className="h-9 w-9 rounded-lg flex items-center justify-center shrink-0"
             style={{ background: `${accent}14` }}>
             <Glyph className="h-[18px] w-[18px]" style={{ color: accent }} />
           </span>
           <div className="min-w-0">
-            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">{eyebrow}</div>
-            <div className="text-[14px] font-semibold text-slate-900 truncate">{title}</div>
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400 truncate">{eyebrow}</div>
+            <div className="text-[14px] font-semibold text-slate-900 truncate" title={title}>{title}</div>
           </div>
         </div>
         {pill && <Pill tone={pillTone}>{pill}</Pill>}
       </div>
-      <div className="flex items-baseline gap-2 mt-2.5">
-        <span className="text-[26px] font-bold text-slate-900 tabular-nums leading-none">{figure}</span>
+      <div className="flex items-baseline gap-2 mt-4">
+        <span className="text-[28px] font-bold text-slate-900 tabular-nums leading-none">{figure}</span>
         <span className="text-[11.5px] text-slate-500 truncate">{unit}</span>
       </div>
-      <div className="mt-2.5">{children}</div>
+      <div className="mt-4 flex-1 flex flex-col justify-center">{children}</div>
       {footer && (
         <div className="mt-2.5 pt-2 border-t border-slate-100 text-[11.5px] text-slate-500 truncate flex items-center gap-1.5">
           {footer}
@@ -644,8 +615,8 @@ export const IssueRow = ({ track = {}, open, onToggle, evidenceHref }) => {
         <span className="h-7 w-7 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
           <Icon className="h-[15px] w-[15px] text-slate-500" />
         </span>
-        <div className="w-[168px] shrink-0 min-w-0">
-          <div className="text-[12.5px] font-medium text-slate-800 truncate leading-tight">{track.topic}</div>
+        <div className="w-[130px] sm:w-[220px] shrink-0 min-w-0">
+          <div className="text-[12.5px] font-medium text-slate-800 truncate leading-tight" title={track.topic}>{track.topic}</div>
           <div className="text-[10.5px] text-slate-400 tabular-nums">{n(track.total)} mentions</div>
         </div>
         <div className="flex-1 min-w-0">
@@ -736,64 +707,29 @@ const MainTrendTip = ({ active, payload, label }) => {
   );
 };
 
+/** "Deputy Chief Minister (since …); founder-president; …" → "Deputy Chief Minister". */
+const shortRole = (role) => String(role || '').split(/[(;,|]/)[0].trim();
+
 /**
- * Caveats — this product's addition, in the page's own idiom.
- *
- * Each one comes from the backend. None is computed here, and none is hidden
- * behind a tooltip: a figure whose caveat is one hover away is a figure that
- * gets screenshotted without it.
+ * How an account is shown. Only X and Instagram have @names; Facebook gives the page's title and
+ * YouTube a channel code that means nothing to a reader.
  */
-export const Caveats = ({ c }) => {
-  if (!c) return null;
-  const rows = [];
-  if (c.registry_unusable) {
-    rows.push({
-      tone: 'rose', Icon: ShieldAlert,
-      text: `Our own accounts cannot be separated from the public — the roster carries ${n(c.handles)} handles. `
-        + 'Every "public" figure below may include our own posting. Add handles to the leader roster to fix this.',
-    });
-  }
-  if (c.low_volume) {
-    rows.push({
-      tone: 'amber', Icon: Info,
-      text: `${n(c.public_total)} public posts, against a confidence floor of ${n(c.floor)}. `
-        + 'The direction may be real; the exact numbers are not stable at this volume.',
-    });
-  }
-  if (c.scope_excluded) {
-    const { in_scope, of_total, leader } = c.scope_excluded;
-    rows.push({
-      tone: 'slate', Icon: Info,
-      text: `Showing the ${n(in_scope)} of ${n(of_total)} posts in this window that name `
-        + `${leader} or cover his constituency. The rest is statewide chatter and is `
-        + 'left out on purpose — it is still on the Mentions page.',
-    });
-  }
-  if (c.not_comparable) {
-    rows.push({
-      tone: 'amber', Icon: Info,
-      text: c.reason === 'collection_started_mid_baseline'
-        ? 'Collection began part-way through the previous period, so period-on-period change reports when monitoring started, not what the public did.'
-        : 'There is not enough of a previous period to compare against.',
-    });
-  }
-  if (!rows.length) return null;
-  const tones = {
-    rose: 'bg-rose-50 border-rose-200 text-rose-900',
-    amber: 'bg-amber-50 border-amber-200 text-amber-900',
-    slate: 'bg-slate-50 border-slate-200 text-slate-700',
-  };
-  return (
-    <div className="space-y-2">
-      {rows.map((r, i) => (
-        <div key={i} className={`flex items-start gap-2.5 px-4 py-2.5 rounded-lg border text-[12.5px] leading-snug ${tones[r.tone]}`}>
-          <r.Icon className="h-4 w-4 shrink-0 mt-px" />
-          <span>{r.text}</span>
-        </div>
-      ))}
-    </div>
-  );
+const accountLabel = ({ handle, name, platform }) => {
+  const h = String(handle || '').trim();
+  if (['x', 'twitter', 'instagram'].includes(String(platform || '').toLowerCase()) && !/\s/.test(h)) return `@${h.replace(/^@/, '')}`;
+  return String(name || '').trim() || (/^uc[\w-]{22}$/i.test(h) ? 'YouTube channel' : h);
 };
+
+/** Place names arrive in capitals from the map. */
+const placeName = (v) => String(v || '').toLowerCase().replace(/(^|[\s(.-])([a-z])/g, (_, a, b) => a + b.toUpperCase());
+
+/** "1 alert", "2 alerts". */
+const count = (v, one) => `${n(v)}\u00a0${one}${v === 1 ? '' : 's'}`;
+const split = (src, key) => ['mentions', 'articles', 'alerts']
+  .map((k) => count(src[k][key] || 0, k.slice(0, -1))).join(' · ');
+
+const FIELD = 'h-9 rounded-lg border border-slate-200 bg-white px-3 text-[12.5px] text-slate-700 '
+  + 'focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-400';
 
 /* ── page ──────────────────────────────────────────────────────────────── */
 const WINDOWS = [7, 14, 30, 60, 90];
@@ -871,7 +807,7 @@ export default function IntelligenceBrief() {
 
   if (busy && !d) {
     return (
-      <div className="h-full flex items-center justify-center bg-[#f6f7fb]">
+      <div className="h-full min-h-[320px] flex items-center justify-center">
         <div className="text-center">
           <RefreshCw className="h-6 w-6 text-indigo-500 animate-spin mx-auto mb-3" />
           <div className="text-[13px] font-medium text-slate-700">Building the brief</div>
@@ -885,7 +821,7 @@ export default function IntelligenceBrief() {
   }
   if (err) {
     return (
-      <div className="h-full flex items-center justify-center bg-[#f6f7fb] p-6">
+      <div className="h-full min-h-[320px] flex items-center justify-center p-6">
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center max-w-md">
           <AlertTriangle className="h-8 w-8 text-rose-500 mx-auto mb-3" />
           <div className="text-[15px] font-semibold text-slate-900 mb-1">Could not load the brief</div>
@@ -905,48 +841,52 @@ export default function IntelligenceBrief() {
   const party = d.party;
 
   return (
-    <div className="h-full overflow-auto bg-[#f6f7fb]">
-      <div className="p-5 lg:p-6 space-y-5 max-w-[1800px] mx-auto">
+    <>
+      <div className="space-y-4 max-w-[1800px] mx-auto">
 
         {/* ── header ────────────────────────────────────────────────────── */}
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-[23px] font-bold text-slate-900 tracking-[-0.02em]">Intelligence Brief</h1>
-            <p className="text-[12.5px] text-slate-500 mt-0.5">
-              {d.scoped ? (
-                <>
-                  Every figure covers posts, articles and alerts that name{' '}
-                  <span className="font-semibold text-slate-700">{d.scope.leader}</span>
-                  {p.role ? <> ({p.role})</> : null}
-                  {d.scope.seat ? <> or his constituency{' '}
-                    <span className="font-semibold text-slate-700">{d.scope.seat}</span></> : null}
-                  {d.scope.district && d.scope.district !== d.scope.seat
-                    ? <> and {d.scope.district} district</> : null}
-                  . Every link opens those rows.
-                </>
-              ) : (
-                <>
-                  Statewide view — every post, article and alert this tenant holds
-                  {d.scope?.reason === 'no_principal_in_roster'
-                    ? ', because no principal is marked on the leader roster' : ''}
-                  {d.state ? <> · {d.state}</> : null}.
-                </>
-              )}
-            </p>
+        <div className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+          <div className="flex items-start justify-between gap-4 px-4 pt-4 pb-3.5 lg:px-5">
+            <div className="min-w-0">
+              <h1 className="text-[21px] font-bold text-slate-900 tracking-[-0.02em] leading-tight">Intelligence Brief</h1>
+              <p className="text-[12.5px] text-slate-500 mt-1">
+                {d.scoped ? (
+                  <>
+                    Posts, articles and alerts about{' '}
+                    <span className="font-semibold text-slate-700" title={p.role || undefined}>{d.scope.leader}</span>
+                    {d.scope.seat ? <>, or from{' '}
+                      <span className="font-semibold text-slate-700">{d.scope.seat}</span></> : null}
+                    {d.scope.district && d.scope.district !== d.scope.seat
+                      ? <> and {d.scope.district} district</> : null}
+                  </>
+                ) : (
+                  <>
+                    Every post, article and alert{d.state ? <> in {placeName(d.state)}</> : null}
+                    {d.scope?.reason === 'no_principal_in_roster'
+                      ? '. No leader is marked as the main one in the roster.' : ''}
+                  </>
+                )}
+              </p>
+            </div>
+            <button type="button" onClick={() => setExportOpen(true)}
+              className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-indigo-600 text-white text-[12.5px] font-semibold hover:bg-indigo-700 shrink-0">
+              <Download className="h-4 w-4" /> Export
+            </button>
           </div>
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center bg-white rounded-lg border border-slate-200 p-0.5">
+
+          <div className="flex flex-wrap items-center gap-2.5 px-4 py-3 lg:px-5 border-t border-slate-100">
+            <div className="flex items-center h-9 rounded-lg bg-slate-100 p-1" role="group" aria-label="Period">
               {WINDOWS.map((dd) => (
-                <button key={dd} type="button" onClick={() => setDays(dd)}
-                  className={`px-3 py-1.5 text-[12.5px] font-medium rounded-md transition-colors tabular-nums ${
-                    days === dd ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
-                  {dd}d
+                <button key={dd} type="button" onClick={() => setDays(dd)} aria-pressed={days === dd}
+                  className={`h-7 px-3 text-[12px] font-medium rounded-md transition-colors tabular-nums whitespace-nowrap ${
+                    days === dd ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>
+                  {dd}<span className="hidden sm:inline"> days</span><span className="sm:hidden">d</span>
                 </button>
               ))}
             </div>
             {options.leaders.length > 0 && (
-              <select value={leader} onChange={(e) => setLeader(e.target.value)}
-                className="px-3 py-2 bg-white rounded-lg border border-slate-200 text-[12.5px] text-slate-700 max-w-[190px]">
+              <select value={leader} onChange={(e) => setLeader(e.target.value)} aria-label="Leader"
+                className={`${FIELD} order-2 sm:order-none w-full sm:w-[220px]`}>
                 <option value="">All leaders</option>
                 {options.leaders.map((l) => (
                   <option key={l.name} value={l.name}>{l.name} ({l.mentions})</option>
@@ -954,21 +894,23 @@ export default function IntelligenceBrief() {
               </select>
             )}
             {options.handles.length > 0 && (
-              <select value={handle} onChange={(e) => setHandle(e.target.value)}
-                className="px-3 py-2 bg-white rounded-lg border border-slate-200 text-[12.5px] text-slate-700 max-w-[170px]">
-                <option value="">Any handle</option>
+              <select value={handle} onChange={(e) => setHandle(e.target.value)} aria-label="Account"
+                className={`${FIELD} order-2 sm:order-none w-full sm:w-[220px]`}>
+                <option value="">All accounts</option>
                 {options.handles.map((h) => (
-                  <option key={h.handle} value={h.handle}>@{h.handle} ({h.total})</option>
+                  <option key={h.handle} value={h.handle}>{accountLabel(h)} ({h.total})</option>
                 ))}
               </select>
             )}
-            <button type="button" onClick={load} title="Refresh"
-              className="flex items-center justify-center h-[38px] w-[38px] bg-white rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+            {(leader || handle) && (
+              <button type="button" onClick={() => { setLeader(''); setHandle(''); }}
+                className="order-2 sm:order-none h-9 px-2.5 text-[12.5px] font-medium text-slate-500 hover:text-slate-900">
+                Clear
+              </button>
+            )}
+            <button type="button" onClick={load} title="Refresh" aria-label="Refresh"
+              className="order-1 sm:order-none ml-auto flex items-center justify-center h-9 w-9 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
               <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-            </button>
-            <button type="button" onClick={() => setExportOpen(true)}
-              className="flex items-center gap-2 px-3.5 py-2 bg-white rounded-lg border border-slate-200 text-[13px] font-medium text-slate-700 hover:bg-slate-50">
-              <Download className="h-4 w-4" /> Export
             </button>
           </div>
         </div>
@@ -983,36 +925,36 @@ export default function IntelligenceBrief() {
           </div>
         )}
 
-        <Caveats c={d.caveats} />
-
-        <div className={busy && d ? 'opacity-50 pointer-events-none transition-opacity' : 'contents'}>
+        <div className={`space-y-4 transition-opacity ${busy ? 'opacity-50 pointer-events-none' : ''}`}>
 
           {/* ── A · SIGNALS ─────────────────────────────────────────────── */}
-          <div className="grid grid-cols-2 xl:grid-cols-5 gap-3.5 items-stretch">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 items-stretch">
             <Kpi label="Total items" value={n(totalItems)} Icon={Layers} color="#475569" bg="#f1f5f9"
-              footer={`${n(src.mentions.total)} mentions · ${n(src.articles.total)} articles · ${n(src.alerts.total)} alerts`} />
+              footer={split(src, 'total')} />
             <Kpi label="Took a side" value={n(comb.total)} share={pct(comb.total, totalItems)}
               Icon={Megaphone} color="#2563eb" bg="#eff6ff"
-              footer={`${n(src.mentions.decisive)} mentions · ${n(src.articles.decisive)} articles · ${n(src.alerts.decisive)} alerts`} />
+              footer={split(src, 'decisive')} />
             <Kpi label="Supportive" value={n(comb.supportive)} share={pct(comb.supportive, comb.total)}
               Icon={Smile} color={POS} bg="#f0fdf4"
-              footer={`${n(src.mentions.supportive)} mentions · ${n(src.articles.supportive)} articles · ${n(src.alerts.supportive)} alerts`} />
+              footer={split(src, 'supportive')} />
             <Kpi label="Opposing" value={n(comb.opposing)} share={pct(comb.opposing, comb.total)}
               Icon={Frown} color={NEG} bg="#fef2f2"
-              footer={`${n(src.mentions.opposing)} mentions · ${n(src.articles.opposing)} articles · ${n(src.alerts.opposing)} alerts`} />
-            <Kpi label="Alerts" value={n(src.alerts.total)} Icon={Siren} color={RISK.critical} bg="#fef2f2"
-              to={LINKS.alerts()}
-              footer={`${n(src.alerts.opposing)} opposing · ${n(src.alerts.supportive)} supportive`} />
+              footer={split(src, 'opposing')} />
+            <div className="col-span-2 lg:col-span-1">
+              <Kpi label="Alerts" value={n(src.alerts.total)} Icon={Siren} color={RISK.critical} bg="#fef2f2"
+                to={LINKS.alerts()}
+                footer={`${n(src.alerts.opposing)} opposing · ${n(src.alerts.supportive)} supportive`} />
+            </div>
           </div>
 
           {/* ── B · SPOTLIGHTS ──────────────────────────────────────────── */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-            <Spotlight Icon={Users} accent="#2563eb" eyebrow={p.role || 'Principal'} title={p.name}
+            <Spotlight Icon={Users} accent="#2563eb" eyebrow={shortRole(p.role) || 'Leader'} title={p.name}
               pill={verdict(p.net, p.confident)} pillTone={verdictTone(p.net, p.confident)}
               figure={n(p.mentions)} unit="mentions naming them">
               {p.mentions > 0
                 ? (
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-6">
                     <StancePie pro={p.pro} anti={p.anti} />
                     <StanceLegend pro={p.pro} anti={p.anti} />
                   </div>
@@ -1020,12 +962,12 @@ export default function IntelligenceBrief() {
                 : <div className="text-[11.5px] text-slate-400">No mentions named them</div>}
             </Spotlight>
 
-            <Spotlight Icon={Users} accent="#7c3aed" eyebrow="Your Party" title={party.name}
+            <Spotlight Icon={Users} accent="#7c3aed" eyebrow="Your party" title={party.name}
               pill={verdict(party.net, party.confident)} pillTone={verdictTone(party.net, party.confident)}
               figure={n(party.mentions)} unit="mentions naming the party">
               {party.mentions > 0
                 ? (
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-6">
                     <StancePie pro={party.pro} anti={party.anti} />
                     <StanceLegend pro={party.pro} anti={party.anti} />
                   </div>
@@ -1044,9 +986,9 @@ export default function IntelligenceBrief() {
           </div>
 
           {/* ── C · ISSUES + SHARE ──────────────────────────────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-            <div className="xl:col-span-8">
-              <section className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <div className="lg:col-span-8">
+              <section className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden h-full">
                 <header className="flex items-center justify-between gap-3 px-4 h-[48px] border-b border-slate-100">
                   <h3 className="text-[13.5px] font-semibold text-slate-900 flex items-center gap-2">
                     <Activity className="h-4 w-4 text-slate-400" />Issue Tracker
@@ -1070,36 +1012,16 @@ export default function IntelligenceBrief() {
               </section>
             </div>
 
-            <div className="xl:col-span-4 space-y-4">
-              <Card Icon={PieIcon} title="Balance of opinion">
-                <Donut data={sentimentData} total={mentionsDecisive} totalLabel="Took a side" size={140} />
-              </Card>
-              <Card Icon={Siren} title="Alerts" action={<ViewAll to={LINKS.alerts()} />}>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {[
-                    [Siren, 'Opposing', src.alerts.opposing, NEG],
-                    [Smile, 'Supportive', src.alerts.supportive, POS],
-                    [Shield, 'High risk', src.alerts.risk?.high, RISK.high],
-                    [Layers, 'All alerts', src.alerts.total, INK.mute],
-                  ].map(([Ic, label, value, col]) => (
-                    <div key={label} className="rounded-lg border border-slate-200 p-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <Ic className="h-3.5 w-3.5 shrink-0" style={{ color: col }} />
-                        <span className="text-[19px] font-bold tabular-nums leading-none" style={{ color: col }}>
-                          {n(value)}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-1.5">{label}</div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </div>
+            <Card Icon={PieIcon} title="Balance of opinion" className="lg:col-span-4">
+              <div className="h-full flex flex-col justify-center">
+                <Donut data={sentimentData} total={mentionsDecisive} totalLabel="Took a side" size={116} />
+              </div>
+            </Card>
           </div>
 
           {/* ── D · TREND + VOICES ──────────────────────────────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-            <Card Icon={Activity} title="Sentiment Trend" className="xl:col-span-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <Card Icon={Activity} title="Sentiment Trend" className="lg:col-span-8">
               <div className="flex items-center gap-4 mb-2.5">
                 {[[Smile, 'Supportive', POS], [Frown, 'Opposing', NEG]].map(([Ic, nm, col]) => (
                   <span key={nm} className="flex items-center gap-1.5 text-[11.5px] text-slate-600">
@@ -1131,8 +1053,8 @@ export default function IntelligenceBrief() {
               )}
             </Card>
 
-            <Card Icon={Users} title="Who Is Talking" className="xl:col-span-4">
-              <Donut data={voiceData} totalLabel="Mentions collected" size={140} />
+            <Card Icon={Users} title="Who Is Talking" className="lg:col-span-4">
+              <Donut data={voiceData} totalLabel="Mentions collected" size={116} />
               <p className="mt-3 text-[11.5px] text-slate-500 flex items-start gap-1.5">
                 <Info className="h-3.5 w-3.5 text-slate-300 shrink-0 mt-px" />
                 Our own accounts, the opposition's and the press are counted separately and never
@@ -1142,8 +1064,8 @@ export default function IntelligenceBrief() {
           </div>
 
           {/* ── E · DECISIONS, THEN PLACES ──────────────────────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-            <Card Icon={AlertTriangle} title="Needs Attention" className="xl:col-span-8"
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <Card Icon={AlertTriangle} title="Needs Attention" className="lg:col-span-8"
               action={<span className="text-[11.5px] text-slate-400">{d.decisions.length} found</span>}>
               <ul className="grid grid-cols-1 lg:grid-cols-2 gap-2 content-start max-h-[330px] overflow-y-auto -mr-1 pr-1">
                 {d.decisions.map((x, i) => {
@@ -1213,7 +1135,7 @@ export default function IntelligenceBrief() {
               </ul>
             </Card>
 
-            <Card Icon={MapPin} title="Top Locations" className="xl:col-span-4">
+            <Card Icon={MapPin} title="Top Locations" className="lg:col-span-4">
               <table className="w-full">
                 <thead>
                   <tr className="text-[10.5px] text-slate-400">
@@ -1228,7 +1150,7 @@ export default function IntelligenceBrief() {
                       <td className="py-1.5 pr-3">
                         <Link to={LINKS.district(x.district)}
                           className="text-[12px] text-slate-700 truncate hover:text-indigo-600 block">
-                          {x.district}
+                          {placeName(x.district)}
                         </Link>
                         <div className="mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden max-w-[120px]">
                           <div className="h-full rounded-full bg-indigo-500"
@@ -1256,8 +1178,8 @@ export default function IntelligenceBrief() {
           </div>
 
           {/* ── F · RECENT MENTIONS + MEDIA ─────────────────────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-            <div className="xl:col-span-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <div className="lg:col-span-8">
               <div className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden h-full">
                 <header className="flex items-center justify-between gap-3 px-4 h-[48px] border-b border-slate-100">
                   <h3 className="text-[13.5px] font-semibold text-slate-900 flex items-center gap-2">
@@ -1266,23 +1188,23 @@ export default function IntelligenceBrief() {
                   <ViewAll to={LINKS.mentions()} />
                 </header>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[840px]">
+                  <table className="w-full min-w-[640px]">
                     <thead>
                       <tr className="text-[10.5px] font-medium text-slate-500 bg-slate-50 border-b border-slate-200">
-                        <th className="text-left py-2 pl-4 pr-4">Mention</th>
-                        <th className="text-left py-2 px-4 w-[142px]">Account</th>
-                        <th className="text-left py-2 px-4 w-[168px]">Issue</th>
+                        <th className="text-left py-2 pl-4 pr-4 w-full">Mention</th>
+                        <th className="text-left py-2 px-4 min-w-[142px]">Account</th>
+                        <th className="hidden xl:table-cell text-left py-2 px-4 min-w-[150px]">Issue</th>
                         <th className="text-left py-2 px-4 w-[120px]">District</th>
                         <th className="text-left py-2 px-4 w-[104px]">Stance</th>
                         <th className="text-right py-2 px-4 pr-4 w-[80px]">Date</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {d.recent.map((m) => {
+                      {d.recent.slice(0, 10).map((m) => {
                         const Ic = topicIcon(m.topic);
                         return (
                           <tr key={m.ref} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
-                            <td className="py-2 pl-4 pr-4 max-w-[420px]">
+                            <td className="py-2.5 pl-4 pr-4 w-full max-w-0">
                               {m.url ? (
                                 <a href={m.url} target="_blank" rel="noreferrer"
                                   className="text-[12px] text-slate-700 line-clamp-1 hover:text-indigo-600">
@@ -1292,13 +1214,13 @@ export default function IntelligenceBrief() {
                                 <div className="text-[12px] text-slate-700 line-clamp-1">{m.text || '—'}</div>
                               )}
                             </td>
-                            <td className="py-2 px-4 text-[11.5px] text-slate-500 truncate">
+                            <td className="py-2 px-4 text-[11.5px] text-slate-500 truncate max-w-[142px]">
                               {m.handle ? (
                                 <Link to={LINKS.mentions({ handle: m.handle })}
-                                  className="hover:text-indigo-600">@{m.handle}</Link>
+                                  title={accountLabel(m)} className="hover:text-indigo-600">{accountLabel(m)}</Link>
                               ) : (m.platform || '—')}
                             </td>
-                            <td className="py-2 px-4">
+                            <td className="hidden xl:table-cell py-2 px-4">
                               {m.topic ? (
                                 <Link to={LINKS.mentions({ topic: m.topic })}
                                   className="flex items-center gap-1.5 text-[11.5px] text-slate-600 truncate hover:text-indigo-600">
@@ -1309,7 +1231,7 @@ export default function IntelligenceBrief() {
                             <td className="py-2 px-4 text-[11.5px] text-slate-500 truncate">
                               {m.district ? (
                                 <Link to={LINKS.mentions({ location: m.district })}
-                                  className="hover:text-indigo-600">{m.district}</Link>
+                                  className="hover:text-indigo-600 whitespace-nowrap">{placeName(m.district)}</Link>
                               ) : '—'}
                             </td>
                             <td className="py-2 px-4">
@@ -1336,36 +1258,58 @@ export default function IntelligenceBrief() {
               </div>
             </div>
 
-            <Card Icon={Newspaper} title="Media Stance" className="xl:col-span-4"
-              action={<ViewAll to={LINKS.articles()} />}>
-              <ul className="space-y-2.5">
-                {d.outlets.slice(0, 7).map((o) => {
-                  const scored = o.positive + o.neutral + o.negative;
-                  return (
-                    <li key={o.outlet}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] text-slate-700 truncate">{o.outlet}</span>
-                        <span className="text-[12px] font-semibold tabular-nums shrink-0"
-                          style={{ color: netColor(o.net) }}>{signed(o.net)}</span>
-                      </div>
-                      <div className="mt-1 flex items-center gap-2">
-                        <div className="flex-1 min-w-0">
-                          <StanceBar pro={o.positive} anti={o.negative} compact h={5} />
+            <div className="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 lg:grid-rows-[1fr_auto] gap-4">
+              <Card Icon={Newspaper} title="Media Stance"
+                action={<ViewAll to={LINKS.articles()} />}>
+                <ul className="space-y-2.5">
+                  {d.outlets.slice(0, 7).map((o) => {
+                    const scored = o.positive + o.neutral + o.negative;
+                    return (
+                      <li key={o.outlet}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] text-slate-700 truncate">{o.outlet}</span>
+                          <span className="text-[12px] font-semibold tabular-nums shrink-0"
+                            style={{ color: netColor(o.net) }}>{signed(o.net)}</span>
                         </div>
-                        <span className="text-[10.5px] text-slate-400 tabular-nums shrink-0">
-                          {o.negative} of {scored}
+                        <div className="mt-1 flex items-center gap-2">
+                          <div className="flex-1 min-w-0">
+                            <StanceBar pro={o.positive} anti={o.negative} compact h={5} />
+                          </div>
+                          <span className="text-[10.5px] text-slate-400 tabular-nums shrink-0">
+                            {o.negative} of {scored}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                  {!d.outlets.length && (
+                    <li className="py-8 text-center text-[12px] text-slate-400">
+                      No outlet has enough scored coverage yet.
+                    </li>
+                  )}
+                </ul>
+              </Card>
+              <Card Icon={Siren} title="Alerts" action={<ViewAll to={LINKS.alerts()} />}>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[
+                    [Siren, 'Opposing', src.alerts.opposing, NEG],
+                    [Smile, 'Supportive', src.alerts.supportive, POS],
+                    [Shield, 'High risk', src.alerts.risk?.high, RISK.high],
+                    [Layers, 'All alerts', src.alerts.total, INK.mute],
+                  ].map(([Ic, label, value, col]) => (
+                    <div key={label} className="rounded-lg border border-slate-200 p-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <Ic className="h-3.5 w-3.5 shrink-0" style={{ color: col }} />
+                        <span className="text-[19px] font-bold tabular-nums leading-none" style={{ color: col }}>
+                          {n(value)}
                         </span>
                       </div>
-                    </li>
-                  );
-                })}
-                {!d.outlets.length && (
-                  <li className="py-8 text-center text-[12px] text-slate-400">
-                    No outlet has enough scored coverage yet.
-                  </li>
-                )}
-              </ul>
-            </Card>
+                      <div className="text-[11px] text-slate-600 mt-1.5">{label}</div>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
           </div>
 
           <p className="text-[11px] text-slate-400 pb-2 flex items-center gap-1.5"
@@ -1377,14 +1321,14 @@ export default function IntelligenceBrief() {
       </div>
 
       <BriefExportDialog open={exportOpen} onClose={() => setExportOpen(false)} brief={raw} />
-    </div>
+    </>
   );
 }
 
 /** Exported for the panel tests — every component the page body renders. */
 export const panels = {
-  Caveats, Kpi, Card, Spotlight, StanceBar, StancePie, Donut, IssueRow, IssueTrend,
+  Kpi, Card, Spotlight, StanceBar, StancePie, Donut, IssueRow, IssueTrend,
 };
 export const helpers = {
-  toView, n, pct, fmtDay, verdict, verdictTone, netColor, signed, topicIcon, recLink, LINKS,
+  toView, n, pct, fmtDay, verdict, verdictTone, netColor, signed, topicIcon, recLink, LINKS, shortRole, count, accountLabel, placeName,
 };

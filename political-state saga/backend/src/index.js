@@ -733,6 +733,29 @@ const startAnalysisRetryScheduler = () => {
   console.log(`[AnalysisRetry] scheduler on — every ${Math.round(INTERVAL_MS / 60000)} min, batch ${_config.BATCH}, ${_config.CONCURRENCY} in flight per tenant, max ${_config.MAX_ANALYSIS_ATTEMPTS} attempts`);
 };
 
+/** Reads new direct posts for the Narrative Brief, so an export does not have to wait for it. */
+const startNarrativeReader = () => {
+  if (String(process.env.NARRATIVE_READER_ENABLED || 'true').toLowerCase() === 'false') return;
+  const INTERVAL_MS = Number(process.env.NARRATIVE_READER_INTERVAL_MS) || 10 * 60 * 1000;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const { getActiveTenants } = require('./services/pipeline/tenantScheduler');
+      const { readRecentPosts } = require('./services/narrative/backgroundReader');
+      let more = false;
+      await forEachTenant(await getActiveTenants(), async () => { if ((await readRecentPosts()).more) more = true; });
+      // Posts left and progress made: go on now instead of waiting a full interval.
+      if (more) setTimeout(tick, 5000);
+    } catch (err) {
+      console.warn(`[NarrativeReader] tick failed: ${err.message}`);
+    } finally { running = false; }
+  };
+  setTimeout(tick, 4 * 60 * 1000);
+  setInterval(tick, INTERVAL_MS);
+};
+
 const startGrievanceScheduler = () => {
   const intervalMs = Math.max(60000, (Number(process.env.GRIEVANCE_INTERVAL_MIN) || 10) * 60 * 1000);
   const jobTimeoutMs = Number(process.env.TENANT_JOB_TIMEOUT_MS) || 30 * 60 * 1000;
@@ -933,6 +956,7 @@ const startServer = async () => {
    * leave those records hidden indefinitely.
    */
   startAnalysisRetryScheduler();
+  startNarrativeReader();
 
   // Start Engager Analysis Auto-Queue (every 15 minutes)
   startEngagerAutoQueue();

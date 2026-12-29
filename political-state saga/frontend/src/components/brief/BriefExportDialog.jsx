@@ -1,361 +1,285 @@
 /**
- * BriefExportDialog — choosing what to export, then exporting it.
+ * BriefExportDialog — the Narrative Brief for a chosen period, as a PDF.
  *
- * Three axes, and they are not independent:
- *   · WHAT    perception (everything, with quotes) / executive (short) / leader (one person)
- *   · WHEN    a preset window, or explicit dates
- *   · WHO     a leader, a handle, or neither
- *
- * ═══ THE RULE THIS DIALOG ENFORCES ═══════════════════════════════════════════════════
- * A leader brief without a leader has no subject. The backend 400s on it, which is
- * correct, but a user should not have to submit a form to discover that — so the option
- * is disabled with the reason visible rather than failing on submit.
- *
- * ═══ AND THE ONE IT WARNS ABOUT ══════════════════════════════════════════════════════
- * PDF export depends on fonts being present on the server. When a Telugu or Kannada face
- * is missing, the PDF still renders — with boxes where the text should be — and nobody
- * notices until a client opens it. So the font status is checked when the dialog opens
- * and the PDF option carries the warning, rather than letting a broken document out.
+ * The report is made on the server for the whole tenant, so the page's leader and account
+ * filters do not apply to it. The period starts as the one on screen.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  X, Download, ExternalLink, FileText, Loader2, AlertTriangle, Check, Table2,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X, Download, FileText, Loader2, Check, CalendarDays } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
-import {
-  fetchReportData, openBriefReport, downloadBriefReport, downloadBriefPdf, getPdfStatus,
-  briefToSheets, safeFilename,
-} from '../../lib/briefReport';
-import { exportSheetsToExcel } from '../../lib/excelExport';
-import { buildReport } from '../../lib/politicalReports';
-
-const REPORT_TYPES = [
-  {
-    key: 'perception',
-    label: 'Perception report',
-    hint: 'Everything: where things stand, what stands out, issue movement, the criticism '
-      + 'itself, press against public, geography, the roster and the threat picture.',
-    endpoint: 'leader',
-  },
-  {
-    key: 'executive',
-    label: 'Executive brief',
-    hint: 'Short. The figures, what stands out, issue movement, press, alerts, threats and '
-      + 'the roster. No quote appendix — this one is read in a meeting.',
-    endpoint: 'political',
-  },
-  {
-    key: 'politician',
-    label: 'Leader brief',
-    hint: 'One leader, benchmarked against colleagues on the same side. Needs a leader '
-      + 'selected.',
-    endpoint: 'political',
-    needsLeader: true,
-  },
-];
+import { exportNarrativeBrief, eachDay } from '../../lib/briefReport';
 
 const WINDOWS = [7, 14, 30, 60, 90];
+const MAX_DAYS = 400;
+const MAX_DAILY = 31;
 
-const FORMATS = [
-  { key: 'open', label: 'Open in a new tab', icon: ExternalLink },
-  { key: 'html', label: 'Download as HTML', icon: Download },
-  { key: 'pdf', label: 'Download as PDF', icon: FileText },
-  /**
-   * The tables, not a rendering of them — for the person who is going to sort, filter and
-   * paste rather than read.
-   *
-   * The caveats ride along as the FIRST sheet, because a spreadsheet is the format most
-   * likely to have one tab copied out of it and sent on alone. Every column that cannot
-   * honestly be measured is left blank rather than zeroed: a filled-in cell gets sorted
-   * and charted as though somebody had measured it.
-   */
-  { key: 'excel', label: 'Download as Excel', icon: Table2 },
-];
+/** Report days are India days, wherever the browser is. */
+const indiaDay = (back = 0) => new Date(Date.now() + 5.5 * 3600000 - back * 86400000).toISOString().slice(0, 10);
 
-const Field = ({ label, children, note }) => (
-  <div className="space-y-1.5">
-    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</div>
-    {children}
-    {note && <p className="text-[11px] text-slate-400 leading-snug">{note}</p>}
-  </div>
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const showDay = (d) => `${Number(d.slice(8, 10))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
+
+/** What the server is doing, and how far along that is in percent. */
+const progressOf = (job) => {
+  switch (job?.stage) {
+    case 'loading': return ['Collecting the posts', 5];
+    case 'reading': return job.total
+      ? [`Reading the posts: ${job.done || 0} of ${job.total}`, 5 + Math.round((75 * (job.done || 0)) / job.total)]
+      : ['Reading the posts', 5];
+    case 'writing': return ['Putting the subjects together', 85];
+    case 'drawing': return ['Drawing the PDF', 95];
+    default: return [job?.state === 'waiting' ? 'Waiting for another report to finish' : 'Starting', 2];
+  }
+};
+
+/** Time left, from how fast the posts have been read so far. Nothing until that means something. */
+const timeLeft = (p, now) => {
+  const { job, since } = p || {};
+  if (job?.stage !== 'reading' || !since || since.done === undefined) return '';
+  const done = (job.done || 0) - since.done; const spent = (now - since.at) / 1000;
+  if (done < 6 || spent < 5) return '';
+  const left = ((job.total - job.done) * spent) / done;
+  return left < 60 ? 'less than a minute left' : `about ${Math.ceil(left / 60)} min left`;
+};
+
+const Label = ({ children }) => (
+  <div className="mb-2 text-[13px] font-semibold text-slate-800">{children}</div>
+);
+
+const Choice = ({ on, title, hint, onClick, disabled }) => (
+  <button type="button" onClick={onClick} disabled={disabled} aria-pressed={on}
+    className={cn(
+      'flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+      on ? 'border-indigo-500 bg-indigo-50/60' : 'border-slate-200 hover:border-slate-300',
+    )}>
+    <span className={cn('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
+      on ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300')}>
+      {on && <Check className="h-3 w-3" />}
+    </span>
+    <span className="min-w-0">
+      <span className="block text-[13px] font-medium text-slate-900">{title}</span>
+      <span className="block text-[11.5px] leading-snug text-slate-500">{hint}</span>
+    </span>
+  </button>
 );
 
 const BriefExportDialog = ({ open, onClose, brief }) => {
-  const [type, setType] = useState('perception');
   const [days, setDays] = useState(30);
   const [custom, setCustom] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [leader, setLeader] = useState('');
-  const [handle, setHandle] = useState('');
-  const [format, setFormat] = useState('open');
+  const [daily, setDaily] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [fonts, setFonts] = useState(null);
+  const [progress, setProgress] = useState(null);
 
-  /**
-   * Seeded from the window the user is already looking at. Exporting a different period
-   * from the one on screen, silently, is how a report ends up disagreeing with the
-   * dashboard it was generated from.
-   */
+  // Closing the dialog stops the waiting, not the report: the server finishes it.
+  const live = useRef(0);
+  useEffect(() => () => { live.current += 1; }, []);
+  const close = useCallback(() => {
+    live.current += 1; setBusy(false); setProgress(null); onClose?.();
+  }, [onClose]);
+
+  /** Starts from the period on screen, so the report and the page agree unless it is changed here. */
   useEffect(() => {
     if (!open) return;
-    if (brief?.window?.days) setDays(brief.window.days);
-    /**
-     * A custom window on screen seeds a custom window here. Falling back to a preset
-     * would quietly export a different period from the one being looked at.
-     */
-    if (brief?.window?.custom && brief.window.from && brief.window.to) {
-      setCustom(true);
-      setFrom(String(brief.window.from).slice(0, 10));
-      setTo(String(brief.window.to).slice(0, 10));
-    }
-    if (brief?.leader) setLeader(brief.leader);
-    if (brief?.handle) setHandle(brief.handle);
-    let cancelled = false;
-    // The endpoint reports more than fonts (chrome path, limits); only the fonts matter here.
-    getPdfStatus().then((s) => { if (!cancelled) setFonts(s?.fonts || null); });
-    return () => { cancelled = true; };
-  }, [open, brief?.window?.days, brief?.window?.custom, brief?.window?.from,
-    brief?.window?.to, brief?.leader, brief?.handle]);
+    const w = brief?.window || {};
+    setDaily(false);
+    setCustom(!!w.custom);
+    if (w.days) setDays(w.days);
+    setFrom(w.custom && w.from ? String(w.from).slice(0, 10) : '');
+    setTo(w.custom && w.to ? String(w.to).slice(0, 10) : '');
+  }, [open, brief?.window]);
 
-  const active = useMemo(() => REPORT_TYPES.find((r) => r.key === type), [type]);
-  const leaders = brief?.available_leaders || [];
-  const handles = brief?.available_handles || [];
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape' && !busy) close(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, busy, close]);
+
+  const today = indiaDay();
+  const period = useMemo(
+    () => (custom ? { from, to } : { from: indiaDay(days - 1), to: indiaDay() }),
+    [custom, from, to, days],
+  );
+  const dayCount = period.from && period.to && period.from <= period.to
+    ? Math.round((Date.parse(period.to) - Date.parse(period.from)) / 86400000) + 1 : 0;
+  const perDay = daily && dayCount > 1 && dayCount <= MAX_DAILY;
 
   /** Why the export cannot run, in words, or null when it can. */
   const blocker = useMemo(() => {
-    if (active?.needsLeader && !leader) {
-      return 'A leader brief needs a leader. Pick one, or choose a different report.';
-    }
-    if (custom && (!from || !to)) return 'Both dates are needed for a custom window.';
-    if (custom && from && to && from > to) return 'The start date is after the end date.';
+    if (custom && (!from || !to)) return 'Choose a start date and an end date.';
+    if (custom && from > to) return 'The start date is after the end date.';
+    if (custom && to > today) return 'The end date is in the future.';
+    if (dayCount > MAX_DAYS) return `Choose a period of up to ${MAX_DAYS} days.`;
     return null;
-  }, [active, leader, custom, from, to]);
+  }, [custom, from, to, today, dayCount]);
 
-  const fontWarning = useMemo(() => {
-    if (!fonts || format !== 'pdf') return null;
-    /**
-     * Two different failures with two different remedies, so they say different things.
-     * "No fonts at all" is a deployment that never shipped backend/assets/fonts; a few
-     * missing files is usually one script's face absent.
-     */
-    if (fonts.ok === false) {
-      return 'No fonts could be embedded on the server, so the PDF will use whatever the '
-        + 'rendering machine happens to have. Indic text will almost certainly print as '
-        + 'boxes. Download the HTML instead until the font directory is deployed.';
-    }
-    if (fonts.missing?.length) {
-      return `${fonts.missing.length} font file(s) missing on the server `
-        + `(${fonts.missing.slice(0, 4).join(', ')}). Text in those scripts may print as `
-        + 'boxes. Download the HTML instead, or ask for the fonts to be installed.';
-    }
-    return null;
-  }, [fonts, format]);
+  const openCustom = () => {
+    // The dates in use are the starting point, so there is something to adjust.
+    if (!custom) { setFrom(period.from); setTo(period.to); }
+    setCustom(true);
+  };
 
   const run = useCallback(async () => {
-    if (blocker) { toast.error(blocker); return; }
+    if (blocker) return;
     setBusy(true);
+    live.current += 1;
+    const mine = live.current;
+    const gone = () => live.current !== mine;
+    const spans = perDay
+      ? eachDay(period.from, period.to, MAX_DAILY).map((d) => ({ from: d, to: d })) : [period];
+    const empty = [];
+    let saved = 0;
+    let waiting = 0;
+    let unnamed = 0;
+    let late = 0;
     try {
-      const params = custom ? { from, to } : { days };
-      if (leader) params.leader = leader;
-      if (handle) params.handle = handle;
-
-      const data = await fetchReportData(active.endpoint, {
-        ...params,
-        ...(active.endpoint === 'political' ? { type: active.key } : {}),
-      });
-      const html = buildReport(data);
-
-      const stamp = custom ? `${from}_${to}` : `${days}d`;
-      const name = [
-        'brief',
-        active.key,
-        leader ? leader.replace(/\s+/g, '-') : null,
-        stamp,
-      ].filter(Boolean).join('-');
-
-      if (format === 'excel') {
-        exportSheetsToExcel({ sheets: briefToSheets(data), fileName: safeFilename(name) });
-        toast.success('Workbook downloaded.');
-      } else if (format === 'pdf') {
-        await downloadBriefPdf(html, name, { footer: 'page' });
-        toast.success('PDF downloaded.');
-      } else if (format === 'html') {
-        downloadBriefReport(html, name);
-        toast.success('Report downloaded.');
-      } else {
-        const opened = openBriefReport(html, name);
-        /**
-         * Falls back rather than failing. A blocked popup is a browser setting, not a
-         * problem with the report, and the user wanted the document either way.
-         */
-        if (!opened) {
-          downloadBriefReport(html, name);
-          toast.success('Popup was blocked, so the report was downloaded instead.');
+      for (let i = 0; i < spans.length; i += 1) {
+        let since = null;
+        const show = (job) => {
+          if (gone()) return;
+          if (job?.stage === 'reading' && !since) since = { at: Date.now(), done: job.done || 0 };
+          setProgress({ at: i + 1, total: spans.length, job, since });
+        };
+        show(null);
+        try {
+          const review = await exportNarrativeBrief(spans[i], { isCancelled: gone, onProgress: show });
+          if (gone()) return;
+          if (review) { saved += 1; waiting += review.waiting || 0; unnamed += review.unnamed || 0; late += review.late || 0; }
+        } catch (err) {
+          // A quiet day has too few posts for a report; the other days still have theirs.
+          if (spans.length === 1 || !/too few posts/i.test(err.message)) throw err;
+          empty.push(spans[i].from);
         }
       }
-      onClose?.();
+      const left = [
+        waiting && `${waiting} not analysed yet`,
+        unnamed && `${unnamed} marked for or against you that never name you`,
+      ].filter(Boolean).join(', ');
+      if (saved) {
+        toast.success(saved === 1 ? 'Narrative brief downloaded.' : `${saved} narrative briefs downloaded.`,
+          left || late ? {
+            description: [left && `Posts left out: ${left}.`,
+              late && `${late} posts were not read in time and use their own words. Export again to include them.`].filter(Boolean).join(' '),
+            duration: 10000,
+          } : undefined);
+      }
+      if (empty.length) toast.info(`Too few posts for a report on ${empty.length} ${empty.length === 1 ? 'day' : 'days'}: ${empty.slice(0, 5).map(showDay).join(', ')}${empty.length > 5 ? '…' : ''}`);
+      if (saved) close();
     } catch (err) {
-      toast.error(err?.response?.data?.message || err.message || 'Export failed.');
+      if (!gone()) toast.error(err?.response?.data?.message || err.message || 'Export failed.');
     } finally {
-      setBusy(false);
+      if (!gone()) { setBusy(false); setProgress(null); }
     }
-  }, [blocker, custom, from, to, days, leader, handle, active, format, onClose]);
+  }, [blocker, perDay, period, close]);
 
   if (!open) return null;
 
+  const [doing, percent] = progressOf(progress?.job);
+  const many = progress?.total > 1;
+  const left = timeLeft(progress, Date.now());
+  const bar = many ? Math.round((100 * (progress.at - 1) + percent) / progress.total) : percent;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto
-                    bg-slate-900/40 p-4 sm:p-8">
-      <div className="w-full max-w-xl rounded-lg bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
-          <h2 className="text-base font-bold text-slate-900">Export brief</h2>
-          <button type="button" onClick={onClose} aria-label="Close"
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4"
+      onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) close(); }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="brief-export-title"
+        className="w-full max-w-lg rounded-xl bg-white shadow-2xl">
+
+        <div className="flex items-start gap-3 border-b border-slate-100 p-5">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+            <FileText className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="brief-export-title" className="text-[16px] font-bold leading-tight text-slate-900">Export Narrative Brief</h2>
+            <p className="mt-1 text-[12.5px] leading-snug text-slate-500">
+              What supports you, what is said against you, and what to say back. Downloads as a PDF.
+            </p>
+          </div>
+          <button type="button" onClick={close} aria-label="Close"
+            className="-mr-1 -mt-1 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-5 px-5 py-4">
-          <Field label="Report">
-            <div className="space-y-1.5">
-              {REPORT_TYPES.map((r) => {
-                const disabled = r.needsLeader && !leader;
+        <fieldset disabled={busy} className={cn('space-y-5 p-5', busy && 'opacity-60')}>
+          <div>
+            <Label>Period</Label>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {[...WINDOWS, 'custom'].map((w) => {
+                const on = w === 'custom' ? custom : !custom && days === w;
                 return (
-                  <button key={r.key} type="button" onClick={() => setType(r.key)}
-                    className={cn(
-                      'w-full rounded border px-3 py-2 text-left transition',
-                      type === r.key
-                        ? 'border-indigo-400 bg-indigo-50'
-                        : 'border-slate-200 hover:bg-slate-50',
-                      disabled && 'opacity-60',
-                    )}>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-slate-800">{r.label}</span>
-                      {type === r.key && <Check className="h-3.5 w-3.5 text-indigo-600" />}
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500">{r.hint}</p>
-                    {disabled && (
-                      <p className="mt-1 text-[11px] font-medium text-amber-700">
-                        Pick a leader below to use this report.
-                      </p>
-                    )}
+                  <button key={w} type="button" aria-pressed={on}
+                    onClick={() => { if (w === 'custom') openCustom(); else { setCustom(false); setDays(w); } }}
+                    className={cn('h-9 rounded-lg border text-[12.5px] font-medium transition-colors',
+                      on ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50')}>
+                    {w === 'custom' ? 'Custom' : `${w} days`}
                   </button>
                 );
               })}
-            </div>
-          </Field>
-
-          <Field
-            label="Window"
-            note="Seeded from the window on screen, so the document and the dashboard agree
-                  unless you change it here."
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              {WINDOWS.map((d) => (
-                <button key={d} type="button"
-                  onClick={() => { setCustom(false); setDays(d); }}
-                  className={cn(
-                    'rounded border px-2.5 py-1 text-xs font-medium',
-                    !custom && days === d
-                      ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-300 text-slate-600 hover:bg-slate-50',
-                  )}>
-                  {d}d
-                </button>
-              ))}
-              <button type="button" onClick={() => setCustom(true)}
-                className={cn(
-                  'rounded border px-2.5 py-1 text-xs font-medium',
-                  custom
-                    ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
-                    : 'border-slate-300 text-slate-600 hover:bg-slate-50',
-                )}>
-                Custom
-              </button>
             </div>
             {custom && (
-              <div className="mt-2 flex items-center gap-2">
-                <input type="date" value={from} onChange={(e) => setFrom(e.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs" />
-                <span className="text-xs text-slate-400">to</span>
-                <input type="date" value={to} onChange={(e) => setTo(e.target.value)}
-                  className="rounded border border-slate-300 px-2 py-1 text-xs" />
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                {[['From', from, setFrom, undefined, to || today], ['To', to, setTo, from || undefined, today]].map(([label, value, set, min, max]) => (
+                  <label key={label} className="block text-[11.5px] font-medium text-slate-500">
+                    {label}
+                    <input type="date" value={value} min={min} max={max} onChange={(e) => set(e.target.value)}
+                      className="mt-1 block h-9 w-full rounded-lg border border-slate-200 px-3 text-[12.5px] text-slate-800 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200" />
+                  </label>
+                ))}
               </div>
             )}
-          </Field>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Leader" note="Leave blank for everyone combined.">
-              <select value={leader} onChange={(e) => setLeader(e.target.value)}
-                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs">
-                <option value="">All leaders</option>
-                {leaders.map((l) => (
-                  <option key={l.name} value={l.name}>
-                    {l.name} ({l.mentions})
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Handle" note="Narrows to one account's posts.">
-              <select value={handle} onChange={(e) => setHandle(e.target.value)}
-                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs">
-                <option value="">Any handle</option>
-                {handles.map((h) => (
-                  <option key={h.handle} value={h.handle}>
-                    @{h.handle} ({h.total})
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <div className={cn('mt-3 flex items-center gap-2 text-[12.5px]', blocker ? 'text-rose-600' : 'text-slate-600')}>
+              <CalendarDays className="h-4 w-4 shrink-0" />
+              {blocker || (dayCount === 1 ? showDay(period.to) : `${showDay(period.from)} to ${showDay(period.to)} (${dayCount} days)`)}
+            </div>
           </div>
 
-          <Field label="Format">
-            <div className="flex flex-wrap gap-1.5">
-              {FORMATS.map((f) => {
-                const Icon = f.icon;
-                return (
-                  <button key={f.key} type="button" onClick={() => setFormat(f.key)}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium',
-                      format === f.key
-                        ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
-                        : 'border-slate-300 text-slate-600 hover:bg-slate-50',
-                    )}>
-                    <Icon className="h-3.5 w-3.5" /> {f.label}
-                  </button>
-                );
-              })}
-            </div>
-            {fontWarning && (
-              <div className="mt-2 flex items-start gap-2 rounded border border-amber-300
-                              bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{fontWarning}</span>
+          {dayCount > 1 && (
+            <div>
+              <Label>Reports</Label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Choice on={!perDay} title="One report" hint="The whole period in one PDF" onClick={() => setDaily(false)} />
+                <Choice on={perDay} title="One per day" disabled={dayCount > MAX_DAILY} onClick={() => setDaily(true)}
+                  hint={dayCount > MAX_DAILY ? `For periods of up to ${MAX_DAILY} days` : `${dayCount} separate PDFs`} />
               </div>
-            )}
-          </Field>
-        </div>
+            </div>
+          )}
+        </fieldset>
 
-        <div className="flex items-center justify-between gap-3 border-t border-slate-200
-                        px-5 py-3">
-          <p className="text-[11px] leading-snug text-slate-500">
-            {blocker || 'Every caveat on screen is carried into the document.'}
-          </p>
-          <div className="flex shrink-0 gap-2">
-            <button type="button" onClick={onClose}
-              className="rounded border border-slate-300 px-3 py-1.5 text-xs font-medium
-                         text-slate-600 hover:bg-slate-50">
+        <div className="border-t border-slate-100 p-5">
+          {busy ? (
+            <div className="mb-4" role="status">
+              <div className="flex justify-between gap-3 text-[12.5px] text-slate-600">
+                <span>{many ? `Report ${progress.at} of ${progress.total}. ` : ''}{doing}…</span>
+                <span className="tabular-nums whitespace-nowrap">{left || `${bar}%`}</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                <div className="h-full rounded-full bg-indigo-600 transition-all duration-500" style={{ width: `${bar}%` }} />
+              </div>
+              {progress?.job?.stage === 'reading' && progress.job.total > 60 && (
+                <p className="mt-2 text-[11.5px] leading-snug text-slate-500">
+                  Each post is read once, so the next report is much faster. If you close this, the reading goes on.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="mb-4 text-[11.5px] leading-snug text-slate-500">
+              Labels are set automatically. Read the examples before you share the report.
+            </p>
+          )}
+          <div className="flex justify-end gap-2.5">
+            <button type="button" onClick={close}
+              className="h-9 rounded-lg border border-slate-200 px-4 text-[12.5px] font-medium text-slate-600 hover:bg-slate-50">
               Cancel
             </button>
             <button type="button" onClick={run} disabled={busy || !!blocker}
-              className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-3 py-1.5
-                         text-xs font-semibold text-white hover:bg-indigo-700
-                         disabled:cursor-not-allowed disabled:opacity-50">
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {busy ? 'Building…' : 'Export'}
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-[12.5px] font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              {busy ? 'Making the PDF' : 'Download PDF'}
             </button>
           </div>
         </div>

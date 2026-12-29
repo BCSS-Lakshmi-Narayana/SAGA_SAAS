@@ -23,6 +23,7 @@ const router = express.Router();
 const { getBrief } = require('../controllers/briefController');
 const { renderBriefPdf, getPdfStatus } = require('../controllers/briefPdfController');
 const { getLeaderReport, getPoliticalReport } = require('../controllers/briefReportController');
+const { startNarrativeBrief, getNarrativeBrief, downloadNarrativeBrief } = require('../controllers/narrativeBriefController');
 const { protect } = require('../middleware/authMiddleware');
 const { requireAnyPageAccess } = require('../middleware/rbacMiddleware');
 
@@ -87,6 +88,18 @@ router.get('/leader-report', getLeaderReport);
  * Data for the Executive Brief and the Sentiment Report.
  */
 router.get('/political-report', getPoliticalReport);
+
+/**
+ * The Narrative Brief: positive and negative instances for a period, made on the server.
+ *   POST /api/brief/narrative  { from, to }   starts it, answers { id }
+ *   GET  /api/brief/narrative/:id             how far it is
+ *   GET  /api/brief/narrative/:id/pdf         the finished PDF
+ * In steps, because the first report on a long period reads hundreds of posts, which takes longer
+ * than a proxy keeps one request open.
+ */
+router.post('/narrative', startNarrativeBrief);
+router.get('/narrative/:id', getNarrativeBrief);
+router.get('/narrative/:id/pdf', downloadNarrativeBrief);
 
 /**
  * POST /api/brief/pdf

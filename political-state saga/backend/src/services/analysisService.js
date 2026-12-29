@@ -6,7 +6,7 @@ const { buildPoliticalContext } = require('./politicalContextService');
 const { analyzePoliticalSentiment, verifyAttack } = require('./politicalSentimentService');
 const { getEngine } = require('./stance/tenantEngineContext');
 const { analyze: analyzeStance } = require('./stance/stancePipeline');
-const { crossCheckTone, applyGuards: applyStanceGuards, attackCheckCorrection, doubtfulAttack } = require('./stance/stanceGuards');
+const { crossCheckTone, applyGuards: applyStanceGuards, attackCheckCorrection, doubtfulAttack, isRivalAccount } = require('./stance/stanceGuards');
 const { resolveRiskThresholds, scoreToLevel } = require('../utils/riskThresholds');
 const { buildQualityGate } = require('./stance/qualityGate');
 const { getCachedAnalysis, setCachedAnalysis } = require('../utils/analysisCache');
@@ -114,11 +114,16 @@ const analyzeContent = async (text, options = {}) => {
      * conclusion. See utils/analysisCache. No tenant in scope ⇒ no caching,
      * rather than a shared slot.
      */
+    // A post from a monitored profile brings its author on the post itself.
+    const author = {
+      handle: options.authorHandle || options.author_handle || options.content?.author_handle || '',
+      name: options.content?.author || '',
+    };
     const cacheIdentity = sched.tenantId
       ? {
         text,
         tenantId: sched.tenantId,
-        authorHandle: options.authorHandle || options.author_handle || '',
+        authorHandle: author.handle,
         rosterAsOf: options.rosterAsOf || '',
       }
       : null;
@@ -418,9 +423,10 @@ const analyzeContent = async (text, options = {}) => {
     /**
      * ATTACK CHECK — anti_client raises a high-risk alert, so it gets a second, narrow look:
      * "does the author attack <target>?". An explicit no → neutral + needs_review. No answer
-     * keeps the verdict. Costs one short call, only on anti_client posts.
+     * keeps the verdict. Costs one short call, only on anti_client posts. A rival's own account
+     * is not asked about: see isRivalAccount.
      */
-    if (political.stance === 'anti_client' && !options.skipAttackCheck) {
+    if (political.stance === 'anti_client' && !options.skipAttackCheck && !isRivalAccount(engine, author)) {
       const targetName = (stanceVerdict && stanceVerdict.target_entity_canonical)
         || political.target_entity_canonical || political.target_name || '';
       const doubt = doubtfulAttack(engine, {

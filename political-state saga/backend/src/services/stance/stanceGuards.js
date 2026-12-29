@@ -13,6 +13,8 @@
  *                   • a post criticising BOTH camps ("all parties are same") → neutral
  */
 
+const { classify } = require('../brief/voiceRegistry');
+
 /** Entity keys a free-text name resolves to in this tenant's roster. */
 const keysFor = (engine, name) => {
   const text = String((name && name.text) || name || '').trim();
@@ -126,4 +128,15 @@ const doubtfulAttack = (engine, { stance, stage4Stance, authorHandle }) => {
   return null;
 };
 
-module.exports = { crossCheckTone, applyGuards, attackCheckCorrection, doubtfulAttack, reasoningNames, keysFor };
+/**
+ * True when the post was published by a rostered RIVAL's own account.
+ *
+ * The attack check answers for a post read alone, and a rival's attack is often put as a question
+ * ("don't you see this, @leader?") or as a quote of its spokesman, which read alone sound harmless.
+ * From a rival's account there is no such doubt, so its anti_client verdict is not second-guessed.
+ */
+const isRivalAccount = (engine, { handle, name } = {}) => (
+  !!engine && !!(handle || name) && classify(engine, handle, name).voice === 'opposition'
+);
+
+module.exports = { isRivalAccount, crossCheckTone, applyGuards, attackCheckCorrection, doubtfulAttack, reasoningNames, keysFor };

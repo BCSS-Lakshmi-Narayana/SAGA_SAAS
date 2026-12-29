@@ -54,6 +54,7 @@
 const Grievance = require('../models/Grievance');
 const NewsArticle = require('../models/NewsArticle');
 const Alert = require('../models/Alert');
+const Content = require('../models/Content');
 const Event = require('../models/Event');
 const CampaignSuggestion = require('../models/CampaignSuggestion');
 const POI = require('../models/POI');
@@ -63,6 +64,7 @@ const EngagerAnalysis = require('../models/EngagerAnalysis');
 const { withTenant } = require('../utils/tenantFilter');
 const { getEngine } = require('../services/stance/tenantEngineContext');
 const { classifierFor, registryStats } = require('../services/brief/voiceRegistry');
+const { ourPartyEntity, partyTagTest } = require('../services/brief/ourParty');
 const { adviseAll, adviceStats, ENABLED: ADVICE_ENABLED } = require('../services/recommendationAdviceService');
 const { buildRecommendations } = require('../services/brief/recommendations');
 const {
@@ -379,13 +381,11 @@ const buildBrief = async (req) => {
         withTenant(req, { created_at: { $gte: from, $lte: to } }),
         {
           id: 1, created_at: 1, alert_type: 1, risk_level: 1, status: 1, title: 1,
-          // description + attribution: the principal scope below matches an alert on
-          // its text the same way it matches a post, and it has nothing else to go on.
-          description: 1, 'analysis.target_entity_canonical': 1,
+          description: 1, content_id: 1, author_handle: 1,
           'threat_details.intent': 1, legal_sections: 1, violated_policies: 1,
-          'analysis.stance': 1, 'analysis.client_sentiment': 1,
-          'analysis.generic_sentiment': 1, 'analysis.needs_review': 1,
-          'analysis.analyzed_at': 1, 'analysis.stance_source': 1,
+          // An alert keeps its verdict under `political`, copied from its post.
+          'political.stance': 1, 'political.client_sentiment': 1,
+          'political.needs_review': 1, 'political.target_entity_canonical': 1,
         },
       ).lean(),
 
@@ -399,6 +399,24 @@ const buildBrief = async (req) => {
       Grievance.findOne(withTenant(req, {}), { post_date: 1 })
         .sort({ post_date: 1 }).lean(),
     ]);
+
+    /**
+     * An alert's own title is "HIGH Risk: @account"; what was said is on the post it was raised
+     * on. Read that text, and give the verdict the place every other row here has it. An alert
+     * raised before its post was scored carries no copy of the verdict, so the post's is used.
+     */
+    const alertPosts = new Map((alertRows.length ? await Content.find(
+      withTenant(req, { id: { $in: alertRows.map((a) => a.content_id).filter(Boolean) } }),
+      {
+        id: 1, text: 1, 'political.stance': 1, 'political.client_sentiment': 1,
+        'political.needs_review': 1, 'political.target_entity_canonical': 1,
+      },
+    ).lean() : []).map((c) => [c.id, c]));
+    for (const a of alertRows) {
+      const post = alertPosts.get(a.content_id);
+      a.analysis = (a.political?.stance ? a.political : post?.political) || {};
+      a._text = post?.text || '';
+    }
 
     /* ── voice, window split, and the focus filters ─────────────────────────────── */
 
@@ -431,7 +449,9 @@ const buildBrief = async (req) => {
 
       const h = String(m.posted_by?.handle || '').replace(/^@+/, '').toLowerCase();
       if (h) {
-        const e = handleSeen.get(h) || { handle: h, total: 0, voice: v.voice };
+        const e = handleSeen.get(h) || {
+          handle: h, name: m.posted_by?.display_name || null, platform: m.platform, total: 0, voice: v.voice,
+        };
         e.total += 1;
         handleSeen.set(h, e);
       }
@@ -519,9 +539,9 @@ const buildBrief = async (req) => {
       ac: a.detected_location?.constituency,
       district: a.detected_location?.district,
     });
-    // Alerts carry no location, so they are matched on their text alone.
     const alertInScope = (a) => inPrincipalScope(a, {
-      text: `${a.title || ''} ${a.description || ''}`,
+      text: `${a.title || ''} ${a.description || ''} ${a._text}`,
+      handle: a.author_handle,
     });
 
     const matchesLeader = (row) => {
@@ -1085,9 +1105,9 @@ const buildBrief = async (req) => {
      * opposition gets its own leader as the principal rather than whoever holds office
      * (user decision 2026-12-08).
      */
-    const finishLeader = (l) => {
+    const finishLeader = (l, prevMap = prevLeaderMap) => {
       const ent = l.entity_key ? engine.entities[l.entity_key] : null;
-      const prev = prevLeaderMap.get(l.name) || { total: 0, supportive: 0, opposing: 0 };
+      const prev = prevMap.get(l.name) || { total: 0, supportive: 0, opposing: 0 };
       const prevNetL = netScore(prev.supportive, prev.opposing);
       const net = netScore(l.supportive, l.opposing);
       const took = l.supportive + l.opposing;
@@ -1117,7 +1137,7 @@ const buildBrief = async (req) => {
       };
     };
 
-    const allLeaderRows = [...leaderMap.values()].map(finishLeader);
+    const allLeaderRows = [...leaderMap.values()].map((l) => finishLeader(l));
 
     /**
      * The whole entity table, most-mentioned first — parties included, each row flagged
@@ -1186,20 +1206,53 @@ const buildBrief = async (req) => {
      * Party-level rows are the roster entities of type `party`, so a tenant that has not
      * entered its rivals gets an empty rival list rather than a guess.
      */
-    const partyRows = allLeaderRows.filter((l) => l.is_party);
-    const ourPartyName = engine.clientPartyKey
-      ? engine.entities[engine.clientPartyKey]?.canonical : null;
-    const ourPartyRow = ourPartyName
-      ? partyRows.find((p) => p.name === ourPartyName) : null;
+    const ourParty = ourPartyEntity(engine);
+    const partyEntities = (engine.entityList || []).filter((e) => e.type === 'party');
+    const partyTags = partyEntities.map((e) => [e.key, partyTagTest(e)]);
+
+    /**
+     * Counted by NAME, over the whole window. A post is about one main subject, usually the
+     * leader, so counting by subject alone loses most posts that name the party; and the page's
+     * leader scope would drop every post that names the party without him.
+     */
+    const partyTally = (mentions, articles) => {
+      const map = new Map(partyEntities.map((e) => [e.key, {
+        name: e.canonical, entity_key: e.key, alignment: e.alignment, role: e.role || null,
+        rostered: true, total: 0, supportive: 0, opposing: 0, neutral: 0, unrelated: 0,
+      }]));
+      const bump = (row, text, reader) => {
+        const subject = row.analysis?.target_entity_canonical || row.analysis?.target_entity;
+        const keys = new Set(engine.aliasMatches(text || '').flatMap((m) => m.entityKeys));
+        if (subject) keys.add(engine.resolveEntityKey(subject));
+        for (const [key, tagged] of partyTags) if (tagged(text)) keys.add(key);
+        const { label } = reader(row);
+        for (const key of keys) {
+          const e = map.get(key);
+          if (e) { e.total += 1; e[label] += 1; }
+        }
+      };
+      for (const m of mentions) bump(m, m.content?.text, getGrievanceStance);
+      for (const a of articles) bump(a, `${a.title || ''} ${a.title_english || ''}`, getNewsStance);
+      return map;
+    };
+    const publicMentions = (rows) => rows.filter(
+      (m) => m._voice === 'organic' && matchesLeader(m) && matchesHandle(m));
+    const articlesIn = (inWindow) => newsRows.filter(
+      (a) => inWindow(new Date(a.published_date)) && matchesLeader(a));
+    const partyPrev = new Map([...partyTally(publicMentions(prevMentionsAll), articlesIn((t) => t < from)).values()]
+      .map((e) => [e.name, e]));
+    const partyRows = [...partyTally(publicMentions(curMentionsAll), articlesIn((t) => t >= from && t <= to)).values()]
+      .filter((e) => e.total > 0).map((e) => finishLeader(e, partyPrev));
+    const ourPartyRow = ourParty ? partyRows.find((p) => p.entity_key === ourParty.key) : null;
     const party = {
-      name: ourPartyName || cfgForAdvice.party_name || null,
+      name: ourParty?.canonical || cfgForAdvice.party_name || null,
       found: !!ourPartyRow,
       ...(ourPartyRow || {
         total: 0, supportive: 0, opposing: 0, neutral: 0, unrelated: 0,
         net: null, took_side: 0, confident: false,
       }),
       rivals: partyRows
-        .filter((p) => p.name !== ourPartyName && p.alignment === 'opposition')
+        .filter((p) => p.alignment === 'opposition')
         .sort((a, b) => b.total - a.total)
         .slice(0, 4),
     };

@@ -43,6 +43,9 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
   }, [scope]);
   const [showFilters, setShowFilters] = useState(false);
   const [showDatePickerDropdown, setShowDatePickerDropdown] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  // Typed dates are kept here until Apply, so a half-chosen range never reloads the dashboard.
+  const [draft, setDraft] = useState({ from: '', to: '' });
   const dropdownRef = useRef(null);
 
   useEffect(() => {
@@ -118,9 +121,10 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
 
   const handlePresetClick = (presetKey) => {
     if (presetKey === 'custom') {
-      return; // Handled below via date inputs
+      setCustomOpen(true);
+      return;
     }
-    
+
     const today = new Date();
     let from, to;
 
@@ -170,6 +174,24 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
     setShowDatePickerDropdown(false);
   };
 
+  // Each opening starts from the dates in use; a custom range in use shows its dates at once.
+  const toggleDatePicker = () => {
+    setDraft({ from: filters.from || '', to: filters.to || '' });
+    setCustomOpen(activePreset === 'custom');
+    setShowDatePickerDropdown(v => !v);
+  };
+
+  const todayStr = getYYYYMMDD(new Date());
+  const draftError = !draft.from || !draft.to ? 'Choose both dates.'
+    : draft.from > draft.to ? 'The start date is after the end date.'
+      : draft.to > todayStr ? 'The end date is in the future.' : '';
+
+  const applyCustom = () => {
+    if (draftError) return;
+    onFiltersChange({ from: draft.from, to: draft.to });
+    setShowDatePickerDropdown(false);
+  };
+
   const formatDateLabel = (dateStr) => {
     if (!dateStr) return '';
     const date = new Date(dateStr);
@@ -193,6 +215,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
     { key: 'custom', label: 'Custom Range' }
   ];
 
+  const selectedKey = customOpen ? 'custom' : activePreset;
   const hasActiveFilters = filters.district || filters.sentiment || filters.platform;
 
   return (
@@ -212,7 +235,7 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
         {/* Dropdown Date Range Picker */}
         <div className="relative" ref={dropdownRef}>
           <button
-            onClick={() => setShowDatePickerDropdown(v => !v)}
+            onClick={toggleDatePicker}
             className="flex items-center gap-2 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:border-yellow-300 transition-all rounded-full px-4 py-2 text-xs font-bold text-slate-700 select-none shadow-sm"
           >
             <Calendar className="h-4 w-4 text-slate-400" />
@@ -227,15 +250,15 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
                   key={p.key}
                   onClick={() => handlePresetClick(p.key)}
                   className={`w-full text-left px-3 py-1.5 text-xs font-semibold rounded-lg hover:bg-yellow-50 hover:text-yellow-700 transition-colors flex items-center justify-between ${
-                    activePreset === p.key ? 'bg-yellow-50/80 text-yellow-700' : 'text-slate-700'
+                    selectedKey === p.key ? 'bg-yellow-50/80 text-yellow-700' : 'text-slate-700'
                   }`}
                 >
                   <span>{p.label}</span>
-                  {activePreset === p.key && <span className="text-[10px] bg-yellow-500 text-white font-bold px-1.5 py-0.2 rounded-full">✓</span>}
+                  {selectedKey === p.key && <span className="text-[10px] bg-yellow-500 text-white font-bold px-1.5 py-0.2 rounded-full">✓</span>}
                 </button>
               ))}
 
-              {activePreset === 'custom' && (
+              {customOpen && (
                 <div className="border-t border-slate-100 pt-2.5 mt-2 space-y-2">
                   <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider px-1">Custom Date Range</div>
                   <div className="flex flex-col gap-1.5 px-1">
@@ -243,9 +266,10 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
                       <span className="text-[10px] font-semibold text-slate-500 min-w-[32px]">From:</span>
                       <input
                         type="date"
-                        value={filters.from}
-                        max={filters.to}
-                        onChange={e => onFiltersChange({ from: e.target.value })}
+                        aria-label="From date"
+                        value={draft.from}
+                        max={draft.to || todayStr}
+                        onChange={e => setDraft(d => ({ ...d, from: e.target.value }))}
                         className="text-xs text-slate-700 border border-slate-200 rounded px-2 py-1 bg-slate-50 focus:bg-white outline-none flex-1"
                       />
                     </div>
@@ -253,13 +277,23 @@ const APDashboardHeader = ({ filters, onFiltersChange, onRefresh, loading }) => 
                       <span className="text-[10px] font-semibold text-slate-500 min-w-[32px]">To:</span>
                       <input
                         type="date"
-                        value={filters.to}
-                        min={filters.from}
-                        max={getYYYYMMDD(new Date())}
-                        onChange={e => onFiltersChange({ to: e.target.value })}
+                        aria-label="To date"
+                        value={draft.to}
+                        min={draft.from || undefined}
+                        max={todayStr}
+                        onChange={e => setDraft(d => ({ ...d, to: e.target.value }))}
                         className="text-xs text-slate-700 border border-slate-200 rounded px-2 py-1 bg-slate-50 focus:bg-white outline-none flex-1"
                       />
                     </div>
+                    {draftError && <p className="text-[10px] font-medium text-red-600">{draftError}</p>}
+                    <button
+                      type="button"
+                      onClick={applyCustom}
+                      disabled={!!draftError}
+                      className="w-full mt-1 text-xs font-bold text-white bg-yellow-600 hover:bg-yellow-700 disabled:opacity-40 rounded-lg py-1.5 transition-colors"
+                    >
+                      Apply Range
+                    </button>
                   </div>
                 </div>
               )}
