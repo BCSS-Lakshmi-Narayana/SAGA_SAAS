@@ -32,7 +32,8 @@ import {
   Sparkles,
   History,
   RefreshCw,
-  FileSearch
+  FileSearch,
+  HelpCircle
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
@@ -249,13 +250,14 @@ const LayoutInner = () => {
     { name: 'Search', href: '/global-search', icon: Globe },
     //{ name: 'Profile', href: '/person-of-interest', icon: UserSearch },
     { name: 'Settings', href: '/settings', icon: Settings },
-    { name: 'History Log', href: '/history-log', icon: History }
+    { name: 'History Log', href: '/history-log', icon: History },
+    { name: 'Help', href: '/help', icon: HelpCircle, open: true }
   ].filter((item) => !item.stateOnly || !isSinglePolitician);
 
   const roleFilteredNavigation = user?.role === 'dial100'
     ? allNavigation.filter((item) => item.href === '/dial-100-incident-reporting')
     : allNavigation.filter((item) => !item.roles || item.roles.includes(user?.role));
-  const navigation = roleFilteredNavigation.filter((item) => hasAnyAccess(item.accessVia || item.href));
+  const navigation = roleFilteredNavigation.filter((item) => item.open || hasAnyAccess(item.accessVia || item.href));
 
   /**
    * Routes whose permission is borrowed from another page. Keep in step with the
@@ -265,14 +267,16 @@ const LayoutInner = () => {
   const ACCESS_ALIASES = { '/brief': BRIEF_ACCESS };
 
   const normalizedPath = normalizeRoutePath(location.pathname);
-  const isRouteAllowed = location.pathname === '/'
+  // The guide is open to everyone signed in; it lists only the modules they can open.
+  const isRouteAllowed = location.pathname === '/' || normalizedPath === '/help'
     || hasAnyAccess(ACCESS_ALIASES[normalizedPath] || normalizedPath);
   const showAccessDenied = !rbacLoading && !isRouteAllowed;
   const isFullWidthPage = (location.pathname.includes('/person-of-interest/') && location.pathname.split('/').length > 2) ||
     location.pathname.startsWith('/reports/generate/') ||
     location.pathname === '/sources' ||
     location.pathname === '/telegram' ||
-    location.pathname === '/settings';
+    location.pathname === '/settings' ||
+    location.pathname === '/help';
 
   // Hold off on rendering the app chrome until BOTH are ready:
   //  1. Tenant branding — else the header/sidebar paints with the default navy
