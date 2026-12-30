@@ -27,6 +27,9 @@ const {
 } = require('../services/grievanceWorkflowService');
 const { createAuditLog } = require('../services/auditService');
 const cacheService = require('../services/cacheService');
+const { startOfIndiaDay, endOfIndiaDay } = require('../utils/indiaDay');
+const { issuePattern } = require('../services/mlaReferenceService');
+const { applyBriefEvidence, briefDays } = require('../services/brief/briefEvidence');
 const crypto = require('crypto');
 
 const MAX_SOURCES_PER_PLATFORM = 5;
@@ -73,21 +76,8 @@ const escapeRegex = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/g
 const normalizeSearchRegex = (value) => new RegExp(escapeRegex(String(value || '').trim()), 'i');
 const normalizeTaggedAccount = (value) => String(value || '').trim().replace(/^@/, '').toLowerCase();
 
-const toIsoStart = (value) => {
-    if (!value) return null;
-    const date = new Date(value);
-    if (isNaN(date.getTime())) return null;
-    date.setHours(0, 0, 0, 0);
-    return date;
-};
-
-const toIsoEnd = (value) => {
-    if (!value) return null;
-    const date = new Date(value);
-    if (isNaN(date.getTime())) return null;
-    date.setHours(23, 59, 59, 999);
-    return date;
-};
+const toIsoStart = startOfIndiaDay;
+const toIsoEnd = endOfIndiaDay;
 
 const normalizeComplainant = (grievance) => {
     if (grievance.platform === 'whatsapp') {
@@ -154,7 +144,10 @@ const buildListQuery = (params = {}, options = {}) => {
         source_id,
         category,
         grievance_type,
+        topic,
+        about,
         analysis_category,
+        civic_issue,
         risk_level
     } = params;
 
@@ -223,7 +216,25 @@ const buildListQuery = (params = {}, options = {}) => {
     }
 
     if (grievance_type && grievance_type !== 'all') {
-        query['analysis.grievance_type'] = grievance_type;
+        // Several kinds when a summary groups them under one name.
+        const kinds = String(grievance_type).split(',').map((k) => k.trim()).filter(Boolean);
+        query['analysis.grievance_type'] = kinds.length > 1 ? { $in: kinds } : kinds[0];
+    }
+
+    // The issue, as the Intelligence Brief names it. Not the kind of complaint above: the two lists differ.
+    if (topic && topic !== 'all') {
+        query['analysis.topic'] = String(topic);
+    }
+
+    // Whom the verdict is about, as the brief counts a leader.
+    if (about) {
+        const who = String(about);
+        query.$and = [...(query.$and || []), { $or: [{ 'analysis.target_entity_canonical': who }, { 'analysis.target_entity_canonical': { $in: [null, ''] }, 'analysis.target_entity': who }] }];
+    }
+
+    // A public issue of a constituency page (water, roads), found by its words in the post.
+    if (civic_issue) {
+        query['content.text'] = { $regex: issuePattern(String(civic_issue)) || /(?!)/ };
     }
 
     if (analysis_category && analysis_category !== 'all') {
@@ -244,7 +255,11 @@ const buildListQuery = (params = {}, options = {}) => {
     Object.assign(query, buildStanceFilter(params, 'analysis'));
 
     // Location filters
-    const { location_city, location_district, location_constituency } = params;
+    const { location_city, location_district, location_constituency, district, city } = params;
+    // One district or one city, exactly as a figure counted it. The filters below match a name in any place field.
+    [['district', district], ['city', city]].forEach(([field, name]) => {
+        if (name) query[`detected_location.${field}`] = { $regex: new RegExp(`^\\s*${escapeRegex(String(name).trim())}\\s*$`, 'i') };
+    });
     const addLocationOrFilter = (rawValue, fields) => {
         if (!rawValue || rawValue === 'all') return;
         const escaped = escapeRegex(rawValue);
@@ -303,7 +318,7 @@ const buildListQuery = (params = {}, options = {}) => {
         ];
 
         if (query.$or) {
-            query.$and = [{ $or: query.$or }, { $or: searchOr }];
+            query.$and = [...(query.$and || []), { $or: query.$or }, { $or: searchOr }];
             delete query.$or;
         } else {
             query.$or = searchOr;
@@ -798,6 +813,12 @@ const getGrievances = async (req, res) => {
         // pool to that candidate's area (location) / handles / keywords — tenant-scoped
         // lookup, so it can never widen access. Unknown/no-signal candidate → match none.
         await applyCandidateScope(req, findQuery);
+        // One constituency, exactly as its own page counts it. `location` matches the name in any place field.
+        if (req.query.seat) {
+            const { seatMatch } = require('./constituencyIntelligenceController');
+            findQuery.$and = [...(findQuery.$and || []), { 'detected_location.constituency': await seatMatch(req, String(req.query.seat)) }];
+        }
+        await applyBriefEvidence(req, findQuery, 'mentions');
 
         console.log(`[getGrievances] tenantId=${req.tenantId} query=${JSON.stringify(findQuery).slice(0, 200)}`);
 
@@ -904,7 +925,8 @@ const getGrievances = async (req, res) => {
          * grievanceGate() returns null when the gate is off or this tenant's line has
          * not resolved yet, and applyGate then changes nothing.
          */
-        Object.assign(findQuery, applyGate(findQuery, grievanceGate()));
+        // The brief counts a post before it is scored, so its evidence shows that post too.
+        if (!briefDays(req.query)) Object.assign(findQuery, applyGate(findQuery, grievanceGate()));
 
         /* The list filter minus the stance facet - see the aggregate below. */
         const stanceFacetQuery = { ...findQuery };

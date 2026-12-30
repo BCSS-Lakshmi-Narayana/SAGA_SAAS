@@ -18,18 +18,13 @@ const { archiveContentMedia, archiveTwitterMedia } = require('../services/conten
 const cacheService = require('../services/cacheService');
 const translationService = require('../services/translationService');
 const cheerio = require('cheerio');
+const { startOfIndiaDay, endOfIndiaDay } = require('../utils/indiaDay');
+const { applyBriefEvidence, briefDays } = require('../services/brief/briefEvidence');
 const { v4: uuidv4 } = require('uuid');
 
 const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ALERT_STATUS_VALUES = ['active', 'false_positive', 'acknowledged', 'escalated'];
-const parseDateBoundary = (value, { end = false } = {}) => {
-  if (!value) return null;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
-  if (end) parsed.setHours(23, 59, 59, 999);
-  else parsed.setHours(0, 0, 0, 0);
-  return parsed;
-};
+const parseDateBoundary = (value, { end = false } = {}) => (end ? endOfIndiaDay(value) : startOfIndiaDay(value));
 
 // Match content against configured keywords and return matched keyword objects
 const matchConfiguredKeywords = async (contentText = '', req) => {
@@ -208,6 +203,12 @@ const clearAlertCache = async () => {
   await cacheService.invalidatePrefix('unread_count');
 };
 
+/** Some widgets hold an alert's own id and some its database id; a link to one alert may carry either. */
+const alertIdMatch = (value) => {
+  const id = String(value);
+  return /^[0-9a-f]{24}$/i.test(id) ? { $or: [{ id }, { _id: new (require('mongoose').Types.ObjectId)(id) }] } : { id };
+};
+
 // @desc    Get alerts
 // @route   GET /api/alerts
 // @access  Private
@@ -241,6 +242,10 @@ const getAlerts = async (req, res) => {
      * present, so this is a no-op by default.
      */
     Object.assign(query, buildStanceFilter(req.query, 'political'));
+
+    // A link to one alert.
+    if (req.query.alert_id) query.$and = [...(query.$and || []), alertIdMatch(req.query.alert_id)];
+    await applyBriefEvidence(req, query, 'alerts');
 
     const allowedStatuses = getAllowedAlertStatuses(req);
 
@@ -425,7 +430,7 @@ const getAlerts = async (req, res) => {
      * when the gate is off, when this tenant's line has not resolved, or when nothing
      * needs hiding, and applyGate then changes nothing.
      */
-    Object.assign(query, applyGate(query, await alertGate()));
+    if (!briefDays(req.query)) Object.assign(query, applyGate(query, await alertGate()));
 
     const needsLookup = !!hasSearch; // Only search still needs $lookup (for content text)
 
@@ -1773,6 +1778,10 @@ const getTopicClassificationCounts = async (req, res) => {
     if (cached) return res.status(200).json(cached);
 
     const matchQuery = { ...withTenant(req), ...(await alertScopeFilter(req)) };
+    // The counts on the topic buttons describe the same alerts as the list under them.
+    Object.assign(matchQuery, buildStanceFilter(req.query, 'political'));
+    if (req.query.alert_id) matchQuery.$and = [...(matchQuery.$and || []), alertIdMatch(req.query.alert_id)];
+    await applyBriefEvidence(req, matchQuery, 'alerts');
 
     // Only filter by status if a specific status is requested
     if (status && status !== 'all') {

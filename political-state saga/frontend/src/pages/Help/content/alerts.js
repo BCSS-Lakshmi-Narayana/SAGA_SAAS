@@ -265,7 +265,7 @@ const alerts = {
           src: '/help/alerts/escalated.png',
           dims: [601, 288],
           alt: 'An escalated alert',
-          caption: 'After you escalate, a Generate button appears on the alert.',
+          caption: 'An escalated alert, as an administrator sees it.',
           markers: [
             { n: 1, x: 24.6, y: 21.3, side: 'left', at: 21.3, label: 'Action', text: 'Move the alert to Acknowledged or False Positive.' },
             { n: 2, x: 52.4, y: 17, side: 'top', at: 52.4, label: 'Generate', text: 'Opens a formal notice for this post in a new tab, ready to print or save as PDF.' },
@@ -274,8 +274,8 @@ const alerts = {
         {
           type: 'callout',
           tone: 'info',
-          title: 'Generate says “Access Denied”?',
-          text: 'The notice page is open only to some administrators. Ask yours to prepare it.',
+          title: 'No Generate button?',
+          text: 'Only some administrators can prepare the notice. Ask yours.',
         },
         {
           type: 'callout',
@@ -300,7 +300,7 @@ const alerts = {
           markers: [
             { n: 1, x: 3, y: 48, side: 'left', at: 48, label: 'The message', text: 'Who posted, the text, the link and the views.' },
             { n: 2, x: 75, y: 95.5, side: 'bottom', at: 72, label: 'Cancel', text: 'Closes the window. Nothing is sent.' },
-            { n: 3, x: 97, y: 90.9, side: 'right', at: 90.9, label: 'Share', text: 'Copies the message and opens WhatsApp.' },
+            { n: 3, x: 97, y: 90.9, side: 'right', at: 90.9, label: 'Share', text: 'Opens WhatsApp with the message ready.' },
           ],
         },
         {
@@ -308,14 +308,14 @@ const alerts = {
           items: [
             { text: 'Click **Format & Share** on the alert.' },
             { text: 'Read the message and click **Share**.' },
-            { text: 'In WhatsApp, open the right chat and **paste** the message.', note: 'The message is only copied. Nothing is sent until you press Send in WhatsApp.' },
+            { text: 'In WhatsApp, choose the chat and press **Send**.', note: 'Nothing is sent before that. The message is also copied, so you can paste it anywhere else.' },
           ],
         },
         {
           type: 'callout',
           tone: 'warn',
-          title: 'Check the group first',
-          text: 'Make sure WhatsApp has opened the chat you want before you paste.',
+          title: 'Check the chat first',
+          text: 'Make sure you have chosen the right person or group before you press Send.',
         },
       ],
     },

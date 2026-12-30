@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { alertsLink, seatLink, SEAT_DAYS } from '../lib/evidenceLinks';
 import { ArrowLeft, MapPin, Loader2, Calendar, ExternalLink, Swords } from 'lucide-react';
 import VoterProfilePanel from '../components/VoterProfilePanel';
 import SocialNarrativePanel from '../components/SocialNarrativePanel';
@@ -73,7 +74,7 @@ const AlertItem = ({ alert }) => {
           </div>
         </div>
         <Link
-          to={`/alerts?search=${encodeURIComponent(alert.id || alert._id || '')}`}
+          to={alertsLink({ alert: alert.id || alert._id })}
           className="text-blue-600 hover:text-blue-800"
         >
           <ExternalLink className="h-4 w-4" />
@@ -208,7 +209,7 @@ const MlaProfile = () => {
       .finally(() => { if (!cancelled) setVoterProfileLoading(false); });
 
     // Constituency intel — top issues + recent negative mentions.
-    api.get(`/constituency-intel/${encodeURIComponent(constName)}`, { params: { days: 365 } })
+    api.get(`/constituency-intel/${encodeURIComponent(constName)}`, { params: { days: SEAT_DAYS } })
       .then((res) => {
         if (cancelled) return;
         setTopIssues(res.data?.top_issues || []);
@@ -217,7 +218,7 @@ const MlaProfile = () => {
       .catch(() => { if (!cancelled) { setTopIssues([]); setRecentNegative([]); } });
 
     // Grievances for the constituency (seat-wide on a multi-segment own seat).
-    api.get('/grievances', { params: { ...(seatWide ? {} : { location_city: constName }), limit: 100 } })
+    api.get('/grievances', { params: { ...(seatWide ? {} : { seat: constName }), limit: 100 } })
       .then((res) => { if (!cancelled) setGrievances(Array.isArray(res.data?.grievances) ? res.data.grievances : []); })
       .catch(() => { if (!cancelled) setError('Could not load grievances for this constituency.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -448,7 +449,7 @@ const MlaProfile = () => {
                 <span className="font-medium text-slate-700">{titleCase(viewingSeat)}</span>
               </div>
               <Link
-                to={`/grievances?location=${encodeURIComponent(titleCase(viewingSeat))}`}
+                to={seatLink(titleCase(viewingSeat))}
                 className="text-xs text-blue-600 hover:underline"
               >
                 Open in Grievances →
@@ -491,7 +492,7 @@ const MlaProfile = () => {
                 <span className="font-medium text-slate-700">{titleCase(viewingSeat)}</span>
               </div>
               <Link
-                to={`/alerts?search=${encodeURIComponent(titleCase(viewingSeat))}`}
+                to={alertsLink({ search: titleCase(viewingSeat) })}
                 className="text-xs text-blue-600 hover:underline"
               >
                 Open in Alerts →

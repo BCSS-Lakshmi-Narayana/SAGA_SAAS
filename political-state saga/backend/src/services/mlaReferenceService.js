@@ -152,6 +152,12 @@ const classifyIssues = (text) => {
   return hits;
 };
 
+/** The same test as a pattern, so a list can be filtered to the posts one category counted. Null for an unknown one. */
+const issuePattern = (category) => {
+  const tokens = Object.hasOwn(ISSUE_LEXICON, category) ? ISSUE_LEXICON[category] : null;
+  return tokens && new RegExp(tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
+};
+
 module.exports = {
   AP_MLAS,
   ISSUE_CATEGORIES,
@@ -161,4 +167,5 @@ module.exports = {
   districtForConstituency,
   parseRupees,
   classifyIssues,
+  issuePattern,
 };

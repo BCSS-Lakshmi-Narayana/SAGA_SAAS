@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { mentionsLink } from '../../../lib/evidenceLinks';
 import { X, MessageSquare, ThumbsUp, ThumbsDown, ArrowRight, User, Minus } from 'lucide-react';
 import api from '../../../lib/api';
 
@@ -190,7 +191,7 @@ const APConstituencyPanel = ({ constituencyName, onClose, fromDate, toDate, leve
                 {/* External Links */}
                 <div className="pt-2">
                   <a
-                    href={`/grievances?location=${encodeURIComponent(constituencyName)}`}
+                    href={mentionsLink({ location: constituencyName, from: fromDate, to: toDate })}
                     className="flex items-center justify-center gap-1.5 w-full bg-yellow-600 text-white hover:bg-yellow-700 transition-colors font-semibold text-xs py-2 rounded-xl"
                   >
                     View Content Feed

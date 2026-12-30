@@ -33,12 +33,10 @@
  * colour and never re-derives a stance from a tone, a score or a sign.
  *
  * ═══ LINKS ══════════════════════════════════════════════════════════════════
- * Every figure is a claim, so it links to the rows it was counted from — but
- * only ever with parameters the destination actually reads. In this app that
- * is /grievances (stance · grievance_type · location · handle · search) and
- * /alerts (category · platform · search). Neither reads from/to, so the window
- * is NOT emitted: a link that silently ignores half its query is worse than a
- * link that admits it opens the whole list.
+ * Every figure is a claim, so it links to the rows it was counted from, and the two must be the same
+ * number. The period, the leader, the account and "public posts only" travel with the link as
+ * brief · leader · account · voice, and the list asks the brief which rows it counted
+ * (backend services/brief/briefEvidence.js). The addresses are built in lib/evidenceLinks.js.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -56,6 +54,7 @@ import {
   CircleDot, Layers, ExternalLink,
 } from 'lucide-react';
 import { fetchBrief } from '../lib/briefReport';
+import { alertsLink, mentionsLink, newsLink } from '../lib/evidenceLinks';
 import BriefExportDialog from '../components/brief/BriefExportDialog';
 
 /* ── palette ───────────────────────────────────────────────────────────── */
@@ -91,41 +90,31 @@ const TOPIC_ICONS = {
 const topicIcon = (t) => TOPIC_ICONS[t] || CircleDot;
 
 /* ── evidence links ────────────────────────────────────────────────────── */
-const qs = (obj) => {
-  const u = new URLSearchParams();
-  Object.entries(obj).forEach(([k, v]) => {
-    if (v !== null && v !== undefined && v !== '') u.set(k, String(v));
-  });
-  const q = u.toString();
-  return q ? `?${q}` : '';
-};
 
-/**
- * Only parameters the destination reads are emitted. Grievances.js reads
- * stance · grievance_type · location · handle · search; Alerts.js reads
- * category · platform · search — so an alert link carries no risk filter,
- * because that page has none.
- */
-const LINKS = {
-  mentions: (extra = {}) => {
-    const { topic, stance, location, handle, search } = extra;
-    return `/grievances${qs({ stance, grievance_type: topic, location, handle, search })}`;
-  },
-  // News lives on the Grievances screen behind a tab, so the link says so.
-  articles: () => '/grievances',
-  alerts: () => '/alerts',
-  district: (name) => `/grievances${qs({ location: name })}`,
-};
+const SIDED = 'supportive,opposing';
+
+/** The addresses behind the figures of one view of the page. `scope` is its brief, leader and account. */
+export const linksFor = (scope = {}) => ({
+  /** Public posts, which is what the figures count. */
+  mentions: (filters = {}) => mentionsLink({ ...scope, ...(scope.brief ? { voice: 'public' } : {}), ...filters }),
+  /** Every post of the period, our own accounts and the press included. */
+  everyone: (filters = {}) => mentionsLink({ ...scope, ...filters }),
+  /** All posts of one account, whatever the period. */
+  account: (m) => mentionsLink({ posted_by: m.handle, author: accountLabel(m) }),
+  articles: (filters = {}) => newsLink({ ...scope, ...filters }),
+  alerts: (filters = {}) => alertsLink({ ...scope, ...filters }),
+  district: (name, filters = {}) => mentionsLink({ ...scope, ...(scope.brief ? { voice: 'public' } : {}), district: name, ...filters }),
+});
 
 /** A finding carries where its evidence lives; this turns that into an href. */
-const recLink = (link) => {
+export const recLink = (link, links = linksFor()) => {
   if (!link || !link.page) return null;
-  const { page, topic, stance, district, url } = link;
+  const { page, topic, stance, district, url, leader } = link;
   if (page === 'external') return url || null;
-  if (page === 'district' && district) return LINKS.district(district);
-  if (page === 'articles') return LINKS.articles();
-  if (page === 'alerts') return LINKS.alerts();
-  if (page === 'mentions') return LINKS.mentions({ topic, stance });
+  if (page === 'district' && district) return links.district(district, { stance: 'opposing' });
+  if (page === 'articles') return links.articles();
+  if (page === 'alerts') return links.alerts();
+  if (page === 'mentions') return links.mentions({ topic, stance, about: leader });
   return null;
 };
 
@@ -174,7 +163,9 @@ const stream = (s) => ({
 export const toView = (d) => {
   if (!d) return null;
   const bs = d.by_source || {};
-  const ps = d.principal_sentiment || {};
+  // With a leader chosen the first card is theirs; otherwise it is the main leader's.
+  const chosen = d.leader_profile;
+  const ps = chosen ? { name: chosen.name, role: chosen.role, ...(chosen.sentiment || {}) } : (d.principal_sentiment || {});
   const pa = d.party || {};
   const vc = d.voice?.counts || {};
   const byTopic = new Map((d.issues || []).map((i) => [i.topic, i]));
@@ -191,8 +182,8 @@ export const toView = (d) => {
     min_confident: d.min_confident,
 
     principal: {
-      name: d.principal?.name || ps.name || '—',
-      role: d.principal?.title || ps.role || '',
+      name: (chosen ? chosen.name : d.principal?.name || ps.name) || '—',
+      role: (chosen ? chosen.role : d.principal?.title || ps.role) || '',
       mentions: ps.total || 0,
       pro: ps.supportive || 0,
       anti: ps.opposing || 0,
@@ -799,6 +790,11 @@ export default function IntelligenceBrief() {
   }, [d]);
   const maxLocation = topLocations[0]?.mentions || 1;
 
+  // From the answer on screen, not from the controls: while a new choice loads, the old figures still show.
+  const links = useMemo(() => linksFor({
+    brief: d?.window?.days, leader: raw?.leader || undefined, account: raw?.handle || undefined,
+  }), [d, raw]);
+
   const loadingWhat = [
     leader ? `for ${leader}` : 'across the roster',
     handle ? `from @${handle}` : null,
@@ -858,6 +854,15 @@ export default function IntelligenceBrief() {
                       <span className="font-semibold text-slate-700">{d.scope.seat}</span></> : null}
                     {d.scope.district && d.scope.district !== d.scope.seat
                       ? <> and {d.scope.district} district</> : null}
+                  </>
+                ) : d.scope.kind === 'leader' ? (
+                  <>Posts, articles and alerts about <span className="font-semibold text-slate-700">{p.name}</span></>
+                ) : d.scope.kind === 'account' ? (
+                  <>
+                    Posts and alerts from{' '}
+                    <span className="font-semibold text-slate-700">
+                      {accountLabel(options.handles.find((h) => h.handle === d.scope.handle) || { handle: d.scope.handle })}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -942,7 +947,7 @@ export default function IntelligenceBrief() {
               footer={split(src, 'opposing')} />
             <div className="col-span-2 lg:col-span-1">
               <Kpi label="Alerts" value={n(src.alerts.total)} Icon={Siren} color={RISK.critical} bg="#fef2f2"
-                to={LINKS.alerts()}
+                to={links.alerts()}
                 footer={`${n(src.alerts.opposing)} opposing · ${n(src.alerts.supportive)} supportive`} />
             </div>
           </div>
@@ -978,9 +983,9 @@ export default function IntelligenceBrief() {
             <Spotlight Icon={Layers} accent="#0d9488" eyebrow="Stance by source"
               title="Supportive against opposing" figure={n(comb.total)} unit="took a side">
               <div>
-                <SourceRow Icon={MessageSquare} label="Mentions" stream={src.mentions} to={LINKS.mentions()} />
-                <SourceRow Icon={Newspaper} label="Articles" stream={src.articles} to={LINKS.articles()} />
-                <SourceRow Icon={Siren} label="Alerts" stream={src.alerts} to={LINKS.alerts()} />
+                <SourceRow Icon={MessageSquare} label="Mentions" stream={src.mentions} to={links.mentions({ stance: SIDED })} />
+                <SourceRow Icon={Newspaper} label="Articles" stream={src.articles} to={links.articles({ stance: SIDED })} />
+                <SourceRow Icon={Siren} label="Alerts" stream={src.alerts} to={links.alerts({ stance: SIDED })} />
               </div>
             </Spotlight>
           </div>
@@ -995,12 +1000,12 @@ export default function IntelligenceBrief() {
                   </h3>
                   <div className="flex items-center gap-4">
                     <span className="text-[11.5px] text-slate-400 hidden sm:inline">Open an issue to see its trend</span>
-                    <ViewAll to={LINKS.mentions()} />
+                    <ViewAll to={links.mentions()} />
                   </div>
                 </header>
                 {tracking.map((t) => (
                   <IssueRow key={t.topic} track={t} open={openIssue === t.topic}
-                    evidenceHref={LINKS.mentions({ topic: t.topic })}
+                    evidenceHref={links.mentions({ topic: t.topic })}
                     onToggle={() => setOpenIssue(openIssue === t.topic ? null : t.topic)} />
                 ))}
                 {!tracking.length && (
@@ -1070,7 +1075,7 @@ export default function IntelligenceBrief() {
               <ul className="grid grid-cols-1 lg:grid-cols-2 gap-2 content-start max-h-[330px] overflow-y-auto -mr-1 pr-1">
                 {d.decisions.map((x, i) => {
                   const col = SEV[x.severity] || INK.mute;
-                  const href = recLink(x.link);
+                  const href = recLink(x.link, links);
                   const external = x.link && x.link.page === 'external';
                   return (
                     <li key={`${x.headline}-${i}`} className="rounded-lg p-2.5"
@@ -1148,7 +1153,7 @@ export default function IntelligenceBrief() {
                   {topLocations.map((x) => (
                     <tr key={x.district} className="border-t border-slate-100 hover:bg-slate-50/60">
                       <td className="py-1.5 pr-3">
-                        <Link to={LINKS.district(x.district)}
+                        <Link to={links.district(x.district)}
                           className="text-[12px] text-slate-700 truncate hover:text-indigo-600 block">
                           {placeName(x.district)}
                         </Link>
@@ -1185,7 +1190,7 @@ export default function IntelligenceBrief() {
                   <h3 className="text-[13.5px] font-semibold text-slate-900 flex items-center gap-2">
                     <MessageSquare className="h-4 w-4 text-slate-400" />Recent Mentions
                   </h3>
-                  <ViewAll to={LINKS.mentions()} />
+                  <ViewAll to={links.everyone()} />
                 </header>
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[640px]">
@@ -1216,13 +1221,13 @@ export default function IntelligenceBrief() {
                             </td>
                             <td className="py-2 px-4 text-[11.5px] text-slate-500 truncate max-w-[142px]">
                               {m.handle ? (
-                                <Link to={LINKS.mentions({ handle: m.handle })}
+                                <Link to={links.account(m)}
                                   title={accountLabel(m)} className="hover:text-indigo-600">{accountLabel(m)}</Link>
                               ) : (m.platform || '—')}
                             </td>
                             <td className="hidden xl:table-cell py-2 px-4">
                               {m.topic ? (
-                                <Link to={LINKS.mentions({ topic: m.topic })}
+                                <Link to={links.everyone({ topic: m.topic })}
                                   className="flex items-center gap-1.5 text-[11.5px] text-slate-600 truncate hover:text-indigo-600">
                                   <Ic className="h-3.5 w-3.5 text-slate-400 shrink-0" />{m.topic}
                                 </Link>
@@ -1230,13 +1235,13 @@ export default function IntelligenceBrief() {
                             </td>
                             <td className="py-2 px-4 text-[11.5px] text-slate-500 truncate">
                               {m.district ? (
-                                <Link to={LINKS.mentions({ location: m.district })}
+                                <Link to={links.everyone({ district: m.district })}
                                   className="hover:text-indigo-600 whitespace-nowrap">{placeName(m.district)}</Link>
                               ) : '—'}
                             </td>
                             <td className="py-2 px-4">
                               {STANCE_PARAM[m.stance] ? (
-                                <Link to={LINKS.mentions({ stance: STANCE_PARAM[m.stance] })}>
+                                <Link to={links.everyone({ stance: STANCE_PARAM[m.stance] })}>
                                   <Pill tone={STANCE_TONE[m.stance]}>{STANCE_WORD[m.stance]}</Pill>
                                 </Link>
                               ) : <Pill tone={STANCE_TONE[m.stance]}>{STANCE_WORD[m.stance]}</Pill>}
@@ -1260,7 +1265,7 @@ export default function IntelligenceBrief() {
 
             <div className="lg:col-span-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 lg:grid-rows-[1fr_auto] gap-4">
               <Card Icon={Newspaper} title="Media Stance"
-                action={<ViewAll to={LINKS.articles()} />}>
+                action={<ViewAll to={links.articles()} />}>
                 <ul className="space-y-2.5">
                   {d.outlets.slice(0, 7).map((o) => {
                     const scored = o.positive + o.neutral + o.negative;
@@ -1289,7 +1294,7 @@ export default function IntelligenceBrief() {
                   )}
                 </ul>
               </Card>
-              <Card Icon={Siren} title="Alerts" action={<ViewAll to={LINKS.alerts()} />}>
+              <Card Icon={Siren} title="Alerts" action={<ViewAll to={links.alerts()} />}>
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
                     [Siren, 'Opposing', src.alerts.opposing, NEG],
@@ -1313,7 +1318,7 @@ export default function IntelligenceBrief() {
           </div>
 
           <p className="text-[11px] text-slate-400 pb-2 flex items-center gap-1.5"
-            title={`Our own accounts (${n(d.voice.owned)}), the press (${n(d.voice.news)}) and opposition handles (${n(d.voice.opposition)}) are counted separately. Anything under ${n(d.min_confident)} public posts is marked low volume.`}>
+            title={`Our own accounts (${n(d.voice.owned)}), the press (${n(d.voice.news)}) and opposition handles (${n(d.voice.opposition)}) are counted separately.`}>
             <Info className="h-3.5 w-3.5 shrink-0 text-slate-300" />
             Public voice only — our own accounts, the press and opposition handles are counted separately.
           </p>
@@ -1330,5 +1335,5 @@ export const panels = {
   Kpi, Card, Spotlight, StanceBar, StancePie, Donut, IssueRow, IssueTrend,
 };
 export const helpers = {
-  toView, n, pct, fmtDay, verdict, verdictTone, netColor, signed, topicIcon, recLink, LINKS, shortRole, count, accountLabel, placeName,
+  toView, n, pct, fmtDay, verdict, verdictTone, netColor, signed, topicIcon, recLink, linksFor, shortRole, count, accountLabel, placeName,
 };

@@ -1,5 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
+import { alertsLink } from '../../../lib/evidenceLinks';
 import { AlertTriangle, ShieldAlert, CheckCircle, Clock } from 'lucide-react';
 
 const RISK_ICONS = {
@@ -80,9 +81,7 @@ const APAlertsWidget = ({ data, loading }) => {
               <div
                 key={alert.id || alert._id}
                 onClick={() => {
-                  const authorClean = alert.author_handle || alert.author || '';
-                  const searchVal = authorClean ? (authorClean.startsWith('@') ? authorClean : `@${authorClean}`) : '';
-                  navigate(`/alerts?alertId=${alert.id || alert._id}&search=${encodeURIComponent(searchVal)}`);
+                  navigate(alertsLink({ alert: alert.id || alert._id }));
                 }}
                 className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-100 hover:bg-slate-50 hover:border-yellow-400 cursor-pointer shadow-sm hover:shadow transition-all duration-150"
               >

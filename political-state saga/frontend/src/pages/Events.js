@@ -363,7 +363,8 @@ const Events = () => {
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(380);
   const [isResizing, setIsResizing] = useState(false);
-  const [selectedId, setSelectedId] = useState(null);
+  // `selected` comes from a link to one event, for example in the events report.
+  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location.search).get('selected'));
   const [dashboard, setDashboard] = useState(null);
   const [loadingDashboard, setLoadingDashboard] = useState(false);
   const [creating, setCreating] = useState(false);

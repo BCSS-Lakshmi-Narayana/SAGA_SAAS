@@ -66,7 +66,7 @@ const { getEngine } = require('../services/stance/tenantEngineContext');
 const { classifierFor, registryStats } = require('../services/brief/voiceRegistry');
 const { ourPartyEntity, partyTagTest } = require('../services/brief/ourParty');
 const { adviseAll, adviceStats, ENABLED: ADVICE_ENABLED } = require('../services/recommendationAdviceService');
-const { buildRecommendations } = require('../services/brief/recommendations');
+const { buildRecommendations, tokenise } = require('../services/brief/recommendations');
 const {
   getGrievanceStance, getNewsStance, getAlertStance, LABELS, isSided,
 } = require('../services/stance/labels');
@@ -310,9 +310,10 @@ const countModule = async (model, req, label, dateField, window) => {
  * having. They call this, so the two cannot drift.
  *
  * @param {object} req   an Express request — used for its tenant scope and `query`
+ * @param {boolean} [opts.rowsOnly]  only the rows the figures are counted from, for services/brief/briefEvidence
  * @returns {Promise<object>} the payload GET /api/brief serves
  */
-const buildBrief = async (req) => {
+const buildBrief = async (req, { rowsOnly = false } = {}) => {
   {
     const { from, to, prevFrom, days, custom } = resolveWindow(req.query);
 
@@ -576,15 +577,22 @@ const buildBrief = async (req) => {
       voiceCounts[m._voice] = (voiceCounts[m._voice] || 0) + 1;
     }
 
+    /** One account was chosen: a news article has no account, and an alert has its author's. */
+    const articleMatchesHandle = () => !handleFilter;
+    const alertMatchesHandle = (a) => !handleFilter
+      || String(a.author_handle || '').replace(/^@+/, '').toLowerCase() === handleFilter;
+
     const curNews = newsRows.filter((a) => {
       const t = new Date(a.published_date);
-      return t >= from && t <= to && newsInScope(a) && matchesLeader(a);
+      return t >= from && t <= to && newsInScope(a) && matchesLeader(a) && articleMatchesHandle();
     });
     const prevNews = newsRows.filter((a) => {
       const t = new Date(a.published_date);
-      return t < from && newsInScope(a) && matchesLeader(a);
+      return t < from && newsInScope(a) && matchesLeader(a) && articleMatchesHandle();
     });
-    const curAlerts = alertRows.filter((a) => alertInScope(a) && matchesLeader(a));
+    const curAlerts = alertRows.filter((a) => alertInScope(a) && matchesLeader(a) && alertMatchesHandle(a));
+
+    if (rowsOnly) return { mentions: curMentions, articles: curNews, alerts: curAlerts };
 
     /**
      * ORGANIC ONLY — correction 1, and the single most important line in this file.
@@ -1461,6 +1469,9 @@ const buildBrief = async (req) => {
       geoCoverage: geo_coverage,
       clientInPower: !!engine.clientInPower,
       minConfident: MIN_CONFIDENT,
+      // Our own names are in every post about us, so they say nothing about what a complaint is about.
+      ownNames: tokenise((engine.entityList || []).filter((e) => e.alignment === 'ally')
+        .flatMap((e) => [e.canonical, ...(e.aliases || [])]).join(' ')),
     });
 
     /**
@@ -1606,7 +1617,9 @@ const buildBrief = async (req) => {
        * without it the same screen reads as missing data.
        */
       scope: leaderFilter
-        ? { kind: 'leader', leader: leaderFilter }
+        ? { kind: 'leader', leader: leaderFilter, handle: handleFilter }
+        : handleFilter
+          ? { kind: 'account', handle: handleFilter }
         : principalScoped
           ? {
             kind: 'principal',

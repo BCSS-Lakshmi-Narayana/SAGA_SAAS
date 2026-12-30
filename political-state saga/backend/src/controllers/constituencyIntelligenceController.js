@@ -26,6 +26,7 @@ const { withTenant } = require('../utils/tenantFilter');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const cacheService = require('../services/cacheService');
 const { resolveTenantGeo } = require('../services/tenantGeoService');
+const { grievanceGate, applyGate } = require('../config/displayGate');
 const {
   normalizeConstituencyKey,
   classifyIssues,
@@ -229,7 +230,8 @@ const buildBaseMatch = async (req, days) => {
   // field as the "is tagged" test above, which would otherwise replace it.
   const userMatch = await constituencyMatch(req);
   if (Object.keys(userMatch).length > 0) match.$and = [userMatch];
-  return withTenant(req, match);
+  // A post Mentions still hides, because it has not been analysed yet, is not counted here either.
+  return withTenant(req, applyGate(match, grievanceGate()));
 };
 
 /**
@@ -1047,7 +1049,11 @@ const getComparison = async (req, res) => {
   }
 };
 
+/** The match a seat's own page uses, for the list its figures link to. */
+const seatMatch = async (req, constituency) => buildSeatFilter(req, (await resolveSeat(req, constituency)).name);
+
 module.exports = {
+  seatMatch,
   getLeaderboard,
   getSummary,
   getConstituencyDetail,

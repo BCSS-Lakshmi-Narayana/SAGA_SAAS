@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { seatLink } from '../lib/evidenceLinks';
 import {
   LineChart, Line, XAxis, YAxis, Tooltip as RTooltip, ResponsiveContainer, CartesianGrid,
 } from 'recharts';
@@ -10,6 +11,9 @@ import {
 import { Card } from './ui/card';
 import api from '../lib/api';
 import ConstituencyHeatMap from './ConstituencyHeatMap';
+
+/** The days this panel counts. */
+const NARRATIVE_DAYS = 30;
 
 const fmtNum = (n) => (n || n === 0) ? Number(n).toLocaleString('en-IN') : '—';
 const fmtShort = (n) => {
@@ -73,7 +77,7 @@ const SocialNarrativePanel = ({ constituency, dense = false, sectionNumber }) =>
     setLoading(true);
     (async () => {
       try {
-        const res = await api.get(`/constituency-intel/${encodeURIComponent(constituency)}/narrative`, { params: { days: 30 } });
+        const res = await api.get(`/constituency-intel/${encodeURIComponent(constituency)}/narrative`, { params: { days: NARRATIVE_DAYS } });
         if (!cancelled) setData(res.data || null);
       } catch (_e) {
         if (!cancelled) setData(null);
@@ -282,7 +286,7 @@ const SocialNarrativePanel = ({ constituency, dense = false, sectionNumber }) =>
                 </div>
               ))
             )}
-            <Link to={`/grievances?location=${encodeURIComponent(constituency)}`} className="inline-flex items-center gap-1 text-[11px] font-medium text-white/90 hover:text-white pt-1">
+            <Link to={seatLink(constituency, {}, NARRATIVE_DAYS)} className="inline-flex items-center gap-1 text-[11px] font-medium text-white/90 hover:text-white pt-1">
               View detailed grievances <ArrowRight className="h-3 w-3" />
             </Link>
           </div>

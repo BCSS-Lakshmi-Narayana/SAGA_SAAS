@@ -2,6 +2,7 @@ import React, { useState, useEffect, lazy, Suspense, useRef, useMemo, useCallbac
 // ...existing imports...
 import ReactPlayer from 'react-player';
 import { Link, useNavigate } from 'react-router-dom';
+import { alertsLink, mentionsLink } from '../lib/evidenceLinks';
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer } from 'recharts';
 import {
   Shield, AlertTriangle, Send,
@@ -172,7 +173,7 @@ const LeaderSentimentCard = ({ tenant, scope, distribution, onViewDetail }) => {
           ) : rows.map((row) => {
             const rowPct = total ? Math.round((row.value / total) * 100) : 0;
             return (
-              <Link key={row.key} to={`/grievances?sentiment=${row.sentiment}`} className="block group">
+              <Link key={row.key} to={mentionsLink({ sentiment: row.sentiment })} className="block group">
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
@@ -1129,11 +1130,14 @@ const Dashboard = () => {
                 const normalizedName = canonicalizeTopicName(topic?.name);
                 const count = Number(topic?.count) || 0;
                 if (!normalizedName || count <= 0) return acc;
-                acc[normalizedName] = (acc[normalizedName] || 0) + count;
+                // One row can stand for several stored names, and its link must open all of them.
+                const row = acc[normalizedName] || (acc[normalizedName] = { count: 0, stored: [] });
+                row.count += count;
+                row.stored.push(topic.name);
                 return acc;
               }, {});
               const topics = Object.entries(mergedTopicMap)
-                .map(([name, count]) => ({ name, count }))
+                .map(([name, row]) => ({ name, count: row.count, stored: row.stored.join(',') }))
                 .sort((a, b) => b.count - a.count);
               const total = topics.reduce((s, t) => s + t.count, 0);
 
@@ -1208,7 +1212,7 @@ const Dashboard = () => {
                         return (
                           <Link
                             key={topic.name}
-                            to={`/grievances?grievance_type=${encodeURIComponent(topic.name)}`}
+                            to={mentionsLink({ grievance_type: topic.stored })}
                             className="flex items-center gap-2 px-2 py-1 rounded hover:bg-violet-50 dark:hover:bg-violet-500/5 transition-colors group cursor-pointer"
                           >
                             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
@@ -1237,7 +1241,7 @@ const Dashboard = () => {
                     <div className="p-1.5 bg-rose-500/10 rounded-lg">
                       <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
                     </div>
-                    <Link to={`/alerts?status=${alertType}`} className="text-xs font-semibold hover:underline">
+                    <Link to={alertsLink({ status: alertType, platform: alertPlatform })} className="text-xs font-semibold hover:underline">
                       Alerts
                     </Link>
                   </div>

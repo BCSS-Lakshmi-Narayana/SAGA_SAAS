@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { alertsLink, profileUrl } from '../lib/evidenceLinks';
 import api, { BACKEND_URL } from '../lib/api';
 import {
   Plus, Trash2, Youtube, Twitter, Instagram, Facebook,
@@ -439,7 +440,7 @@ const RiskBadge = ({ level, score }) => {
 const Sources = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { hasFeatureAccess } = useRbac();
+  const { hasAccess, hasFeatureAccess } = useRbac();
   // Embedded under Settings > Profiles: gate "Add Profile" by the granular
   // settings feature. Standalone /sources route: page-level access already
   // covers it, so admins/anyone reaching the page can add.
@@ -1097,7 +1098,7 @@ const Sources = () => {
                     </div>
                     <div className="h-8 w-px bg-slate-200 mx-1" />
                     <Button variant="ghost" size="sm" className="text-blue-600 hover:text-blue-700 hover:bg-blue-50 font-medium h-9 gap-2"
-                      onClick={() => { if (selectedSource?.identifier) { navigate(`/alerts?status=reports&handle=${encodeURIComponent(selectedSource.identifier)}`); } }}>
+                      onClick={() => { if (selectedSource?.identifier) { navigate(alertsLink({ status: 'escalated', search: selectedSource.identifier })); } }}>
                       View History <ExternalLink className="h-3.5 w-3.5" />
                     </Button>
                   </div>
@@ -1414,9 +1415,7 @@ const Sources = () => {
               icon={FileText}
               color="bg-emerald-600"
               onClick={() => {
-                const params = new URLSearchParams();
-                if (platformFilter !== 'all') params.set('platform', platformFilter);
-                navigate(`/alerts?${params.toString()}`);
+                navigate(alertsLink({ platform: platformFilter }));
               }}
             />
             <MetricCard
@@ -1425,10 +1424,7 @@ const Sources = () => {
               icon={ShieldAlert}
               color="bg-red-500"
               onClick={() => {
-                const params = new URLSearchParams();
-                if (platformFilter !== 'all') params.set('platform', platformFilter);
-                params.set('category', 'high');
-                navigate(`/alerts?${params.toString()}`);
+                navigate(alertsLink({ platform: platformFilter, risk: 'high' }));
               }}
             />
             <MetricCard
@@ -1437,10 +1433,7 @@ const Sources = () => {
               icon={ShieldCheck}
               color="bg-amber-500"
               onClick={() => {
-                const params = new URLSearchParams();
-                if (platformFilter !== 'all') params.set('platform', platformFilter);
-                params.set('category', 'medium');
-                navigate(`/alerts?${params.toString()}`);
+                navigate(alertsLink({ platform: platformFilter, risk: 'medium' }));
               }}
             />
           </div>
@@ -1563,6 +1556,12 @@ const Sources = () => {
                     const isSelected = selectedSet.has(source.id);
                     return (
                       <TableRow key={source.id} className={`group cursor-pointer transition-colors ${isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50/50'}`} onClick={async () => {
+                        // The profile page is open only to some users; the others go to the account itself.
+                        if (!hasAccess('/person-of-interest')) {
+                          const url = profileUrl(source.platform, source.identifier);
+                          if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                          return;
+                        }
                         try {
                           const res = await api.get(`/poi/by-source/${source.id}?handle=${encodeURIComponent(source.identifier)}&platform=${source.platform}`);
                           if (res.data?._id) {

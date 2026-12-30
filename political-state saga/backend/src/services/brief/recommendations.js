@@ -119,7 +119,7 @@ const tokenise = (text) => {
  * Counted once per POST, not once per occurrence: otherwise a single account repeating
  * itself sets the theme for the whole issue.
  */
-const themesOf = (docs, limit = 4, { exclude = '' } = {}) => {
+const themesOf = (docs, limit = 4, { exclude = '', names = [] } = {}) => {
   /**
    * `exclude` is the label the themes will be printed UNDER — a topic or a district.
    *
@@ -128,7 +128,7 @@ const themesOf = (docs, limit = 4, { exclude = '' } = {}) => {
    * scheme, the amount, the thing that actually broke. So a term that is part of the
    * heading is dropped rather than ranked.
    */
-  const skip = new Set();
+  const skip = new Set(names);
   const label = String(exclude || '').toLowerCase();
   if (label) {
     skip.add(label.replace(/[^a-z0-9]/g, ''));
@@ -219,6 +219,7 @@ const buildRecommendations = ({
   geoCoverage = {},
   clientInPower = false,
   minConfident = 40,
+  ownNames = [],
 } = {}) => {
   const out = [];
   const add = (r) => {
@@ -336,7 +337,7 @@ const buildRecommendations = ({
     const track = issueTracking.find((t) => t.topic === i.topic);
     const worsening = track?.direction === 'worsening';
     const losingVoice = i.opposition_posts > i.our_posts;
-    const themes = themesOf(posts, 4, { exclude: i.topic });
+    const themes = themesOf(posts, 4, { exclude: i.topic, names: ownNames });
 
     add({
       kind: 'issue',
@@ -371,7 +372,7 @@ const buildRecommendations = ({
     const adverse = d.news_adverse + d.social_adverse;
     if (adverse < 3) continue;
     const posts = opposingWhere((m) => m.detected_location?.district === d.district);
-    const themes = themesOf(posts, 3, { exclude: d.district });
+    const themes = themesOf(posts, 3, { exclude: d.district, names: ownNames });
     add({
       kind: 'district',
       key: `district:${d.district}`,
@@ -405,7 +406,7 @@ const buildRecommendations = ({
       const t = d.analysis?.target_entity_canonical || d.analysis?.target_entity;
       return t && String(t).toLowerCase() === String(m.name).toLowerCase();
     });
-    const themes = themesOf(posts, 3, { exclude: m.name });
+    const themes = themesOf(posts, 3, { exclude: m.name, names: ownNames });
     add({
       kind: 'leader',
       key: `leader:${m.name}`,

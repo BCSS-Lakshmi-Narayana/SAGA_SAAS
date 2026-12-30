@@ -26,6 +26,7 @@ import {
 } from '../components/ui/select';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
+import { briefOf, briefLabel } from '../lib/evidenceLinks';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
@@ -181,6 +182,14 @@ const RobustVideoPlayer = ({ selectedMedia, selectedGrievance, getProxiedMediaUr
 /* ═══════════════════════════════════════════════════════════════ */
 /*                       MAIN COMPONENT                          */
 /* ═══════════════════════════════════════════════════════════════ */
+/** One active filter above the list, with a cross to take it away. */
+const FilterChip = ({ className = '', onClear, children }) => (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold text-[11px] ${className}`}>
+        {children}
+        <button type="button" onClick={onClear} aria-label="Remove this filter" className="ml-0.5 hover:opacity-70">&times;</button>
+    </span>
+);
+
 const Grievances = () => {
     const { hasFeatureAccess } = useRbac();
     const { politicianName, locationConfig } = useTenant();
@@ -810,7 +819,13 @@ const Grievances = () => {
         return normalizedTopic;
     }, [normalizeTopicFilterLabel]);
 
-    const [selectedHandle, setSelectedHandle] = useState(() => searchParams.get('posted_by') || searchParams.get('handle') || null);
+    // Two different questions: `selectedHandle` is the account a post tags, `authorFilter` the account that wrote it.
+    const [selectedHandle, setSelectedHandle] = useState(() => searchParams.get('handle') || null);
+    const [authorFilter, setAuthorFilter] = useState(() => searchParams.get('posted_by') || null);
+    const [issueFilter, setIssueFilter] = useState(() => searchParams.get('topic') || null);
+    const [aboutFilter, setAboutFilter] = useState(() => searchParams.get('about') || null);
+    const [civicFilter, setCivicFilter] = useState(() => searchParams.get('civic_issue') || null);
+    const [seatFilter, setSeatFilter] = useState(() => searchParams.get('seat') || null);
     const [sentimentFilter, setSentimentFilter] = useState(() => searchParams.get('sentiment') || null);
     /**
      * Stance filter — SEPARATE from sentimentFilter above, deliberately.
@@ -885,7 +900,7 @@ const Grievances = () => {
         const urlSearch = searchParams.get('search') || '';
         const urlLocation = searchParams.get('location') || null;
         const urlSentiment = searchParams.get('sentiment') || null;
-        const urlHandle = searchParams.get('posted_by') || searchParams.get('handle') || null;
+        const urlHandle = searchParams.get('handle') || null;
         const urlTopic = normalizeTopicFilterLabel(searchParams.get('grievance_type'));
         const urlAnalysisCategory = searchParams.get('analysis_category') || null;
 
@@ -895,7 +910,31 @@ const Grievances = () => {
         setSelectedHandle(urlHandle);
         setTopicFilter(urlTopic);
         setAnalysisCategoryFilter(urlAnalysisCategory);
+        setAuthorFilter(searchParams.get('posted_by') || null);
+        setIssueFilter(searchParams.get('topic') || null);
+        setAboutFilter(searchParams.get('about') || null);
+        setCivicFilter(searchParams.get('civic_issue') || null);
+        setSeatFilter(searchParams.get('seat') || null);
+        setStanceFilter(searchParams.get('stance') || null);
+        setReviewFilter(searchParams.get('needs_review') || null);
+
+        // A platform or a period is set only when the link names one; otherwise the reader's own choice stays.
+        const urlPlatform = searchParams.get('platform');
+        if (urlPlatform) setNavbarPlatform(urlPlatform);
+        if (urlPlatform === 'rss') setRssStance(searchParams.get('stance') || 'all');
+        const day = (v, end) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? new Date(`${v}T${end ? '23:59:59.999' : '00:00:00'}`) : null);
+        const from = day(searchParams.get('from'));
+        const to = day(searchParams.get('to'), true);
+        if (from || to) setDateRange({ from, to });
     }, [searchParams, normalizeTopicFilterLabel]);
+
+    // Set by the link that opened the page, so they are read from the address and cleared with it.
+    const briefScope = useMemo(() => briefOf(searchParams), [searchParams]);
+    const candidateScope = searchParams.get('candidate_id');
+    const placeScope = useMemo(() => {
+        const place = { district: searchParams.get('district'), city: searchParams.get('city') };
+        return place.district || place.city ? place : null;
+    }, [searchParams]);
 
     useEffect(() => {
         const targetId = searchParams.get('id');
@@ -1075,7 +1114,7 @@ const Grievances = () => {
         if (!navbarStatus) return;
         fetchDashboardStats();
         fetchGrievances();
-    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
+    }, [activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus, selectedHandle, authorFilter, issueFilter, aboutFilter, civicFilter, seatFilter, briefScope, placeScope, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter, searchParams.get('candidate_id')]);
 
     // Header Refresh button. The three views are mutually exclusive, so reload the
     // stat tiles (always on screen via the top navbar) plus whichever list is
@@ -1098,7 +1137,7 @@ const Grievances = () => {
         await Promise.all(jobs);
     }, [
         activeTab, platformFilter, dateRange, debouncedSearch, navbarPlatform, navbarStatus,
-        selectedHandle, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter,
+        selectedHandle, authorFilter, issueFilter, aboutFilter, civicFilter, seatFilter, briefScope, placeScope, sentimentFilter, stanceFilter, reviewFilter, topicFilter, analysisCategoryFilter, locationFilter,
         searchParams.get('candidate_id'), canAccessGrievanceReports,
         rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo
     ]);
@@ -1121,6 +1160,7 @@ const Grievances = () => {
                     leader_seat: rssLeaderSeat !== 'all' ? rssLeaderSeat : undefined,
                     startDate:   rssFrom || undefined,
                     endDate:     rssTo   || undefined,
+                    ...briefScope,
                 },
             });
             const { articles = [], pagination, can_delete } = res.data;
@@ -1134,7 +1174,7 @@ const Grievances = () => {
             setRssLoading(false);
             setRssLoadingMore(false);
         }
-    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo]);
+    }, [rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo, briefScope]);
 
     // Filter options come from the tenant's own articles, so they stay in step
     // with whatever the pipeline has actually detected/classified.
@@ -1184,6 +1224,7 @@ const Grievances = () => {
                         leader_seat: rssLeaderSeat  !== 'all' ? rssLeaderSeat  : undefined,
                         startDate:   rssFrom || undefined,
                         endDate:     rssTo   || undefined,
+                        ...briefScope,
                     },
                 });
                 const { articles = [], pagination, can_delete } = res.data;
@@ -1207,7 +1248,7 @@ const Grievances = () => {
             } catch (_) {}
         }, 30000); // poll every 30 seconds
         return () => clearInterval(rssPollTimer.current);
-    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo]);
+    }, [navbarPlatform, rssSearch, rssLocation, rssCategory, rssSourceType, rssSentiment, rssStance, rssLeaderSeat, rssFrom, rssTo, briefScope]);
 
     const fetchSources = async () => {
         setSourcesLoading(true);
@@ -1315,6 +1356,13 @@ const Grievances = () => {
                 params.platform = platformFilter;
             }
             if (selectedHandle) params.handle = selectedHandle;
+            if (authorFilter) params.posted_by_handle = authorFilter;
+            if (issueFilter) params.topic = issueFilter;
+            if (aboutFilter) params.about = aboutFilter;
+            if (civicFilter) params.civic_issue = civicFilter;
+            if (seatFilter) params.seat = seatFilter;
+            if (briefScope) Object.assign(params, briefScope);
+            if (placeScope) Object.assign(params, { district: placeScope.district || undefined, city: placeScope.city || undefined });
             if (sentimentFilter) params.sentiment = sentimentFilter;
             if (stanceFilter) params.stance = stanceFilter;
             if (reviewFilter) params.needs_review = reviewFilter;
@@ -1887,6 +1935,25 @@ const Grievances = () => {
         setNavbarStatus('total');
         setSelectedHandle(null);
         setLocationFilter(null);
+        setAuthorFilter(null);
+        setIssueFilter(null);
+        setAboutFilter(null);
+        setCivicFilter(null);
+        setSeatFilter(null);
+        setSentimentFilter(null);
+        setStanceFilter(null);
+        setReviewFilter(null);
+        setTopicFilter(null);
+        setAnalysisCategoryFilter(null);
+        setRssStance('all');
+        // The address goes too, or the same link would do nothing the next time it is clicked.
+        if ([...searchParams.keys()].length) setSearchParams({}, { replace: true });
+    };
+    /** Takes away what the address asks for (the brief, a candidate) and keeps the other filters in it. */
+    const dropFromAddress = (...keys) => {
+        const next = new URLSearchParams(searchParams);
+        keys.forEach((k) => next.delete(k));
+        setSearchParams(next, { replace: true });
     };
 
     const leaderRows = useMemo(() => {
@@ -1906,13 +1973,15 @@ const Grievances = () => {
     const openSentimentLeaderPosts = useCallback((row) => {
         if (!row?.handle) return;
         setSentimentFilter(sentimentLeadersTab === 'moderate' ? 'neutral' : sentimentLeadersTab);
-        setSelectedHandle(String(row.handle || '').replace(/^@/, ''));
+        setSelectedHandle(null);
+        setAuthorFilter(String(row.handle || '').replace(/^@/, ''));
         setPlatformFilter(row.platform || 'all');
         setNavbarStatus('total');
         setSentimentLeadersOpen(false);
     }, [sentimentLeadersTab]);
 
-    const hasActiveFilters = platformFilter !== 'all' || dateRange.from || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle || locationFilter;
+    const hasActiveFilters = platformFilter !== 'all' || dateRange.from || debouncedSearch || navbarPlatform !== 'all' || navbarStatus !== 'total' || selectedHandle || locationFilter
+        || authorFilter || issueFilter || aboutFilter || civicFilter || seatFilter || briefScope || placeScope || candidateScope || sentimentFilter || stanceFilter || reviewFilter || topicFilter || analysisCategoryFilter;
 
     // Anything on the page still in flight. Changing a filter refetches several
     // sections at once, so the header shows one indicator for all of them rather
@@ -2306,9 +2375,50 @@ const Grievances = () => {
             />
 
             {/* Dashboard Filter Banner */}
-            {(sentimentFilter || stanceFilter || reviewFilter || selectedHandle || topicFilter || analysisCategoryFilter || locationFilter) && (
-                <div className="mx-2 mt-2 flex items-center gap-2 px-3 py-2 bg-violet-50 border border-violet-200 rounded-lg text-xs">
+            {(sentimentFilter || stanceFilter || reviewFilter || selectedHandle || authorFilter || issueFilter || aboutFilter || civicFilter || seatFilter || briefScope || placeScope || candidateScope || topicFilter || analysisCategoryFilter || locationFilter) && (
+                <div className="mx-2 mt-2 flex flex-wrap items-center gap-2 px-3 py-2 bg-violet-50 border border-violet-200 rounded-lg text-xs">
                     <span className="text-violet-700 font-medium">Filtered by:</span>
+                    {briefScope && (
+                        <FilterChip className="bg-indigo-100 text-indigo-700" onClear={() => dropFromAddress('brief', 'leader', 'account', 'voice')}>
+                            {briefLabel(briefScope)}
+                        </FilterChip>
+                    )}
+                    {candidateScope && (
+                        <FilterChip className="bg-indigo-100 text-indigo-700" onClear={() => dropFromAddress('candidate_id')}>The selected candidate</FilterChip>
+                    )}
+                    {issueFilter && (
+                        <FilterChip className="bg-teal-100 text-teal-700" onClear={() => setIssueFilter(null)}>{issueFilter}</FilterChip>
+                    )}
+                    {placeScope && (
+                        <FilterChip className="bg-blue-100 text-blue-700" onClear={() => dropFromAddress('district', 'city')}>
+                            {[placeScope.city, placeScope.district && `${placeScope.district} district`].filter(Boolean).join(', ')}
+                        </FilterChip>
+                    )}
+                    {seatFilter && (
+                        <FilterChip className="bg-blue-100 text-blue-700" onClear={() => setSeatFilter(null)}>{seatFilter} constituency</FilterChip>
+                    )}
+                    {civicFilter && (
+                        <FilterChip className="bg-teal-100 text-teal-700" onClear={() => setCivicFilter(null)}>
+                            <span className="capitalize">{civicFilter.replace(/_/g, ' ')}</span>
+                        </FilterChip>
+                    )}
+                    {aboutFilter && (
+                        <FilterChip className="bg-slate-100 text-slate-700" onClear={() => setAboutFilter(null)}>About {aboutFilter}</FilterChip>
+                    )}
+                    {authorFilter && (
+                        <FilterChip className="bg-slate-100 text-slate-700" onClear={() => setAuthorFilter(null)}>
+                            Posted by {(searchParams.get('posted_by') === authorFilter && searchParams.get('author')) || authorFilter}
+                        </FilterChip>
+                    )}
+                    {stanceFilter && (
+                        <FilterChip onClear={() => { setStanceFilter(null); setRssStance('all'); }}
+                            className={stanceFilter === 'supportive' ? 'bg-emerald-100 text-emerald-700' : stanceFilter === 'opposing' ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-700'}>
+                            <span className="capitalize">{stanceFilter.includes(',') ? 'Took a side' : stanceFilter}</span>
+                        </FilterChip>
+                    )}
+                    {reviewFilter && (
+                        <FilterChip className="bg-amber-100 text-amber-700" onClear={() => setReviewFilter(null)}>{reviewFilter === 'false' ? 'Confident only' : 'Needs review'}</FilterChip>
+                    )}
                     {sentimentFilter && (
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold text-[11px] ${
                             sentimentFilter === 'negative' ? 'bg-red-100 text-red-700' :
@@ -2326,7 +2436,7 @@ const Grievances = () => {
                     )}
                     {topicFilter && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-100 text-teal-700 font-semibold text-[11px]">
-                            {topicFilter}
+                            {[...new Set(topicFilter.split(',').map(normalizeTopicFilterLabel))].join(' and ')}
                             <button type="button" onClick={() => setTopicFilter(null)} className="ml-0.5 hover:opacity-70">&times;</button>
                         </span>
                     )}
@@ -2344,7 +2454,7 @@ const Grievances = () => {
                     )}
                     <button
                         type="button"
-                        onClick={() => { setSentimentFilter(null); setSelectedHandle(null); setTopicFilter(null); setAnalysisCategoryFilter(null); setLocationFilter(null); }}
+                        onClick={clearFilters}
                         className="ml-auto text-violet-600 hover:text-violet-800 font-medium"
                     >
                         Clear all

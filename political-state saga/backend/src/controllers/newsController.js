@@ -15,6 +15,8 @@ const {
   resolveTenantLanguages, labelFor, isLanguageAllowed, detectScriptLanguage, UNKNOWN_CODE,
 } = require('../services/tenantLanguageService');
 const PoliticalEntity = require('../models/PoliticalEntity');
+const { applyBriefEvidence, briefDays } = require('../services/brief/briefEvidence');
+const { startOfIndiaDay, endOfIndiaDay } = require('../utils/indiaDay');
 
 /**
  * How many roster aliases one seat's leader filter will use.
@@ -28,20 +30,8 @@ const LEADER_ALIAS_CAP = 20;
 /** Anchored, case-insensitive match on a stored name. */
 const exactRe = (v) => new RegExp(`^${escapeRegex(String(v || ''))}$`, 'i');
 
-/**
- * Inclusive day bounds for the date-range filter.
- *
- * A bare YYYY-MM-DD is treated as that whole day in UTC. Letting `new Date()`
- * parse it gives midnight UTC, so an end bound of 2026-12-16 would otherwise
- * exclude everything published THAT day — the day the operator just asked for.
- */
-const parseDateBound = (raw, { end = false } = {}) => {
-  const value = String(raw || '').trim();
-  if (!value) return null;
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
-  const d = new Date(dateOnly && end ? `${value}T23:59:59.999Z` : value);
-  return Number.isNaN(d.getTime()) ? null : d;
-};
+/** Inclusive day bounds for the date-range filter: whole days in India, like every other page. */
+const parseDateBound = (raw, { end = false } = {}) => (end ? endOfIndiaDay(raw) : startOfIndiaDay(raw));
 
 // Default language BUCKETS seeded once per tenant (English + Telugu, matching
 // AP.Blura.Saga). These are empty sections only — NO keywords are ever seeded.
@@ -188,6 +178,12 @@ exports.getArticles = async (req, res) => {
       filter.$and = [...(filter.$and || []), userMatch];
     }
 
+    // The brief's own articles are shown whole: also those not scored yet, and those from an excluded site.
+    if (briefDays(req.query)) {
+      delete filter.source_domain;
+      await applyBriefEvidence(req, filter, 'articles');
+    }
+
     const pageNum  = Math.max(1, parseInt(page, 10));
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10)));
     const skip     = (pageNum - 1) * limitNum;
@@ -205,7 +201,7 @@ exports.getArticles = async (req, res) => {
      * newsGate() returns null when the gate is off or this tenant's line has not
      * resolved, and applyGate then changes nothing.
      */
-    Object.assign(filter, applyGate(filter, newsGate()));
+    if (!briefDays(req.query)) Object.assign(filter, applyGate(filter, newsGate()));
 
     const sentimentBase = { ...filter };
     delete sentimentBase['analysis.sentiment'];

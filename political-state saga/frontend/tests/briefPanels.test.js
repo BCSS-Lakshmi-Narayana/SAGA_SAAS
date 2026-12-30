@@ -403,36 +403,50 @@ test('an issue row prints its topic, its volume and its net', () => {
 });
 
 /* ════════════════════════════════════════════════════════════════════════════════════
-   E. LINKS ONLY CLAIM FILTERS THE DESTINATION APPLIES
+   E. A LINK OPENS THE ROWS ITS FIGURE COUNTED
    ════════════════════════════════════════════════════════════════════════════════════ */
 
-test('a mentions link carries only parameters Grievances.js reads', () => {
-  /**
-   * Grievances.js reads stance · grievance_type · location · handle · search and nothing
-   * else. It has no from/to, so emitting the window would silently widen every
-   * drill-down to all time while the link implied the brief's period.
-   */
-  const href = helpers.LINKS.mentions({ topic: 'Water Supply', stance: 'opposing' });
+const paramsOf = (href) => new URLSearchParams(href.split('?')[1] || '');
+const scoped = helpers.linksFor({ brief: 30, leader: 'A Leader' });
+
+test('an issue link carries the issue, the period, the leader and "public posts only"', () => {
+  const href = scoped.mentions({ topic: 'Water Supply', stance: 'opposing' });
   assert.ok(href.startsWith('/grievances?'));
-  const params = new URLSearchParams(href.split('?')[1]);
-  assert.equal(params.get('grievance_type'), 'Water Supply');
-  assert.equal(params.get('stance'), 'opposing');
-  for (const dead of ['from', 'to', 'days', 'topic', 'leader']) {
-    assert.equal(params.has(dead), false, `the link carries "${dead}", which the page ignores`);
-  }
+  assert.deepEqual(Object.fromEntries(paramsOf(href)), {
+    brief: '30', leader: 'A Leader', voice: 'public', topic: 'Water Supply', stance: 'opposing',
+  });
+  // The kind of complaint is another list with other names: a topic sent there opened an empty page.
+  assert.equal(paramsOf(href).has('grievance_type'), false);
 });
 
 test('a link never carries an empty query parameter', () => {
-  // `?stance=&grievance_type=` would filter the mentions page to nothing and read as
-  // "no posts" rather than as "no filter".
-  const href = helpers.LINKS.mentions({ stance: 'opposing', topic: '' });
-  assert.equal(href.includes('grievance_type='), false, 'an empty filter must be dropped');
-  assert.ok(href.includes('stance=opposing'));
+  const href = scoped.mentions({ stance: 'opposing', topic: '' });
+  assert.equal(paramsOf(href).has('topic'), false, 'an empty filter must be dropped');
 });
 
-test('an alerts link carries no filter, because Alerts.js applies none of them', () => {
-  // Alerts.js reads category · platform · search only — not risk_level, not stance.
-  assert.equal(helpers.LINKS.alerts(), '/alerts');
+test('recent mentions list every voice, so their links do not ask for public posts only', () => {
+  assert.equal(paramsOf(scoped.everyone({ topic: 'Water Supply' })).has('voice'), false);
+});
+
+test('an account link asks who wrote the post, not who was tagged in it', () => {
+  const p = paramsOf(scoped.account({ handle: 'someone', platform: 'x' }));
+  assert.equal(p.get('posted_by'), 'someone');
+  assert.equal(p.has('handle'), false);
+});
+
+test('alerts and articles open on the same period', () => {
+  assert.equal(paramsOf(scoped.alerts()).get('brief'), '30');
+  assert.equal(paramsOf(scoped.articles()).get('platform'), 'rss');
+});
+
+test('with a leader chosen, the first card is theirs', () => {
+  const v = helpers.toView({ ...BRIEF, leader_profile: { name: 'B Leader', role: 'MLA', sentiment: { total: 7, supportive: 4, opposing: 1, net: 60, confident: true } } });
+  assert.equal(v.principal.name, 'B Leader');
+  assert.equal(v.principal.role, 'MLA');
+  assert.equal(v.principal.mentions, 7);
+  const none = helpers.toView({ ...BRIEF, leader_profile: { name: 'C Leader', sentiment: null } });
+  assert.equal(none.principal.name, 'C Leader');
+  assert.equal(none.principal.mentions, 0);
 });
 
 test('a finding link resolves to a real route or to null, never to a dead one', () => {

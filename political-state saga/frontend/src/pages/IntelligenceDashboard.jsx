@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { alertsLink, mentionsLink, profileUrl } from '../lib/evidenceLinks';
 import { motion } from 'framer-motion';
 import '@fontsource/noto-sans-telugu';
 import {
@@ -1246,7 +1247,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
               <div className="relative h-[140px] mb-2">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie data={riskDist} dataKey="value" nameKey="name" innerRadius={38} outerRadius={60} paddingAngle={3} cornerRadius={3} className="cursor-pointer" onClick={(entry) => { if (entry?._raw) navigate(`/alerts?category=${encodeURIComponent(entry._raw)}`); }}>
+                    <Pie data={riskDist} dataKey="value" nameKey="name" innerRadius={38} outerRadius={60} paddingAngle={3} cornerRadius={3} className="cursor-pointer" onClick={(entry) => { if (entry?._raw) navigate(alertsLink({ risk: entry._raw })); }}>
                       {riskDist.map(e => <Cell key={e.name} fill={e.color} stroke="white" strokeWidth={2} />)}
                     </Pie>
                     <Tooltip content={<ChartTooltip />} />
@@ -1262,7 +1263,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
             {/* Risk legend */}
             <div className="space-y-1 mb-3">
               {riskDist.map(r => (
-                <button key={r.name} type="button" onClick={() => navigate(`/alerts?category=${encodeURIComponent(r._raw)}`)} className="flex w-full items-center justify-between px-1.5 py-1 rounded-md transition-colors hover:bg-slate-50 group cursor-pointer">
+                <button key={r.name} type="button" onClick={() => navigate(alertsLink({ risk: r._raw }))} className="flex w-full items-center justify-between px-1.5 py-1 rounded-md transition-colors hover:bg-slate-50 group cursor-pointer">
                   <div className="flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-full" style={{ backgroundColor: r.color }} />
                     <span className="text-[11px] font-medium text-slate-600 group-hover:text-slate-900">{r.name}</span>
@@ -1472,11 +1473,9 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
                                 <tr key={source._id || source.id || idx} className="border-b border-slate-100 transition-colors hover:bg-slate-50 cursor-pointer" onClick={() => {
                                   const handle = source.identifier;
                                   const platform = source._normPlatform;
-                                  if (platform === 'x') navigate(`/x-monitor?handle=${encodeURIComponent(handle)}`);
-                                  else if (platform === 'instagram') navigate(source.id ? `/instagram-monitor/${source.id}` : '/instagram-monitor');
-                                  else if (platform === 'youtube') navigate('/youtube-monitor');
-                                  else if (platform === 'facebook') navigate('/facebook-monitor');
-                                  else navigate(`/alerts?search=${encodeURIComponent(handle)}`);
+                                  const url = profileUrl(platform, handle);
+                                  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                                  else navigate(alertsLink({ search: handle }));
                                   setProfilesModalOpen(false);
                                 }}>
                                   <td className="px-3 py-2.5 text-[11px] font-medium text-slate-400 tabular-nums">{idx + 1}</td>
@@ -1687,7 +1686,7 @@ const AlertsIntelligence = ({ data, dateFrom, dateTo }) => {
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => { setTopKeywordsModalOpen(false); navigate(`/alerts?search=${encodeURIComponent(kw.keyword)}`); }}
+                      onClick={() => { setTopKeywordsModalOpen(false); navigate(alertsLink({ search: kw.keyword })); }}
                       className="w-full text-left group rounded-xl border border-slate-200 bg-white px-4 py-3 transition-all hover:border-amber-300 hover:shadow-md hover:bg-amber-50/30 cursor-pointer"
                     >
                       <div className="flex items-center justify-between mb-1.5">
@@ -2508,10 +2507,8 @@ const GrievancesIntelligence = ({ data, dateFrom, dateTo }) => {
                       const badge = STATUS_BADGE[report.status] || STATUS_BADGE.PENDING;
                       const typeBadge = TYPE_BADGE[report._type] || TYPE_BADGE.grievance;
                       const viewLink = report._type === 'grievance'
-                        ? `/grievances?tab=reports&id=${report.id}`
-                        : report._type === 'criticism'
-                          ? `/grievances?tab=criticism&id=${report.id}`
-                          : `/grievances?tab=suggestions&id=${report.id}`;
+                        ? mentionsLink({ id: report.grievance_id || report.id })
+                        : mentionsLink({ id: report.grievance_id });
                       return (
                         <tr key={report.id || idx} className={cn('border-b border-slate-50 transition-colors', activeModalTheme.row)}>
                           <td className="px-3 py-2">

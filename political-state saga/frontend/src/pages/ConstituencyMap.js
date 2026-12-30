@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { geoMercator, geoPath, geoCentroid, geoArea } from 'd3-geo';
 import { useNavigate } from 'react-router-dom';
+import { mentionsLink } from '../lib/evidenceLinks';
 import api, { resolveMediaUrl } from '../lib/api';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -216,12 +217,12 @@ const ConstituencyMap = ({ embedded = false }) => {
     if (!acName) return;
     // acName is the AC (constituency) name — filter grievances by constituency.
     const clean = acName.replace(/\s*\((SC|ST)\)\s*$/i, '').trim();
-    navigate(`/grievances?location_constituency=${encodeURIComponent(clean)}`);
+    navigate(mentionsLink({ seat: clean }));
   }, [navigate]);
 
   const handleTopicClick = useCallback((topic) => {
     if (!topic) return;
-    navigate(`/grievances?grievance_type=${encodeURIComponent(topic)}`);
+    navigate(mentionsLink({ grievance_type: topic }));
   }, [navigate]);
 
   useEffect(() => {
@@ -921,7 +922,7 @@ const ConstituencyMap = ({ embedded = false }) => {
                   <div key={row.district}>
                     <button
                       type="button"
-                      onClick={() => navigate(`/grievances?location_district=${encodeURIComponent(row.district)}`)}
+                      onClick={() => navigate(mentionsLink({ district: row.district }))}
                       className="w-full flex items-center justify-between gap-2 text-left group"
                     >
                       <span className="text-[11px] font-semibold text-slate-700 truncate group-hover:text-orange-700">
