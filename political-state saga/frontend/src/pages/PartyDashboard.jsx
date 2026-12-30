@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { alertsLink, mentionsLink } from '../lib/evidenceLinks';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip } from 'recharts';
 import api, { resolveMediaUrl } from '../lib/api';
 import { Card } from '../components/ui/card';
@@ -329,7 +330,7 @@ const PartyDashboard = () => {
             summary={candidateSentiment(selectedCandidate, constituencyMap, state)}
             stateName={stateName}
             color={partyMeta(selectedCandidate.party_name, 0).color}
-            onView={() => navigate(`/grievances?candidate_id=${selectedCandidate.id}`)}
+            onView={() => navigate(mentionsLink({ candidate_id: selectedCandidate.id }))}
             onClear={() => selectCandidate('')}
           />
         ) : (
@@ -359,7 +360,7 @@ const PartyDashboard = () => {
             </div>
             <div className="w-full space-y-2 sm:w-[190px]">
               {sentimentRows.map((r) => (
-                <Link key={r.key} to={`/grievances?sentiment=${r.to}`} className="block">
+                <Link key={r.key} to={mentionsLink({ sentiment: r.to })} className="block">
                   <div className="mb-1 flex items-center justify-between">
                     <span className="flex items-center gap-2 text-[12px] font-medium text-slate-700"><span className="h-2 w-2 rounded-full" style={{ background: r.color }} />{r.label}</span>
                     <span className="flex items-baseline gap-1"><span className="text-sm font-bold" style={{ color: r.color }}>{r.value}</span><span className="text-[10px] text-slate-400">({pct(r.value, state.total)}%)</span></span>
@@ -397,7 +398,7 @@ const PartyDashboard = () => {
             </div>
             <div className="w-1/2 space-y-1">
               {categoryPie.map((c) => (
-                <Link key={c.name} to={`/grievances?grievance_type=${encodeURIComponent(c.name)}`} className="flex items-center gap-2 rounded px-2 py-1 hover:bg-violet-50">
+                <Link key={c.name} to={mentionsLink({ analysis_category: c.name })} className="flex items-center gap-2 rounded px-2 py-1 hover:bg-violet-50">
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: c.color }} />
                   <span className="flex-1 truncate text-[11px] font-medium text-slate-700">{c.name}</span>
                   <span className="text-[10px] font-bold" style={{ color: c.color }}>{pct(c.value, grievanceTotal)}%</span>
@@ -412,7 +413,7 @@ const PartyDashboard = () => {
             <div className="mb-2 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="rounded-lg bg-rose-500/10 p-1.5"><AlertTriangle className="h-4 w-4 text-rose-600" /></div>
-                <Link to={`/alerts?status=${alertType}`} className="text-xs font-semibold text-slate-800 hover:underline">Alerts</Link>
+                <Link to={alertsLink({ status: alertType })} className="text-xs font-semibold text-slate-800 hover:underline">Alerts</Link>
               </div>
               <div className="relative">
                 <select value={alertType} onChange={(e) => setAlertType(e.target.value)} className="appearance-none bg-transparent pr-4 text-right text-[11px] font-medium text-slate-500 focus:outline-none">

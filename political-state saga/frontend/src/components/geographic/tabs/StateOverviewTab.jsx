@@ -63,7 +63,13 @@ const StateOverviewTab = ({ summary, summaryLoading }) => {
   }, [districts]);
 
   const selectedDistrict = districts.find((d) => d.key === selectedKey) || null;
-  const goToDistrict = (key) => navigate(`/geographic-intelligence/${key}`);
+  // The district page reads the same filters from its address, so they travel with the link.
+  const goToDistrict = (key) => {
+    const params = new URLSearchParams(window.location.search);
+    params.delete('tab');
+    const query = params.toString();
+    navigate(`/geographic-intelligence/${key}${query ? `?${query}` : ''}`);
+  };
 
   const sparkline = (field) => (summary?.sentiment_trend || []).map((d) => d[field]);
 

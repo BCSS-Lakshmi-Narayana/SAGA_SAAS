@@ -265,11 +265,14 @@ const LayoutInner = () => {
    * hides a page the API would serve, or shows one the API will 403.
    */
   const ACCESS_ALIASES = { '/brief': BRIEF_ACCESS };
+  // A constituency's own page has no menu entry; it opens from the maps and the leaderboard, so it is
+  // open to whoever can open one of those. The page itself keeps a seat login on its own seat.
+  const SEAT_ACCESS = ['/constituency-map', '/dashboard', '/geographic-intelligence'];
 
   const normalizedPath = normalizeRoutePath(location.pathname);
   // The guide is open to everyone signed in; it lists only the modules they can open.
   const isRouteAllowed = location.pathname === '/' || normalizedPath === '/help'
-    || hasAnyAccess(ACCESS_ALIASES[normalizedPath] || normalizedPath);
+    || hasAnyAccess(normalizedPath.startsWith('/mla/') ? SEAT_ACCESS : ACCESS_ALIASES[normalizedPath] || normalizedPath);
   const showAccessDenied = !rbacLoading && !isRouteAllowed;
   const isFullWidthPage = (location.pathname.includes('/person-of-interest/') && location.pathname.split('/').length > 2) ||
     location.pathname.startsWith('/reports/generate/') ||

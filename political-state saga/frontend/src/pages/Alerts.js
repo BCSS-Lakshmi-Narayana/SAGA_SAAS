@@ -19,6 +19,7 @@ import { useRbac } from '../contexts/RbacContext';
 import { useAuth } from '../contexts/AuthContext';
 import { canManageRestrictedGrievanceUi } from '../lib/grievanceUiPermissions';
 import { useRegisterRefresh } from '../components/PageRefresh';
+import { briefOf, briefLabel } from '../lib/evidenceLinks';
 
 // Alert category tabs, gated per-officer via RBAC sub-permissions. Each visible
 // filter chip maps to a feature id; the alert list is filtered to the union of
@@ -38,11 +39,12 @@ const ENGAGER_AUTO_QUEUE_TRIGGER_KEY = 'engagerAutoQueueLastTriggerAt';
 const ENGAGER_AUTO_QUEUE_TRIGGER_TTL = 60 * 60 * 1000; // 1 hour
 
 const ALERTS_PAGE_SIZE = 20;
+const STATUS_LABELS = { active: 'Active', acknowledged: 'Acknowledged', escalated: 'Escalated', false_positive: 'False positive' };
 
 const Alerts = () => {
   const { user } = useAuth();
   const canEditAlerts = canManageRestrictedGrievanceUi(user);
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const isFirstLoadRef = useRef(true);
@@ -51,7 +53,7 @@ const Alerts = () => {
   const [monitoredHandles, setMonitoredHandles] = useState([]);
   const [frequentEngagersOpen, setFrequentEngagersOpen] = useState(false);
   const [viewMode, setViewMode] = useState('grid');
-  const [alertCategory, setAlertCategory] = useState('all'); // 'all', 'risk', 'viral', 'new_post'
+  const [alertCategory, setAlertCategory] = useState(() => new URLSearchParams(window.location.search).get('risk') || 'all'); // 'all', 'risk', 'viral', 'new_post'
   const [totalResults, setTotalResults] = useState(0);
   const [downloadStates, setDownloadStates] = useState({});
   const [newAlertCount, setNewAlertCount] = useState(0); // Count of new alerts since last scroll-to-top
@@ -117,6 +119,30 @@ const Alerts = () => {
     { value: 'others', label: 'Others' }
   ];
 
+  // Filters that have no control on this page. They live in the address only: a chip shows each one, and
+  // taking it away changes the address. `reports` is an old name for the escalated alerts.
+  const addressFilters = useMemo(() => {
+    const status = searchParams.get('status');
+    const found = {
+      status: status === 'reports' ? 'escalated' : status,
+      stance: searchParams.get('stance'),
+      alert_id: searchParams.get('alert'),
+      ...briefOf(searchParams),
+    };
+    return Object.fromEntries(Object.entries(found).filter(([, v]) => v && v !== 'all'));
+  }, [searchParams]);
+  const dropFromAddress = (...keys) => {
+    const next = new URLSearchParams(searchParams);
+    keys.forEach((k) => next.delete(k));
+    setSearchParams(next, { replace: true });
+  };
+  const addressChips = [
+    addressFilters.brief && { key: 'brief', label: briefLabel(addressFilters), drop: ['brief', 'leader', 'account', 'voice'] },
+    addressFilters.alert_id && { key: 'alert', label: 'One alert', drop: ['alert'] },
+    addressFilters.status && { key: 'status', label: STATUS_LABELS[addressFilters.status] || addressFilters.status, drop: ['status'] },
+    addressFilters.stance && { key: 'stance', label: addressFilters.stance.includes(',') ? 'Took a side' : addressFilters.stance[0].toUpperCase() + addressFilters.stance.slice(1), drop: ['stance'] },
+  ].filter(Boolean);
+
   const buildCacheKey = useCallback(() => {
     return [
       'tab', activeTab,
@@ -129,9 +155,10 @@ const Alerts = () => {
       'start', dateRange.start || '',
       'end', dateRange.end || '',
       'igContent', instagramContentFilter,
-      'igStories', instagramStoriesStatusFilter
+      'igStories', instagramStoriesStatusFilter,
+      'address', JSON.stringify(addressFilters)
     ].join('|');
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, topicClassificationFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, sourceCategoryFilter, topicClassificationFilter, dateRange.start, dateRange.end, instagramContentFilter, instagramStoriesStatusFilter, addressFilters]);
 
   const readCache = useCallback((key) => {
     try {
@@ -159,18 +186,23 @@ const Alerts = () => {
     }
   }, []);
 
-  // Read status from URL query params (e.g., /alerts?status=acknowledged)
+  // Filters a link puts in the address: search, platform, risk, and the source category
   useEffect(() => {
     const searchParam = searchParams.get('search');
     const platformParam = searchParams.get('platform');
     const categoryParam = searchParams.get('category');
+    const riskParam = searchParams.get('risk');
 
     if (platformParam) {
       setPlatformFilter(platformParam);
     }
 
+    if (riskParam) {
+      setAlertCategory(riskParam);
+    }
+
     if (categoryParam) {
-      setAlertCategory(categoryParam);
+      setSourceCategoryFilter(categoryParam);
     }
 
     // Only populate search query if EXPLICITLY provided via 'search' param
@@ -312,6 +344,7 @@ const Alerts = () => {
     try {
       const params = {
         status: 'all',
+        ...addressFilters,
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         startDate: dateRange.start || undefined,
         endDate: dateRange.end || undefined
@@ -331,7 +364,7 @@ const Alerts = () => {
       console.error('Failed to fetch topic classification counts:', error);
       setTopicCounts([]);
     }
-  }, [platformFilter, dateRange.start, dateRange.end, alertCategory]);
+  }, [platformFilter, dateRange.start, dateRange.end, alertCategory, addressFilters]);
 
   useEffect(() => {
     const fetchKeywords = async () => {
@@ -395,6 +428,7 @@ const Alerts = () => {
         page: isLoadMore ? page + 1 : 1,
         limit: ALERTS_PAGE_SIZE,
         status: 'all',
+        ...addressFilters,
         search: debouncedSearchQuery || undefined,
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
@@ -457,7 +491,7 @@ const Alerts = () => {
         isFetchingRef.current = false;
       }
     }
-  }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, buildCacheKey, writeCache, page]);
+  }, [debouncedSearchQuery, platformFilter, keywordFilter, alertCategory, dateRange, sourceCategoryFilter, topicClassificationFilter, addressFilters, buildCacheKey, writeCache, page]);
 
   const fetchCapturedStories = useCallback(async () => {
     if (!isCapturedStoriesView) {
@@ -529,7 +563,7 @@ const Alerts = () => {
     setNextCursor(null);
     setHasMore(true);
     fetchAlerts(false);
-  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, dateRange, sourceCategoryFilter, topicClassificationFilter]);
+  }, [activeTab, alertCategory, debouncedSearchQuery, platformFilter, keywordFilter, dateRange, sourceCategoryFilter, topicClassificationFilter, addressFilters]);
 
   // Infinite-scroll: load more when sentinel becomes visible
   useEffect(() => {
@@ -576,6 +610,7 @@ const Alerts = () => {
         page: 1,
         limit: ALERTS_PAGE_SIZE,
         status: 'all',
+        ...addressFilters,
         platform: platformFilter !== 'all' ? platformFilter : undefined,
         category: sourceCategoryFilter !== 'all' ? sourceCategoryFilter : undefined,
         topic_classification: topicClassificationFilter !== 'all' ? topicClassificationFilter : undefined,
@@ -622,7 +657,7 @@ const Alerts = () => {
     } finally {
       isPollingRef.current = false;
     }
-  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, sourceCategoryFilter, topicClassificationFilter, hasAnyAlertFeature, page, isCapturedStoriesView]);
+  }, [platformFilter, debouncedSearchQuery, alertCategory, keywordFilter, sourceCategoryFilter, topicClassificationFilter, addressFilters, hasAnyAlertFeature, page, isCapturedStoriesView]);
 
   // Resolve the <main> scroll container from Layout
   useEffect(() => {
@@ -1428,6 +1463,18 @@ const Alerts = () => {
             ))}
           </div>
 
+          {addressChips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="address-filters">
+              <span className="text-muted-foreground">Showing only:</span>
+              {addressChips.map((chip) => (
+                <span key={chip.key} className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                  {chip.label}
+                  <button type="button" onClick={() => dropFromAddress(...chip.drop)} aria-label="Remove this filter" className="ml-0.5 hover:opacity-70">&times;</button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* Topic Classification Filters */}
           {topicCounts.length > 0 && (
             <>
@@ -1646,6 +1693,8 @@ const Alerts = () => {
                         setAlertCategory('all');
                         setSourceCategoryFilter('all');
                         setTopicClassificationFilter('all');
+                        setDateRange({ start: '', end: '' });
+                        setSearchParams({}, { replace: true });
                       }}
                     >
                       Clear All Filters

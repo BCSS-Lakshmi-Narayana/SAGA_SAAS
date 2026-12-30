@@ -12,22 +12,16 @@ const Source = require('../models/Source');
 const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
 const { grievanceScopeFilter, alertScopeFilter, scopeCacheKey } = require('../services/userScopeService');
+const { startOfIndiaDay, endOfIndiaDay, INDIA_TIMEZONE } = require('../utils/indiaDay');
+const { grievanceGate, applyGate } = require('../config/displayGate');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-const startOfDay = (d) => { const x = new Date(d); x.setHours(0,0,0,0); return x; };
-const endOfDay   = (d) => { const x = new Date(d); x.setHours(23,59,59,999); return x; };
+const startOfDay = startOfIndiaDay;
+const endOfDay   = endOfIndiaDay;
 
-const parseFrom = (v) => {
-  if (!v) return null;
-  const d = new Date(v);
-  return isNaN(d.getTime()) ? null : startOfDay(d);
-};
-const parseTo = (v) => {
-  if (!v) return null;
-  const d = new Date(v);
-  return isNaN(d.getTime()) ? null : endOfDay(d);
-};
+const parseFrom = startOfIndiaDay;
+const parseTo = endOfIndiaDay;
 
 const safePct = (cur, prev) => {
   if (!prev) return cur ? 100 : 0;
@@ -100,7 +94,8 @@ const buildExtraFilters = async (req) => {
     extra.platform = query.platform;
   }
   Object.assign(extra, await grievanceScopeFilter(req));
-  return withTenant(req, extra);
+  // A post Mentions still hides, because it has not been analysed yet, is not counted here either.
+  return withTenant(req, applyGate(extra, grievanceGate()));
 };
 
 /** Tenant filter plus the user's alert scope, for this file's Alert queries. */
@@ -261,7 +256,7 @@ const getAPSentimentTrend = async (req, res) => {
       { $match: { ...extra, ...dateMatch(from, to) } },
       { $group: {
         _id: {
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } },
           sentiment: '$analysis.sentiment'
         },
         count: { $sum: 1 }
@@ -308,7 +303,7 @@ const getAPMentionTrend = async (req, res) => {
     const rows = await Grievance.aggregate([
       { $match: { ...extra, ...dateMatch(from, to) } },
       { $group: {
-        _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } },
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } },
         count: { $sum: 1 }
       }},
       { $sort: { _id: 1 } }

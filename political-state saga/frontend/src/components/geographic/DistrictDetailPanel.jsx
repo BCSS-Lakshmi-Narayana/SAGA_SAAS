@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { mentionsLink } from '../../lib/evidenceLinks';
 import { MessageSquare, ThumbsUp, ThumbsDown, Gauge, Users, ExternalLink } from 'lucide-react';
 import StateKpiTile from './StateKpiTile';
 import GeoLeaderboardTable from './GeoLeaderboardTable';
@@ -38,8 +39,12 @@ const DistrictDetailPanel = ({ districtKey, filters }) => {
   const topicRows = showAllTopics ? (allTopics?.topics || []) : (data?.top_topics || []);
   const topicLoading = showAllTopics ? allTopicsLoading : loading;
 
-  const goToCityMentions = (row) => navigate(`/grievances?location=${encodeURIComponent(row.city_name || row.name)}`);
-  const goToDistrictMentions = () => navigate(`/grievances?location=${encodeURIComponent(districtName)}`);
+  // Mentions opens on the period and filters of this page, so its count matches the one that was clicked.
+  const sameFilters = {
+    from: filters?.from, to: filters?.to, platform: filters?.platform, sentiment: filters?.sentiment, grievance_type: filters?.topic,
+  };
+  const goToCityMentions = (row) => navigate(mentionsLink({ ...sameFilters, city: row.city_name || row.name, district: districtName }));
+  const goToDistrictMentions = () => navigate(mentionsLink({ ...sameFilters, district: districtName }));
 
   if (!loading && !stats) {
     return (

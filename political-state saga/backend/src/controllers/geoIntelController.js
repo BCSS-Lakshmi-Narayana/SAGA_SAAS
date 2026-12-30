@@ -33,6 +33,11 @@ const cacheService = require('../services/cacheService');
 const { withTenant } = require('../utils/tenantFilter');
 const { sentimentAccumulators, readBucket } = require('../utils/stanceAggregation');
 const { normalizeDistrictKey } = require('../services/tenantGeoService');
+const { startOfIndiaDay, endOfIndiaDay, INDIA_TIMEZONE } = require('../utils/indiaDay');
+const { grievanceGate, applyGate } = require('../config/displayGate');
+
+/** Posts that Mentions still hides, because they have not been analysed yet, are not counted here either. */
+const shown = (match) => applyGate(match, grievanceGate());
 
 const DEFAULT_WINDOW_DAYS = 30;
 const VOLUME_CAP = 200; // mentions at which "attention volume" confidence maxes out
@@ -42,10 +47,9 @@ const LEADERBOARD_CACHE_TTL = 60;
 const DETAIL_CACHE_TTL = 60;
 
 // ─── date helpers (mirrors apDashboardController's convention) ───────────
-const startOfDay = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
-const endOfDay = (d) => { const x = new Date(d); x.setUTCHours(23, 59, 59, 999); return x; };
-const parseFrom = (v) => { if (!v) return null; const d = new Date(v); return isNaN(d.getTime()) ? null : startOfDay(d); };
-const parseTo = (v) => { if (!v) return null; const d = new Date(v); return isNaN(d.getTime()) ? null : endOfDay(d); };
+const endOfDay = endOfIndiaDay;
+const parseFrom = startOfIndiaDay;
+const parseTo = endOfIndiaDay;
 const pct = (n, t) => (t > 0 ? Math.round((n / t) * 100) : 0);
 
 // Sentiment index in [-100, 100] — same formula as constituencyIntelligenceController,
@@ -107,12 +111,12 @@ const buildTopicMatch = (topic) => (
  * tenant-scoping `extraMatch` via withTenant(req, ...).
  */
 const computeLeaderboard = async ({ path, from, to, prevFrom, prevTo, platform, sentiment, topic, extraMatch = {} }) => {
-  const baseMatch = {
+  const baseMatch = shown({
     is_active: true,
     [path]: { $exists: true, $nin: [null, ''] },
     ...extraMatch,
     ...buildTopicMatch(topic),
-  };
+  });
   if (platform && platform !== 'all') baseMatch.platform = platform;
   if (sentiment && sentiment !== 'all') baseMatch['analysis.sentiment'] = sentiment;
 
@@ -321,14 +325,14 @@ const attachNewsCounts = async (rows, path, extraMatch, from, to) => {
  * increasing rapidly" (trend === 'rising'). Caller tenant-scopes `extraMatch`.
  */
 const computeTopicAnalytics = async ({ extraMatch, from, to, prevFrom, prevTo, limit = 10 }) => {
-  const baseFilter = {
+  const baseFilter = shown({
     is_active: true,
     $or: [
       { 'analysis.grievance_type': { $exists: true, $nin: [null, ''] } },
       { 'analysis.category': { $exists: true, $nin: [null, ''] } },
     ],
     ...extraMatch,
-  };
+  });
   const project = {
     topic: { $ifNull: ['$analysis.grievance_type', '$analysis.category'] },
     sentiment: '$analysis.sentiment',
@@ -385,7 +389,7 @@ const computeTopicAnalytics = async ({ extraMatch, from, to, prevFrom, prevTo, l
 /** Top accounts by follower count / reach within a geo scope — same pattern as constituencyIntelligenceController.analyzeSeat. Caller tenant-scopes `extraMatch`. */
 const computeTopInfluencers = async ({ extraMatch, from, to, limit = 6 }) => {
   const rows = await Grievance.aggregate([
-    { $match: { is_active: true, ...extraMatch, post_date: { $gte: from, $lte: to }, 'posted_by.handle': { $nin: [null, ''] } } },
+    { $match: shown({ is_active: true, ...extraMatch, post_date: { $gte: from, $lte: to }, 'posted_by.handle': { $nin: [null, ''] } }) },
     {
       $group: {
         _id: '$posted_by.handle',
@@ -412,7 +416,7 @@ const computeTopInfluencers = async ({ extraMatch, from, to, limit = 6 }) => {
 /** Posts ranked by total engagement (likes+retweets+replies+views) within a geo scope. Caller tenant-scopes `extraMatch`. */
 const computeTopPosts = async ({ extraMatch, from, to, limit = 12 }) => {
   const rows = await Grievance.aggregate([
-    { $match: { is_active: true, ...extraMatch, post_date: { $gte: from, $lte: to } } },
+    { $match: shown({ is_active: true, ...extraMatch, post_date: { $gte: from, $lte: to } }) },
     {
       $addFields: {
         total_engagement: {
@@ -604,10 +608,10 @@ const getDistrictDetail = async (req, res) => {
       }),
       computeTopicAnalytics({ extraMatch: districtMatch, from, to, prevFrom, prevTo, limit: 8 }),
       Grievance.aggregate([
-        { $match: { is_active: true, ...districtMatch, post_date: { $gte: from, $lte: to } } },
+        { $match: shown({ is_active: true, ...districtMatch, post_date: { $gte: from, $lte: to } }) },
         {
           $group: {
-            _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } },
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } },
             total: { $sum: 1 },
             positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
             negative: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'negative'] }, 1, 0] } },
@@ -616,7 +620,7 @@ const getDistrictDetail = async (req, res) => {
         },
         { $sort: { _id: 1 } },
       ]),
-      Grievance.find({ is_active: true, ...districtMatch, post_date: { $gte: from, $lte: to } })
+      Grievance.find(shown({ is_active: true, ...districtMatch, post_date: { $gte: from, $lte: to } }))
         .select('content.text analysis.sentiment analysis.risk_level platform post_date tweet_id posted_by.handle posted_by.display_name detected_location.city')
         .sort({ post_date: -1 })
         .limit(12)
@@ -776,7 +780,7 @@ const getSummary = async (req, res) => {
     const cached = await cacheService.get(cacheKey);
     if (cached) return res.json(cached);
 
-    const dateMatch = withTenant(req, { is_active: true, post_date: { $gte: from, $lte: to }, ...buildTopicMatch(topic) });
+    const dateMatch = shown(withTenant(req, { is_active: true, post_date: { $gte: from, $lte: to }, ...buildTopicMatch(topic) }));
     if (platform && platform !== 'all') dateMatch.platform = platform;
     if (sentiment && sentiment !== 'all') dateMatch['analysis.sentiment'] = sentiment;
     const prevDateMatch = { ...dateMatch, post_date: { $gte: prevFrom, $lt: from } };
@@ -787,7 +791,7 @@ const getSummary = async (req, res) => {
       computeLeaderboard({ path: 'detected_location.district', from, to, prevFrom, prevTo, platform, sentiment, topic, extraMatch: withTenant(req, {}) }),
       Grievance.aggregate([
         { $match: dateMatch },
-        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } }, ...sentimentTotals } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } }, ...sentimentTotals } },
         { $sort: { _id: 1 } },
       ]),
       computeTopicAnalytics({ extraMatch: withTenant(req, {}), from, to, prevFrom, prevTo, limit: 12 }),
@@ -954,11 +958,11 @@ const getPlayback = async (req, res) => {
     const cached = await cacheService.get(cacheKey);
     if (cached) return res.json(cached);
 
-    const match = withTenant(req, {
+    const match = shown(withTenant(req, {
       is_active: true,
       'detected_location.district': { $exists: true, $nin: [null, ''] },
       post_date: { $gte: from, $lte: to },
-    });
+    }));
     if (platform && platform !== 'all') match.platform = platform;
     if (sentiment && sentiment !== 'all') match['analysis.sentiment'] = sentiment;
 
@@ -969,7 +973,7 @@ const getPlayback = async (req, res) => {
         { $match: match },
         {
           $group: {
-            _id: { date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } }, district: keyExpr },
+            _id: { date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } }, district: keyExpr },
             name: { $first: '$detected_location.district' },
             total: { $sum: 1 },
             positive: { $sum: { $cond: [{ $eq: ['$analysis.sentiment', 'positive'] }, 1, 0] } },
@@ -980,10 +984,10 @@ const getPlayback = async (req, res) => {
         { $sort: { '_id.date': 1 } },
       ]),
       Grievance.aggregate([
-        { $match: withTenant(req, { is_active: true, post_date: { $gte: from, $lte: to } }) },
+        { $match: shown(withTenant(req, { is_active: true, post_date: { $gte: from, $lte: to } })) },
         {
           $group: {
-            _id: { date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date' } }, platform: '$platform' },
+            _id: { date: { $dateToString: { format: '%Y-%m-%d', date: '$post_date', timezone: INDIA_TIMEZONE } }, platform: '$platform' },
             count: { $sum: 1 },
           },
         },

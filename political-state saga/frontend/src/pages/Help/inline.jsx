@@ -4,6 +4,7 @@ import { stanceClasses } from '../../lib/sentiment';
 // Supportive, Opposing and the rest wear the same colours here as on the cards themselves.
 const CHIP = {
   amber: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+  blue: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
   muted: 'bg-white text-slate-500 border-dashed border-slate-300 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-600',
 };
 

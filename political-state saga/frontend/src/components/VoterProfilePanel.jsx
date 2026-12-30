@@ -6,6 +6,7 @@ import {
   Route, Droplet, Zap, Waves, Trash2, HeartPulse, GraduationCap, Briefcase, Wheat, HandHeart, ShieldAlert,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { seatLink } from '../lib/evidenceLinks';
 import api from '../lib/api';
 import BoothLevelModal from './BoothLevelModal';
 import { Card } from './ui/card';
@@ -152,7 +153,7 @@ const SocioEconomic = ({ data, constituency }) => {
     { label: 'Informal (rural)', value: data.informal_sector_rural, category: 'employment' },
   ];
   const grievanceLink = (category) =>
-    `/grievances?location=${encodeURIComponent(constituency)}&analysis_category=${encodeURIComponent(category)}`;
+    seatLink(constituency, { civic_issue: category });
   return (
     <div>
       <div className="space-y-2">
@@ -245,7 +246,7 @@ const IssueBar = ({ rank, issue, count, max, constituency }) => {
   // same behaviour as the Socio-Economic figures above.
   return constituency ? (
     <Link
-      to={`/grievances?location=${encodeURIComponent(constituency)}&analysis_category=${encodeURIComponent(issue)}`}
+      to={seatLink(constituency, { civic_issue: issue })}
       className="block"
     >
       {body}
@@ -278,7 +279,7 @@ const EngagementChannel = ({ channel, constituency }) => {
       </span>
     </div>
   );
-  if (channel.key === 'grievances') return <Link to={`/grievances?location=${encodeURIComponent(constituency)}`}>{body}</Link>;
+  if (channel.key === 'grievances') return <Link to={seatLink(constituency)}>{body}</Link>;
   if (channel.key === 'events') return <Link to="/events">{body}</Link>;
   return body;
 };

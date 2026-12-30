@@ -1,10 +1,11 @@
 
 import React, { useState, useRef, useEffect, memo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { MessageCircle, Repeat, Heart, BarChart2, MoreHorizontal, Share, CheckCircle2, ThumbsUp, Eye, ExternalLink, MessageSquare, Zap, Info, X, AlertTriangle, Shield, ShieldCheck, Download, Loader2, FileText, Share2, Check, XCircle, AlertCircle, FilePlus, ChevronDown, Image, Video, Plus, Twitter, Instagram, Facebook, Users, Trash2, Clock, Globe, Network, UserPlus, Search, ChevronRight } from 'lucide-react';
 import { formatDistanceToNow, format } from 'date-fns';
 import { getAlertStance, getAlertSentiment, needsReview } from '../lib/sentiment';
 import { VerdictBadge, RiskBadge } from './StanceBadge';
+import { profileUrl } from '../lib/evidenceLinks';
+import { useRbac } from '../contexts/RbacContext';
 
 /**
  * The risk levels an alert can actually hold.
@@ -40,9 +41,11 @@ import { toast } from 'sonner';
 import ReasonModal from './ReasonModal';
 import ForensicResults from './ForensicResults';
 
-const WHATSAPP_GROUP_LINK = 'https://chat.whatsapp.com/HGGWZCyNXBmHfp4KvYxlXu';
-
-const openWhatsAppGroupShare = async (text) => {
+/**
+ * Opens WhatsApp with the message ready, and the reader chooses who gets it. Never a fixed group: this app
+ * serves many clients, and one client's alert must not land in another's group.
+ */
+const shareOnWhatsApp = async (text) => {
     const hour = new Date().getHours();
     const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
     let finalText = text || '';
@@ -58,10 +61,10 @@ const openWhatsAppGroupShare = async (text) => {
         toast.error('Unable to copy message. Please copy manually.');
     }
 
-    window.open(WHATSAPP_GROUP_LINK, '_blank');
+    window.open(`https://wa.me/?text=${encodeURIComponent(finalText)}`, '_blank', 'noopener,noreferrer');
 
     if (finalText) {
-        toast.success('Message copied. Paste it into the WhatsApp group.');
+        toast.success('Choose the chat in WhatsApp. The message is also copied.');
     }
 };
 
@@ -605,7 +608,7 @@ const WhatsAppShareModal = ({ isOpen, onClose, initialText }) => {
     }, [initialText]);
 
     const handleShare = async () => {
-        await openWhatsAppGroupShare(text);
+        await shareOnWhatsApp(text);
         onClose();
     };
 
@@ -768,7 +771,8 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
     const [downloadStatus, setDownloadStatus] = useState('');
     const [downloadError, setDownloadError] = useState(null);
     const [isMonitored, setIsMonitored] = useState(alert?.is_monitored || false);
-    const navigate = useNavigate();
+    // The notice page is open only to some users. Without it there is no Generate button, instead of a dead end.
+    const canOpenNotice = useRbac().hasAccess('/reports/generate');
 
     // Sync isMonitored state when alert prop changes
     useEffect(() => {
@@ -950,7 +954,7 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
     const handleQuickShare = async (e) => {
         e.stopPropagation();
         const { text } = generateShareText();
-        await openWhatsAppGroupShare(text);
+        await shareOnWhatsApp(text);
     };
 
     const handleProfileClick = (e) => {
@@ -960,23 +964,8 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
             : (content?.author_handle || source?.handle || alert.author_handle);
         if (!handle) return;
 
-        const sanitizedHandle = handle.replace(/^@/, '');
-        const isUrl = /^https?:\/\//i.test(handle);
-        const platform = alert?.platform || 'x';
-
-        if (platform === 'instagram') {
-            const profileUrl = isUrl ? handle : `https://www.instagram.com/${sanitizedHandle}/`;
-            window.open(profileUrl, '_blank');
-            return;
-        }
-
-        if (platform === 'facebook') {
-            const profileUrl = isUrl ? handle : `https://www.facebook.com/${sanitizedHandle}`;
-            window.open(profileUrl, '_blank');
-            return;
-        }
-
-        navigate(`/x-monitor?handle=${sanitizedHandle}`);
+        const url = profileUrl(alert?.platform, handle);
+        if (url) window.open(url, '_blank', 'noopener,noreferrer');
     };
 
     const handleTranslate = async (e) => {
@@ -1205,7 +1194,7 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <ReportStatusTracker report={report} />
                                         </HoverCardContent>
                                     </HoverCard>
-                                ) : (
+                                ) : canOpenNotice && (
                                     <button
                                         onClick={(e) => {
                                             e.preventDefault();
@@ -1407,7 +1396,8 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     const repostHandle = content?.author_handle || source?.handle || alert.author_handle;
-                                    if (repostHandle) navigate(`/x-monitor?handle=${repostHandle.replace('@', '')}`);
+                                    const url = profileUrl(alert?.platform, repostHandle);
+                                    if (url) window.open(url, '_blank', 'noopener,noreferrer');
                                 }}
                             >
                                 <HighlightText text={source?.name || alert.author} highlight={searchQuery} /> reposted
@@ -1725,6 +1715,7 @@ export const TwitterAlertCard = ({ alert, content, source, onResolve, onAddSourc
 TwitterAlertCard.displayName = 'TwitterAlertCard';
 
 export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSource, onRiskLevelChange, onSentimentChange, onDelete, monitoredHandles = [], viewMode = 'list', hideActions = false, report = null, isInvestigatedResult = false, customClass = '' }) => {
+    const canOpenNotice = useRbac().hasAccess('/reports/generate');
     const [showReasonModal, setShowReasonModal] = useState(false);
     const [showFullTextModal, setShowFullTextModal] = useState(false);
     const [showActionDropdown, setShowActionDropdown] = useState(false);
@@ -1889,7 +1880,7 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
     const handleQuickShare = async (e) => {
         e.stopPropagation();
         const { text } = generateShareText();
-        await openWhatsAppGroupShare(text);
+        await shareOnWhatsApp(text);
     };
 
     return (
@@ -2330,7 +2321,7 @@ export const YoutubeAlertCard = ({ alert, content, source, onResolve, onAddSourc
                                             <ReportStatusTracker report={report} />
                                         </HoverCardContent>
                                     </HoverCard>
-                                ) : (
+                                ) : canOpenNotice && (
                                     <button
                                         onClick={(e) => {
                                             e.preventDefault();

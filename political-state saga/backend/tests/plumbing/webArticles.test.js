@@ -253,12 +253,13 @@ test('C. the date range covers both end days', async (t) => {
     const range = filter.published_date;
     assert.ok(range, 'a date range was asked for and must reach the query');
 
-    const lastMomentOfTheDay = new Date('2026-12-16T23:59:59.000Z');
+    // Days are Indian days, whatever clock the server runs on.
+    const lastMomentOfTheDay = new Date('2026-12-16T23:59:59.000+05:30');
     assert.ok(
       range.$lte >= lastMomentOfTheDay,
       `the end bound (${range.$lte && range.$lte.toISOString()}) must not cut the day it names short`,
     );
-    assert.equal(range.$gte.toISOString(), '2026-12-01T00:00:00.000Z', 'the start bound opens that day');
+    assert.equal(range.$gte.toISOString(), '2026-11-30T18:30:00.000Z', 'the start bound opens that day in India');
   });
 
   await t.test('C2 an unparseable date is dropped, never passed through as Invalid Date', async () => {

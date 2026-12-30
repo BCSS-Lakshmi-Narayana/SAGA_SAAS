@@ -1,5 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
+import { mentionsLink } from '../../../lib/evidenceLinks';
 
 /**
  * APDistrictPerformance — District leaderboard with sentiment bars
@@ -12,15 +13,9 @@ const APDistrictPerformance = ({ data, loading, filters }) => {
   // a specific bar segment (positive / neutral / negative) drill into just that
   // slice, while a click on the row name keeps whatever sentiment filter is set.
   const goToGrievances = (district, sentimentOverride) => {
-    const params = [];
-    if (filters?.from) params.push(`from=${encodeURIComponent(filters.from)}`);
-    if (filters?.to) params.push(`to=${encodeURIComponent(filters.to)}`);
-    params.push(`location=${encodeURIComponent(district)}`);
-    if (filters?.platform && filters.platform !== 'all') params.push(`platform=${encodeURIComponent(filters.platform)}`);
     const sentiment = sentimentOverride
       ?? (filters?.sentiment && filters.sentiment !== 'all' ? filters.sentiment : null);
-    if (sentiment) params.push(`sentiment=${encodeURIComponent(sentiment)}`);
-    navigate(`/grievances?${params.join('&')}`);
+    navigate(mentionsLink({ district, from: filters?.from, to: filters?.to, platform: filters?.platform, sentiment }));
   };
 
   if (loading) {

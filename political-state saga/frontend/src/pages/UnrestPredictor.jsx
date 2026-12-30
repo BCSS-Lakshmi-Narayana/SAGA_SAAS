@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { mentionsLink } from '../lib/evidenceLinks';
 import api from '../lib/api';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
@@ -247,7 +248,7 @@ export default function UnrestPredictor() {
     }
     const grievanceId = getGrievanceId(g);
     if (grievanceId) {
-      navigate(`/grievances?id=${encodeURIComponent(grievanceId)}`);
+      navigate(mentionsLink({ id: grievanceId }));
     }
   };
 

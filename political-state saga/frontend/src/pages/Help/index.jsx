@@ -6,14 +6,15 @@ import { currentAppName } from '../../lib/brandTheme';
 import HelpArticle, { chaptersOf } from './HelpArticle';
 import inline from './inline';
 import alerts from './content/alerts';
+import brief from './content/brief';
 import mentions from './content/mentions';
 
 /**
  * One article per module, in the order of the menu. `page` is the module's address: a reader sees
- * help only for the modules they can open. The text is shared by every tenant, so
+ * help only for the modules they can open (`accessVia` when several pages open the module). The text is shared by every tenant, so
  * it never names a party, a person or a state.
  */
-const ARTICLES = [mentions, alerts];
+const ARTICLES = [brief, mentions, alerts];
 
 // All the words of a section, so search looks inside the content and not only at headings.
 const NOT_WORDS = new Set(['icon', 'type', 'tone', 'side', 'src', 'id']);
@@ -40,7 +41,7 @@ const Branch = ({ last, children }) => (
 
 const HelpGuide = () => {
   const { hasAccess } = useRbac();
-  const articles = useMemo(() => ARTICLES.filter((a) => hasAccess(a.page)), [hasAccess]);
+  const articles = useMemo(() => ARTICLES.filter((a) => (a.accessVia || [a.page]).some(hasAccess)), [hasAccess]);
   const [query, setQuery] = useState('');
   const [reading, setReading] = useState(null); // the topic now on the screen
   // What the reader opened or closed in the side list. Anything untouched follows the page:
